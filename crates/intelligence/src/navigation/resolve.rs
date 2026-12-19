@@ -97,26 +97,16 @@ impl File {
             .map(|(_, s)| s.as_ref())
     }
 
-    // Innermost first.
+    // Innermost first: the qualifiers of the out-of-line body around the
+    // use, then the namespaces around it.
     fn cpp_owners(&self, n: &Occurrence) -> impl Iterator<Item = &str> {
-        self.symbols
-            .cpp_owners
-            .iter()
-            .rev()
-            .filter(|(r, ..)| r.contains(&n.byte))
-            .map(|(_, s, _)| s.as_ref())
-    }
-    // A simple name can stand for two classes or namespaces, such as a::detail
-    // and b::detail, or a reopened namespace.
-    fn cpp_unique_owner(&self, owner: &str) -> bool {
-        let namespaces = self.symbols.cpp_owners.iter();
-        let namespaces = namespaces.filter(|(_, s, namespace)| *namespace && &**s == owner);
-        let classes = self
-            .symbols
-            .containers
-            .iter()
-            .filter(|(_, s)| &**s == owner);
-        namespaces.count() + classes.count() == 1
+        let cpp = &self.symbols.cpp;
+        let end = cpp.bodies.partition_point(|(r, _)| r.start <= n.byte);
+        let bodies = cpp.bodies[..end].iter().rev();
+        let bodies = bodies.take_while(|(r, _)| r.contains(&n.byte));
+        let namespaces = cpp.namespaces.iter().rev();
+        let namespaces = namespaces.filter(|(r, _)| r.contains(&n.byte));
+        bodies.chain(namespaces).map(|(_, s)| s.as_ref())
     }
 }
 
@@ -489,17 +479,30 @@ impl Index {
             && !scoped.is_empty()
             && scoped.iter().all(|(_, d)| value(d) && d.owner.is_none())
         {
+            let cpp = &f.symbols.cpp;
             for owner in f.cpp_owners(n) {
-                if !f.cpp_unique_owner(owner) {
+                // A name for two classes or namespaces, such as a::detail and
+                // b::detail, or for one declared in another file.
+                let Some(Some((scope, namespace))) = cpp.scopes.get(owner) else {
+                    break;
+                };
+                // Argument-dependent lookup can find a function in the
+                // namespace of an argument instead.
+                if *namespace && cpp.calls.contains(&n.byte) {
                     break;
                 }
                 let members = f
                     .named(name)
                     .filter(|d| {
+                        let byte = f.symbols.names[d.pos as usize].byte;
+                        // Declared in the scope itself: not in an unnamed
+                        // struct inside it, and not as a friend.
                         value(d)
                             && accepts(n.role, d.kind)
                             && d.owner.as_deref() == Some(owner)
-                            && f.symbols.names[d.pos as usize].byte < n.byte
+                            && d.scope == *scope
+                            && !cpp.friends.iter().any(|r| r.contains(&byte))
+                            && byte < n.byte
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();

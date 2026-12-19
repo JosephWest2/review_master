@@ -332,7 +332,7 @@ impl Grammar {
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
-            cpp_owners: vec![],
+            cpp: Default::default(),
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
             rust_module_paths: false,
@@ -449,12 +449,7 @@ impl Grammar {
             }
             // Error recovery can drop a namespace or invent a qualifier.
             if self == Grammar::Cpp && !tree.root_node().has_error() {
-                let (scope, owners) = cpp_owners(node, source);
-                for owner in owners {
-                    let namespace = scope == node && kind == "namespace_definition";
-                    out.cpp_owners
-                        .push((range(scope), intern(&mut pool, owner), namespace));
-                }
+                cpp_scopes(&mut out.cpp, node, source, &mut pool);
             }
             let site = Site {
                 source,
@@ -1905,31 +1900,60 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     }
     None
 }
-// A namespace, or the qualifiers of an out-of-line definition such as
-// `int detail::Reader::run()` with its body, whose members a name inside can mean.
-fn cpp_owners<'t, 's>(node: Node<'t>, src: &'s str) -> (Node<'t>, Vec<&'s str>) {
+fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
+    let namespace = node.kind() == "namespace_definition";
+    if let Some(name) =
+        container(Grammar::Cpp, node, src).or(field_text(node, "name", src).filter(|_| namespace))
+    {
+        let name = intern(pool, name);
+        if namespace {
+            cpp.namespaces.push((range(node), name.clone()));
+        }
+        cpp.scopes
+            .entry(name)
+            .and_modify(|s| *s = None)
+            .or_insert(Some((range(node), namespace)));
+    }
     match node.kind() {
-        "namespace_definition" => (node, field_text(node, "name", src).into_iter().collect()),
+        "friend_declaration" => cpp.friends.push(range(node)),
+        "call_expression" => {
+            let function = node.child_by_field_name("function");
+            let name = function.and_then(|f| match f.kind() {
+                "template_function" => f.child_by_field_name("name"),
+                _ => Some(f),
+            });
+            if let Some(arguments) = node.child_by_field_name("arguments")
+                && arguments.named_child_count() > 0
+                && let Some(name) = name
+            {
+                cpp.calls.insert(name.start_byte() as u32);
+            }
+        }
+        // The qualifiers of an out-of-line definition such as
+        // `int detail::Reader::run()` apply inside its body.
         "function_definition" => {
             let Some(body) = node.child_by_field_name("body") else {
-                return (node, Vec::new());
+                return;
             };
             let mut declarator = node.child_by_field_name("declarator");
             while let Some(d) = declarator
                 && d.kind() != "qualified_identifier"
             {
-                declarator = d.child_by_field_name("declarator");
+                declarator = d.child_by_field_name("declarator").or_else(|| {
+                    d.named_child(0)
+                        .filter(|_| d.kind() == "reference_declarator")
+                });
             }
-            let mut owners = Vec::new();
             while let Some(q) = declarator {
-                owners.extend(field_text(q, "scope", src).map(simple));
+                if let Some(scope) = field_text(q, "scope", src) {
+                    cpp.bodies.push((range(body), intern(pool, simple(scope))));
+                }
                 declarator = q
                     .child_by_field_name("name")
                     .filter(|n| n.kind() == "qualified_identifier");
             }
-            (body, owners)
         }
-        _ => (node, Vec::new()),
+        _ => {}
     }
 }
 
