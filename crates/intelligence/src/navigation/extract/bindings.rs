@@ -99,6 +99,29 @@ impl<'t, 's> Site<'_, 't, 's> {
 
     // Track the truth value that guarantees a match. Only a short-circuit
     // operand evaluated on that path, and the matching branch, see the name.
+    /// One scope per case of the type switch that this name is the alias
+    /// of: from the case's colon, so that a declaration in the body is
+    /// nearer, to the end of the case.
+    pub(super) fn go_type_case_scopes(&self) -> Vec<std::ops::Range<u32>> {
+        let [.., statement, alias] = self.ancestors else {
+            return Vec::new();
+        };
+        if self.grammar != Grammar::Go
+            || alias.field != "alias"
+            || statement.node.kind() != "type_switch_statement"
+        {
+            return Vec::new();
+        }
+        let p = statement.node;
+        p.named_children(&mut p.walk())
+            .filter(|case| go_case(case.kind()))
+            .filter_map(|case| {
+                let colon = case.children(&mut case.walk()).find(|c| c.kind() == ":")?;
+                Some(colon.start_byte() as u32..case.end_byte() as u32)
+            })
+            .collect()
+    }
+
     fn java_pattern_scope(
         &self,
         i: usize,
@@ -354,6 +377,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                         .ancestors
                         .get(i + 1)
                         .is_some_and(|e| e.node.kind() == "as_pattern") =>
+            {
+                Variable
+            }
+            ("type_switch_statement", "alias") if g == Grammar::Go => Variable,
+            ("receive_statement", "left")
+                if g == Grammar::Go && p.children(&mut p.walk()).any(|c| c.kind() == ":=") =>
             {
                 Variable
             }
@@ -619,7 +648,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                     && matches!(
                         block,
                         "switch_statement" | "while_statement" | "for_range_loop"
-                    ))
+                    )
+                    // A switch statement and each case body are blocks.
+                    || g == Grammar::Go
+                        && (matches!(block, "expression_switch_statement" | "type_switch_statement")
+                            || block == "statement_list"
+                                && e.node.parent().is_some_and(|case| go_case(case.kind()))))
             {
                 scoped = true;
                 scope = range(e.node);
@@ -778,6 +812,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                     p.start_byte() as u32..body.end_byte() as u32,
                     0..p.end_byte() as u32,
                 ))
+            }
+            // Each type case declares its own variable. Extract adds one
+            // definition for each later case.
+            (Grammar::Go, "type_switch_statement") => {
+                Some((self.go_type_case_scopes().into_iter().next()?, 0..0))
+            }
+            // The received value is bound for the rest of its case only.
+            (Grammar::Go, "receive_statement") => {
+                let case = outer.last()?.node;
+                Some((p.end_byte() as u32..case.end_byte() as u32, 0..0))
             }
             (Grammar::Rust, "match_pattern") => {
                 let start = p
@@ -967,6 +1011,13 @@ impl<'t, 's> Site<'_, 't, 's> {
 
 // A guard that exits on a failed match leaves the binding in scope for
 // the rest of its block. More complex control flow only supplies a candidate.
+fn go_case(kind: &str) -> bool {
+    matches!(
+        kind,
+        "type_case" | "expression_case" | "default_case" | "communication_case"
+    )
+}
+
 fn java_after_guard(
     node: Node<'_>,
     other: Node<'_>,

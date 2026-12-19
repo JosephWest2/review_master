@@ -32,7 +32,7 @@ run. Where a row has several entries, its statuses follow their order.
 | [C](parser-support/c.md) | 12 | 3 | 1 | 5 | 1 | 1 | 2 |
 | [C++](parser-support/cpp.md) | 10 | 3 | 2 | 6 | 2 | 3 | 0 |
 | [C#](parser-support/csharp.md) | 22 | 8 | 2 | 5 | 1 | 4 | 1 |
-| [Go](parser-support/go.md) | 7 | 2 | 3 | 5 | 0 | 0 | 1 |
+| [Go](parser-support/go.md) | 8 | 2 | 2 | 5 | 0 | 0 | 1 |
 | [Java](parser-support/java.md) | 13 | 0 | 2 | 6 | 0 | 0 | 0 |
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 29 | 9 | 4 | 13 | 5 | 2 | 0 |
 | [PHP](parser-support/php.md) | 5 | 1 | 5 | 9 | 1 | 0 | 1 |

@@ -582,7 +582,16 @@ impl Grammar {
                             def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
-                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        let defs = out.definitions.entry(n.name.clone()).or_default();
+                        if self == Grammar::Go {
+                            for scope in site.go_type_case_scopes().into_iter().skip(1) {
+                                defs.push(Definition {
+                                    scope,
+                                    ..def.clone()
+                                });
+                            }
+                        }
+                        defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
@@ -2247,33 +2256,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                         shadows.push((scope, n.name.clone()));
                     }
                     n.kind = OccurrenceKind::Other;
-                    break;
-                }
-                // Each type case has its own implicit variable. The case
-                // types and the guard expression still use the outer scope.
-                (Go, "type_switch_statement", "alias") => {
-                    n.kind = OccurrenceKind::Other;
-                    for case in edge.node.named_children(&mut edge.node.walk()) {
-                        if matches!(case.kind(), "type_case" | "default_case")
-                            && let Some(body) = case
-                                .named_children(&mut case.walk())
-                                .find(|child| child.kind() == "statement_list")
-                        {
-                            shadows.push((range(body), n.name.clone()));
-                        }
-                    }
-                    break;
-                }
-                (Go, "receive_statement", "left")
-                    if edge
-                        .node
-                        .children(&mut edge.node.walk())
-                        .any(|child| child.kind() == ":=") =>
-                {
-                    n.kind = OccurrenceKind::Other;
-                    if let Some(case) = self.ancestors[..i].last() {
-                        shadows.push((range(edge.node).end..range(case.node).end, n.name.clone()));
-                    }
                     break;
                 }
                 (Python, "augmented_assignment", "left")
