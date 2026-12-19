@@ -322,11 +322,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             json!(default),
             json!([true, false]),
             description,
-            if key.contains("split") {
-                "side by side"
-            } else {
-                ""
-            },
+            "",
             scope,
             repo,
             false,
