@@ -30,6 +30,23 @@ decisions, plans and other review types are out of scope for now (D34).
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
 
+## Tests and CI time
+
+A test earns its place by guarding a requirement or a case that real use has shown. The right form
+is the cheapest one that still guards it, and a pull request that makes CI noticeably slower says
+so, with the number.
+
+Tests here grew by habit instead: about 60 processes started to check input validation one case at
+a time, where one table over the shared checks does the same; real 15-second waits; 140,000 real
+files built (about 85 s on each macOS run) where a simulated listing checks the same limit; the
+same reader checks in both Electron and Chrome; one long desktop script whose first failure hides
+the rest; four copies of one Git helper; a test for each edge case a review round constructed
+without evidence from real code; and macOS runs left going after a newer push replaced them.
+
+The directed form is one test per case the feature exists for, such as the navigation fixtures in
+`crates/server/tests/navigation/`: one source file per case. Delete a test that guards nothing a
+requirement or real use needs.
+
 ## Keeping the machine you work on untouched
 
 The tool being built installs itself into agent clients, listens on a port and stores keys. An
@@ -86,8 +103,8 @@ own client, is in real use. So nothing from this project may touch the real envi
 
 ## Development
 
-Images are stored in Git LFS. Before packaging the desktop icon or working with mockups, run
-`git lfs install --local` and `git lfs pull` in the checkout. Keep the image patterns
+Images are stored in Git LFS. Before packaging the desktop icon, run `git lfs install --local` and
+`git lfs pull` in the checkout. Keep the image patterns
 in `.gitattributes` and enable LFS in any CI checkout that uses those files.
 
 Run these commands at the repository root on Linux or macOS. Use Git 2.36+, GNU Make,

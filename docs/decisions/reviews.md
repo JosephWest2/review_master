@@ -25,7 +25,7 @@ status on the hosting service: it ties a local tool to a service and to credenti
 saying what the agent will do with it. A response is one option plus a note. Nothing is fixed as
 accept or reject, and there is no verdict on each item: a check-off is a reading aid.
 
-**Status.** From the owner 2026-12-11; the additions made in writing it down are proposed. Built.
+**Status.** Accepted as built.
 
 **Reason.** A fixed verdict backs the tool into a corner: one review needs only *Seen*, another
 three alternatives. People comment where they have something to say and then answer the whole.

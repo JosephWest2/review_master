@@ -81,10 +81,10 @@ agent's turn, comes only if the agent is still listening, and spends the author'
 
 **Decision.** The tools that drive the viewer are the design. Any agent can call them, including
 one started elsewhere. The built-in assistant is another caller, with one more tool,
-`draft_comment`. An agent can leave annotations on code.
+`draft_comment`. An agent can leave annotations on code. A call acts at once, with no offer to
+accept.
 
-**Status.** From the owner 2026-12-11; the additions made in writing it down are proposed,
-among them that a call acts at once with no offer to accept. Built except `draft_comment`.
+**Status.** Accepted 2026-12-19. Built except `draft_comment`.
 
 **Reason.** The agent you already work with has the context and is already paid for, so help with
 reading code needs no model or key inside Review Master. The infrastructure is built once.
@@ -93,7 +93,7 @@ reading code needs no model or key inside Review Master. The infrastructure is b
 
 **Alternatives.** The tools as the built-in assistant's private equipment: outside agents could
 not help without a model inside Review Master. An offer to accept before the view moves: a move is
-undone with one key (this rejection is proposed).
+undone with one key.
 
 ## D27: Questions are answered where they are asked
 

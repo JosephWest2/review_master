@@ -59,21 +59,22 @@ boundary, and a runtime has to be installed.
 ## D6: Feedback delivery
 
 **Decision.** An append-only event log that agents long-poll with a cursor, through
-`wait_for_feedback` or `rvw wait`.
+`wait_for_feedback` or `rvw wait`. Agents are advised to run long waits as `rvw wait` in the
+background ([agents.md](../agents.md#rules-across-tools)).
 
-**Status.** Accepted as built. A callback URL for orchestrators is not built.
+**Status.** Accepted as built. What a background `rvw wait` costs is still to measure. A callback
+URL for orchestrators is not built.
 
 **Reason.** An agent acts only when a tool call returns, and clients handle server-initiated MCP
 messages unevenly. A call that waits is the one mechanism every client supports, and for the agent
 it behaves like push.
 
 **What would change it.** Measured tokens per hour of waiting (each timeout costs a model turn)
-and time to deliver feedback, per client and transport. Either alternative still to measure could
-then become the default for long waits.
+and time to deliver feedback, per client and transport, for the background `rvw wait` and for the
+MCP tasks extension. The tasks extension could then become the default for long waits.
 
 **Alternatives.** Push through server-initiated messages: uneven client support. The MCP tasks
-extension, where clients support it: still to measure. A background `rvw wait` for clients with
-background tasks: still to measure.
+extension, where clients support it: still to measure.
 
 ## D7: Where highlighting happens
 

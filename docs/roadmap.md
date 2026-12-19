@@ -60,7 +60,6 @@ The owner decides these.
 | How long are annotation sets kept outside a review, and can you write annotations yourself? | [D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent) |
 | Should guidance be composed from named parts that can be switched on and off, or stay text to edit? | [D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration) |
 | Should an explored repository appear in history, and can you start a review yourself? | [D22](decisions/reviews.md#d22-exploring-and-reviewing-are-one-system) |
-| Keep the current defaults of the file filters and the pickers? | [D30](decisions/reading.md#d30-file-filters-in-the-explorer), [D29](decisions/reading.md#d29-a-compact-comparison-control-that-agents-can-set) |
 | Should the summary box open on the first visit? | [D26](decisions/reading.md#d26-a-right-panel-that-can-be-put-away) |
 | Keep `Shift-e` for filters, `i` for the summary and "vs" between the pickers? | |
 | A process running as you can act as you. Is stating the limit enough? | [security.md](security.md#processes-running-as-you-no-boundary) |

@@ -6,8 +6,8 @@
 an optional live language server. When the parser is unsure, it shows a ranked list instead of
 jumping.
 
-**Status.** Proposed. The parser tier is built. The index and language-server tiers are not (see
-[planned.md](../planned.md#precise-navigation)).
+**Status.** Accepted 2026-12-19. The parser tier is built. The index and language-server tiers
+are not (see [planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
 one snapshot, and may run code from the change under review. The parser alone has no types, so
@@ -25,13 +25,12 @@ recommending an attached index for a language that misses the
 overrides the pointer, and single keys act on the target. After a jump, the arrow keys move the
 target, so the viewer can be used without a mouse.
 
-**Status.** From the owner 2026-12-11; the arrow-key target was added in writing it down and is
-proposed. Built except the symbols list.
+**Status.** Accepted 2026-12-19. Built except the symbols list.
 
 **Reason.** A cursor exists so that text can be typed at it. Nothing is typed into the code here,
 so a cursor would only be a second pointer to move to where the eyes already are.
 
-**What would change it.** The arrow-key target is the first thing to cut if it is not wanted.
+**What would change it.** Nothing foreseen.
 
 **Alternatives.** A text cursor, for the reason above. An optional Vim mode: there is no cursor
 for it to drive.
@@ -44,7 +43,7 @@ title, *Blocking* only when the review blocks, and the options, with no counters
 whether an agent is listening. The explorer shows every file. The reading list is curated and
 never filled from the diff automatically.
 
-**Status.** From the owner 2026-12-11. Built.
+**Status.** Accepted as built.
 
 **Reason.** With no unlisted items or counters, the reader sees the path the agent chose, and the
 explorer shows the rest.
@@ -77,7 +76,7 @@ the code. Lists of threads and annotations in a panel: dropped in D24 and not br
 on its own. With no comparison the second reads *None*, in a different colour from a branch name.
 Each shows only a name. An agent can set both.
 
-**Status.** From the owner 2026-12-11. Built.
+**Status.** Accepted as built.
 
 **Reason.** The header that spelled the comparison out took far too much room. *None* in a branch
 colour could be read as a branch called "None".
@@ -93,8 +92,7 @@ Icons: likely to confuse. A menu of kinds of comparison, each with a description
 text in a file, and Changed only narrows a comparison to the files that differ. There is no "all"
 option: everything shows until a filter is on. An agent can set the filters.
 
-**Status.** From the owner 2026-12-11; the details are proposed and not confirmed by the owner.
-Built.
+**Status.** Accepted as built.
 
 **Reason.** None recorded.
 
