@@ -103,8 +103,16 @@ impl File {
             .cpp_owners
             .iter()
             .rev()
-            .filter(|(r, _)| r.contains(&n.byte))
-            .map(|(_, s)| s.as_ref())
+            .filter(|(r, ..)| r.contains(&n.byte))
+            .map(|(_, s, _)| s.as_ref())
+    }
+    // A simple name can stand for two classes or namespaces, such as a::detail
+    // and b::detail, or a reopened namespace.
+    fn cpp_unique_owner(&self, owner: &str) -> bool {
+        let namespaces = self.symbols.cpp_owners.iter();
+        let namespaces = namespaces.filter(|(_, s, namespace)| *namespace && &**s == owner);
+        let classes = self.symbols.containers.iter().filter(|(_, s)| &**s == owner);
+        namespaces.count() + classes.count() == 1
     }
 }
 
@@ -456,17 +464,37 @@ impl Index {
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
-        // A C++ class or namespace member hides a global of the same name
-        // inside the namespace and in the class's out-of-line definitions.
+        // In an expression, a C++ class or namespace variable or function
+        // hides a global one of the same name inside the namespace and in
+        // the class's out-of-line function bodies.
+        let value = |d: &Definition| {
+            !d.local
+                && matches!(
+                    d.kind,
+                    Kind::Variable
+                        | Kind::Field
+                        | Kind::Constant
+                        | Kind::Function
+                        | Kind::Method
+                        | Kind::Declaration
+                )
+        };
         if g == Cpp
+            && n.kind != OccurrenceKind::Definition
+            && matches!(n.role, Role::Read | Role::Call)
             && !scoped.is_empty()
-            && scoped.iter().all(|(_, d)| !d.local && d.owner.is_none())
+            && scoped.iter().all(|(_, d)| value(d) && d.owner.is_none())
         {
             for owner in f.cpp_owners(n) {
+                if !f.cpp_unique_owner(owner) {
+                    break;
+                }
                 let members = f
                     .named(name)
                     .filter(|d| {
-                        !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
+                        value(d)
+                            && d.owner.as_deref() == Some(owner)
+                            && f.symbols.names[d.pos as usize].byte < n.byte
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();

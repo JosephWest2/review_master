@@ -447,9 +447,13 @@ impl Grammar {
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
-            if self == Grammar::Cpp {
-                for owner in cpp_owners(node, source) {
-                    out.cpp_owners.push((range(node), intern(&mut pool, owner)));
+            // Error recovery can drop a namespace or invent a qualifier.
+            if self == Grammar::Cpp && !tree.root_node().has_error() {
+                let (scope, owners) = cpp_owners(node, source);
+                for owner in owners {
+                    let namespace = scope == node && kind == "namespace_definition";
+                    out.cpp_owners
+                        .push((range(scope), intern(&mut pool, owner), namespace));
                 }
             }
             let site = Site {
@@ -1902,11 +1906,14 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     None
 }
 // A namespace, or the qualifiers of an out-of-line definition such as
-// `int detail::Reader::run()`, whose members a name inside can mean.
-fn cpp_owners<'s>(node: Node<'_>, src: &'s str) -> Vec<&'s str> {
+// `int detail::Reader::run()` with its body, whose members a name inside can mean.
+fn cpp_owners<'t, 's>(node: Node<'t>, src: &'s str) -> (Node<'t>, Vec<&'s str>) {
     match node.kind() {
-        "namespace_definition" => field_text(node, "name", src).into_iter().collect(),
+        "namespace_definition" => (node, field_text(node, "name", src).into_iter().collect()),
         "function_definition" => {
+            let Some(body) = node.child_by_field_name("body") else {
+                return (node, Vec::new());
+            };
             let mut declarator = node.child_by_field_name("declarator");
             while let Some(d) = declarator
                 && d.kind() != "qualified_identifier"
@@ -1920,9 +1927,9 @@ fn cpp_owners<'s>(node: Node<'_>, src: &'s str) -> Vec<&'s str> {
                     .child_by_field_name("name")
                     .filter(|n| n.kind() == "qualified_identifier");
             }
-            owners
+            (body, owners)
         }
-        _ => Vec::new(),
+        _ => (node, Vec::new()),
     }
 }
 

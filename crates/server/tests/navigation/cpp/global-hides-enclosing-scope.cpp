@@ -21,3 +21,20 @@ namespace detail { int helper(); struct Reader { int run(); }; }
 //                     ^ def dhelper
 int detail::Reader::run() { return helper(); }
 //                                 ^ jump dhelper
+struct Gadget { Gadget(); void run(); Gadget clone(); };
+//     ^ def gadget
+void Gadget::run() { Gadget g; Gadget(); }
+//   ^ jump gadget
+//                   ^ jump gadget
+//                             ^ jump gadget
+   Gadget::Gadget() {}
+// ^ jump gadget
+   Gadget Gadget::clone() { return Gadget(); }
+// ^ jump gadget
+//        ^ jump gadget
+//                                 ^ jump gadget
+#define EXPORT(name) name
+//      ^ def export
+struct Panel { int EXPORT(size); void run(); };
+void Panel::run() { EXPORT(1); }
+//                  ^ jump export

@@ -224,8 +224,9 @@ pub struct Symbols {
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
     // C++ namespaces and the classes or namespaces that qualify an
-    // out-of-line definition, outermost first.
-    cpp_owners: Vec<(std::ops::Range<u32>, Name)>,
+    // out-of-line definition's body, outermost first, and whether the
+    // range is the namespace itself.
+    cpp_owners: Vec<(std::ops::Range<u32>, Name, bool)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
