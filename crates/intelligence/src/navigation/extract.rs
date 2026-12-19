@@ -2425,9 +2425,10 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             ("pair", "key") if self.grammar != Grammar::Python => Some(""),
             ("keyword_argument", "name")
-            | ("field_designator" | "member_binding_expression" | "field_initializer", _) => {
-                Some("")
-            }
+            | ("field_designator" | "member_binding_expression", _) => Some(""),
+            // The value of a Rust struct literal's field is an ordinary
+            // expression, not a member.
+            ("field_initializer", f) if f != "value" => Some(""),
             _ => None,
         };
         if let Some(key) = receiver
