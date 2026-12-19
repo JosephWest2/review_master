@@ -27,7 +27,7 @@ run. Where a row has several entries, its statuses follow their order.
 ## Languages
 
 Each entry is counted once: on its own language's page if it has a row there (`all.*` on Every
-language), otherwise on the first page in this table with a row for it. `scripts/check-diagrams`
+language), otherwise on the first page in this table with a row for it. `make lint`
 recounts both tables.
 
 | Page | Works | List | Wrong, to fix | Gap, to fix | Limit | To be removed | Not supported |
