@@ -497,6 +497,7 @@ impl Index {
                     .named(name)
                     .filter(|d| {
                         value(d)
+                            && accepts(n.role, d.kind)
                             && d.owner.as_deref() == Some(owner)
                             && f.symbols.names[d.pos as usize].byte < n.byte
                     })
