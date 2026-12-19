@@ -27,23 +27,23 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | Class or struct | `class Widget { public: void draw() {} };` | Yes. `Widget w;` and `Widget()` jump to it. | Works | `c.def.top-level-kinds` |
 | Base class | `class Derived : public Base {}` | Yes. `Base` jumps to it. | Works | `c.def.top-level-kinds` |
 | Type alias | `using Alias = Widget;` | Yes. `Alias x;` jumps to it. | Works | `all.def.lexical-scope-jump` |
-| A member used inside a method | `struct A { int x; int get() { return x; } };`, `void A::run() { x = 3; }` | In a method defined in the class, `x`, `this->x`, `draw()` and `this->draw()` jump to the member. In an out-of-line body, a bare `x` or `draw()` jumps to a global of the same name if there is one. Members of a base class give a list. | List<br>List<br>Wrong, to fix | `cpp.mem.implicit-members`<br>`cpp.mem.this-members`<br>`cpp.def.global-hides-enclosing-scope` |
+| A member used inside a method | `struct A { int x; int get() { return x; } };`, `void A::run() { x = 3; }` | In a method defined in the class, `x`, `this->x`, `draw()` and `this->draw()` jump to the member. In an out-of-line body, a bare `x` or `draw()` jumps to a global of the same name if there is one. Members of a base class give a list. | List<br>List<br>Wrong, to fix | `cpp.mem.implicit-members`<br>`cpp.mem.this-members`<br>`cpp.def.global-hides-enclosing-scope` [#311](https://github.com/JosephWest2/review_master/issues/311) |
 | Out-of-line member definition | `void Widget::draw() {}`, with `void draw();` in the class | No. A use such as `w.draw()` reaches the declaration in the class through a list, and the out-of-line body is never offered. | Limit | `cpp.def.out-of-line-definition` |
-| Namespace member | `namespace n { int helper(); int f() { return helper(); } }` | Yes, but a use gives a list of one, in the same namespace too. With a global `int helper();` as well, `helper()` inside the namespace jumps to the global. | Gap, to fix<br>Wrong, to fix | `cpp.def.namespace-members`<br>`cpp.def.global-hides-enclosing-scope` |
-| Namespace alias | `namespace g2 = geo; g2::area()` | No. `g2` gets nothing. | Gap, to fix | `cpp.imp.namespace-alias` |
-| Template type parameter | `struct T {};` then `template<class T> T max(T a, T b)` | No. The `T` in `class T` and both `T`s in the signature jump to the struct `T`. Without such a type, nothing, or a list of unrelated `T` types. | Wrong, to fix | `cpp.def.template-type-parameters` |
+| Namespace member | `namespace n { int helper(); int f() { return helper(); } }` | Yes, but a use gives a list of one, in the same namespace too. With a global `int helper();` as well, `helper()` inside the namespace jumps to the global. | Gap, to fix<br>Wrong, to fix | `cpp.def.namespace-members` [#355](https://github.com/JosephWest2/review_master/issues/355)<br>`cpp.def.global-hides-enclosing-scope` [#311](https://github.com/JosephWest2/review_master/issues/311) |
+| Namespace alias | `namespace g2 = geo; g2::area()` | No. `g2` gets nothing. | Gap, to fix | `cpp.imp.namespace-alias` [#350](https://github.com/JosephWest2/review_master/issues/350) |
+| Template type parameter | `struct T {};` then `template<class T> T max(T a, T b)` | No. The `T` in `class T` and both `T`s in the signature jump to the struct `T`. Without such a type, nothing, or a list of unrelated `T` types. | Wrong, to fix | `cpp.def.template-type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
 | Other parameters | `int run(int (*f)(int n))`, `template<int N>`, `requires(T v) {…}` | Yes, and each stays inside its own parameter list. | Works | `cpp.def.prototype-parameter-scope` |
 | Overloads and specializations | `void f(int); void f(double); f(1);` | All are declarations. A use gives a list of every one. | List | `cpp.def.overloads-and-specializations-listed` |
 | Catch parameter | `catch (const int& code) { use(code); }` | Yes, inside the handler. | Works | `cpp.def.catch-parameter` |
 | Range-for variable and structured binding | `for (auto& [key, value] : pairs(code)) use(key);` | Yes, in the loop body. The range expression sees the outer names. | Works | `cpp.def.range-for-binding` |
 | Variable declared in a condition | `if (auto *n = next()) use(n);` | Yes, for the whole statement. In `if (int value = value + 1)` the initializer's `value` is the new variable, as C++ defines. | Works | `cpp.def.condition-declaration` |
 | Variable declared in a `for` condition | `for (; Node *node = next; next = node->next)` | Yes, in the condition, update and body. | Works | `cpp.def.for-condition-declaration` |
-| Parenthesised declarator in a condition | `while (Number(*value) = 7)` | A declaration when `Number` is a type in the file, a call when it is a value, and a list of both when unknown. | To be removed | `cpp.def.grouped-condition-declarator` |
+| Parenthesised declarator in a condition | `while (Number(*value) = 7)` | A declaration when `Number` is a type in the file, a call when it is a value, and a list of both when unknown. | To be removed | `cpp.def.grouped-condition-declarator` [#338](https://github.com/JosephWest2/review_master/issues/338) |
 | Lambda init-capture | `[value = value + 10] { use(value); }` | Yes, in the lambda body. The initializer reads the outer name. | Works | `cpp.def.lambda-init-capture` |
-| Direct-initialized capture | `auto f{[&value(other)] { return value; }};` | Yes, as for an init-capture. | To be removed | `cpp.def.lambda-direct-init-capture` |
+| Direct-initialized capture | `auto f{[&value(other)] { return value; }};` | Yes, as for an init-capture. | To be removed | `cpp.def.lambda-direct-init-capture` [#338](https://github.com/JosephWest2/review_master/issues/338) |
 | Capture list with a syntax error | `auto f = [value()] { return value; };` | A list of the possible capture and the enclosing declaration. | Works | `cpp.def.damaged-capture-list` |
 | Callback typedef with a suffix | `typedef auto (*F)(int value) noexcept -> decltype(value);` | Yes. `F` is a type, and `value` in the suffix jumps to the parameter. | Works | `cpp.def.callback-typedef-recovery` |
-| A comment between `#` and a directive | `# /* old */ undef Number` in a file with syntax errors | The file is read as if the comment were not there. † | To be removed | `cpp.def.comment-between-hash-and-directive` |
+| A comment between `#` and a directive | `# /* old */ undef Number` in a file with syntax errors | The file is read as if the comment were not there. † | To be removed | `cpp.def.comment-between-hash-and-directive` [#338](https://github.com/JosephWest2/review_master/issues/338) |
 
 ## Uses
 
@@ -52,9 +52,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | A class name | `Widget w;` | Jump in the same file, or in an included header. | Works | `c.def.top-level-kinds`<br>`c.imp.quoted-include` |
 | A method call on a variable of a declared type | `Widget w; w.draw();`, `void f(Widget *p)`, `Widget &r`, `const Widget *p` | A list of every `draw`, with `Widget`'s first when the variable is declared with the class's name. Never a jump. | List | `c.mem.member-access-ranked` |
 | A method call on an `auto` variable | `auto a = Widget(); a.draw();` | A list of every `draw`, in no particular order of class. | List | `c.mem.member-access-ranked` |
-| A qualified name | `n::helper()`, `Widget::make()`, `Color::Red` | A list, even with one candidate. Across files, an uppercase qualifier puts its own members first. | List | `cpp.mem.qualified-names` |
-| A name after `using namespace` | `using namespace geo; area();` | A list of one. | Gap, to fix | `cpp.def.namespace-members` |
-| A name inside an out-of-line body of a namespace's class | `int detail::Reader::run() { return helper(); }` with `detail::helper` and a global `helper` | A jump to the global `helper`, not `detail::helper`. | Wrong, to fix | `cpp.def.global-hides-enclosing-scope` |
+| A member through its class or enum | `Widget::make()`, `Color::Red` | A list, even with one candidate. Across files, an uppercase qualifier puts its own members first. | Gap, to fix | `cpp.mem.named-type-access` [#370](https://github.com/JosephWest2/review_master/issues/370) |
+| A name after `using namespace` | `using namespace geo; area();` | A list of one. | Gap, to fix | `cpp.def.namespace-members` [#355](https://github.com/JosephWest2/review_master/issues/355) |
+| A name inside an out-of-line body of a namespace's class | `int detail::Reader::run() { return helper(); }` with `detail::helper` and a global `helper` | A jump to the global `helper`, not `detail::helper`. | Wrong, to fix | `cpp.def.global-hides-enclosing-scope` [#311](https://github.com/JosephWest2/review_master/issues/311) |
 | A call to a lambda held in a variable | `auto sq = [](int v) { return v * v; }; sq(2);` | Jump to the variable. | Works | `all.def.lexical-scope-jump` |
 | A member in a constructor's initializer list | `Derived() : x(1) {}` | A list of one. | List | `all.def.ranked-name-lookup` |
 | A standard library name | `std::vector<int> v; v.push_back(1);` | Nothing. | Not supported | `c.imp.angle-include-and-system-names` |
@@ -71,4 +71,6 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `.C` and `.H` files | `legacy/Matrix.C` | Coloured and navigated as C++. A Markdown fence named `C` is C. | Works | `cpp.hl.uppercase-c-and-h` |
-| Standard headers with no extension | a vendored `include/c++/vector` | Plain text with no navigation, and includes of it are not followed. † | Limit | `cpp.hl.extensionless-standard-headers` |
+| `.tcc`, `.inl` and `.cppm` files | `bits/vector.tcc` | Plain text with no navigation. | Gap, to fix | `cpp.hl.unmapped-extensions` [#372](https://github.com/JosephWest2/review_master/issues/372) |
+| `.inc` files | `llvm/IR/Attributes.inc` | Plain text with no navigation. | Gap, to fix | `cpp.hl.inc-files` [#373](https://github.com/JosephWest2/review_master/issues/373) |
+| Standard headers with no extension | a vendored `include/c++/vector` | Plain text with no navigation, and includes of it are not followed. | Gap, to fix | `cpp.hl.extensionless-standard-headers` [#373](https://github.com/JosephWest2/review_master/issues/373) |

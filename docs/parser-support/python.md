@@ -39,9 +39,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A class name bound on one path only | `if flag:` `rate = 2` `total = rate` in a class | A list of the class binding and the module binding. | List | `py.def.class-conditional-binding` |
 | `del` in a class body | `ping = 1` `del ping` `after = ping` | After `del`, a jump to the module binding. | Works | `py.def.class-del` |
 | Bare annotation in a class | `rate: int` | Declares a field: `self.rate` jumps to it. A bare `rate` in the class refers to the module. | Works | `py.def.class-bare-annotation` |
-| `global` and `nonlocal` | `count = 0` at module level; in a function `global count`, `print(count)`, `count = count + 1` | Ignored: `print(count)` jumps to the later assignment in the function, not the module's `count`. | Wrong, to fix | `py.def.global-nonlocal-del` |
-| `type` alias | `type Vector = list[float]` then `v: Vector` | No. Nothing, or a list of other `Vector`s. † | Gap, to fix | `py.def.type-alias-statement` |
-| Type parameter | `class T: pass` then `def first[T](xs: list[T]) -> T` | Not a declaration: every `T` jumps to the class `T`. | Wrong, to fix | `py.def.type-parameters` |
+| `global` and `nonlocal` | `count = 0` at module level; in a function `global count`, `print(count)`, `count = count + 1` | Ignored: `print(count)` jumps to the later assignment in the function, not the module's `count`. | Wrong, to fix | `py.def.global-nonlocal-del` [#358](https://github.com/JosephWest2/review_master/issues/358) |
+| `type` alias | `type Vector = list[float]` then `v: Vector` | No. Nothing, or a list of other `Vector`s. † | Gap, to fix | `py.def.type-alias-statement` [#348](https://github.com/JosephWest2/review_master/issues/348) |
+| Type parameter | `class T: pass` then `def first[T](xs: list[T]) -> T` | Not a declaration: every `T` jumps to the class `T`. | Wrong, to fix | `py.def.type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
 
 ## Uses
 
@@ -49,9 +49,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | --- | --- | --- | --- | --- |
 | `self.x` | `self.get()` | Jump to the method, class attribute or `self.x = …` in the enclosing class. Several writes give a list. Not found in the class gives a list. | Works | `py.mem.self-members` |
 | A method call on a parameter with a type annotation | `def f(t: Widget): t.draw()` | A list of every `draw`, with `Widget`'s first when the annotation is the plain class name. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
-| A method call with a string or union annotation | `def f(t: "Widget")`, `def f(t: Widget \| None)` | A list of every `draw`, in no particular order of class. | Gap, to fix | `py.mem.declared-type-spelling` |
+| A method call with a string or union annotation | `def f(t: "Widget")`, `def f(t: Widget \| None)` | A list of every `draw`, in no particular order of class. | Gap, to fix | `py.mem.declared-type-spelling` [#327](https://github.com/JosephWest2/review_master/issues/327) |
 | A method call on a variable set by a constructor | `w = Widget(); w.draw()` | A list of every `draw`, in no particular order of class. | List | `all.mem.member-access-lists` |
-| A class attribute through the class | `Widget.count` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
+| A class attribute or method through the class | `Widget.count`, `Widget.make()` | A list, even with one candidate. | Gap, to fix | `py.mem.named-type-access` [#370](https://github.com/JosephWest2/review_master/issues/370) |
 | A dataclass field or an `@property` | `p.x`, `p.norm` | A list. | List | `all.mem.member-access-lists` |
 | A keyword argument | `connect(timeout=5)` | A list of other `timeout` declarations, never the called function's parameter, or nothing. † | Limit | `py.def.keyword-argument-names` |
 
@@ -64,17 +64,17 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A member through a module import | `import pkg.sub` `pkg.sub.total()` | Jump. `pkg.total()` after `import pkg.sub` gives a list. | Works | `py.imp.module-receiver` |
 | Imports inside a function, and conditional imports | `try: from a import run` `except: from b import run` | An import applies to its own scope. Two competing imports give a list. | Works | `py.imp.local-class-and-conditional-imports` |
 | A package outside the repository | `from requests import get`, `from functools import cache` | An outside answer, unless a Python file declares the name: then a list of unrelated declarations. | Limit | `py.imp.unresolved-absolute` |
-| A submodule | `from pkg import sub` `sub.run()` | `sub` gets an outside answer although `pkg/sub.py` is present. `run` gives a list with the right target. | Wrong, to fix | `py.imp.from-import-submodule` |
-| A name re-exported by `__init__.py` | `from django.db.models import Model` | A list of every `Model`, usually with the real one near the top. † | Gap, to fix | `py.imp.package-reexport` |
-| Star import | `from .helpers import *` `helper()` | A list if any file declares `helper`, else nothing. Built-in cards are withheld in the file. † | Gap, to fix | `py.imp.star-import-and-all` |
+| A submodule | `from pkg import sub` `sub.run()` | `sub` gets an outside answer although `pkg/sub.py` is present. `run` gives a list with the right target. | Wrong, to fix | `py.imp.from-import-submodule` [#302](https://github.com/JosephWest2/review_master/issues/302) |
+| A name re-exported by `__init__.py` | `from django.db.models import Model` | A list of every `Model`, usually with the real one near the top. † | Gap, to fix | `py.imp.package-reexport` [#322](https://github.com/JosephWest2/review_master/issues/322) |
+| Star import | `from .helpers import *` `helper()` | A list if any file declares `helper`, else nothing. Built-in cards are withheld in the file. † | Gap, to fix | `py.imp.star-import-and-all` [#322](https://github.com/JosephWest2/review_master/issues/322) |
 | A module with a `.pyi` stub | `m.py` and `m.pyi`, `from m import f; f()` | A list of both, never a jump. | List | `py.imp.stub-and-source-compete` |
 
 ## Reference cards
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| Built-in functions, types and exceptions | `value = len(items)` | A card for 71 built-ins and 7 exceptions. `len` and `sum` also open their source. A same-named declaration anywhere in the repository gives a list instead. | Gap, to fix | `py.card.builtins` |
-| `statistics.mean` and `statistics.median` | `import statistics as s; s.mean(xs)` | A card with the source. Other `statistics` functions give an outside answer. | Gap, to fix | `py.card.statistics` |
+| Built-in functions, types and exceptions | `value = len(items)` | A card for 71 built-ins and 7 exceptions. `len` and `sum` also open their source. A same-named declaration anywhere in the repository gives a list instead. | Gap, to fix | `py.card.builtins` [#335](https://github.com/JosephWest2/review_master/issues/335) |
+| `statistics.mean` and `statistics.median` | `import statistics as s; s.mean(xs)` | A card with the source. Other `statistics` functions give an outside answer. | Gap, to fix | `py.card.statistics` [#335](https://github.com/JosephWest2/review_master/issues/335) |
 | Names that hide a built-in in a scope | `sum += 1`, `global sum`, `del sum`, `case sum:` | No card for that name: in its scope for `+=` and `case`, in the whole file for `del`, `global` and `nonlocal`. | Works | `py.card.binding-forms` |
 
 ## Documentation on hover
@@ -85,7 +85,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | `#` comments above | `class A:` `    # Reads.` `    def read(self): pass` | The comment, when it sits at the definition's column. | Works | `py.doc.comment-alignment` |
 | Attribute and module docstrings | `RATE = 0.2` then `"""Tax rate."""` | Not read: nothing, or the comment above. † | Limit | `py.doc.attribute-docstrings` |
 | Docstring sections | `:param x:`, `Args:` | Not formatted: the lines run together into one paragraph. † | Limit | `py.doc.docstring-fields-unformatted` |
-| Encoding line | `# -*- coding: utf-8 -*-` above `def read(): pass` | Not shown. | To be removed | `py.doc.notice-encoding-declaration` |
+| Encoding line | `# -*- coding: utf-8 -*-` above `def read(): pass` | Not shown. | To be removed | `py.doc.notice-encoding-declaration` [#341](https://github.com/JosephWest2/review_master/issues/341) |
 | Tool comments | `# type: ignore`, `# noqa`, `# fmt: off` | Skipped, so the comment above shows. `# pylint: disable-next=` and `# fmt: skip` are shown as text. | Limit | `py.doc.tool-directives` |
 
 ## Highlighting

@@ -25,13 +25,13 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Package-level function, type, constant or variable | `func Work() {}` in `b.go`, `Work()` in `a.go` | Yes. A use in any file of the package jumps to it. Build-tagged duplicates give a list. | Works | `go.imp.same-package` |
-| A package `var` used above its declaration | `func f() int { return limit }` `var limit = 3` | Not from the same file: a list or nothing. Other files of the package jump. † | Gap, to fix | `go.def.package-var-before-declaration` |
+| A package `var` used above its declaration | `func f() int { return limit }` `var limit = 3` | Not from the same file: a list or nothing. Other files of the package jump. † | Gap, to fix | `go.def.package-var-before-declaration` [#330](https://github.com/JosephWest2/review_master/issues/330) |
 | Local variable and parameter | `x := 1; use(x)` | Yes. Two declarations in the same scope, such as `err :=` twice, give a list. | Works | `all.def.lexical-scope-jump` |
 | `range` variable and named result | `for i, v := range xs { total += i + v }`, `func f() (total int)` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
 | A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | After the second `:=`, a list of both lines. Between them, a jump. | List | `go.def.short-var-redeclaration` |
-| Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Not declarations: `v` in the case jumps to the parameter `v`. Without an outer `v`, a list or nothing. | Wrong, to fix | `go.def.type-switch-and-select-bindings` |
-| Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Not a declaration: every `T`, the one in `[T any]` too, jumps to `type T int`. Otherwise a list or nothing. | Wrong, to fix | `go.def.type-parameters` |
-| Type alias | `type Handler = func(ctx Context) error` | No. A list or nothing for `Handler`. † | Gap, to fix | `go.def.type-alias-not-indexed` |
+| Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Not declarations: `v` in the case jumps to the parameter `v`. Without an outer `v`, a list or nothing. | Wrong, to fix | `go.def.type-switch-and-select-bindings` [#300](https://github.com/JosephWest2/review_master/issues/300) |
+| Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Not a declaration: every `T`, the one in `[T any]` too, jumps to `type T int`. Otherwise a list or nothing. | Wrong, to fix | `go.def.type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
+| Type alias | `type Handler = func(ctx Context) error` | No. A list or nothing for `Handler`. † | Gap, to fix | `go.def.type-alias-not-indexed` [#330](https://github.com/JosephWest2/review_master/issues/330) |
 | Method | `func (s *Server) Run() {}` | Yes, owned by `Server`. | List | `go.mem.receiver-methods` |
 
 ## Uses
@@ -41,7 +41,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A method call on a variable of a declared type | `var s Server; s.Run()`, `func f(s *Server)` | A list of every `Run`, with `Server`'s first. Never a jump. | List | `go.mem.receiver-methods` |
 | A method call on a variable set with `:=` | `t := NewServer(); t.Run()` | A list of every `Run`, in no particular order of type. | List | `all.mem.member-access-lists` |
 | A field | `s.addr` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
-| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | The key `addr` jumps to the local `addr`. Without such a local, a list. | Wrong, to fix | `go.def.struct-literal-key` |
+| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | The key `addr` jumps to the local `addr`. Without such a local, a list. | Wrong, to fix | `go.def.struct-literal-key` [#305](https://github.com/JosephWest2/review_master/issues/305) |
 | A method promoted from an embedded struct | `type Server struct{ Base }`, `s.Hello()` | A list. | List | `all.mem.member-access-lists` |
 | A method call on an interface value | `func f(r Runner) { r.Go() }` | A list. | List | `all.mem.member-access-lists` |
 
@@ -51,15 +51,15 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | --- | --- | --- | --- | --- |
 | An import under the root module | `import "example.org/project/lib"; lib.Find()` | Jump to `Find` in `lib/`. Several give a list. | Works | `go.imp.module-path-from-root-go-mod` |
 | An import with no root `go.mod` | `import d "dep"` | Jump when the path names a directory of `.go` files, otherwise an outside answer. | Works | `go.imp.no-go-mod-directory-match` |
-| Any other import | `fmt.Println`, another module in the same repository, `vendor/` | An outside answer, also for modules that are in the repository. † | Gap, to fix | `go.imp.outside-module` |
-| A package whose name is not its last path segment | `import "gopkg.in/yaml.v3"; yaml.Unmarshal(b, &v)` | A list or nothing, instead of an outside answer or a jump. † | Gap, to fix | `go.imp.package-name-from-path` |
+| Any other import | `fmt.Println`, another module in the same repository, `vendor/` | An outside answer, also for modules that are in the repository. † | Gap, to fix | `go.imp.outside-module` [#334](https://github.com/JosephWest2/review_master/issues/334) |
+| A package whose name is not its last path segment | `import "gopkg.in/yaml.v3"; yaml.Unmarshal(b, &v)` | A list or nothing, instead of an outside answer or a jump. † | Gap, to fix | `go.imp.package-name-from-path` [#319](https://github.com/JosephWest2/review_master/issues/319) |
 | Dot and blank imports | `import . "gomega"` `Expect(x)` | Not followed: a jump to a same-package name if there is one, otherwise a list or nothing. † | Not supported | `go.imp.dot-and-blank-imports` |
 
 ## Reference cards
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| Predeclared identifiers | `var _ = len(xs)`, `error`, `nil`, `iota` | A card for 42 names. Any `func min` or `len` method anywhere in the repository gives a list instead. | Gap, to fix | `go.card.predeclared` |
+| Predeclared identifiers | `var _ = len(xs)`, `error`, `nil`, `iota` | A card for 42 names. Any `func min` or `len` method anywhere in the repository gives a list instead. | Gap, to fix | `go.card.predeclared` [#335](https://github.com/JosephWest2/review_master/issues/335) |
 | Names that hide a predeclared one in a scope | `switch len := x.(type)`, `type Pair[len, cap any] struct{}` | No card inside that scope. | Works | `go.card.case-and-type-parameter-shadows` |
 
 ## Documentation on hover
