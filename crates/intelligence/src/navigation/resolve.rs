@@ -111,7 +111,11 @@ impl File {
     fn cpp_unique_owner(&self, owner: &str) -> bool {
         let namespaces = self.symbols.cpp_owners.iter();
         let namespaces = namespaces.filter(|(_, s, namespace)| *namespace && &**s == owner);
-        let classes = self.symbols.containers.iter().filter(|(_, s)| &**s == owner);
+        let classes = self
+            .symbols
+            .containers
+            .iter()
+            .filter(|(_, s)| &**s == owner);
         namespaces.count() + classes.count() == 1
     }
 }
