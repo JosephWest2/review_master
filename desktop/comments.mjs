@@ -481,4 +481,51 @@ export async function zoomComments(page, { agent, review, path }, zoom) {
     await page.evaluate(() => window.copied),
     `label ${hovered - 4}\nlabel ${hovered - 3}\n`,
   );
+  // A busy renderer can finish the whole zoom round trip before the frame
+  // that checks the pointer again. Hold that frame until zoom is back at 100%.
+  await open();
+  await page.mouse.move(690, 420);
+  await press("Home");
+  await press("ArrowDown");
+  await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
+  await zoomBackBeforeNextFrame(page, zoom);
+  // The keyboard destination is still in view, so it keeps priority.
+  await press("c");
+  await page.locator(".blurb textarea").waitFor();
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 2\b/);
+  await press("Escape");
+  await page.mouse.wheel(0, 120);
+  await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
+  await postUnderPointer([690, 420], "head", path, "Scrolled after a quick zoom round trip");
+}
+
+// Hold the animation frames the page asks for at the zoomed scale, then
+// zoom back and release them, so they run after both zoom steps.
+async function zoomBackBeforeNextFrame(page, zoom) {
+  await page.evaluate(() => {
+    const scale = devicePixelRatio;
+    const schedule = window.requestAnimationFrame;
+    const held = [];
+    window.heldFrames = held;
+    window.requestAnimationFrame = (callback) => {
+      if (devicePixelRatio === scale) return schedule.call(window, callback);
+      held.push(callback);
+      return 0;
+    };
+    window.releaseFrames = () => {
+      window.requestAnimationFrame = schedule;
+      for (const callback of held) schedule.call(window, callback);
+      delete window.heldFrames;
+      delete window.releaseFrames;
+      return new Promise((resolve) => schedule.call(window, resolve));
+    };
+  });
+  try {
+    await zoom("=", 1.1);
+    // Zoom back only once the viewer has laid out the zoomed page.
+    await page.waitForFunction(() => window.heldFrames.length > 0);
+    await zoom("-", 1);
+  } finally {
+    await page.evaluate(() => window.releaseFrames());
+  }
 }
