@@ -368,6 +368,7 @@ impl Grammar {
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
         let mut shadows = Vec::new();
+        let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
@@ -409,6 +410,26 @@ impl Grammar {
                 out.csharp.record(node, source, ty(kind))?;
                 if kind == "query_expression" {
                     out.csharp.query(node, &mut binding_scopes);
+                }
+            }
+            if self == Grammar::Python
+                && matches!(kind, "global_statement" | "nonlocal_statement")
+                && let Some(function) = stack
+                    .iter()
+                    .rev()
+                    .map(|e: &Edge<'_>| e.node)
+                    .find(|n| matches!(n.kind(), "function_definition" | "class_definition"))
+                    .filter(|n| n.kind() == "function_definition")
+            {
+                let scope = scope_range(self, function).start;
+                for name in node.named_children(&mut node.walk()) {
+                    if name.kind() == "identifier" {
+                        declared.push(python::Declared {
+                            scope,
+                            name: intern(&mut pool, &source[name.byte_range()]),
+                            global: kind == "global_statement",
+                        });
+                    }
                 }
             }
             if self == Grammar::Python && kind == "wildcard_import"
@@ -611,6 +632,7 @@ impl Grammar {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
+                    out.bind_declared(declared);
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }
