@@ -73,8 +73,8 @@ How names from other files are found.
 | Relative import | `from .dep import Remote` | Jump. Not found gives a list or nothing, never an outside answer. | Works | `py.imp.relative-imports` |
 | A member through a module import | `import pkg.sub` `pkg.sub.total()` | Jump. `pkg.total()` after `import pkg.sub` gives a list. | Works | `py.imp.module-receiver` |
 | Imports inside a function, and conditional imports | `try: from a import run` `except: from b import run` | An import applies to its own scope. Two competing imports give a list. | Works | `py.imp.local-class-and-conditional-imports` |
-| A package outside the repository | `from requests import get` | An outside answer, unless a Python file declares `get`: then a list of unrelated `get`s. | Gap, to fix | `py.imp.unresolved-absolute` |
-| A standard-library decorator | `from functools import cache` then `@cache` | An outside answer. | Gap, to fix | `py.imp.unresolved-absolute` |
+| A package outside the repository | `from requests import get` | An outside answer, unless a Python file declares `get`: then a list of unrelated `get`s. | Limit | `py.imp.unresolved-absolute` |
+| A standard-library decorator | `from functools import cache` then `@cache` | An outside answer. | Limit | `py.imp.unresolved-absolute` |
 | A submodule | `from pkg import sub` `sub.run()` | `sub` gets an outside answer although `pkg/sub.py` is present. `run` gives a list with the right target. | Wrong, to fix | `py.imp.from-import-submodule` |
 | A name re-exported by `__init__.py` | `from django.db.models import Model` | A list of every `Model`, usually with the real one near the top. † | Gap, to fix | `py.imp.package-reexport` |
 | Star import | `from .helpers import *` `helper()` | A list if any file declares `helper`, else nothing. Built-in cards are withheld in the file. † | Gap, to fix | `py.imp.star-import-and-all` |

@@ -82,7 +82,7 @@ How names from other files are found.
 | `use` inside a block | `fn f() { use crate::other::run; run(); }` | Applies inside the block only. | Works | `rust.imp.block-local-use` |
 | `mod`, `#[path]` and `include!` | `#[path = "imp/unix.rs"] mod sys; use crate::sys::open;` | Not followed. A list or nothing. † | Gap, to fix | `rust.imp.module-path-conventions-only` |
 | The standard library | `use std::io::Read;` | An outside answer showing the `use` line, for `std`, `core` and `alloc`. | Works | `rust.imp.std-core-alloc-outside` |
-| A registry crate | `use serde::Serialize;` | A list of names spelled the same, or nothing. Never an outside answer. † | Gap, to fix | `rust.imp.external-registry-crates` |
+| A registry crate | `use serde::Serialize;` | A list of names spelled the same, or nothing. Never an outside answer. † | Limit | `rust.imp.external-registry-crates` |
 | Another crate in the workspace | `use sibling_crate::Thing;` | A list of every `Thing`, or nothing. † | Gap, to fix | `rust.imp.workspace-path-dependencies` |
 | Glob import | `use super::*; fn t() { helper(); }` | Not followed: a list or nothing. Every reference card in the file is withheld. † | Gap, to fix | `rust.imp.glob-use` |
 | `pub use` re-export | `lib.rs`: `pub use model::Ticket;`, elsewhere `use crate::Ticket;` | Not followed: a list containing the real `Ticket`. † | Gap, to fix | `rust.imp.pub-use-reexport` |
@@ -100,7 +100,7 @@ Cards for standard-library names.
 | A crate that could replace the standard library | `#![no_std]`, a dependency named `core`, `[lib] name = "core"`, Rust 2015 `extern crate` | Cards withheld in that crate, or on the whole side. † | To be removed | `rust.card.no-std-prelude`<br>`rust.card.cargo-dependency-and-library-names`<br>`rust.card.edition-2015-root-imports` |
 | A Cargo layout that cannot be checked | a missing `[[bin]]` file, an unseen workspace member, `.cargo/config.toml` `paths`, a symlink to a crate root | Cards withheld in the affected package, often on the whole side. Navigation is unchanged. † | To be removed | `rust.card.cargo-target-check`<br>`rust.card.cargo-workspace-and-local-packages`<br>`rust.card.cargo-config-redirects`<br>`rust.card.links-and-gitlinks` |
 | Modules and `include!` files | `mod x;`, `#[path]`, `include!("x.rs")` | Followed for cards only: a card is withheld when a module or include is missing or could change the name. Navigation is unchanged. | To be removed | `rust.card.module-tree-model`<br>`rust.card.include-scope-model` |
-| `include!` paths with escapes | `include!("rece\u{6_9}pt.rs");` | The path is read for cards. † | To be removed | `rust.def.escaped-path-recovery` |
+| `include!` paths with escapes | `include!("rece\u{6_9}pt.rs");` | The path is read for cards. † | Works | `rust.def.escaped-path-recovery` |
 | Very large crates | more files or bytes than the card checks allow | Every method and primitive card on the side is withheld. Jumps and lists are unchanged. | Works | `rust.card.budgets-make-the-side-uncertain` |
 
 ## Documentation on hover

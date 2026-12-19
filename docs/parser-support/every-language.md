@@ -51,7 +51,7 @@ How names from other files are found.
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | An import that resolves in the repository | `import {Remote} from './dep'` | Jump for one match. A list for several, or when a local or a conditional import competes. | Works | `all.imp.import-badges` |
-| An import from outside the repository | `import {X} from 'pkg'` | An outside answer showing the import, for TypeScript and JavaScript packages, Python absolute imports, Rust `std`, `core` and `alloc`, Java and PHP, and Go outside the module. Never for C and C++. A declaration of the same name in the repository gives a list instead. | Gap, to fix | `all.imp.outside-answer` |
+| An import from outside the repository | `import {X} from 'pkg'` | An outside answer showing the import, for TypeScript and JavaScript packages, Python absolute imports, Rust `std`, `core` and `alloc`, Java and PHP, and Go outside the module. Never for C and C++. A declaration of the same name in the repository gives a list instead. | Limit | `all.imp.outside-answer` |
 
 ## Where used
 
@@ -62,7 +62,7 @@ What the uses list shows.
 | Any name | `f()` in `a.py` and `b.py` | Every use with the same spelling in the family, changed files first, 64 per page. Names spelled the same but unrelated are included. | List | `all.ref.name-based-uses` |
 | A local | `fn f(value:i32){read(value);} fn g(value:i32){read(value);}` | The uses of that local only. | List | `all.ref.local-scope-narrowing` |
 | A declaration with only one candidate | `type T = number; T(1); let x: T` | Uses that cannot refer to it, such as a call to a type, are left out. † | List | `all.ref.role-filter` |
-| A name imported under another name | `import {Work as Alias}` then `Alias()` | `Alias()` is not listed among the uses of `Work`. † | Gap, to fix | `all.ref.aliases-not-followed` |
+| A name imported under another name | `import {Work as Alias}` then `Alias()` | `Alias()` is not listed among the uses of `Work`. † | Limit | `all.ref.aliases-not-followed` |
 
 ## Reference cards
 

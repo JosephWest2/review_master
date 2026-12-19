@@ -80,9 +80,9 @@ How names from other namespaces are found.
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `using N;` | `using Library; … typeof(Widget)` | Jump to a type declared directly in `N`, in any file. Two `using`s supplying the name give a list. | Works | `cs.imp.using-namespace` |
-| Framework and package namespaces | `using System; … new Exception()` | Not read: nothing, or a list of names spelled the same in the repository. | Gap, to fix | `cs.imp.external-namespaces` |
+| Framework and package namespaces | `using System; … new Exception()` | Not read: nothing, or a list of names spelled the same in the repository. | Limit | `cs.imp.external-namespaces` |
 | `using` alias | `using Store = Data.Store;` | Jump to the target. An outside answer when the target is not in the repository. | Works | `cs.imp.using-alias` |
-| `using static` | `using static Defaults; Price();` | Jump to a public static member, constant, enum member or nested type of `Defaults`, otherwise a list. | To be removed | `cs.imp.using-static` |
+| `using static` | `using static Defaults; Price();` | Jump to a public static member, constant, enum member or nested type of `Defaults`, otherwise a list. | Works | `cs.imp.using-static` |
 | `global using` | `Globals.cs: global using Data;` | Applies to every file. Implicit usings from the `.csproj` are not read. | Works | `cs.imp.global-using` |
 | `using` inside a namespace | `namespace Domain.View { using …; }` | The type the compiler would choose. | Works | `cs.imp.directive-placement` |
 | Qualified names | `Container<int>.Item nested;`, `global::X` | Jump to the last part. An unknown qualifier gives a list. A namespace part itself gets nothing. † | Works | `cs.imp.qualified-names` |
