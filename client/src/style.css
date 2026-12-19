@@ -914,12 +914,15 @@ pre {
 .markdown .md-link {
   color: var(--blue);
 }
+/* Chromium backgrounds the drawing frame's process while the frame is hidden,
+   and on macOS that slowed the first diagram past its deadlines. Keep it
+   rendered in the viewport but transparent. */
 .diagram-frame {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
-  visibility: hidden;
+  opacity: 0;
   pointer-events: none;
   border: 0;
 }

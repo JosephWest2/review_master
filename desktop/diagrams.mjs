@@ -297,6 +297,22 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.match(policy, /sandbox allow-scripts;/);
     assert.match(policy, /script-src 'sha256-/);
     assert.equal(await page.locator(".diagram-frame").getAttribute("sandbox"), "allow-scripts");
+    // A hidden or offscreen frame lets Chromium background the renderer's
+    // process. On macOS that made the first diagram miss its deadlines.
+    assert.deepEqual(
+      await page.locator(".diagram-frame").evaluate((frame) => {
+        const style = getComputedStyle(frame);
+        const box = frame.getBoundingClientRect();
+        return {
+          shown: style.visibility === "visible" && style.display !== "none",
+          inViewport:
+            box.width > 0 && box.height > 0 && box.top < innerHeight && box.left < innerWidth,
+          transparent: style.opacity === "0",
+          inert: frame.inert,
+        };
+      }),
+      { shown: true, inViewport: true, transparent: true, inert: true },
+    );
     const diagram = doc.locator(".md-diagram").first();
     assert.equal(await diagram.getAttribute("data-lines"), "3-8");
     assert.ok(
