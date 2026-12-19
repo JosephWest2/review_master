@@ -223,6 +223,9 @@ pub struct Symbols {
     names: Vec<Occurrence>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
+    // C++ namespaces and the classes or namespaces that qualify an
+    // out-of-line definition, outermost first.
+    cpp_owners: Vec<(std::ops::Range<u32>, Name)>,
     imports: Vec<Import>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
@@ -306,7 +309,7 @@ impl Symbols {
                 .map(|v| 112 + v.capacity() * size_of::<python::ClassDeletion>())
                 .sum::<usize>()
             + 512
-            + self.containers.capacity() * 64
+            + (self.containers.capacity() + self.cpp_owners.capacity()) * 64
     }
 }
 

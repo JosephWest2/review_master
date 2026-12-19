@@ -34,7 +34,7 @@ recounts both tables.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | [Every language](parser-support/every-language.md) | 24 | 6 | 3 | 7 | 8 | 8 | 3 |
 | [C](parser-support/c.md) | 12 | 3 | 1 | 5 | 1 | 1 | 2 |
-| [C++](parser-support/cpp.md) | 10 | 3 | 2 | 6 | 2 | 3 | 0 |
+| [C++](parser-support/cpp.md) | 11 | 3 | 1 | 6 | 2 | 3 | 0 |
 | [C#](parser-support/csharp.md) | 22 | 8 | 2 | 5 | 1 | 4 | 1 |
 | [Go](parser-support/go.md) | 9 | 2 | 2 | 5 | 0 | 0 | 1 |
 | [Java](parser-support/java.md) | 15 | 0 | 1 | 6 | 0 | 0 | 0 |

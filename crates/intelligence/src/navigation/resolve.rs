@@ -96,6 +96,16 @@ impl File {
             .find(|(r, _)| r.contains(&n.byte))
             .map(|(_, s)| s.as_ref())
     }
+
+    // Innermost first.
+    fn cpp_owners(&self, n: &Occurrence) -> impl Iterator<Item = &str> {
+        self.symbols
+            .cpp_owners
+            .iter()
+            .rev()
+            .filter(|(r, _)| r.contains(&n.byte))
+            .map(|(_, s)| s.as_ref())
+    }
 }
 
 fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
@@ -444,6 +454,25 @@ impl Index {
                 let imports =
                     imports.filter(|i| i.scope == inner.scope || fallback && i.scope.start == 0);
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
+            }
+        }
+        // A C++ class or namespace member hides a global of the same name
+        // inside the namespace and in the class's out-of-line definitions.
+        if g == Cpp
+            && !scoped.is_empty()
+            && scoped.iter().all(|(_, d)| !d.local && d.owner.is_none())
+        {
+            for owner in f.cpp_owners(n) {
+                let members = f
+                    .named(name)
+                    .filter(|d| {
+                        !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
+                    })
+                    .map(|d| (f, d))
+                    .collect::<Vec<_>>();
+                if !members.is_empty() {
+                    return Some(answer(members, Badge::Scoped));
+                }
             }
         }
         if !scoped.is_empty()

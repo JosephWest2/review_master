@@ -332,6 +332,7 @@ impl Grammar {
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
+            cpp_owners: vec![],
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
             rust_module_paths: false,
@@ -445,6 +446,11 @@ impl Grammar {
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
+            }
+            if self == Grammar::Cpp {
+                for owner in cpp_owners(node, source) {
+                    out.cpp_owners.push((range(node), intern(&mut pool, owner)));
+                }
             }
             let site = Site {
                 source,
@@ -1894,6 +1900,30 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+// A namespace, or the qualifiers of an out-of-line definition such as
+// `int detail::Reader::run()`, whose members a name inside can mean.
+fn cpp_owners<'s>(node: Node<'_>, src: &'s str) -> Vec<&'s str> {
+    match node.kind() {
+        "namespace_definition" => field_text(node, "name", src).into_iter().collect(),
+        "function_definition" => {
+            let mut declarator = node.child_by_field_name("declarator");
+            while let Some(d) = declarator
+                && d.kind() != "qualified_identifier"
+            {
+                declarator = d.child_by_field_name("declarator");
+            }
+            let mut owners = Vec::new();
+            while let Some(q) = declarator {
+                owners.extend(field_text(q, "scope", src).map(simple));
+                declarator = q
+                    .child_by_field_name("name")
+                    .filter(|n| n.kind() == "qualified_identifier");
+            }
+            owners
+        }
+        _ => Vec::new(),
+    }
 }
 
 #[derive(Clone, Copy)]
