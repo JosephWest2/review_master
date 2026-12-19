@@ -456,8 +456,25 @@ export function renderCode(
       return;
     }
   }
+  // The height in the pane of the row the reader is looking at, if the
+  // mouse is over the code. After a zoom the pointer waits for its recheck,
+  // but a mouse that has not moved still marks that row.
+  function readingY() {
+    const at =
+      pointer ?? (!drag && scale !== devicePixelRatio ? mouse : undefined);
+    if (!at) return;
+    const box = host.getBoundingClientRect();
+    if (
+      at === pointer ||
+      (at.x >= box.left &&
+        at.x < box.right &&
+        at.y >= box.top &&
+        at.y < box.bottom)
+    )
+      return at.y - box.top;
+  }
   let height = host.clientHeight;
-  function draw(readingRow?: number, pinnedOffset = 0) {
+  function draw(readingRow?: number, pinnedOffset = 0, readingOffset?: number) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
     // A second zoom can return to the old scale before that hit test runs,
@@ -533,9 +550,7 @@ export function renderCode(
         readingRow ??
         (pinned && (!viewport || visible(active))
           ? active
-          : pointer
-            ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
-            : top);
+          : heights.row(y + (readingY() ?? 0)));
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
       block.style.height = `${heights.top(total)}px`;
@@ -553,7 +568,9 @@ export function renderCode(
                 pinnedOffset,
                 Math.max(0, heights.top(anchor + 1) - start - heights.line),
               )
-            : y + start - before;
+            : readingOffset !== undefined
+              ? start + readingOffset
+              : y + start - before;
       }
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
@@ -1170,21 +1187,22 @@ export function renderCode(
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
+    let readingOffset: number | undefined;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
       // Ignore the sliver of the previous row left by fractional scroll
       // rounding. Reuse the same row when measuring the new wrapped heights.
-      const delta = pointer
-        ? pointer.y - host.getBoundingClientRect().top
-        : fontChanged
-          ? heights.line / 2
-          : 0;
+      const delta = readingY() ?? (fontChanged ? heights.line / 2 : 0);
       const index =
         !followsMouse() || (fontChanged && pinned && visible(active))
           ? active
           : heights.row(host.scrollTop + delta);
-      if (fontChanged) readingRow = index;
       const offset = host.scrollTop - heights.top(index);
+      // The new heights are estimates until draw measures the wrapped rows,
+      // so a row found from them is not the one under the pointer. Keep this
+      // row where it was instead.
+      if (fontChanged || wrap) readingRow = index;
+      if (wrap) readingOffset = offset;
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
@@ -1200,9 +1218,7 @@ export function renderCode(
       // before we could restore the reading position near the end.
       if (wrap) {
         const y = host.scrollTop;
-        const delta = pointer
-          ? pointer.y - host.getBoundingClientRect().top
-          : heights.line / 2;
+        const delta = readingY() ?? heights.line / 2;
         readingRow =
           y > 0 && y + height >= heights.top(total) - 1
             ? total
@@ -1219,7 +1235,7 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.draw();
-    draw(readingRow, pinnedOffset);
+    draw(readingRow, pinnedOffset, readingOffset);
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);
