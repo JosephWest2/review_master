@@ -12,21 +12,14 @@ and a variable set by `Widget()` do not. Imports from the repository root, from 
 relative imports jump. Imports of packages outside the repository give an outside answer, or a
 list when a Python file declares the name. Re-exports through `__init__.py` and star imports give a list.
 
-One answer is wrong: `from pkg import sub` says `sub` is outside the repository although
-`pkg/sub.py` is there. `type X = …` aliases are not recognised. Built-in functions and types
+Wrong today: `from pkg import sub` says `sub` is outside the repository although `pkg/sub.py`
+is there; after `global count`, a use jumps to a later assignment in the function, not the
+module's `count`; and a type parameter (`def first[T]`) jumps to a class `T`. `type X = …` aliases are not recognised. Built-in functions and types
 have reference cards.
-
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
 ## Declarations
-
-What is recognised as something you can jump to.
 
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -46,12 +39,11 @@ What is recognised as something you can jump to.
 | A class name bound on one path only | `if flag:` `rate = 2` `total = rate` in a class | A list of the class binding and the module binding. | List | `py.def.class-conditional-binding` |
 | `del` in a class body | `ping = 1` `del ping` `after = ping` | After `del`, a jump to the module binding. | Works | `py.def.class-del` |
 | Bare annotation in a class | `rate: int` | Declares a field: `self.rate` jumps to it. A bare `rate` in the class refers to the module. | Works | `py.def.class-bare-annotation` |
-| `global` and `nonlocal` | `global count` `count = count + 1` | Ignored: the use jumps to the function's own assignment, not the module one. † | Limit | `py.def.global-nonlocal-del` |
+| `global` and `nonlocal` | `count = 0` at module level; in a function `global count`, `print(count)`, `count = count + 1` | Ignored: `print(count)` jumps to the later assignment in the function, not the module's `count`. | Wrong, to fix | `py.def.global-nonlocal-del` |
 | `type` alias | `type Vector = list[float]` then `v: Vector` | No. Nothing, or a list of other `Vector`s. † | Gap, to fix | `py.def.type-alias-statement` |
+| Type parameter | `class T: pass` then `def first[T](xs: list[T]) -> T` | Not a declaration: every `T` jumps to the class `T`. | Wrong, to fix | `py.def.type-parameters` |
 
 ## Uses
-
-What you get when you point at a name.
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -65,24 +57,19 @@ What you get when you point at a name.
 
 ## Imports
 
-How names from other files are found.
-
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Absolute import from the repository | `from pkg.sub import total` | Jump, when the module is at the repository root or under `src/`. | Works | `py.imp.root-and-src-packages` |
 | Relative import | `from .dep import Remote` | Jump. Not found gives a list or nothing, never an outside answer. | Works | `py.imp.relative-imports` |
 | A member through a module import | `import pkg.sub` `pkg.sub.total()` | Jump. `pkg.total()` after `import pkg.sub` gives a list. | Works | `py.imp.module-receiver` |
 | Imports inside a function, and conditional imports | `try: from a import run` `except: from b import run` | An import applies to its own scope. Two competing imports give a list. | Works | `py.imp.local-class-and-conditional-imports` |
-| A package outside the repository | `from requests import get` | An outside answer, unless a Python file declares `get`: then a list of unrelated `get`s. | Limit | `py.imp.unresolved-absolute` |
-| A standard-library decorator | `from functools import cache` then `@cache` | An outside answer. | Limit | `py.imp.unresolved-absolute` |
+| A package outside the repository | `from requests import get`, `from functools import cache` | An outside answer, unless a Python file declares the name: then a list of unrelated declarations. | Limit | `py.imp.unresolved-absolute` |
 | A submodule | `from pkg import sub` `sub.run()` | `sub` gets an outside answer although `pkg/sub.py` is present. `run` gives a list with the right target. | Wrong, to fix | `py.imp.from-import-submodule` |
 | A name re-exported by `__init__.py` | `from django.db.models import Model` | A list of every `Model`, usually with the real one near the top. † | Gap, to fix | `py.imp.package-reexport` |
 | Star import | `from .helpers import *` `helper()` | A list if any file declares `helper`, else nothing. Built-in cards are withheld in the file. † | Gap, to fix | `py.imp.star-import-and-all` |
 | A module with a `.pyi` stub | `m.py` and `m.pyi`, `from m import f; f()` | A list of both, never a jump. | List | `py.imp.stub-and-source-compete` |
 
 ## Reference cards
-
-Cards for built-in names.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -91,8 +78,6 @@ Cards for built-in names.
 | Names that hide a built-in in a scope | `sum += 1`, `global sum`, `del sum`, `case sum:` | No card for that name: in its scope for `+=` and `case`, in the whole file for `del`, `global` and `nonlocal`. | Works | `py.card.binding-forms` |
 
 ## Documentation on hover
-
-What the hover card shows for a declaration.
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -104,8 +89,6 @@ What the hover card shows for a declaration.
 | Tool comments | `# type: ignore`, `# noqa`, `# fmt: off` | Skipped, so the comment above shows. `# pylint: disable-next=` and `# fmt: skip` are shown as text. | Limit | `py.doc.tool-directives` |
 
 ## Highlighting
-
-What is coloured.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |

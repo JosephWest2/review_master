@@ -4,17 +4,9 @@ Markdown, JSON, TOML, YAML, HTML, CSS and shell scripts are coloured but have no
 Markdown source shows its block structure, but not emphasis or inline code. Rendered Markdown
 colours fenced code in any language the viewer knows.
 
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
-
 On this page: [Highlighting](#highlighting).
 
 ## Highlighting
-
-What is coloured.
 
 | Format | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |

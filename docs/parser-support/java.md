@@ -11,21 +11,13 @@ Inherited members and nested types also give a list. A static import is never fo
 outside answer, or a list when a Java file declares the name. A record's accessor (`p.x()`) gets
 no answer.
 
-Three answers are wrong: a bare call such as `size()` jumps to a local or field named `size`, a
+Wrong today: a bare call such as `size()` jumps to a local or field named `size`, a
 `break` or `continue` label jumps to a variable of the same name, and a generic type parameter
 `<T>` jumps to a class of the same name in the package. Annotation types are not recognised.
-
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
 ## Declarations
-
-What is recognised as something you can jump to.
 
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -47,13 +39,10 @@ What is recognised as something you can jump to.
 
 ## Uses
 
-What you get when you point at a name.
-
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `this.x` | `this.n` | Jump in the innermost named class. Not found gives a list. `super.x` gives a list. | Works | `java.mem.this-receiver` |
 | A bare call with a local of the same name | `int size = 2; return size();` | The call jumps to the variable `size`. | Wrong, to fix | `java.def.bare-call-jumps-to-local` |
-| A `break` or `continue` label | `outer: for (;;) { break outer; }` with a field `outer` | `break outer` jumps to the field. | Wrong, to fix | `all.def.break-continue-labels` |
 | A method call on a variable of a declared type | `void f(View v) { v.render(); }`, `View w = new View(); w.render();` | A list of every `render`, with `View`'s first. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
 | A method call on a `var` variable | `var z = new View(); z.render();` | A list of every `render`, in no particular order of class. | List | `all.mem.member-access-lists` |
 | A static method or a field through a variable | `View.make()`, `v.width` | A list, even with one candidate. For `View.make()`, `View`'s methods come first. | List | `all.mem.member-access-lists` |
@@ -62,8 +51,6 @@ What you get when you point at a name.
 | The left of `.` or `::` | `String Bill; … Bill::trim` and `Bill::new` | A local or field `Bill` wins. `Bill::new` jumps to the type. | Works | `java.def.qualifier-and-method-reference-roles` |
 
 ## Imports
-
-How names from other files are found.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -74,15 +61,11 @@ How names from other files are found.
 
 ## Documentation on hover
 
-What the hover card shows for a declaration.
-
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Javadoc | `/** Reads {@link Bill}. <p>More. */` | The text, across annotations. Only `{@code …}` is formatted; `{@link …}`, `<p>`, `{@inheritDoc}` and `@see` are shown as typed. | Gap, to fix | `java.doc.javadoc-inline-tags` |
 
 ## Highlighting
-
-What is coloured.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |

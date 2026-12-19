@@ -10,33 +10,26 @@ when its header is included. Inside a method defined in the class body, a member
 variable is declared with the class's name (`Widget w;`, `Widget *p`, `Widget &r`,
 `const Widget *p`), that class's methods come first. With `auto`, they do not. Members of a
 named namespace, base-class members, overloads and qualified names (`ns::f`, `Widget::make`,
-`Color::Red`) also give a list. An out-of-line member body (`void A::run() {}`) is never offered:
+`Color::Red`) give a list. An out-of-line member body (`void A::run() {}`) is never offered:
 a use reaches the declaration in the class.
 
-One answer is wrong: with a type of the same name in the file, a template parameter `T` jumps to
-that type. A namespace alias (`namespace g2 = geo;`) gets no answer. The standard library is not
+Wrong today: with a type of the same name in the file, a template parameter `T` jumps to that
+type, and inside an out-of-line member body or a namespace, a name jumps to a global of the same
+name instead of the member or the namespace's own declaration. A namespace alias (`namespace g2 = geo;`) gets no answer. The standard library is not
 read, and templates and overloads are not resolved.
-
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on hover](#documentation-on-hover), [Highlighting and files](#highlighting-and-files).
 
 ## Declarations
-
-What is recognised as something you can jump to.
 
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Class or struct | `class Widget { public: void draw() {} };` | Yes. `Widget w;` and `Widget()` jump to it. | Works | `c.def.top-level-kinds` |
 | Base class | `class Derived : public Base {}` | Yes. `Base` jumps to it. | Works | `c.def.top-level-kinds` |
 | Type alias | `using Alias = Widget;` | Yes. `Alias x;` jumps to it. | Works | `all.def.lexical-scope-jump` |
-| Method defined inside the class | `struct A { int get() { return x; } };` | Yes. Inside the class body, `x`, `this->x`, `draw()` and `this->draw()` jump to the member. | Limit | `cpp.mem.implicit-members`<br>`cpp.mem.this-members` |
-| Out-of-line member definition | `void A::run() {}` | No. The declaration in the class is reached through a list, and the out-of-line body is never offered. † | Limit | `cpp.def.out-of-line-definition` |
-| Namespace member | `namespace n { int helper(); int f() { return helper(); } }` | Yes, but every use gives a list of one, in the same namespace too. | Gap, to fix | `cpp.def.namespace-members` |
+| A member used inside a method | `struct A { int x; int get() { return x; } };`, `void A::run() { x = 3; }` | In a method defined in the class, `x`, `this->x`, `draw()` and `this->draw()` jump to the member. In an out-of-line body, a bare `x` or `draw()` jumps to a global of the same name if there is one. Members of a base class give a list. | List<br>List<br>Wrong, to fix | `cpp.mem.implicit-members`<br>`cpp.mem.this-members`<br>`cpp.def.global-hides-enclosing-scope` |
+| Out-of-line member definition | `void Widget::draw() {}`, with `void draw();` in the class | No. A use such as `w.draw()` reaches the declaration in the class through a list, and the out-of-line body is never offered. | Limit | `cpp.def.out-of-line-definition` |
+| Namespace member | `namespace n { int helper(); int f() { return helper(); } }` | Yes, but a use gives a list of one, in the same namespace too. With a global `int helper();` as well, `helper()` inside the namespace jumps to the global. | Gap, to fix<br>Wrong, to fix | `cpp.def.namespace-members`<br>`cpp.def.global-hides-enclosing-scope` |
 | Namespace alias | `namespace g2 = geo; g2::area()` | No. `g2` gets nothing. | Gap, to fix | `cpp.imp.namespace-alias` |
 | Template type parameter | `struct T {};` then `template<class T> T max(T a, T b)` | No. The `T` in `class T` and both `T`s in the signature jump to the struct `T`. Without such a type, nothing, or a list of unrelated `T` types. | Wrong, to fix | `cpp.def.template-type-parameters` |
 | Other parameters | `int run(int (*f)(int n))`, `template<int N>`, `requires(T v) {…}` | Yes, and each stays inside its own parameter list. | Works | `cpp.def.prototype-parameter-scope` |
@@ -54,24 +47,19 @@ What is recognised as something you can jump to.
 
 ## Uses
 
-What you get when you point at a name.
-
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A class name | `Widget w;` | Jump in the same file, or in an included header. | Works | `c.def.top-level-kinds`<br>`c.imp.quoted-include` |
 | A method call on a variable of a declared type | `Widget w; w.draw();`, `void f(Widget *p)`, `Widget &r`, `const Widget *p` | A list of every `draw`, with `Widget`'s first when the variable is declared with the class's name. Never a jump. | List | `c.mem.member-access-ranked` |
 | A method call on an `auto` variable | `auto a = Widget(); a.draw();` | A list of every `draw`, in no particular order of class. | List | `c.mem.member-access-ranked` |
-| A method declared in a header and defined out of line | `w.draw()` with `void draw();` in `w.hpp` and `void Widget::draw() {}` in `w.cpp` | A list with the declaration in the header only. | Limit | `cpp.def.out-of-line-definition` |
-| A member used inside a method | `x` or `this->x` | Jump inside an inline method body. A list in an out-of-line body and for members of a base class. | Limit | `cpp.mem.implicit-members`<br>`cpp.mem.this-members` |
 | A qualified name | `n::helper()`, `Widget::make()`, `Color::Red` | A list, even with one candidate. Across files, an uppercase qualifier puts its own members first. | List | `cpp.mem.qualified-names` |
 | A name after `using namespace` | `using namespace geo; area();` | A list of one. | Gap, to fix | `cpp.def.namespace-members` |
+| A name inside an out-of-line body of a namespace's class | `int detail::Reader::run() { return helper(); }` with `detail::helper` and a global `helper` | A jump to the global `helper`, not `detail::helper`. | Wrong, to fix | `cpp.def.global-hides-enclosing-scope` |
 | A call to a lambda held in a variable | `auto sq = [](int v) { return v * v; }; sq(2);` | Jump to the variable. | Works | `all.def.lexical-scope-jump` |
 | A member in a constructor's initializer list | `Derived() : x(1) {}` | A list of one. | List | `all.def.ranked-name-lookup` |
 | A standard library name | `std::vector<int> v; v.push_back(1);` | Nothing. | Not supported | `c.imp.angle-include-and-system-names` |
 
 ## Documentation on hover
-
-What the hover card shows for a declaration.
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -80,10 +68,7 @@ What the hover card shows for a declaration.
 
 ## Highlighting and files
 
-What is coloured and which files count as C++.
-
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `.C` and `.H` files | `legacy/Matrix.C` | Coloured and navigated as C++. A Markdown fence named `C` is C. | Works | `cpp.hl.uppercase-c-and-h` |
 | Standard headers with no extension | a vendored `include/c++/vector` | Plain text with no navigation, and includes of it are not followed. † | Limit | `cpp.hl.extensionless-standard-headers` |
-| C++ in a `.h` file | `namespace a { … }` in `x.h` | Coloured as C (see the [C page](c.md#highlighting)). † | Gap, to fix | `c.hl.header-uses-c-query` |

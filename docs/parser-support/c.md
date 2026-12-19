@@ -8,24 +8,16 @@ fields of the variable's declared struct first. Enum constants and names declare
 are not included also give a list. A prototype with its definition in the same file, and
 `typedef struct Foo {…} Foo`, give a list of two.
 
-One answer is wrong: in a `.c` file, a callback parameter's name hides a global of the same name
+Wrong today: in a `.c` file, a callback parameter's name hides a global of the same name
 for the rest of the function. Standard headers such as `<stdio.h>` are not read, macros are not
 expanded, and there are no reference cards for the C library.
 
 Everything on this page also holds for C++, except where a row says otherwise. The
 [C++ page](cpp.md) adds classes, namespaces, templates and lambdas.
 
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
-
 On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files](#includes-and-files), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
 ## Declarations
-
-What is recognised as something you can jump to.
 
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -45,17 +37,13 @@ What is recognised as something you can jump to.
 | Local variable | `int count = sizeof(count), next = sizeof(count);` | Yes, from the end of its own declarator, so its own initializer already sees it. | Works | `c.def.declarator-visibility` |
 | Parameter | `int twice(int n) { return n * 2; }` | Yes. `n` in the body jumps to the parameter. | Works | `all.def.lexical-scope-jump` |
 | Callback parameter | `int count; int run(int (*cb)(int count)) { return count; }` | In a `.c` file the callback's `count` covers the whole function, so the `count` in the body jumps to it instead of the global. In a `.cpp` file it jumps to the global. | Wrong, to fix | `c.def.callback-parameters-in-c` |
-| Label | `done: return;` | Yes. `goto done` jumps to it. | Works | `all.def.goto-labels` |
 | Declarations in `#ifdef` branches | `#ifdef A void work(){} #else void work(){} #endif` | Every branch is kept, so a use gives a list of both. Build flags are not evaluated. | List | `c.def.ifdef-branches-listed` |
 | Names a macro creates | `#define DECLARE(n) int n;` then `DECLARE(counter); counter++;` | No. `counter` gets nothing, or a list of unrelated names spelled the same. † | Not supported | `c.def.macros-not-expanded` |
 
 ## Uses
 
-What you get when you point at a name.
-
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| A call to a function in the same file | `helper()` | Jump. | Works | `c.def.top-level-kinds` |
 | A name declared in an included header | `#include "dep.h"` then `helper()` | Jump to the declaration in `dep.h`. Only names declared directly in that header count, and the path is relative to the including file. | Works | `c.imp.quoted-include` |
 | A name declared in a file that is not included | `helper()` defined in another `.c` file | A list of candidates, even when there is only one. | List | `all.def.ranked-name-lookup` |
 | A field through a pointer or a variable | `p->x` with `struct P *p` | Always a list. The fields of the declared struct come first. | List | `c.mem.member-access-ranked` |
@@ -66,8 +54,6 @@ What you get when you point at a name.
 
 ## Includes and files
 
-How files are found and read.
-
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Quoted include | `#include "dep.h"` | Names declared directly in `dep.h` resolve, relative to the including file. Includes of includes are not followed, and include paths are not read. | Works | `c.imp.quoted-include` |
@@ -76,8 +62,6 @@ How files are found and read.
 | A lowercase `.h` header | `inline int f(int x) { … }` in `a.h` | Navigation reads it as C or C++ by its content. | Works | `c.def.header-grammar-choice` |
 
 ## Documentation on hover
-
-What the hover card shows for a declaration.
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -91,8 +75,6 @@ What the hover card shows for a declaration.
 | Lint comments | `// NOLINTNEXTLINE(bugprone-x)` above `int read();` | Shown as text, or added to the doc above. † | Limit | `c.doc.nolint-not-skipped` |
 
 ## Highlighting
-
-What is coloured.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |

@@ -15,21 +15,13 @@ list when the repository declares the name. Default imports and export lists giv
 name only. Re-exports and `tsconfig` path aliases give a list, the name only or nothing, and
 several CommonJS export forms give a list or nothing.
 
-Four answers are wrong: a JSX attribute name, the key of a renamed destructuring property, a
+Wrong today: a JSX attribute name, the key of a renamed destructuring property, a
 `break` or `continue` label, and a member replaced through an alias of a helper such as
 `const assign = Object.assign`.
-
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports](#imports-and-exports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
 ## Declarations
-
-What is recognised as something you can jump to.
 
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -43,7 +35,7 @@ What is recognised as something you can jump to.
 | A class used with `new` | `function c(Model) { return new Model(); }` | `Model` is looked up as a value, so a parameter or local can win. TypeScript types are skipped for calls. | Works | `js.def.constructor-is-a-value` |
 | Methods, fields and object keys | `const o = { read() { return read(); } }` | Members, not variables: the bare `read()` jumps to the outer `read`. | Works | `js.def.members-do-not-bind-bare-names` |
 | Members added by assignment | `X.prototype.m = fn`, `obj.m = () => …`, `exports.m = …`, object-literal methods | Yes, as members of the object on the left. They appear in lists. | Works | `js.mem.prototype-and-object-member-declarations` |
-| A plain object-literal property | `const cfg = { port: 1 }; cfg.port;` | No. `cfg.port` gets nothing. | Works | `js.mem.prototype-and-object-member-declarations` |
+| A plain object-literal property | `const cfg = { port: 1 }; cfg.port;` | No. `cfg.port` gets nothing. | Gap, to fix | `js.mem.object-literal-properties` |
 | TypeScript interfaces, type aliases, type parameters and signatures | `interface Box<T> { get(): T }` | Yes. A use in a type position jumps. Signature members appear only in lists. | Works | `ts.def.type-level-declarations` |
 | TypeScript abstract class | `abstract class Base {}` then `extends Base` | No. Nothing, or a list of other `Base`s. † | Gap, to fix | `ts.def.abstract-class-not-a-definition` |
 | TypeScript enum member | `enum Color { Red }` then `Color.Red` | No. Nothing, or a list of unrelated `Red`s. † | Gap, to fix | `ts.def.enum-members-not-definitions` |
@@ -51,13 +43,10 @@ What is recognised as something you can jump to.
 
 ## Uses
 
-What you get when you point at a name.
-
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A JSX attribute name | `function f(title) { return <Card title={title} />; }` | The attribute `title` jumps to the parameter `title`. | Wrong, to fix | `js.def.jsx-attribute-name` |
 | The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | The key `name` jumps to the local `name`. | Wrong, to fix | `js.def.destructuring-key` |
-| A `break` or `continue` label | `function outer() {}` … `outer: for (;;) { break outer; }` | `break outer` jumps to the function `outer`. | Wrong, to fix | `all.def.break-continue-labels` |
 | `this.m()` inside a class declaration | `class A { m() {} run() { this.m(); } }` | Jump to the member, instance or static. A list when there are several. Arrow functions and computed keys see the outer `this`. | Works | `js.mem.this-in-class-declaration` |
 | `this` anywhere else | `const C = class { m() { this.n(); } }`, object methods, abstract classes | A list, same file first. | List | `js.mem.this-outside-class-declaration` |
 | A field assigned in the class | `constructor() { this.size = 1 }` then `this.size` | A list instead of a jump, for every read of `this.size` in the class. | List | `js.mem.this-field-assignment-lists` |
@@ -72,11 +61,9 @@ What you get when you point at a name.
 | A member of a `require`d module that is written to | `api.read = patch; api.read()` | A list with the local replacement. Other members still jump. | List | `js.mem.require-member-writes` |
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
 | Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()` | `lib.run` jumps to `exports.run` in `lib.js`, although the call runs the replacement. | Wrong, to fix | `js.mem.untracked-writes` |
-| Where used, through an import alias | `import {a as b}` | Uses of `b` are missing from the uses of `a`, and the other way round. † | Limit | `js.ref.import-alias-uses-missed` |
+| Where used, through an import alias | `import {a as b}` | Uses of `b` are missing from the uses of `a`, and the other way round. † | Wrong, to fix | `js.ref.import-alias-uses-missed` |
 
 ## Imports and exports
-
-How names from other files are found.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -86,7 +73,7 @@ How names from other files are found.
 | Default import from a relative path | `import make from "./m"; make()` | A list, or the name only. Never a jump. | Gap, to fix | `js.imp.default-import-relative` |
 | An export list | `function read(){} export { read };` then `import {read} from './a'` | A list, or the name only. The export list is not read. † | Gap, to fix | `js.imp.export-clause-not-exported` |
 | Re-exports and barrel files | `export * from './a'`, `import {a} from './index'` | A list, the name only, or nothing. † | Gap, to fix | `js.imp.reexport` |
-| Package import | `import {x} from 'pkg'` | An outside answer with the import line. A list if the name is declared in the repository and not renamed. | Works | `js.imp.bare-package` |
+| Package import | `import {x} from 'pkg'` | An outside answer with the import line. A list if the name is declared in the repository and not renamed. | Limit | `js.imp.bare-package` |
 | `tsconfig` path alias | `import {a} from '@/lib/a'` | A list, or the name only. A renamed import from `@app/x` gets an outside answer. † | Gap, to fix | `ts.imp.paths-alias` |
 | Dynamic import | `const m = await import('./x'); m.read()` | `m` jumps to the local. `m.read` gives a list. † | Gap, to fix | `js.imp.dynamic-import` |
 | A path containing `from` | `import { fromEnv } from "./fromEnv"; fromEnv();` | A list with the right target, not a jump. | Gap, to fix | `js.imp.from-inside-module-path` |
@@ -98,11 +85,9 @@ How names from other files are found.
 
 ## Reference cards
 
-Cards for the language's built-in names.
-
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| ECMAScript globals | `const value = Math;` | A card for 25 globals, from `Array` to `WeakSet`. `globalThis`, `parseInt`, `console` and typed arrays get nothing. | Gap, to fix | `js.card.globals` |
+| ECMAScript globals | `const value = Math;` | A card for 25 globals, from `Array` to `WeakSet`. `globalThis`, `parseInt`, `console` and typed arrays get nothing. | Limit | `js.card.globals` |
 | A global inside an assignment target or import | `a[Math.floor(i)] = v; Math.max(1, 2)` | No card for that name anywhere in the file. † | Limit | `js.card.assignment-and-import-targets` |
 | An undeclared loop variable | `for (Map of xs) { new Map(); }` | No card for that name in the file. | Works | `js.card.loop-assignment-targets` |
 | A TypeScript namespace with a global's name | `namespace Map { export const x = 1 }` | No card for `Map` inside it. | Works | `ts.card.namespace-names` |
@@ -110,8 +95,6 @@ Cards for the language's built-in names.
 | An export with a global's name | `export { own as Math }; Math.max(1, 2)` | No card on the exported name, a card on the real use. | Works | `js.card.export-aliases` |
 
 ## Documentation on hover
-
-What the hover card shows for a declaration.
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -124,8 +107,6 @@ What the hover card shows for a declaration.
 | Several variables in one statement | `const a = 1, b = 2` | The comment above describes `a`. `b` shows only a comment after its comma. | Works | `js.doc.each-variable-declarator` |
 
 ## Highlighting
-
-What is coloured.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |

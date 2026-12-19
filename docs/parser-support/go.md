@@ -5,29 +5,22 @@ from any file of the same package in the same directory. A package-level `var` i
 code above it in the same file, which gives a list. Locals and parameters jump. A variable
 redeclared by a second `:=` gives a list of both lines.
 
-A method call or field access is always a list. When the variable has a declared type
+A method call or field access is a list. When the variable has a declared type
 (`var s Server`, `s *Server`), that type's methods come first. When it is set with `:=`, they do
 not. Imports under the module named in the root `go.mod` jump, and so does an import naming a
 directory of the repository when there is no root `go.mod`. Other imports get an outside answer,
 also for other modules in the same repository. A package whose name is not its last path
 segment, and a dot import, give a list or nothing.
 
-Two answers are wrong: the variable of a type switch (`switch v := v.(type)`) jumps to the outer
-`v`, and a type parameter jumps to a package type of the same name. Type aliases are not
+Wrong today: the variable of a type switch (`switch v := v.(type)`) jumps to the outer `v`, a
+type parameter jumps to a package type of the same name, and a struct-literal key
+(`Server{addr: addr}`) jumps to a local of the same name. Type aliases are not
 recognised, and `break` and `goto` labels get no answer. Predeclared names such as `len` and
 `error` have reference cards.
-
-> **Jump**: goes straight to one declaration. **List**: shows the candidates, best first, and the
-> reader picks. **Outside answer**: says the name comes from outside the repository. **Card**: a
-> reference card for a built-in name. **†**: read from the code, not yet run. The statuses are
-> defined on the [index](../parser-support.md#statuses). Where a row has several entries, the
-> statuses follow their order.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
 ## Declarations
-
-What is recognised as something you can jump to.
 
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -43,21 +36,16 @@ What is recognised as something you can jump to.
 
 ## Uses
 
-What you get when you point at a name.
-
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A method call on a variable of a declared type | `var s Server; s.Run()`, `func f(s *Server)` | A list of every `Run`, with `Server`'s first. Never a jump. | List | `go.mem.receiver-methods` |
 | A method call on a variable set with `:=` | `t := NewServer(); t.Run()` | A list of every `Run`, in no particular order of type. | List | `all.mem.member-access-lists` |
 | A field | `s.addr` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
-| A key in a struct literal | `Server{addr: "x"}` | A list. | List | `all.mem.member-access-lists` |
+| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | The key `addr` jumps to the local `addr`. Without such a local, a list. | Wrong, to fix | `go.def.struct-literal-key` |
 | A method promoted from an embedded struct | `type Server struct{ Base }`, `s.Hello()` | A list. | List | `all.mem.member-access-lists` |
 | A method call on an interface value | `func f(r Runner) { r.Go() }` | A list. | List | `all.mem.member-access-lists` |
-| A `break`, `continue` or `goto` label | `break outer`, `goto done` | Nothing. | Wrong, to fix<br>Works | `all.def.break-continue-labels`<br>`all.def.goto-labels` |
 
 ## Imports
-
-How names from other packages are found.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
@@ -69,8 +57,6 @@ How names from other packages are found.
 
 ## Reference cards
 
-Cards for predeclared names.
-
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Predeclared identifiers | `var _ = len(xs)`, `error`, `nil`, `iota` | A card for 42 names. Any `func min` or `len` method anywhere in the repository gives a list instead. | Gap, to fix | `go.card.predeclared` |
@@ -78,17 +64,12 @@ Cards for predeclared names.
 
 ## Documentation on hover
 
-What the hover card shows for a declaration.
-
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Compiler and lint directives | `// Reads.` `//go:noinline` `func read() {}` | Skipped: the card shows "Reads.". | Works | `go.doc.directives` |
 | Members of a `const`, `var` or `type` group | `// Group.` `const (` `read = 1` `)` | Each member shows only its own comment, so `read` gets no text here. | Works | `go.doc.group-members` |
-| A comment after a declaration on the same line | `Timeout int // seconds` | Not read as documentation (see [every language](every-language.md#documentation-on-hover)). | Gap, to fix | `all.doc.trailing-same-line-comment` |
 
 ## Highlighting
-
-What is coloured.
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
