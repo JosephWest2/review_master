@@ -4110,29 +4110,33 @@ fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
     for name in names.into_iter().chain(["RVW_SESSION", "XDG_CACHE_HOME"]) {
         assert!(!has(name), "{name} reached the daemon");
     }
-    let mut child = rvw()
-        .args([
-            "config",
-            "set",
-            "assistant.address=https://example.invalid",
-            "assistant.api_key=-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{entered}").unwrap();
-    let result = child.wait_with_output().unwrap();
-    let text = String::from_utf8(result.stdout).unwrap();
-    assert!(
-        !result.status.success() && text.contains("Cannot update the system keyring"),
-        "{text}"
-    );
-    assert!(value("assistant.api_key").is_null());
-    assert_eq!(value("assistant.address"), address);
-    assert_eq!(h.rvw(&["config", "log"])["events"], json!([]));
+    let refused = || {
+        let mut child = rvw()
+            .args([
+                "config",
+                "set",
+                "assistant.address=https://example.invalid",
+                "assistant.api_key=-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{entered}").unwrap();
+        let result = child.wait_with_output().unwrap();
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            !result.status.success() && text.contains("Cannot update the system keyring"),
+            "{text}"
+        );
+        assert!(value("assistant.api_key").is_null());
+        assert_eq!(value("assistant.address"), address);
+        assert_eq!(h.rvw(&["config", "log"])["events"], json!([]));
+    };
+    refused();
     h.stop();
-    // `rvw serve` keeps its whole environment, so the daemon itself must not import.
+    // `rvw serve` keeps its whole environment, so the daemon itself must neither
+    // import a key nor fall back to one when the keyring fails.
     let mut command = h.command();
     command
         .env(
@@ -4145,6 +4149,7 @@ fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
     }
     let mut server = Home::foreground_with(command);
     assert!(value("assistant.api_key").is_null());
+    refused();
     // Stop first, so the scan sees the finished daemon.log and nothing moves.
     h.stop();
     server.wait().unwrap();
