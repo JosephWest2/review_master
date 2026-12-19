@@ -18,13 +18,14 @@ class Grid {
         //     ^ jump field
     }
 
-    // Control: a label with no namesake gets nothing, not a wrong jump.
+    // Control: a label with no namesake. Today it gets nothing, not a wrong
+    // jump.
     void walk(int[] row) {
         loop:
         // ^ def free-label
         for (int v : row) {
             if (v < 0) break loop;
-            //               ^ nothing
+            //               ^ jump free-label; known failure: gets nothing
         }
     }
 }

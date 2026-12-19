@@ -16,11 +16,11 @@ function scan(rows) {
     //     ^ jump function
 }
 
-// Control: a label with no namesake gets nothing, not a wrong jump.
+// Control: a label with no namesake. Today it gets nothing, not a wrong jump.
 function walk(row) {
     loop: for (const v of row) {
     // ^ def free-label
         if (v < 0) break loop;
-        //               ^ nothing
+        //               ^ jump free-label; known failure: gets nothing
     }
 }

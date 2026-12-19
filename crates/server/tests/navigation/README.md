@@ -58,25 +58,46 @@ A marked use says what the reader should get:
 | `^ nothing` | no answer: the name is a link, but leads nowhere |
 | `^ plain text` | not a link at all, although the caret is on a word. It must be the marker's only answer: not joined with `or`, and not in a known failure |
 
-Join answers with `or` when more than one is right, as in
-`^ jump prop or nothing`.
+Join answers with `or` only when each of them is right, as in
+`^ outside or nothing` for a built-in that has no card. Never add `or nothing`
+or `or list` to tolerate today's answer: that is a known failure.
 
-## Known failures
+## Right answers and known failures
 
-When the reader gets a wrong answer today, the marker still states the right
-answer, and then records what the reader gets:
+The answer before any `;` is always the right answer. A marker has one of two
+forms:
+
+| Form | Meaning |
+| --- | --- |
+| `^ <answer>` | The reader gets the right answer today. A `list` or `nothing` written this way is the intended answer, as for an entry whose status is List by design or Limit. |
+| `^ <answer>; known failure: gets <today>` | The right answer is known and the reader does not get it today. `<today>` records what the reader gets instead. This covers every Gap, to fix and Wrong, to fix. |
+
+So a gap is never written as an unmarked `list` or `nothing`. When the reader
+gets nothing, or a list, where the right answer is a jump, write the jump and
+record the list or nothing after it:
 
 ```
 ^ jump global; known failure: gets jump callback-param
+^ jump free-label; known failure: gets nothing
+^ jump fromEnv; known failure: gets list fromEnv
 ```
 
-The suite passes while the reader gets the recorded answer, and prints every
-known failure. It fails when the answer becomes right, saying the mark can go,
-and when the answer changes to something else.
+Record today's answer as exactly as a right answer would be written, naming a
+list's candidates. The suite passes while the reader gets the recorded answer,
+and prints every known failure. It fails when the answer becomes right, saying
+the mark can go, and when the answer changes to something else. A fix removes
+the mark.
 
 Put a control beside each known failure: the same construct in a form that
 gives the right answer, or no wrong one. It shows that the fixture fails for
-the reason it names.
+the reason it names. A control that gets no wrong answer but not the right one
+either is itself a known failure, usually `gets nothing`.
+
+One position cannot take this form yet. A Go `goto` label is plain text today,
+and the label's declaration is not a name, so no `def` marker can point at
+the right answer and `plain text` is not accepted after `gets`.
+`go/goto-labels.go` marks the use `^ plain text` and says in its header that
+the right answer is a jump.
 
 ## Writing a fixture
 

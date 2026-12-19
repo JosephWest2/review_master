@@ -11,7 +11,7 @@ import pkg.sub
 
 print(sub.f())
 #     ^ jump pkg/sub.py or list pkg/sub.py; known failure: gets outside
-#         ^ list sub-f
+#         ^ jump sub-f; known failure: gets list sub-f
 
 # Control: the same module imported by its full name.
 print(pkg.sub.f())

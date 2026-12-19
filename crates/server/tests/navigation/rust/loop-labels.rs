@@ -26,11 +26,11 @@ fn repeat() {
     }
 }
 
-// Control: a label with no namesake gets nothing, not a wrong jump.
+// Control: a label with no namesake. Today it gets nothing, not a wrong jump.
 fn spin() {
     'spin_loop: loop {
     //  ^ def free-label
         break 'spin_loop;
-        //      ^ nothing
+        //      ^ jump free-label; known failure: gets nothing
     }
 }

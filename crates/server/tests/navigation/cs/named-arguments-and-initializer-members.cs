@@ -21,12 +21,13 @@ class Calls {
         //                ^ jump count
     }
 
-    // Control: with no namesake in scope, the member gives a list that
-    // holds it and the label gets nothing. Neither is a wrong jump.
+    // Control: with no namesake in scope. The right answers are the same
+    // jumps. Today the member gives a list that holds it and the label gets
+    // nothing, and neither is a wrong jump.
     static int Other(int n, string text) {
         var w = new W { Name = text };
-        //              ^ list member
+        //              ^ jump member; known failure: gets list member
         return Foo(count: n);
-        //         ^ nothing
+        //         ^ jump foo-param; known failure: gets nothing
     }
 }
