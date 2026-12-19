@@ -71,5 +71,4 @@ These are acceptance items for the custom renderer, and for its fallback if it i
 
 ## Settings
 
-- Agents and files refer to settings by key, so keys are stable. A renamed setting keeps working
-  under its old key, and `rvw config` says what it became. Not built yet.
+- Agents and files refer to settings by key, so keys are stable.
