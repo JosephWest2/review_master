@@ -476,7 +476,7 @@ fn run(report: &mut Report, fixture: Fixture) {
         let answer = span.map(|_| index.lookup(&check.file, check.line, check.column));
         let answer = answer.as_ref();
         let got = describe(&fixture, answer);
-        let right = satisfies(&fixture, &index, &check.want, answer);
+        let right = satisfies(&fixture, &check.want, answer);
         match &check.gets {
             None if right => {}
             None => report.failures.push(format!(
@@ -486,7 +486,7 @@ fn run(report: &mut Report, fixture: Fixture) {
             Some(_) if right => report.failures.push(format!(
                 "{place}: now gives the right answer ({got}); remove the known-failure mark"
             )),
-            Some(gets) if satisfies(&fixture, &index, gets, answer) => report.known.push(format!(
+            Some(gets) if satisfies(&fixture, gets, answer) => report.known.push(format!(
                 "{place}: should {}, gets {got}",
                 alternatives(&check.want)
             )),
@@ -500,16 +500,13 @@ fn run(report: &mut Report, fixture: Fixture) {
 }
 
 /// Whether a location is the definition marked with this label, or, for a
-/// label that names a file, the file itself: a place in it that is not on a
-/// name, so that no declaration inside the file can stand for it.
-fn at(fixture: &Fixture, index: &Index, location: &Location, label: &str) -> bool {
+/// label that names a file, the file itself: an empty span at its start,
+/// which no declaration inside the file can have.
+fn at(fixture: &Fixture, location: &Location, label: &str) -> bool {
     if fixture.defs.contains_key(label) {
         return at_def(fixture, location, label);
     }
-    location.path == label
-        && index
-            .name_span(location.path, location.span.line, location.span.columns[0])
-            .is_none()
+    location.path == label && location.span.line == 1 && location.span.columns == [1, 0]
 }
 
 fn at_def(fixture: &Fixture, location: &Location, label: &str) -> bool {
@@ -519,21 +516,19 @@ fn at_def(fixture: &Fixture, location: &Location, label: &str) -> bool {
         && (location.span.columns[0]..=location.span.columns[1]).contains(column)
 }
 
-fn satisfies(fixture: &Fixture, index: &Index, wants: &[Want], answer: Option<&Answer>) -> bool {
-    wants
-        .iter()
-        .any(|want| matches(fixture, index, want, answer))
+fn satisfies(fixture: &Fixture, wants: &[Want], answer: Option<&Answer>) -> bool {
+    wants.iter().any(|want| matches(fixture, want, answer))
 }
 
-fn matches(fixture: &Fixture, index: &Index, want: &Want, answer: Option<&Answer>) -> bool {
+fn matches(fixture: &Fixture, want: &Want, answer: Option<&Answer>) -> bool {
     let Some(answer) = answer else {
         return *want == Want::PlainText;
     };
     match (want, answer) {
-        (Want::Jump(label), Answer::Jump { target, .. }) => at(fixture, index, target, label),
+        (Want::Jump(label), Answer::Jump { target, .. }) => at(fixture, target, label),
         (Want::List(labels), Answer::Matches { targets, .. }) => labels
             .iter()
-            .all(|label| targets.iter().any(|t| at(fixture, index, t, label))),
+            .all(|label| targets.iter().any(|t| at(fixture, t, label))),
         (Want::Outside, Answer::Outside { .. }) => true,
         (Want::Nothing, Answer::None) => true,
         _ => false,
