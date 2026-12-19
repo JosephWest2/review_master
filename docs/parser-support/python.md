@@ -9,11 +9,11 @@ function, a use gives a list of every assignment.
 other method call is a list. A parameter annotated with the plain class name (`t: Widget`) puts
 that class's methods first. A string annotation (`t: "Widget"`), a union (`t: Widget | None`)
 and a variable set by `Widget()` do not. Imports from the repository root, from `src/`, and
-relative imports jump. Imports of packages outside the repository give an outside answer, or a
-list when a Python file declares the name. Re-exports through `__init__.py` and star imports give a list.
+relative imports jump, and `from pkg import sub` jumps to the file `pkg/sub.py`. Imports of
+packages outside the repository give an outside answer, or a list when a Python file declares
+the name. Re-exports through `__init__.py` and star imports give a list.
 
-Wrong today: `from pkg import sub` says `sub` is outside the repository although `pkg/sub.py`
-is there; after `global count`, a use jumps to a later assignment in the function, not the
+Wrong today: after `global count`, a use jumps to a later assignment in the function, not the
 module's `count`; and a type parameter (`def first[T]`) jumps to a class `T`. `type X = …` aliases are not recognised. Built-in functions and types
 have reference cards.
 
@@ -64,7 +64,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A member through a module import | `import pkg.sub` `pkg.sub.total()` | Jump. `pkg.total()` after `import pkg.sub` gives a list. | Works | `py.imp.module-receiver` |
 | Imports inside a function, and conditional imports | `try: from a import run` `except: from b import run` | An import applies to its own scope. Two competing imports give a list. | Works | `py.imp.local-class-and-conditional-imports` |
 | A package outside the repository | `from requests import get`, `from functools import cache` | An outside answer, unless a Python file declares the name: then a list of unrelated declarations. | Limit | `py.imp.unresolved-absolute` |
-| A submodule | `from pkg import sub` `sub.run()` | `sub` gets an outside answer although `pkg/sub.py` is present. `run` gives a list with the right target. | Wrong, to fix | `py.imp.from-import-submodule` [#302](https://github.com/JosephWest2/review_master/issues/302) |
+| A submodule | `from pkg import sub` `sub.run()` | `sub` jumps to the file `pkg/sub.py`, and `run` to its declaration there. A `sub` that `pkg/__init__.py` declares wins. | Works | `py.imp.from-import-submodule` |
 | A name re-exported by `__init__.py` | `from django.db.models import Model` | A list of every `Model`, usually with the real one near the top. † | Gap, to fix | `py.imp.package-reexport` [#322](https://github.com/JosephWest2/review_master/issues/322) |
 | Star import | `from .helpers import *` `helper()` | A list if any file declares `helper`, else nothing. Built-in cards are withheld in the file. † | Gap, to fix | `py.imp.star-import-and-all` [#322](https://github.com/JosephWest2/review_master/issues/322) |
 | A module with a `.pyi` stub | `m.py` and `m.pyi`, `from m import f; f()` | A list of both, never a jump. | List | `py.imp.stub-and-source-compete` |

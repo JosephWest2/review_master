@@ -26,6 +26,47 @@ impl Index {
         self.resolve_imports(f, n, receiver, imports, Vec::new())
     }
 
+    /// The module file that a Python `from pkg import sub` names, when the
+    /// package neither declares nor imports a `sub` and `pkg/sub.py` is in
+    /// the snapshot.
+    pub(super) fn python_submodule(&self, f: &File, i: &Import) -> Option<&File> {
+        if f.symbols.grammar != Grammar::Python || matches!(&*i.name, "" | "*") {
+            return None;
+        }
+        if self
+            .candidates(f, &i.name)
+            .any(|(other, d)| module_matches(f, other, d, i))
+        {
+            return None;
+        }
+        let dir = directory(&f.path);
+        // An import in the package, or a star import, can rebind the name.
+        let rebinds = python_stems(dir, &i.module).into_iter().any(|stem| {
+            self.paths
+                .get(&format!("{stem}/__init__.py"))
+                .is_some_and(|&id| {
+                    let package = &self.files[id].symbols;
+                    package.uncertain_bindings
+                        || package
+                            .imports
+                            .iter()
+                            .any(|p| python::binding(&p.alias) == i.name)
+                })
+        });
+        if rebinds {
+            return None;
+        }
+        let module = if i.module.ends_with('.') {
+            format!("{}{}", i.module, i.name)
+        } else {
+            format!("{}.{}", i.module, i.name)
+        };
+        python_stems(dir, &module)
+            .into_iter()
+            .find_map(|stem| self.paths.get(&format!("{stem}.py")))
+            .map(|&id| &self.files[id])
+    }
+
     pub(super) fn resolve_imports<'a>(
         &'a self,
         f: &'a File,
@@ -41,10 +82,22 @@ impl Index {
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
         let class = f.class_lookup(n, receiver.unwrap_or(name));
+        let mut modules = Vec::new();
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
+                // `from pkg import sub` then `sub.run()`: a member of the module.
+                if !wild && let Some(module) = self.python_submodule(origin, i) {
+                    let before = hits.len();
+                    hits.extend(
+                        module
+                            .named(name)
+                            .filter(|d| !d.local && d.owner.is_none() && accepts(n.role, d.kind))
+                            .map(|d| (module, d)),
+                    );
+                    unresolved |= hits.len() == before;
+                }
                 continue;
             }
             if g == Grammar::Go && self.go_path(&i.module).is_none() && !self.incomplete {
@@ -112,6 +165,12 @@ impl Index {
                 }
             }
             if !found && !wild {
+                if receiver.is_none()
+                    && let Some(module) = self.python_submodule(origin, i)
+                {
+                    modules.push(module);
+                    continue;
+                }
                 unresolved = true;
                 let external = match family(g) {
                     Grammar::Typescript => {
@@ -144,6 +203,29 @@ impl Index {
                     });
                 }
             }
+        }
+        if !modules.is_empty() {
+            if let [module] = modules[..]
+                && hits.is_empty()
+                && !unresolved
+                && !self.incomplete
+            {
+                return Some(Answer::Jump {
+                    badge: Badge::Resolved,
+                    target: module.start(),
+                });
+            }
+            let targets = hits
+                .into_iter()
+                .take(LIMIT)
+                .map(|(f, d)| f.location(d))
+                .chain(modules.into_iter().map(File::start))
+                .collect();
+            return Some(Answer::Matches {
+                badge: Badge::BestMatches,
+                targets,
+                truncated: false,
+            });
         }
         if hits.is_empty() {
             outside
@@ -208,15 +290,8 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
                 || target.strip_suffix(".js") == Some(stem)
         }
         Python => {
-            let dots = m.len() - m.trim_start_matches('.').len();
-            let module = m[dots..].replace('.', "/");
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
-            if dots > 0 {
-                relative(dir, &format!("{}{module}", "../".repeat(dots - 1))).as_deref()
-                    == Some(stem)
-            } else {
-                stem == module || stem == format!("src/{module}")
-            }
+            python_stems(dir, m).iter().any(|s| s == stem)
         }
         Rust => {
             let mut root = dir.to_owned();
@@ -265,5 +340,19 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
                         || module.is_empty() && path.rsplit('/').next() == Some("lib.rs"))
         }
         _ => false,
+    }
+}
+
+/// The path stems, without an extension, that a Python module name can
+/// denote from a file in `dir`.
+fn python_stems(dir: &str, m: &str) -> Vec<String> {
+    let dots = m.len() - m.trim_start_matches('.').len();
+    let module = m[dots..].replace('.', "/");
+    if dots > 0 {
+        relative(dir, &format!("{}{module}", "../".repeat(dots - 1)))
+            .into_iter()
+            .collect()
+    } else {
+        vec![module.clone(), format!("src/{module}")]
     }
 }

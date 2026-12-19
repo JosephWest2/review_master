@@ -74,6 +74,7 @@ impl ClassLookup {
         n: &'a Occurrence,
         receiver: &'a str,
         bound: Option<&Definition>,
+        submodule: impl Fn(&Import) -> bool,
     ) -> Option<impl Iterator<Item = (&'a File, &'a Import)>> {
         let root = binding(receiver);
         let imports = f
@@ -88,7 +89,7 @@ impl ClassLookup {
         let imports = imports.filter(move |i| i.scope == inner.scope);
         if imports
             .clone()
-            .any(|i| i.name != "*" || self.conditional(i.class, i.byte, n))
+            .any(|i| (i.name != "*" && !submodule(i)) || self.conditional(i.class, i.byte, n))
         {
             return None;
         }
