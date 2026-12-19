@@ -39,13 +39,12 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 
 **Sessions.** A session is a name an agent chooses so its work hangs together; the agent token is
 what authenticates. Use one stable name, so claims and keys survive reconnecting and moving between
-MCP and the command line. On a wait, `session` names the session watched, not the caller. Settings
+MCP and the command line. Settings
 commands run from the command line without a session are recorded as `command_line`.
 
 **Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
-withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A repeat
-with the same key and input returns the first result; the same key with other input is refused.
-Keys belong to one session and one tool. A failed call leaves its key free. After a review is
+withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed
+call leaves its key free. After a review is
 removed, a retry reports the removal instead of recreating it. Without a key each call runs anew.
 
 **State.** State is the truth and events are notifications: the later event wins, and `get_review`
@@ -79,14 +78,6 @@ reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner
 `list_reviews` with `open_threads`, for non-blocking work and comments made outside a review. Run
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
-
-**Not yet in the tool descriptions** (remove this paragraph once they say it):
-- `"WORKTREE"` as `head` submits uncommitted work; `show`'s `at` takes `working-tree` instead.
-- On submit, leaving out `base` means no comparison. On revise, leaving it out keeps the previous
-  revision's base and `null` removes it.
-- A wait's `until` defaults to `actionable`: events the caller may need to act on, except the
-  caller's own actions and what they caused. `response` wakes only on an answer, a close or a
-  withdrawal; `any` wakes on everything.
 
 **What agents are told** is configuration
 ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Changed
