@@ -109,3 +109,31 @@ the right answer is a jump.
   documentation. This does not change where a use jumps.
 - Run only some fixtures with
   `cargo test -p rvw-server --test navigation_fixtures -- <part of a path>`.
+
+## Comparing two builds on real code
+
+A fixture shows the case a change set out to fix, not what else it moved.
+Before review, and again in review, dump every answer for a real source tree
+with the build on `main` and with the branch, and compare the two:
+
+```sh
+make client
+cargo run --release -p rvw-server --example navigation-answers -- <tree> main.txt
+# check out the branch, then
+cargo run --release -p rvw-server --example navigation-answers -- <tree> branch.txt
+diff main.txt branch.txt
+```
+
+Use any tree on disk with code in the languages the change touches; none is
+kept in the repository. Run it in the isolated environment `AGENTS.md`
+describes. Each line is one name: `path:line:column`, the name, and the
+answer the reader gets on following it: `jump <badge> <target>`,
+`list <badge> <targets>` (sorted, `and more` when cut short), `outside`,
+`nothing` or `name only`. Positions are relative to the tree, so two copies of
+it compare equal, and two runs of one build give identical files. Abseil
+(822 indexed files, about 420,000 names) gives a 75 MB file in about 2 s.
+
+Read every changed line and decide whether it got better or worse; the
+command does not judge. An answer that was right, or a list, on `main` and is
+wrong on the branch is a blocker under the merge rule in `AGENTS.md`, even
+when every fixture passes.
