@@ -5,7 +5,8 @@
 **Decision.** Electron, as a thin window around the web client the daemon serves. The same client
 also opens in a paired browser on the same machine.
 
-**Status.** Accepted 2026-12-12.
+**Status.** Accepted 2026-12-12; the shell's details (pairing, link handoff, installation) are
+proposed.
 
 **Reason.** From the owner's daily use: an app-mode browser window closes with the browser, is
 hard to find in the window switcher and cannot be brought forward, so links from a chat open new

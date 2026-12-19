@@ -11,7 +11,7 @@ cannot say. The writing rules are in `AGENTS.md` under "Writing the documents".
 | [security.md](security.md) | Trust boundaries and the security requirements, each with the code that enforces it |
 | [agents.md](agents.md) | Which operations MCP and `rvw` offer, rules across tools, limits an agent can hit |
 | [budgets.md](budgets.md) | Every performance budget with its latest number, date and commit (read by `desktop/acceptance.mjs`) |
-| [roadmap.md](roadmap.md) | What works today, what is next, open questions |
+| [roadmap.md](roadmap.md) | What is next and the open questions |
 | [planned.md](planned.md) | What is decided about work not yet built, and what it must satisfy |
 | [decisions/README.md](decisions/README.md) | Index of D1–D35 with status; the records are on [principles.md](decisions/principles.md), [platform.md](decisions/platform.md), [reviews.md](decisions/reviews.md), [reading.md](decisions/reading.md) and [assistant.md](decisions/assistant.md) |
 | [mockups/](mockups/README.md) | Pictures used to choose the window's layout; the client is the reference |

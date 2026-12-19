@@ -11,7 +11,7 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 
 | # | Decision | Status | Page |
 | --- | --- | --- | --- |
-| D1 | [Application shell](platform.md#d1-application-shell) | Accepted 2026-12-12 | platform |
+| D1 | [Application shell](platform.md#d1-application-shell) | Accepted 2026-12-12; shell details proposed | platform |
 | D2 | [Code viewer](platform.md#d2-code-viewer) | Accepted 2026-12-12 | platform |
 | D3 | [Navigation without a language server](reading.md#d3-navigation-without-a-language-server) | Proposed; parser tier built, index and language-server tiers not | reading |
 | D4 | [Enforcing a blocking review](reviews.md#d4-enforcing-a-blocking-review) | Accepted as built | reviews |
@@ -25,7 +25,7 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D12 | [Settings](principles.md#d12-settings) | Accepted 2026-12-11; one point open | principles |
 | D13 | [A diff is a layer](principles.md#d13-a-diff-is-a-layer) | Accepted 2026-12-11; the control's form is D29 | principles |
 | D14 | [Changing code from inside Review Master](assistant.md#d14-changing-code-from-inside-review-master) | Under consideration | assistant |
-| D15 | [Pointing, not a cursor](reading.md#d15-pointing-not-a-cursor) | From the owner 2026-12-11; built except the symbols list | reading |
+| D15 | [Pointing, not a cursor](reading.md#d15-pointing-not-a-cursor) | From the owner 2026-12-11; arrow-key target proposed; built except the symbols list | reading |
 | D16 | [Who answers a question](assistant.md#d16-who-answers-a-question) | Settled 2026-12-11; routing of `q` superseded by D25 and D27 | assistant |
 | D17 | [Agent-facing guidance assumes capable agents](principles.md#d17-agent-facing-guidance-assumes-capable-agents) | Accepted 2026-12-11 | principles |
 | D18 | [The submission sets the response options](reviews.md#d18-the-submission-sets-the-response-options) | From the owner 2026-12-11; additions proposed; built | reviews |
