@@ -2451,6 +2451,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             // The value of a Rust struct literal's field is an ordinary
             // expression, not a member.
             ("field_initializer", f) if f != "value" => Some(""),
+            // So is the field named before the `:` in a struct pattern. The
+            // shorthand `Widget { x }` is the new binding itself.
+            ("field_pattern", "name") if self.node.kind() == "field_identifier" => Some(""),
             _ => None,
         };
         if let Some(key) = receiver

@@ -375,6 +375,19 @@ fn references_rank_changed_files_and_filter_languages() {
     );
 }
 
+// A field named in a struct pattern is not a use of the local it is spelled like.
+#[test]
+fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
+    let mut index = Index::default();
+    let src = "fn f(expr: E) {\n    let E::U { expr: e } = expr;\n    use_it(expr, e);\n}";
+    add(&mut index, "a.rs", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.rs", 1, 6, 0) else {
+        panic!()
+    };
+    let lines = targets.iter().map(|t| (t.span.line, t.span.columns[0]));
+    assert_eq!(lines.collect::<Vec<_>>(), [(2, 28), (3, 12)]);
+}
+
 #[test]
 fn aliases_resolve_in_their_own_modules() {
     for (path, source, other, dependency) in [
