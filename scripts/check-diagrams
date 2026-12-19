@@ -57,6 +57,29 @@ for f in files:
             print(f"{f}: link to missing heading {target}")
             failed = True
 
+# The counts in docs/parser-support.md must match the rows of its pages.
+idx = pathlib.Path("docs/parser-support.md").read_text()
+pages = re.findall(r"^\| \[[^]]+\]\(parser-support/([a-z-]+)\.md\)((?: \| \d+)+) \|$", idx, flags=re.M)
+labels = re.findall(r"^\| ([A-Z][^|]*?) \| [^|]+ \| \d+ \|$", idx, flags=re.M)
+own = {"all": "every-language", "js": "javascript-typescript", "ts": "javascript-typescript", "py": "python", "cs": "csharp"}
+status, where = {}, {}
+for page, _ in pages:
+    for row in re.findall(r"^\|.*`[a-z]+\.[a-z]+\.[a-z0-9-]+`.*\|$", (pathlib.Path("docs/parser-support") / f"{page}.md").read_text(), flags=re.M):
+        cells = row.strip("|").split(" | ")
+        ids, sts = re.findall(r"`([a-z]+\.[a-z]+\.[a-z0-9-]+)`", cells[-1]), [s.strip() for s in cells[-2].split("<br>")]
+        for i, s in zip(ids, sts * len(ids) if len(sts) == 1 else sts):
+            status[i] = s
+            where.setdefault(i, []).append(page)
+home = {i: own.get(i.split(".")[0], i.split(".")[0]) if own.get(i.split(".")[0], i.split(".")[0]) in w else w[0] for i, w in where.items()}
+want = [f"{p} {' '.join(str(sum(1 for i in status if home[i] == p and status[i] == l)) for l in labels)}" for p, _ in pages]
+want += [f"{l} {sum(1 for s in status.values() if s == l)}" for l in labels] + [f"total {len(status)}"]
+have = [f"{p} {' '.join(n.split())}".replace(" |", "") for p, n in pages]
+have += [f"{l} {n}" for l, n in re.findall(r"^\| ([A-Z][^|]*?) \| [^|]+ \| (\d+) \|$", idx, flags=re.M)] + ["total " + re.search(r"\*\*Total\*\* \| \| \*\*(\d+)", idx)[1]]
+for w, h in zip(want, have):
+    if w != h:
+        print(f"docs/parser-support.md: counts '{h}' should be '{w}'")
+        failed = True
+
 sys.exit(1 if failed else 0)
 PY
 
