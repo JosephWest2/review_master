@@ -72,6 +72,13 @@ fn operation(
             s => s.replace('_', "-"),
         };
         let mut arg = Arg::new(field).long(long);
+        // The schema's field description is the one text for MCP and help.
+        // An MCP repo must be absolute, while the command resolves relative paths.
+        if field != "repo"
+            && let Some(help) = schema["properties"][field]["description"].as_str()
+        {
+            arg = arg.help(help.to_owned());
+        }
         if schema["properties"][field]["type"] == "boolean" {
             arg = arg.action(ArgAction::SetTrue);
         }
@@ -79,9 +86,6 @@ fn operation(
             arg = arg
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
-        }
-        if field == "base" {
-            arg = arg.help("Base commit, or null to remove the comparison");
         }
         if field == "state" {
             arg = arg.help("Set the state to addressed, declined, resolved or open (reopen)");

@@ -143,6 +143,34 @@ fn occupied_port_does_not_prevent_help_or_isolated_startup() {
     home.stop();
 }
 
+/// Command help reads each field's text from the operation schema, so MCP and
+/// the command line cannot drift apart.
+#[test]
+fn command_help_uses_the_schema_field_descriptions() {
+    let home = Home::new();
+    for (command, field) in [
+        ("submit", "head"),
+        ("submit", "base"),
+        ("revise", "base"),
+        ("wait", "until"),
+        ("wait", "session"),
+        ("decide", "key"),
+    ] {
+        let op = rvw_server::operations::OPERATIONS
+            .iter()
+            .find(|op| op.command == command)
+            .unwrap();
+        let schema = op.input();
+        let text = schema["properties"][field]["description"].as_str().unwrap();
+        let help = success(home.command().args([command, "--help"]).output().unwrap());
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words(&help).contains(&words(text)),
+            "{command} {field}: {help}"
+        );
+    }
+}
+
 #[test]
 fn concurrent_start_and_stop() {
     let home = Home::new();
