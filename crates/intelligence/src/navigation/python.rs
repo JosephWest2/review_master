@@ -140,9 +140,9 @@ pub(super) struct Declared {
 }
 
 impl Symbols {
-    /// After `global` or `nonlocal`, the function's writes to the name rebind
-    /// the module's or the enclosing function's binding, so they are uses of
-    /// it rather than local definitions. A global that no module-level
+    /// After `global` or `nonlocal`, the function's writes and imports to the
+    /// name rebind the module's or the enclosing function's binding, so they
+    /// are uses of it rather than local bindings. A global that no module-level
     /// statement binds is created by the functions that assign it: their
     /// assignments stay as they are, since there is nothing else to reach.
     pub(super) fn bind_declared(&mut self, declared: Vec<Declared>) {
@@ -167,6 +167,13 @@ impl Symbols {
             {
                 continue;
             }
+            // An import into the name rebinds it the same way as an assignment.
+            self.imports.retain(|i| {
+                !(i.local
+                    && i.class.is_none()
+                    && i.scope.start == scope
+                    && binding(&i.alias) == &*name)
+            });
             let Some(defs) = self.definitions.get_mut(&name) else {
                 continue;
             };

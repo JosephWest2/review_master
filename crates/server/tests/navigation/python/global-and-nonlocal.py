@@ -37,6 +37,17 @@ def configure():
     return sep
     #      ^ outside
 
+# An import inside the function rebinds the module's name too.
+def kind_thunk(mode):
+    global kind
+    kind = None
+    # ^ jump kind-module
+    from os import stat as kind
+    return kind(mode)
+    #      ^ jump kind-module
+kind = kind_thunk
+# ^ def kind-module
+
 # Without `global`, an assignment makes a new local.
 def fresh():
     count = 1
