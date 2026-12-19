@@ -490,3 +490,88 @@ async fn rubric_preserves_existing_texts_and_accepts_free_form_advice() {
         );
     }
 }
+
+#[tokio::test]
+async fn saved_values_for_removed_keys_are_dropped_on_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let manager = manager_with_vault(dir.path(), vault.clone()).await;
+    let call = |action, input| manager.execute(action, "command_line".into(), None, input);
+    let set = REGISTRY["options.sets.seen"].default.clone();
+    call(
+        Action::Change,
+        json!({"changes":[{"key":"review.undo_ms","value":77},{"key":"options.sets.mine","value":set}]}),
+    )
+    .await
+    .unwrap();
+    // A batch recorded by an earlier build that still declared a removed key.
+    let change = |key, old, new| json!({"scope":"","key":key,"old":old,"new":new,"restart":false});
+    let mixed = manager
+        .store
+        .apply_settings(
+            manager.snapshot().runtime(),
+            Some((
+                "command_line".into(),
+                json!({"changes":[
+                    change("notify.non_blocking", Value::Null, json!(false)),
+                    change("viewer.fold_unchanged", json!(true), json!(false)),
+                ],"restart":false,"undo_of":null}),
+            )),
+        )
+        .await
+        .unwrap();
+    // The earlier build wrote the live key to the file. The removed one is gone from it.
+    let config = dir.path().join("config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[notify]\nnon_blocking = false\n")).unwrap();
+    drop(manager);
+
+    let manager = manager_with_vault(dir.path(), vault).await;
+    let call = |action, input| manager.execute(action, "command_line".into(), None, input);
+    let user = manager.snapshot().0;
+    assert_eq!(at(&user, "", "review.undo_ms"), 77);
+    assert_eq!(at(&user, "", "notify.non_blocking"), false);
+    assert!(!at(&user, "", "options.sets.mine").is_null());
+    assert!(at(&user, "", "viewer.fold_unchanged").is_null());
+
+    let listed = call(Action::SettingsList, json!({})).await.unwrap();
+    assert!(listed.get("file_error").is_none(), "{listed}");
+    let keys = listed["settings"].as_array().unwrap();
+    assert!(keys.iter().any(|s| s["key"] == "options.sets.mine"));
+    assert!(!listed.to_string().contains("viewer.fold_unchanged"));
+
+    let changed = call(
+        Action::Change,
+        json!({"changes":[{"key":"review.undo_ms","value":88}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(manager.snapshot().number("review.undo_ms"), 88);
+
+    // Undo of the mixed batch restores the live key and skips the removed one.
+    let undone = call(Action::Undo, json!({"id":mixed})).await.unwrap();
+    assert_eq!(undone["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(undone["changes"][0]["key"], "notify.non_blocking");
+    let user = manager.snapshot().0;
+    assert!(at(&user, "", "notify.non_blocking").is_null());
+    assert_eq!(at(&user, "", "review.undo_ms"), 88);
+    assert!(!std::fs::read_to_string(&config).unwrap().contains("viewer"));
+}
+
+#[test]
+fn a_user_file_naming_a_removed_key_is_refused_like_any_unknown_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = |text: &str| {
+        std::fs::write(dir.path().join("config.toml"), text).unwrap();
+        User::read(dir.path()).err().map(|e| e.to_string())
+    };
+    let unknown = refusal("[review]\nundo_ms = 77\n[viewer]\nnot_a_setting = true\n");
+    assert!(unknown.is_some());
+    for text in [
+        "[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = true\n",
+        "[review]\nundo_ms = 77\n[viewer.split]\nsync_scroll = false\n",
+    ] {
+        assert_eq!(refusal(text), unknown);
+    }
+}

@@ -163,8 +163,13 @@ fn capture_revisions(code: &Code, old: &User, next: &User, scopes: BTreeSet<Stri
     revisions
 }
 
+// History keeps a key the registry no longer declares, but the settings do not.
+// Otherwise every later list, change and undo would fail on it.
 fn apply_changes(user: &mut User, changes: &[Value]) {
     for c in changes {
+        if declaration(c["key"].as_str().unwrap()).is_err() {
+            continue;
+        }
         put(
             user,
             c["scope"].as_str().unwrap(),
@@ -673,6 +678,9 @@ impl Manager {
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
             let scope = change["scope"].as_str().unwrap();
+            if declaration(key).is_err() {
+                continue;
+            }
             if !scope.is_empty() {
                 scopes.insert(scope.to_owned());
             }

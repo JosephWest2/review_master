@@ -295,20 +295,6 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         ),
         (
-            "viewer.split.sync_scroll",
-            true,
-            "Scroll both sides together in split view.",
-            BOTH,
-            true,
-        ),
-        (
-            "viewer.fold_unchanged",
-            false,
-            "Fold unchanged lines by default.",
-            BOTH,
-            true,
-        ),
-        (
             "notify.non_blocking",
             true,
             "Notify me about non-blocking reviews.",
