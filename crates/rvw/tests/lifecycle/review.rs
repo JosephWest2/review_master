@@ -4060,15 +4060,7 @@ fn settings_stalled_keyring_has_a_deadline_and_does_not_block_submit() {
 fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
     let h = Home::repo();
     let (entered, inherited) = ("entered-key-7c1e", "inherited-key-52b9");
-    // The daemon and its keyring helper see only an absent, private bus.
-    let mut command = h.command();
-    command
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}", h.root.path().join("no-bus").display()),
-        )
-        .env("XDG_RUNTIME_DIR", h.root.path());
-    for name in [
+    let names = [
         "RVW_ASSISTANT_API_KEY",
         "RVW_API_KEY",
         "ASSISTANT_API_KEY",
@@ -4076,15 +4068,49 @@ fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
-    ] {
-        command.env(name, inherited);
-    }
-    let mut server = Home::foreground_with(command);
-    let value = |name: &str| h.rvw(&["config", "get", name])["settings"][0]["value"].clone();
+    ];
+    // Every command, and the daemon the first one starts, sees only an absent,
+    // private bus. The keys in the command's environment must stay there.
+    let rvw = || {
+        let mut command = h.agent();
+        command.env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", h.root.path().join("no-bus").display()),
+        );
+        for name in names {
+            command.env(name, inherited);
+        }
+        command
+    };
+    let value = |name: &str| {
+        parse(&success(
+            rvw().args(["config", "get", name]).output().unwrap(),
+        ))["settings"][0]["value"]
+            .clone()
+    };
     let address = value("assistant.address");
     assert!(value("assistant.api_key").is_null());
-    let mut child = h
-        .agent()
+    let pid = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let socket = tokio::net::UnixStream::connect(h.data().join("daemon.sock"))
+                .await
+                .unwrap();
+            socket.peer_cred().unwrap().pid().unwrap()
+        });
+    let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let variables = environ.split(|b| *b == 0).collect::<Vec<_>>();
+    let has = |name: &str| {
+        let prefix = format!("{name}=");
+        variables.iter().any(|v| v.starts_with(prefix.as_bytes()))
+    };
+    assert!(has("DBUS_SESSION_BUS_ADDRESS") && has("HOME"));
+    for name in names.into_iter().chain(["RVW_SESSION", "XDG_CACHE_HOME"]) {
+        assert!(!has(name), "{name} reached the daemon");
+    }
+    let mut child = rvw()
         .args([
             "config",
             "set",
@@ -4105,6 +4131,24 @@ fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
     assert!(value("assistant.api_key").is_null());
     assert_eq!(value("assistant.address"), address);
     assert_eq!(h.rvw(&["config", "log"])["events"], json!([]));
+    h.stop();
+    // `rvw serve` keeps its whole environment, so the daemon itself must not import.
+    let mut command = h.command();
+    command
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", h.root.path().join("no-bus").display()),
+        )
+        .env("XDG_RUNTIME_DIR", h.root.path());
+    for name in names {
+        command.env(name, inherited);
+    }
+    let mut server = Home::foreground_with(command);
+    assert!(value("assistant.api_key").is_null());
+    // Stop first, so the scan sees the finished daemon.log and nothing moves.
+    h.stop();
+    server.wait().unwrap();
+    assert!(h.data().join("daemon.log").exists());
     let mut pending = vec![h.root.path().to_owned()];
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(dir).unwrap() {
@@ -4124,8 +4168,6 @@ fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
             }
         }
     }
-    h.stop();
-    server.wait().unwrap();
 }
 
 #[test]
