@@ -37,3 +37,15 @@ func overs(key string) over {
     //          ^ jump over-param
     //                ^ jump local-key
 }
+
+type Cell struct{ v int }
+//                ^ def cell-field
+
+type Grid [][]Cell
+
+func grid(v int) Grid {
+//        ^ def grid-param
+    return Grid{{{v: v}}}
+    //            ^ jump cell-field
+    //               ^ jump grid-param
+}
