@@ -2790,12 +2790,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 matches!((m.kind(), bare), ("block", true) | ("source_file", _))
                     || m.parent().is_some_and(|i| i.kind() == "mod_item")
             });
-            // Only a trait's body declares an associated type.
             let named = |n: Node, name| field_text(n, "name", self.source) == name;
             let item = field_text(p, "name", self.source);
             let declared = module.is_some_and(|m| {
                 m.named_children(&mut m.walk())
-                    .filter(|c| named(*c, trait_name))
+                    .filter(|c| c.kind() == "trait_item" && named(*c, trait_name))
                     .filter_map(|c| c.child_by_field_name("body"))
                     .any(|b| {
                         b.named_children(&mut b.walk())

@@ -54,9 +54,35 @@ pub trait Sup {
     type Out;
 }
 
-pub trait Shape: Sup {}
+pub trait Shape: Sup {
+    type Other;
+}
 pub fn supertrait(_: impl Shape<Out = u8>) {}
 //                              ^ nothing
+
+// A constant of the name is not the associated type.
+mod constants {
+    pub trait Shape2 {
+        type Out;
+    }
+}
+
+pub trait Shape2: Sup {
+    const Out: u8;
+}
+pub fn constant(_: impl Shape2<Out = u8>) {}
+//                             ^ nothing
+
+// Only a trait declares the type: a disabled module of the name names the
+// standard library's `Iterator`.
+pub mod disabled {
+    #[cfg(any())]
+    mod Iterator {
+        type Item;
+    }
+    pub fn f(_: impl Iterator<Item = u8>) {}
+    //                        ^ nothing
+}
 
 // A function named for the trait declares no associated type.
 mod function {
