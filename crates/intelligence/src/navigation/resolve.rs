@@ -369,7 +369,12 @@ impl Index {
                     && class.import_visible(i, n)
                     && self.binds_path_module(f, n, path, i)
             });
-            return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new());
+            let module = self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new());
+            // Outside from the statement's own member only means that the
+            // member was not found: then the name answers as any other does.
+            if !matches!(module, Some(Answer::Outside { line, .. }) if line == Some(path.line)) {
+                return module;
+            }
         }
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
