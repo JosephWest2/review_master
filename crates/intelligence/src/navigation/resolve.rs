@@ -188,9 +188,22 @@ fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
     let g = f.symbols.grammar;
     (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
-        // A qualified name, as in `ns::N<1>`, is never a template parameter.
-        && !(g == Grammar::Cpp && d.type_parameter && n.qualified)
+        // A qualified name, as in `ns::N<1>`, is never a template parameter,
+        // nor a global where the file declares a type of that name in a
+        // namespace.
+        && !(g == Grammar::Cpp
+            && n.qualified
+            && (d.type_parameter || d.owner.is_none() && namespace_type(f, &n.name)))
         && !go_bare_field(f, n, d)
+}
+fn cpp_namespace(f: &File, owner: &Option<Name>) -> bool {
+    owner
+        .as_ref()
+        .is_some_and(|w| matches!(f.symbols.cpp.scopes.get(w), Some(Some((_, true)))))
+}
+fn namespace_type(f: &File, name: &str) -> bool {
+    f.named(name)
+        .any(|o| o.kind == Kind::Type && cpp_namespace(f, &o.owner))
 }
 /// A member of a Go anonymous struct or interface is named through a value
 /// or as a key, never by a bare name, such as the qualifier of a parameter's
@@ -519,9 +532,11 @@ impl Index {
             {
                 continue;
             }
+            // A C++ namespace member or nested type still names itself.
             if !d.local
                 && d.owner.is_some()
                 && d.class.is_none()
+                && !(own && g == Cpp && (d.kind == Kind::Type || cpp_namespace(f, &d.owner)))
                 && (d.owner.as_deref() != f.owner(n)
                     || matches!(
                         g,

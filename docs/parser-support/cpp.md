@@ -14,10 +14,9 @@ a use reaches the declaration in the class.
 
 Wrong today: inside an out-of-line member body or a namespace, a name jumps to a global of the same
 name in the cases listed under a member used inside a method, and in a template that does not parse
-cleanly a constrained parameter used as a type jumps to a type of that name. A namespace's template,
-as in `qn::T<int>` and at its own declaration, jumps to a type `T` outside the namespace. A
-namespace alias (`namespace g2 = geo;`) gets no answer. The standard library is not read, and
-templates and overloads are not resolved.
+cleanly a constrained parameter used as a type jumps to a type of that name. A namespace alias
+(`namespace g2 = geo;`) gets no answer. The standard library is not read, and templates and
+overloads are not resolved.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on hover](#documentation-on-hover), [Highlighting and files](#highlighting-and-files).
 
@@ -34,7 +33,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | Namespace alias | `namespace g2 = geo; g2::area()` | No. `g2` gets nothing. | Gap, to fix | `cpp.imp.namespace-alias` [#350](https://github.com/JosephWest2/review_master/issues/350) |
 | Template type parameter | `struct T {};` then `template<class T> T max(T a, T b)` | Yes, for `class`, `typename`, packs and template template parameters, and in a member defined outside the class. `T` jumps to the parameter inside the template and to the struct outside it. | Works | `cpp.def.template-type-parameters` |
 | Constrained template parameter | `struct T {};` then `template <C T> void f(T t)` | Yes, also for `std::integral T`, `ns::C<int> T`, `C... Ts` and a default. `T` jumps to the parameter inside the template and to the struct outside it. | Works | `cpp.def.constrained-template-parameters` |
-| Namespace template named like a type outside the namespace | `struct T {};` then `namespace qn { template <class> struct T {}; }` and `qn::T<int> x;` | `qn::T` jumps to the struct `T` instead of the namespace's template, inside a template, a function or at file scope, and so does `T` at the template's own declaration. | Wrong, to fix | `cpp.def.qualified-template-name-namesake` [#467](https://github.com/JosephWest2/review_master/issues/467) |
+| Namespace template named like a type outside the namespace | `struct T {};` then `namespace qn { template <class> struct T {}; }` and `qn::T<int> x;` | `qn::T` gives the list other qualified names give, never a jump to the struct `T`. `T` at the template's own declaration, and any type's own name in a namespace or class, jumps to itself. | List | `cpp.def.qualified-template-name-namesake` |
 | Template type parameter in a template that does not parse cleanly | A macro the parser cannot expand, such as `CONSTEXPR_M civil_time(const civil_time<U>&)`, inside the template | The parameter is not declared, so its uses get nothing. A constrained parameter used as a type answers as if it were not there: nothing, or a type of that name outside the template. | Gap, to fix | `cpp.def.template-type-parameters-misparsed` [#449](https://github.com/JosephWest2/review_master/issues/449) |
 | Other parameters | `int run(int (*f)(int n))`, `template<int N>`, `requires(T v) {…}` | Yes, and each stays inside its own parameter list. | Works | `cpp.def.prototype-parameter-scope` |
 | Overloads and specializations | `void f(int); void f(double); f(1);` | All are declarations. A use gives a list of every one. | List | `cpp.def.overloads-and-specializations-listed` |
