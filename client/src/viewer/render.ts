@@ -480,9 +480,7 @@ export function renderCode(
   // The wrapped row under the mouse and how far into it, noted while the
   // rows on screen match the measured heights. A zoom or resize relays the
   // rows out and puts that spot back under the mouse, if it has not moved.
-  let reading:
-    | { row: number; into: number; from: ReturnType<typeof looker> }
-    | undefined;
+  let reading: { row: number; into: number; at: [number, number] } | undefined;
   function noteReading() {
     if (!wrap || devicePixelRatio !== laidOut || host.clientWidth !== width)
       return;
@@ -495,9 +493,17 @@ export function renderCode(
     reading = {
       row,
       into: host.scrollTop + y - heights.top(row),
-      from: looker(),
+      at: screenAt(),
     };
   }
+  // Where the mouse is on the screen. A zoom keeps this, and the pointer
+  // events of one position give separate objects with the same value.
+  function screenAt(): [number, number] {
+    const at = looker();
+    return at ? [at.x * devicePixelRatio, at.y * devicePixelRatio] : [NaN, NaN];
+  }
+  const sameSpot = (noted: [number, number]) =>
+    screenAt().every((v, i) => Math.abs(v - noted[i]) < 0.5);
   // A spot inside a row that may have become shorter.
   const within = (into: number, rowHeight: number) =>
     into < rowHeight ? into : Math.max(0, rowHeight - 1);
@@ -1232,7 +1238,7 @@ export function renderCode(
         !fontChanged &&
         followsMouse() &&
         reading &&
-        reading.from === looker()
+        sameSpot(reading.at)
           ? readingY()
           : undefined;
       // Ignore the sliver of the previous row left by fractional scroll

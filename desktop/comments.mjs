@@ -499,13 +499,15 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await postUnderPointer([690, 420], "head", path, "Scrolled after a quick zoom round trip");
   // Wrapped rows are taller than a line. With the mouse resting on the code
   // while wrap mode opens a new viewer, a resize or a late zoom recheck must
-  // leave the same line under it.
+  // leave the same line under it, and so must a zoom after a click.
   await open();
   await page.mouse.move(690, 420);
   await press("y");
   await page.locator(".code.wrap").waitFor();
-  const under = () =>
-    page.evaluate(() => document.elementFromPoint(690, 420).closest(".row").dataset.row);
+  const under = (y = 420) =>
+    page.evaluate((y) => document.elementFromPoint(690, y).closest(".row").dataset.row, y);
+  const frames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const row = await under();
   const moved = [];
   for (const [name, change] of [
@@ -514,12 +516,38 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
     ["late zoom recheck", () => zoomBackBeforeNextFrame(page, zoom)],
   ]) {
     await change();
-    await page.evaluate(
-      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-    );
+    await frames();
     const now = await under();
     if (now !== row) moved.push(`${name}: row ${row} to ${now}`);
   }
+  // Zoom after a click, with no mouse move between them. A scroll event can
+  // redraw the viewer at the new scale before its rows are laid out again,
+  // so send one with the first resize at that scale.
+  await open();
+  await labels.evaluate((el) => {
+    el.scrollTop = 700;
+  });
+  await frames();
+  await frames();
+  await page.mouse.move(690, 410);
+  await page.mouse.down();
+  await page.mouse.up();
+  await frames();
+  const clicked = await under(410);
+  await labels.evaluate((el) => {
+    const scale = devicePixelRatio;
+    const zoomed = () => {
+      if (devicePixelRatio === scale) return;
+      removeEventListener("resize", zoomed);
+      el.dispatchEvent(new Event("scroll"));
+    };
+    addEventListener("resize", zoomed);
+  });
+  await zoom("=", 1.1);
+  await zoom("-", 1);
+  await frames();
+  const now = await under(410);
+  if (now !== clicked) moved.push(`zoom after a click: row ${clicked} to ${now}`);
   assert.deepEqual(moved, []);
   await press("y");
   await page.locator(".code:not(.wrap)").waitFor();
