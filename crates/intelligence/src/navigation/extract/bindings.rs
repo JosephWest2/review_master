@@ -1170,8 +1170,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             0..0
         } else if kind == Variable
             && !matches!(g, Grammar::Python | Grammar::Php)
-            // A Go package variable is visible in the whole package.
-            && (local || g != Grammar::Go)
+            // A Go package variable is visible in the whole package. Error
+            // recovery can leave a `:=` at file level, which is not one.
+            && (local || g != Grammar::Go || k == "short_var_declaration")
             && !matches!(
                 k,
                 "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"

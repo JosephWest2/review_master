@@ -1,4 +1,4 @@
-// entry: go.def.package-var-before-declaration
+// entry: go.def.package-clause
 //
 // The name in a package clause names nothing, also when the file imports a
 // package of that name.

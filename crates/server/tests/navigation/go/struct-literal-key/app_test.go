@@ -13,7 +13,7 @@ func table() {
     }{
         {addr: addr},
         //^ jump table-field
-        //     ^ jump table-local; known failure: gets list table-local, table-field
+        //     ^ jump table-local
     }
     _ = tests
 }

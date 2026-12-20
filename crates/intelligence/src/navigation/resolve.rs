@@ -194,6 +194,17 @@ fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
 fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
+    // A Go field is named by its declaration, through a value or as a key,
+    // never by a bare name, such as one of an anonymous struct's in a
+    // signature.
+    if g == Grammar::Go
+        && kind == Kind::Field
+        && matches!(n.role, Role::Read | Role::Call | Role::Qualifier)
+        && n.receiver.is_none()
+        && n.kind != OccurrenceKind::Definition
+    {
+        return false;
+    }
     accepts(g, n.role, kind)
         || g == Grammar::Java
             && n.role == Role::Call
