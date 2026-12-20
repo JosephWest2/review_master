@@ -27,3 +27,17 @@ int start_thread(THREAD_RET(STDCALL *func)(void *), void *arg)
     return create_thread(func, arg);
 //                       ^ jump func
 }
+
+// With an unknown return type, a local `MSG_RET (*process)(SSL *s, ...);`
+// parses cleanly as a call of a call, so its `s` reads as a use, not as the
+// declaration it is.
+int read_message(SSL *s)
+//                    ^ def own-s
+{
+    int (*check)(SSL *s);
+//                    ^ def check-s
+    MSG_RET (*process)(SSL *s, PACKET *pkt);
+//                          ^ def process-s
+//                          ^ jump process-s; known failure: gets list own-s, check-s
+    return check(s);
+}

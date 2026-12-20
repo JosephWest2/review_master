@@ -715,7 +715,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                         .iter()
                         .rev()
                         .find(|e| e.node.kind() == "function_definition")
-                        .is_some_and(|e| !e.node.has_error())
+                        .is_some_and(|e| !e.node.has_error() && !misread_function_pointer(e.node))
                     // `RET(CALL *f)(void *)` with unexpanded macros reads as
                     // a function returning a function, which C does not have.
                     && !matches!(outer, [.., outer_fn, list_fn, _]
