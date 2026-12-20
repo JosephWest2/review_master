@@ -783,6 +783,21 @@ fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
     };
     assert_eq!(uses(2, 24), [("b.cs", 3)]);
     assert_eq!(uses(3, 14), [("a.cs", 3)]);
+    // A type-named qualifier is the parameter's where go-to answers with it:
+    // before an instance member, not before a constant. The type's uses keep
+    // every spelling.
+    let src = "class Dev { public int Lat; public const int Size = 1; }\nrecord V(Dev Dev) : W(Dev.Lat) { int S() => Dev.Size; }";
+    let mut index = Index::default();
+    add(&mut index, "f.cs", src, false);
+    let columns = |line, column| match index.references("f.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(columns(2, 14), [(2, 23)]);
+    assert!(columns(1, 7).contains(&(2, 45)));
     // In another part, a field, a method's parameter, a local and a lambda's
     // parameter claim their names. A namesake type that is not partial is not
     // a part.
