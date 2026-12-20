@@ -25,3 +25,15 @@ func items(id int) Items {
     //            ^ jump item-field
     //                ^ jump items-param
 }
+
+type local map[string]struct{ key int }
+//                            ^ def local-key
+
+type over local
+
+func overs(key string) over {
+//         ^ def over-param
+    return over{key: {key: 1}}
+    //          ^ jump over-param
+    //                ^ jump local-key
+}

@@ -5,3 +5,17 @@ type User struct{ Name string }
 //                ^ def user-name
 
 type Labels map[string]string
+
+type Table map[string]struct{ k, Name int }
+//                               ^ def table-name
+
+type List []struct{ Idx string }
+//                  ^ def list-idx
+
+type Range struct{}
+//   ^ def range-type
+
+type Position struct{ Range Range }
+//                    ^ def position-range
+
+type Params struct{ Position }

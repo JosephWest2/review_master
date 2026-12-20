@@ -35,29 +35,45 @@ impl Index {
             None => (base, None),
         };
         let here = |o: &File| dir.map_or(package(f, o), |d| directory(&o.path) == d);
-        let fields: Vec<_> = self
-            .candidates(f, name)
-            .filter(|(o, d)| d.kind == Kind::Field && d.owner.as_deref() == Some(t) && here(o))
-            .collect();
-        if !fields.is_empty() {
-            return Key::Fields(fields);
-        }
+        let fields = || -> Vec<_> {
+            self.candidates(f, name)
+                .filter(|(o, d)| d.kind == Kind::Field && d.owner.as_deref() == Some(t) && here(o))
+                .collect()
+        };
         let mut types = self
             .candidates(f, t)
             .filter(|(o, d)| d.kind == Kind::Type && d.owner.is_none() && here(o))
             .peekable();
-        if types.peek().is_none() && dir.is_some() {
-            return unseen();
+        if types.peek().is_none() {
+            // A type declared in a function is local, and its fields are
+            // all there is to go by.
+            return match (dir, fields()) {
+                (Some(_), _) => unseen(),
+                (None, hits) if hits.is_empty() => Key::Value,
+                (None, hits) => Key::Fields(hits),
+            };
         }
         for (o, d) in types {
+            // The fields owned by `t` are those of the struct at the end of
+            // its hint, so a key matches them only at that struct's level.
             let hint = d.hint.as_deref().unwrap_or_default();
-            let next = match hint.strip_prefix("[]") {
-                _ if hint == "struct" && steps == 0 => return Key::Struct(Some((o, d))),
-                Some(element) if steps > 0 => element.to_owned() + &"[]".repeat(steps - 1),
-                None if hint != "struct" && hops < 8 => hint.to_owned() + &"[]".repeat(steps),
-                _ => continue,
-            };
-            return self.go_key(o, &next, name, hops + 1);
+            let inner = hint.trim_start_matches("[]");
+            let depth = (hint.len() - inner.len()) / 2;
+            match inner {
+                "struct" if depth == steps => {
+                    let hits = fields();
+                    return match hits.is_empty() {
+                        true => Key::Struct(Some((o, d))),
+                        false => Key::Fields(hits),
+                    };
+                }
+                "struct" | "" => {}
+                _ if depth <= steps && hops < 8 => {
+                    let next = inner.to_owned() + &"[]".repeat(steps - depth);
+                    return self.go_key(o, &next, name, hops + 1);
+                }
+                _ => {}
+            }
         }
         Key::Value
     }

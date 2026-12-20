@@ -225,17 +225,19 @@ impl Index {
             let hits = match self.go_key(f, ty, name, 0) {
                 go::Key::Fields(hits) => Some(hits),
                 // An embedded field is named by its type, which can be one of
-                // the struct's package.
-                go::Key::Struct(Some((o, s))) => Some(
-                    self.candidates(o, name)
-                        .filter(|(other, d)| {
-                            d.kind == Kind::Type
-                                && d.owner.is_none()
-                                && package(o, other)
-                                && !std::ptr::eq(*d, s)
-                        })
-                        .collect(),
-                ),
+                // the struct's package. A key named like the struct can be a
+                // pointer to itself, and one named like any field can be
+                // promoted from an embedded struct: those get the list.
+                go::Key::Struct(Some((o, s))) => {
+                    let unsure = |(_, d): Hit| d.kind == Kind::Field || std::ptr::eq(d, s);
+                    let hits = self.candidates(o, name).filter(|(other, d)| {
+                        d.kind == Kind::Type && d.owner.is_none() && package(o, other)
+                    });
+                    match self.candidates(o, name).any(unsure) {
+                        true => Some(Vec::new()),
+                        false => Some(hits.collect()),
+                    }
+                }
                 go::Key::Struct(None) => Some(Vec::new()),
                 // Read as any other name.
                 go::Key::Value => None,

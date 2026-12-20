@@ -1,8 +1,7 @@
 // entry: go.def.struct-literal-key
 //
 // An embedded field is named by its type, also beside a parameter of the
-// same name. A struct never embeds itself, so a key named like the struct
-// is a type from elsewhere.
+// same name.
 package app
 
 import "time"
