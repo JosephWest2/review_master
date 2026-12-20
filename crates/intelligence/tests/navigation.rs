@@ -388,6 +388,63 @@ fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
     assert_eq!(lines.collect::<Vec<_>>(), [(2, 28), (3, 12)]);
 }
 
+// Where used for a variable leaves out a label spelled like it, and the reverse.
+#[test]
+fn references_keep_labels_and_variables_apart() {
+    for (path, src, variable, label) in [
+        (
+            "a.rs",
+            "fn f() {\n    let outer = 1;\n    'outer: loop { break 'outer; }\n    read(outer);\n}",
+            (2, 9),
+            (3, 6),
+        ),
+        (
+            "a.js",
+            "function f() {\n    let outer = 1;\n    outer: for (;;) { break outer; }\n    read(outer);\n}",
+            (2, 9),
+            (3, 5),
+        ),
+        (
+            "A.java",
+            "class A { void f() {\n    int outer = 1;\n    outer: for (;;) { break outer; }\n    read(outer);\n} }",
+            (2, 9),
+            (3, 5),
+        ),
+        (
+            "a.go",
+            "package p; func f() {\n    outer := 1\nouter: for { break outer }\n    read(outer)\n}",
+            (2, 5),
+            (3, 1),
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, src, false);
+        for ((line, column), expected) in [(variable, 4), (label, 3)] {
+            let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+                panic!("{path}")
+            };
+            assert!(!targets.is_empty(), "{path}");
+            assert!(targets.iter().all(|t| t.span.line == expected), "{path}");
+        }
+    }
+}
+
+// Under `#if`, `case Index key:` reads as a declaration and a label. The name
+// is not a label, so Where used still finds both of its places.
+#[test]
+fn references_reach_a_case_pattern_misread_as_a_label() {
+    let src = "class A { int F(object o) {\n    switch (o) {\n    case int i:\n        return i;\n#if X\n    case Index key:\n        return key.Value;\n#endif\n    }\n    return 0;\n} }";
+    let mut index = Index::default();
+    add(&mut index, "A.cs", src, false);
+    for (line, column) in [(6, 16), (7, 16)] {
+        let Answer::Matches { targets, .. } = index.references("A.cs", line, column, 0) else {
+            panic!()
+        };
+        let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
+        assert_eq!(lines, [6, 7], "{line}:{column}");
+    }
+}
+
 #[test]
 fn aliases_resolve_in_their_own_modules() {
     for (path, source, other, dependency) in [

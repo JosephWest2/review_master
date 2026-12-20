@@ -15,10 +15,10 @@ run. Where a row has several entries, its statuses follow their order.
 
 | Status | Meaning | Entries |
 | --- | --- | ---: |
-| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 187 |
+| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 191 |
 | List | The reader gets a list, by design. Choosing from it needs type inference, which is left to the precise index. | 41 |
-| Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. | 16 |
-| Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. | 74 |
+| Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. | 13 |
+| Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. | 73 |
 | Limit | The reader gets less than the code says, and no fix is planned. | 26 |
 | To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. | 30 |
 | Not supported | The language, file type or construct is not read. | 10 |
@@ -32,7 +32,7 @@ recounts both tables.
 
 | Page | Works | List | Wrong, to fix | Gap, to fix | Limit | To be removed | Not supported |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Every language](parser-support/every-language.md) | 24 | 6 | 3 | 7 | 8 | 8 | 3 |
+| [Every language](parser-support/every-language.md) | 26 | 6 | 2 | 6 | 8 | 8 | 3 |
 | [C](parser-support/c.md) | 13 | 3 | 0 | 5 | 1 | 1 | 2 |
 | [C++](parser-support/cpp.md) | 11 | 3 | 1 | 6 | 2 | 3 | 0 |
 | [C#](parser-support/csharp.md) | 22 | 8 | 1 | 6 | 1 | 4 | 1 |
@@ -41,5 +41,5 @@ recounts both tables.
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 29 | 10 | 2 | 14 | 5 | 2 | 0 |
 | [PHP](parser-support/php.md) | 10 | 1 | 0 | 10 | 1 | 0 | 1 |
 | [Python](parser-support/python.md) | 22 | 4 | 2 | 7 | 5 | 1 | 0 |
-| [Rust](parser-support/rust.md) | 24 | 4 | 4 | 8 | 2 | 11 | 2 |
+| [Rust](parser-support/rust.md) | 26 | 4 | 2 | 8 | 2 | 11 | 2 |
 | [Highlight-only formats](parser-support/highlight-only.md) | 7 | 0 | 0 | 0 | 1 | 0 | 0 |

@@ -323,6 +323,29 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name" | "property",
             ) => Field,
             ("labeled_statement", "label") => Label,
+            ("labeled_statement" | "named_label_statement", "")
+                if p.named_child(0) == Some(self.node) && written_label(self.node) =>
+            {
+                Label
+            }
+            ("label", _)
+                if g == Grammar::Rust
+                    && !matches!(
+                        self.ancestors[i - 1].node.kind(),
+                        "break_expression" | "continue_expression"
+                    ) =>
+            {
+                Label
+            }
+            ("lifetime", _)
+                if g == Grammar::Rust
+                    && matches!(
+                        self.ancestors[i - 1].node.kind(),
+                        "lifetime_parameter" | "for_lifetimes"
+                    ) =>
+            {
+                Lifetime
+            }
             (
                 "parameters"
                 | "formal_parameters"
@@ -867,6 +890,34 @@ impl<'t, 's> Site<'_, 't, 's> {
         if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {
             local = false;
             scope = 0..u32::MAX
+        }
+        // A lifetime covers the item that declares it. A label that only
+        // `break` and `continue` name covers its own statement, so the next
+        // loop can use the same label. A `goto` label covers its function,
+        // or in C# its block. C and C++ labels already did.
+        if matches!(kind, Label | Lifetime) && !matches!(g, Grammar::C | Grammar::Cpp) {
+            local = true;
+            if kind == Lifetime {
+                let [item, _] = outer
+                    .windows(2)
+                    .rev()
+                    .find(|w| matches!(w[1].node.kind(), "type_parameters" | "for_lifetimes"))?
+                else {
+                    return None;
+                };
+                // `for<'a> T: Bound<'a>` covers the whole where predicate.
+                let predicate = item.node.parent().filter(|p| p.kind() == "where_predicate");
+                scope = range(predicate.unwrap_or(item.node));
+            } else if g == Grammar::Rust {
+                scope = range(outer.last()?.node);
+            } else if js || g == Grammar::Java {
+                scope = range(p);
+            } else if g == Grammar::CSharp
+                && let Some(block) = outer.iter().rev().find(|e| e.node.kind() == "block")
+            {
+                // C# can reuse a label in another block of the same method.
+                scope = range(block.node);
+            }
         }
         if !js_variable
             && matches!(

@@ -11,7 +11,7 @@ fn count() -> i32 {
     'outer: loop {
     // ^ def label
         break 'outer;
-        //     ^ jump label; known failure: gets jump local
+        //     ^ jump label
     }
     outer
 //  ^ jump local
@@ -22,15 +22,29 @@ fn repeat() {
     'outer: loop {
     // ^ def label-2
         break 'outer;
-        //     ^ jump label-2; known failure: gets jump function
+        //     ^ jump label-2
     }
 }
 
-// Control: a label with no namesake. Today it gets nothing, not a wrong jump.
+// A label with no namesake.
 fn spin() {
     'spin_loop: loop {
     //  ^ def free-label
         break 'spin_loop;
-        //      ^ jump free-label; known failure: gets nothing
+        //      ^ jump free-label
+    }
+}
+
+// Two loops in a row can use the same label.
+fn twice() {
+    'retry: loop {
+    // ^ def first-retry
+        break 'retry;
+        //     ^ jump first-retry
+    }
+    'retry: loop {
+    // ^ def second-retry
+        break 'retry;
+        //     ^ jump second-retry
     }
 }

@@ -28,6 +28,7 @@ pub enum Kind {
     Variable,
     Parameter,
     Label,
+    Lifetime,
     Macro,
     Declaration,
 }
@@ -40,6 +41,7 @@ enum Role {
     // The left side of a Java access can denote either a value or a type.
     Qualifier,
     Label,
+    Lifetime,
     Macro,
     // A label before `:` or `=` names a member or parameter of something
     // else, never a local: a named argument, a JSX attribute, a

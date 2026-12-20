@@ -160,10 +160,11 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
             Method | Function | Declaration | Type | Macro | Variable | Field | Parameter
         ),
         Role::Label => kind == Label,
+        Role::Lifetime => kind == Lifetime,
         Role::Macro => kind == Macro,
         // A Go embedded field is named by its type.
         Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
-        Role::Read | Role::Key => kind != Label,
+        Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
 }
 /// A Java call through a receiver other than `this` may name a method that

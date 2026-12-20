@@ -5,7 +5,7 @@
 function find($xs) {
     foreach ($xs as $x) {
         if ($x < 0) goto done;
-        //               ^ jump label; known failure: gets nothing
+        //               ^ jump label
     }
     done:
     // ^ def label

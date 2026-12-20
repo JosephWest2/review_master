@@ -15,8 +15,8 @@ list when the repository declares the name. Default imports and export lists giv
 name only. Re-exports and `tsconfig` path aliases give a list, the name only or nothing, and
 several CommonJS export forms give a list or nothing.
 
-Wrong today: a `break` or `continue` label, and a member replaced through an alias of a helper
-such as `const assign = Object.assign`.
+Wrong today: a member replaced through an alias of a helper such as `const assign =
+Object.assign`.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports](#imports-and-exports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 

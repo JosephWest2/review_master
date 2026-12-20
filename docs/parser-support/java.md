@@ -11,9 +11,8 @@ Inherited members and nested types also give a list. A static import is never fo
 outside answer, or a list when a Java file declares the name. A record's accessor (`p.x()`) gets
 no answer.
 
-Wrong today: a `break` or `continue` label jumps to a variable of the same name, and a generic
-type parameter `<T>` jumps to a class of the same name in the package. Annotation types are not
-recognised.
+Wrong today: a generic type parameter `<T>` jumps to a class of the same name in the package.
+Annotation types are not recognised.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
