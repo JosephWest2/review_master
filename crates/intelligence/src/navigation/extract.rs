@@ -370,6 +370,7 @@ impl Grammar {
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
             declared_imports: Vec::new(),
+            python_defaults: Vec::new(),
         };
         if !self.navigable() {
             return Ok(out);
@@ -437,21 +438,38 @@ impl Grammar {
                 }
             }
             if self == Grammar::Python
+                && matches!(kind, "default_parameter" | "typed_default_parameter")
+                && let Some(function) = stack.iter().rev().nth(1).map(|e: &Edge<'_>| e.node)
+                && function.child_by_field_name("type_parameters").is_some()
+                && let Some(value) = node.child_by_field_name("value")
+            {
+                (out.python_defaults).push((range(value), function.start_byte() as u32));
+            }
+            if self == Grammar::Python
                 && matches!(kind, "global_statement" | "nonlocal_statement")
-                && let Some(function) = stack
+                && let Some(item) = stack
                     .iter()
                     .rev()
                     .map(|e: &Edge<'_>| e.node)
                     .find(|n| matches!(n.kind(), "function_definition" | "class_definition"))
-                    .filter(|n| n.kind() == "function_definition")
             {
-                let scope = scope_range(self, function).start;
-                for name in node.named_children(&mut node.walk()) {
-                    if name.kind() == "identifier" {
+                let body = scope_range(self, item);
+                let mut cursor = node.walk();
+                let names = node.named_children(&mut cursor);
+                for name in names.filter(|n| n.kind() == "identifier") {
+                    let name = intern(&mut pool, &source[name.byte_range()]);
+                    // The body then names the outer binding, not a type parameter.
+                    for d in out.definitions.get_mut(&name).into_iter().flatten() {
+                        if d.type_parameter && d.scope.start == item.start_byte() as u32 {
+                            d.hidden = body.clone();
+                        }
+                    }
+                    if item.kind() == "function_definition" {
+                        let global = kind == "global_statement";
                         declared.push(python::Declared {
-                            scope,
-                            name: intern(&mut pool, &source[name.byte_range()]),
-                            global: kind == "global_statement",
+                            scope: body.start,
+                            name,
+                            global,
                         });
                     }
                 }

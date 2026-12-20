@@ -248,6 +248,9 @@ pub struct Symbols {
     imports: Vec<Import>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
+    // Python parameter defaults of a function with type parameters, and the
+    // function's start: they are evaluated outside its type parameters.
+    python_defaults: Vec<(std::ops::Range<u32>, u32)>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
     // An import-only file can contribute bindings to a caller, even when

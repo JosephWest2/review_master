@@ -225,16 +225,30 @@ impl<'t, 's> Site<'_, 't, 's> {
                 let receiver = &self.ancestors[i - j];
                 (receiver.field == "receiver").then(|| up(j + 1)).flatten()
             }
-            (Python, "type" | "splat_type") => {
+            (Python, "type" | "splat_type" | "list_splat" | "ERROR") => {
                 let list = self
                     .ancestors
                     .iter()
                     .rposition(|e| e.node.kind() == "type_parameter")?;
                 let param = self.ancestors.get(list + 1)?.node;
-                // The grammar reads a default `[T = int]` as an error.
-                if self.ancestors[list].node.has_error()
-                    || param.start_byte() != self.python_parameter_start()
-                {
+                let list_node = self.ancestors[list].node;
+                if list_node.has_error() {
+                    // The grammar reads a default, `[T = int]`, as an error, so
+                    // the list is read as text: a parameter is a name after `[`
+                    // or a top-level `,` (and `*` or `**`), before `:`, `=`,
+                    // `,` or `]`. A string or comment there declares nothing.
+                    let before = &self.source[list_node.start_byte()..self.node.start_byte()];
+                    let after = self.source[self.node.end_byte()..].trim_start();
+                    let open = before.matches(['[', '(', '{']).count();
+                    let lead = before.trim_end().trim_end_matches('*').trim_end();
+                    if open != before.matches([']', ')', '}']).count() + 1
+                        || before.contains(['"', '\'', '#'])
+                        || !lead.ends_with(['[', ','])
+                        || !after.starts_with([':', '=', ',', ']'])
+                    {
+                        return None;
+                    }
+                } else if param.start_byte() != self.python_parameter_start() {
                     return None;
                 }
                 let owner = &self.ancestors[list - 1];
