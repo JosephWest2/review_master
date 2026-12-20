@@ -52,6 +52,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | A method call on a variable of an inferred type | `let w = Widget::new(); w.draw();` | A list of every `draw`, in no particular order of type. | List | `all.mem.member-access-lists` |
 | A field | `t.x` with `t: &Widget` | A list of every field `x`. | List | `all.mem.member-access-lists` |
 | A field in a struct literal | `Widget { x: 1 }` | A list of every field `x`. | List | `all.mem.member-access-lists` |
+| A field in a struct pattern | `let Widget { x: a, y } = w;` | A list of every field `x`, as in a struct literal. The shorthand `y` is the new binding. | List | `rust.mem.struct-pattern-fields` |
 | A value in a struct literal | `Widget { x: v, y: name }` with parameters `v` and `name` | Each value jumps to the binding in scope, as in `x: x`, `x: x + 0` and the shorthand `y`. | Works | `rust.def.struct-literal-values` |
 | A trait method called by path | `Shape::area(&w)` | A list. | Gap, to fix | `rust.imp.qualified-paths` [#321](https://github.com/JosephWest2/review_master/issues/321) |
 | A call to a closure held in a variable | `let add = \|a: i32\| a + 1; add(2);` | Jump to the variable. | Works | `rust.def.local-bindings-and-sequential-let` |
