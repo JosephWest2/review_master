@@ -63,6 +63,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | A call with explicit type arguments | `Price<int>()` | Jump when one method has that many type parameters, a list otherwise. | List | `cs.mem.explicit-type-arguments` |
 | `this.M(…)` with extension methods | `this.Render("a")` with `Render(int)` and `Render(this Canvas, string)` | The arguments are counted against the methods and extension methods. A list, possibly with extensions for other types. `this.Render()` with a parameterless `Render()` jumps to it. | Works | `cs.mem.extension-methods-on-this` |
 | C# 14 extension blocks | `extension<T>(Canvas<T> c) { public void Render(string v) {} }` | Their methods appear in lists as extension methods. | To be removed | `cs.mem.extension-blocks` [#339](https://github.com/JosephWest2/review_master/issues/339) |
+| Where used, through an alias of a generic type | `using Options = IOptions<object>;` then `Options o` | `Options` jumps to `IOptions`, but its uses are missing from the uses of `IOptions`, and nothing marks the list as incomplete. | Wrong, to fix | `cs.ref.generic-alias-uses-missed` [#436](https://github.com/JosephWest2/review_master/issues/436) |
 
 ## `using` directives
 

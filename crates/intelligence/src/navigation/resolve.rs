@@ -789,10 +789,31 @@ impl Index {
                     && file.symbols.names[d.pos as usize].span.columns == t.span.columns
             })
         });
+        // The declaration's uses under another spelling, through a renamed
+        // import. From a use of such an alias, its own uses are added too.
+        let declaration = target
+            .as_ref()
+            .filter(|t| local.is_none() && t.kind.is_some());
+        let declaration = declaration
+            .and_then(|t| Some((t, &self.at(t.path, t.span.line, t.span.columns[0])?.1.name)));
+        let reverse = declaration.filter(|(_, name)| {
+            **name != at.name
+                && (file.symbols.imports.iter()).any(|i| i.alias == *at.name && i.visible_at(at))
+        });
         let mut targets = Vec::new();
         let mut skip = offset;
         for changed in [true, false] {
-            for &(id, pos) in self.references.get(&at.name).into_iter().flatten() {
+            let spelled = self.references.get(&at.name).into_iter().flatten().copied();
+            let declared = reverse.and_then(|(_, name)| self.references.get(name));
+            // Collected only once a page reaches them.
+            let aliases = declaration.into_iter().flat_map(|(t, name)| {
+                let sites = self.aliases(file, name, t, changed).into_iter();
+                sites.filter(|&(id, pos)| {
+                    self.files[id as usize].symbols.names[pos as usize].name != at.name
+                })
+            });
+            let declared = declared.into_iter().flatten().copied();
+            for (id, pos) in spelled.chain(declared).chain(aliases) {
                 let f = &self.files[id as usize];
                 if f.changed != changed || !compatible(file, f) {
                     continue;
@@ -843,5 +864,42 @@ impl Index {
             targets,
             truncated: false,
         }
+    }
+
+    /// The uses of the declaration `t`, named `name`, through a renamed import
+    /// in the files whose `changed` matches. A use counts only where go to
+    /// definition jumps to `t`, so a shadowing or unrelated name stays out.
+    fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
+        let mut bound = Vec::new();
+        for (id, f) in self.files.iter().enumerate() {
+            if f.changed != changed || !compatible(from, f) {
+                continue;
+            }
+            for i in f.symbols.imports.iter().filter(|i| i.alias != name) {
+                if i.name == name
+                    // C# `using Alias = N.Work;`
+                    || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
+                {
+                    bound.push((&*i.alias, id as u32));
+                }
+            }
+        }
+        bound.sort_unstable();
+        bound.dedup();
+        let mut spellings = bound.iter().map(|&(alias, _)| alias).collect::<Vec<_>>();
+        spellings.dedup();
+        let mut sites = Vec::new();
+        for alias in spellings {
+            for &(id, pos) in self.references.get(alias).into_iter().flatten() {
+                let f = &self.files[id as usize];
+                if bound.binary_search(&(alias, id)).is_ok()
+                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], false),
+                        Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
+                {
+                    sites.push((id, pos));
+                }
+            }
+        }
+        sites
     }
 }
