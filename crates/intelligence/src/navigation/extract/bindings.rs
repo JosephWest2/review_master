@@ -706,7 +706,22 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else if let Some(handler) = handler {
             scope = range(handler);
         } else if kind == Parameter
-            && (g == Grammar::Cpp || g == Grammar::C && inside_fn)
+            && (g == Grammar::Cpp
+                // Error recovery around an unexpanded macro can make an
+                // expression or a real function's parameters look like a
+                // callback's, so C trusts only a function that parsed cleanly.
+                || g == Grammar::C
+                    && outer
+                        .iter()
+                        .rev()
+                        .find(|e| e.node.kind() == "function_definition")
+                        .is_some_and(|e| !e.node.has_error())
+                    // `RET(CALL *f)(void *)` with unexpanded macros reads as
+                    // a function returning a function, which C does not have.
+                    && !matches!(outer, [.., outer_fn, list_fn, _]
+                        if [outer_fn, list_fn]
+                            .iter()
+                            .all(|e| e.node.kind().ends_with("function_declarator"))))
             && let Some(prototype) = cpp_prototype(outer.iter().rev().map(|e| e.node))
         {
             scope = range(outer.last()?.node).start..range(prototype).end;
