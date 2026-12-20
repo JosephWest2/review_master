@@ -585,8 +585,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 {
                     scope = scope_range(g, e.node);
                     // A parameter can shadow an expression's private name.
-                    if js
-                        && kind == Parameter
+                    // In Java and PHP the function's own name, which comes
+                    // before its parameters, is never a use of one of its
+                    // parameters or PHP locals.
+                    if (js && kind == Parameter || matches!(g, Grammar::Java | Grammar::Php))
                         && let Some(params) = e.node.child_by_field_name("parameters")
                     {
                         scope.start = params.start_byte() as u32;

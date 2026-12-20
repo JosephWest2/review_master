@@ -34,12 +34,13 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A negated match that exits | `if (!(x instanceof String t)) return;` `use(t);` | Yes, for the rest of the block. A complex exit or a loop gives a list. | Works | `java.def.instanceof-guard-exit` |
 | `case` pattern | `case String t when ok(t) -> use(t);` | Yes, in its guard and its own case. | Works | `java.def.switch-case-patterns` |
 | Generic type parameter | `class T` in the package, then `class Box<T> { T value; }` | Not a declaration: every `T`, the one in `<T>` too, jumps to `class T`. Otherwise nothing or a list. | Wrong, to fix | `java.def.generic-type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
-| Annotation type | `public @interface Cached {}` then `@Cached void f()` | No. A list of other `Cached`s, or nothing. † | Gap, to fix | `java.def.annotation-types-not-indexed` [#346](https://github.com/JosephWest2/review_master/issues/346) |
+| Annotation type | `public @interface Cached {}` then `@Cached void f()` | No. `@Cached` is a type use: a list of other types named `Cached`, or nothing. A simple name never matches a field. A qualified name (`@Outer.Cached`) is not covered and can still list a same-named field. | Gap, to fix | `java.def.annotation-types-not-indexed` [#346](https://github.com/JosephWest2/review_master/issues/346) |
 
 ## Uses
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
+| A method's own name, shared by a parameter | `void rollbackOnly(boolean rollbackOnly)` | Never the parameter. A jump to the method, or a list holding the method with its overloads and any same-named field of the class, the field first. | Works | `java.def.declaration-name-vs-variable` |
 | `this.x` | `this.n` | Jump in the innermost named class. Not found gives a list. `super.x` gives a list. | Works | `java.mem.this-receiver` |
 | A bare call with a local of the same name | `int size = 2; return size();` | The call jumps to the method `size`. A call never names a local or parameter. A bare call or `this.size()` never names a field either. A call through another receiver, such as `Wrapper.builder().snapshotName(…)`, keeps a same-named field among its candidates, because Lombok and records generate such methods with no declaration. | Works | `java.def.bare-call-jumps-to-local` |
 | A method call on a variable of a declared type | `void f(View v) { v.render(); }`, `View w = new View(); w.render();` | A list of every `render`, with `View`'s first. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
