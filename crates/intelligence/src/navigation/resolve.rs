@@ -167,15 +167,10 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
 }
-/// A PHP method's or a Go field's or method's own name is its declaration,
-/// never a use of a function, type or class of the same name: it gives the
-/// list other member declarations give.
-fn member_declaration(f: &File, n: &Occurrence) -> bool {
-    matches!(f.symbols.grammar, Grammar::Php | Grammar::Go)
-        && n.kind == OccurrenceKind::Definition
-        && f.named(&n.name).any(|d| {
-            d.owner.is_some() && !d.local && f.symbols.names[d.pos as usize].byte == n.byte
-        })
+/// The declaration whose own name `n` is, other than a parameter.
+fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
+    f.named(&n.name)
+        .find(|d| d.kind != Kind::Parameter && f.symbols.names[d.pos as usize].byte == n.byte)
 }
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
@@ -403,24 +398,26 @@ impl Index {
                 return module;
             }
         }
-        if member_declaration(f, n) {
+        // A declaration's own name is never a use of another declaration. A
+        // PHP method's or property's, or a Go field's or method's, skips the
+        // lexical and package lookup, which can find a function, class, type
+        // or import of that name, and gives the list other member
+        // declarations give. In Go, Rust, C and C# a function's or method's
+        // skips its parameters, as Java's and PHP's do through their scope.
+        let own_declaration = own_declaration(f, n);
+        if own_declaration.is_some_and(|d| matches!(g, Php | Go) && d.owner.is_some() && !d.local) {
             return None;
         }
-        // In Go, Rust, C and C#, as in Java and PHP through its scope, a
-        // function's own name is never a use of one of its parameters.
-        let declared = matches!(g, Go | Rust | C | CSharp)
-            && n.kind == OccurrenceKind::Definition
-            && f.named(name).any(|d| {
-                matches!(d.kind, Kind::Function | Kind::Method)
-                    && f.symbols.names[d.pos as usize].byte == n.byte
-            });
+        let own_function = own_declaration.is_some_and(|d| {
+            matches!(g, Go | Rust | C | CSharp) && matches!(d.kind, Kind::Function | Kind::Method)
+        });
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
-            if declared && d.kind == Kind::Parameter {
+            if own_function && d.kind == Kind::Parameter {
                 continue;
             }
             // A Go case variable is declared before its scope begins.
