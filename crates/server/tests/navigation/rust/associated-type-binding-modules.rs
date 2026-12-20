@@ -41,3 +41,43 @@ pub fn body() {
     let _: Option<Box<dyn Iterator<Item = u8>>> = None;
     //                             ^ nothing
 }
+
+// The trait the module declares has no `Out` of its own: the binding names
+// its supertrait's, so the other `Shape` in the file is not the answer.
+mod shapes {
+    pub trait Shape {
+        type Out;
+    }
+}
+
+pub trait Sup {
+    type Out;
+}
+
+pub trait Shape: Sup {}
+pub fn supertrait(_: impl Shape<Out = u8>) {}
+//                              ^ nothing
+
+// A function named for the trait declares no associated type.
+mod function {
+    use crate::shapes::Shape;
+    pub fn Shape() {}
+    pub fn bound(_: impl Shape<Out = u8>) {}
+    //                         ^ nothing
+}
+
+mod first {
+    pub trait Pair {
+        type Out;
+        //   ^ def first-out
+    }
+}
+
+mod second {
+    pub trait Pair {
+        type Out;
+        //   ^ def second-out
+    }
+    pub fn pair(_: impl Pair<Out = u8>) {}
+    //                       ^ jump second-out; known failure: gets list first-out, second-out
+}

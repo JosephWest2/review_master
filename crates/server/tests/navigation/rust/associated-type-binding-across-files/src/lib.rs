@@ -11,3 +11,14 @@ pub struct Item;
 
 pub fn bound(_: impl Base<Item = Item>) {}
 //                        ^ jump trait-item; known failure: gets list struct
+
+// `self::` names the module's trait, not one declared in the function body.
+pub fn body() {
+    trait Base {
+        type Item;
+    }
+    fn h(_: impl self::Base<Item = u8>) {}
+    //                      ^ jump trait-item; known failure: gets list struct
+    let _: Option<Box<dyn self::Base<Item = u8>>> = None;
+    //                               ^ jump trait-item; known failure: gets list struct
+}
