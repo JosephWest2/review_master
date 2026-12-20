@@ -23,3 +23,15 @@ type Time struct{ time.Time }
 
 var now = Time{Time: time.Now()}
 //             ^ outside; known failure: gets list time-type
+
+// Another struct's field of the same name does not make the key a promoted
+// field: this struct embeds the type.
+type BaseLog struct{}
+//   ^ def baselog-type
+
+type Sink struct{ BaseLog BaseLog }
+
+type Writer struct{ BaseLog }
+
+var writer = Writer{BaseLog: BaseLog{}}
+//                  ^ jump baselog-type

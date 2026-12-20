@@ -2021,11 +2021,19 @@ fn go_value_type(value: Node<'_>) -> Option<(Node<'_>, usize)> {
     };
     Some((t, 0))
 }
-// What a key in a Go type's literal is looked up through: `struct`, a named
-// type, or `[]` before the element of a slice, array or map.
+// What a key in a Go type's literal is looked up through: `struct` and the
+// names of its embedded types, a named type, or `[]` before the element of a
+// slice, array or map.
 fn go_composite(t: Node<'_>, src: &str) -> Option<String> {
     let part = match t.kind() {
-        "struct_type" => return Some("struct".into()),
+        "struct_type" => {
+            let list = t.named_child(0)?;
+            let mut cursor = list.walk();
+            let embedded = (list.named_children(&mut cursor))
+                .filter(|f| f.child_by_field_name("name").is_none())
+                .filter_map(|f| go_composite(f.child_by_field_name("type")?, src));
+            return Some(embedded.fold("struct".into(), |s, e| s + " " + &e));
+        }
         "type_identifier" | "qualified_type" => return Some(src[t.byte_range()].into()),
         "generic_type" => return go_composite(t.child_by_field_name("type")?, src),
         "pointer_type" => return go_composite(t.named_child(0)?, src),
@@ -2743,7 +2751,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         // An element literal of a named type is looked up as `T[]`.
         let named = go_key
             .and_then(|(t, steps)| Some(go_composite(t, self.source)? + &"[]".repeat(steps)))
-            .filter(|t| !t.starts_with('[') && t != "struct");
+            .filter(|t| !t.starts_with('[') && t.split(' ').next() != Some("struct"));
         if let Some(t) = &named {
             n.receiver = Some(t.as_str().into());
         }

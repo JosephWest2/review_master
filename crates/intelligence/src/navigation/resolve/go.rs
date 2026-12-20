@@ -59,7 +59,7 @@ impl Index {
             let hint = d.hint.as_deref().unwrap_or_default();
             let inner = hint.trim_start_matches("[]");
             let depth = (hint.len() - inner.len()) / 2;
-            match inner {
+            match inner.split(' ').next().unwrap_or_default() {
                 "struct" if depth == steps => {
                     let hits = fields();
                     return match hits.is_empty() {
