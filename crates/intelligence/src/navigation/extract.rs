@@ -503,6 +503,7 @@ impl Grammar {
                 grammar: self,
                 typedefs: &conditions.typedefs,
                 aliases: &aliases,
+                receivers: &js_receivers,
             };
             if js {
                 if kind == "class_heritage"
@@ -1624,7 +1625,7 @@ fn javascript_call_writes<'t>(
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
             javascript_record_call(
                 call,
-                site.source,
+                site,
                 outer,
                 &mut forwarded,
                 writes,
@@ -1647,13 +1648,14 @@ fn javascript_record_call<'t>(
         returns_target,
         args,
     }: JavascriptCall<'t>,
-    source: &str,
+    site: &Site<'_, 't, '_>,
     outer: &[JavascriptWrite<'t>],
     forwarded: &mut HashSet<usize>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
     budget: &mut usize,
 ) -> Result<(), Limit> {
+    let source = site.source;
     let JavascriptArgs {
         values: args,
         opaque_tail,
@@ -1729,6 +1731,17 @@ fn javascript_record_call<'t>(
                     prototype,
                     keys: keys.clone(),
                 });
+            }
+            // A bound helper in a variable names its target before the call,
+            // so mark the keys here, ahead of the walk reaching them.
+            if target.start_byte() < site.node.start_byte()
+                && site.receivers.contains(&source[target.byte_range()])
+            {
+                for write in &pending {
+                    if let JavascriptWrite::Members { keys, .. } = write {
+                        mark_write_keys(marked, keys);
+                    }
+                }
             }
             if !pending.is_empty() {
                 let entry = writes
@@ -2116,6 +2129,7 @@ struct Site<'a, 't, 's> {
     grammar: Grammar,
     typedefs: &'a HashMap<usize, usize>,
     aliases: &'a JavascriptAliases<'s, 't>,
+    receivers: &'a HashSet<&'s str>,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.

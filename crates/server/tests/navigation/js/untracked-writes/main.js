@@ -16,6 +16,19 @@ extend({ start() {} });
 lib.start();
 //  ^ list original-start, replacement-start
 
+// The key of a property, not a declaration by itself.
+function impl() {}
+extend({ halt: impl });
+//       ^ def replacement-halt
+lib.halt();
+//  ^ list original-halt, replacement-halt
+
+const define = Object.defineProperty.bind(null, lib);
+define("pause", { value() {} });
+//      ^ def replacement-pause
+lib.pause();
+//  ^ list original-pause, replacement-pause
+
 // Control: the same write through Object.assign itself.
 Object.assign(lib, { stop() {} });
 //                   ^ def replacement-stop

@@ -6,3 +6,7 @@ exports.start = function start() {};
 //      ^ def original-start
 exports.load = function load() {};
 //      ^ def original-load
+exports.halt = function halt() {};
+//      ^ def original-halt
+exports.pause = function pause() {};
+//      ^ def original-pause
