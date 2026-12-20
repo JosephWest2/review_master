@@ -291,7 +291,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
             (k, "name") if ty(k) => Type,
             (
-                "type_alias_declaration" | "type_item" | "alias_declaration" | "type_parameter",
+                "type_alias_declaration"
+                | "type_item"
+                | "associated_type"
+                | "alias_declaration"
+                | "type_parameter",
                 "name",
             )
             | ("type_definition", "declarator") => Type,
@@ -897,6 +901,13 @@ impl<'t, 's> Site<'_, 't, 's> {
         if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {
             local = false;
             scope = 0..u32::MAX
+        }
+        // A trait's associated type is named at its own declaration or
+        // through `Self::`, never by its bare name, so no lexical lookup
+        // finds it. An extern block's `type` stays undeclared.
+        if k == "associated_type" {
+            owner?;
+            scope = 0..0;
         }
         // A lifetime covers the item that declares it. A label that only
         // `break` and `continue` name covers its own statement, so the next

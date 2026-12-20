@@ -4786,3 +4786,17 @@ fn references_follow_csharp_using_aliases() {
         ["a.cs:1:17", "a.cs:2:24"]
     );
 }
+
+// A name that only a trait's associated type declares is not a link through
+// another qualifier, as before the associated type was a declaration.
+#[test]
+fn a_trait_associated_type_alone_does_not_make_a_qualified_name_a_link() {
+    let code = "trait Fallible {\n    type Residual;\n}\nfn residual(_: Holder::Residual) {}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.rs", code, false);
+    let link = index
+        .links("a.rs")
+        .find(|l| l.span.line == 4 && l.span.columns[0] == 24)
+        .unwrap();
+    assert!(matches!(link.answer, Answer::None), "{:?}", link.answer);
+}
