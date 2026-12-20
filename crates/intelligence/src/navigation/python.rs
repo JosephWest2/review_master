@@ -168,12 +168,13 @@ impl Symbols {
                 continue;
             }
             // An import into the name rebinds it the same way as an assignment.
-            self.imports.retain(|i| {
-                !(i.local
+            let rebinds = self.imports.extract_if(.., |i| {
+                i.local
                     && i.class.is_none()
                     && i.scope.start == scope
-                    && binding(&i.alias) == &*name)
+                    && binding(&i.alias) == &*name
             });
+            self.declared_imports.extend(rebinds);
             let Some(defs) = self.definitions.get_mut(&name) else {
                 continue;
             };

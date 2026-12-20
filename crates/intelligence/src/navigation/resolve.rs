@@ -361,6 +361,15 @@ impl Index {
         let g = f.symbols.grammar;
         let name = &*n.name;
         let class = f.class_lookup(n, name);
+        // The name an import under `global` or `nonlocal` takes is still what
+        // that statement imports, never the outer binding.
+        if g == Python
+            && n.kind == OccurrenceKind::Other
+            && let Some(i) =
+                (f.symbols.declared_imports.iter()).find(|i| i.imported.contains(&n.byte))
+        {
+            return self.python_imported(f, n, i);
+        }
         // A name on an import line names what that statement imports: the
         // module its path spells up to the name, or the name it takes.
         if g == Python

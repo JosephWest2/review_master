@@ -241,6 +241,8 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
+    // Python imports under `global` or `nonlocal`, which bind the outer name.
+    declared_imports: Vec<Import>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
     // An import-only file can contribute bindings to a caller, even when
