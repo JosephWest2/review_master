@@ -427,6 +427,10 @@ fn selection(count: usize, mut ranges: Vec<[usize; 2]>) -> Result<Vec<bool>> {
     ranges.sort_unstable();
     let mut last = 0;
     for [a, b] in ranges {
+        // A jump to a file names its first line, which an empty file lacks.
+        if count == 0 && [a, b] == [1, 1] {
+            continue;
+        }
         if a == 0 || a > b || b > count {
             return Err(invalid("Range is outside the file"));
         }
