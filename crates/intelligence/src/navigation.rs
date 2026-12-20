@@ -170,6 +170,7 @@ struct Definition {
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
+    type_parameter: bool,
     rust_string: Option<RustString>,
 }
 

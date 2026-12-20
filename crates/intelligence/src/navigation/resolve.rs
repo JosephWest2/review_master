@@ -184,11 +184,7 @@ fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> 
 /// A Java type parameter is named only where a type is.
 fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
     accepts_use(g, n, d.kind)
-        && !(g == Grammar::Java
-            && d.local
-            && d.kind == Kind::Type
-            && n.kind != OccurrenceKind::Definition
-            && matches!(n.role, Role::Call | Role::Read))
+        && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
 }
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),

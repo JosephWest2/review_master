@@ -988,7 +988,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(item);
             // A receiver's base type, the first `Box` in `func (Box[Box])`,
             // is outside its parameters.
-            if item.kind() == "method_declaration" {
+            if g == Grammar::Go && item.kind() == "method_declaration" {
                 scope.start = self.ancestors[i - 1].node.start_byte() as u32;
             }
         }
@@ -1180,6 +1180,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            type_parameter: generic.is_some(),
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {

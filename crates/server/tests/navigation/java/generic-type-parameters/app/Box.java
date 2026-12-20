@@ -62,6 +62,18 @@ class R { void V() {} <V> void g() { V(); } <U> U U() { return U(); } }
 //                                                ^ def u-method
 //                                                             ^ jump u-method
 
+// A record pattern names a local record.
+class Patterns {
+    int f(Object o) {
+        record Pair(int a, int b) {}
+//             ^ def pair
+        if (o instanceof Pair(int a, int b)) return a;
+//                       ^ jump pair
+        return switch (o) { case Pair(var a, var b) -> a; default -> 0; };
+//                               ^ jump pair
+    }
+}
+
 // Control: outside Box, T is the class.
 class Holder {
     T item;
