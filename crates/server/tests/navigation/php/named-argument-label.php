@@ -15,3 +15,14 @@ function h($size) {
     return array_slice([], length: 2);
     //                     ^ outside or nothing
 }
+
+// A function in the repository says which parameter the label is.
+function total($count) {
+    //              ^ def total-count
+    return $count;
+}
+
+function k($count) {
+    return total(count: 1) + $count;
+    //           ^ jump total-count; known failure: gets nothing
+}

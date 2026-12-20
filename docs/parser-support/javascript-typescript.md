@@ -44,7 +44,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| A JSX attribute name | `function f(title) { return <Card title={title} />; }` | A list of fields and methods named `title`, such as a props interface's, or nothing. Never the parameter: the component's prop is not looked up. | Gap, to fix | `js.def.jsx-attribute-name` [#305](https://github.com/JosephWest2/review_master/issues/305) |
+| A JSX attribute name | `function f(title) { return <Card title={title} />; }` | A list of fields and methods named `title`, such as a props interface's, or nothing. Never the parameter: the component's prop is not looked up. | Gap, to fix | `js.def.jsx-attribute-name` [#425](https://github.com/JosephWest2/review_master/issues/425) |
 | The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | A list of fields and methods named `name`, or nothing. Never the local. | List | `js.def.destructuring-key` |
 | `this.m()` inside a class declaration | `class A { m() {} run() { this.m(); } }` | Jump to the member, instance or static. A list when there are several. Arrow functions and computed keys see the outer `this`. | Works | `js.mem.this-in-class-declaration` |
 | `this` anywhere else | `const C = class { m() { this.n(); } }`, object methods, abstract classes | A list, same file first. | List | `js.mem.this-outside-class-declaration` |

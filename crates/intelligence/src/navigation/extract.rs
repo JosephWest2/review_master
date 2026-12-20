@@ -1895,22 +1895,32 @@ fn ty(k: &str) -> bool {
             | "enum_declaration"
     )
 }
-// The key of a Go keyed element names a field unless the literal is a map,
-// slice or array, whose keys are values. An element literal nested without
-// its own type is taken as a struct.
-fn go_struct_key(key: Node<'_>) -> bool {
-    let literal = key
-        .parent()
-        .and_then(|e| e.parent())
-        .and_then(|v| v.parent());
-    !literal
-        .and_then(|l| l.child_by_field_name("type"))
-        .is_some_and(|t| {
-            matches!(
-                t.kind(),
-                "map_type" | "slice_type" | "array_type" | "implicit_length_array_type"
-            )
-        })
+// The type written for the Go literal a key sits in, following an element
+// literal whose type is left out to the outer literal's element type.
+fn go_key_type(key: Node<'_>) -> Option<Node<'_>> {
+    go_value_type(key.parent()?.parent()?)
+}
+fn go_value_type(value: Node<'_>) -> Option<Node<'_>> {
+    let p = value.parent()?;
+    let t = if p.kind() == "composite_literal" {
+        p.child_by_field_name("type")?
+    } else {
+        let e = p.parent()?;
+        let keyed = e.kind() == "keyed_element";
+        let outer = go_value_type(if keyed { e.parent()? } else { e })?;
+        let part = match outer.kind() {
+            "map_type" if keyed && e.child_by_field_name("key") == Some(p) => "key",
+            "map_type" => "value",
+            "slice_type" | "array_type" | "implicit_length_array_type" => "element",
+            _ => return None,
+        };
+        outer.child_by_field_name(part)?
+    };
+    if t.kind() == "pointer_type" {
+        t.named_child(0)
+    } else {
+        Some(t)
+    }
 }
 
 fn field_text<'s>(node: Node<'_>, field: &str, source: &'s str) -> Option<&'s str> {
@@ -2604,13 +2614,30 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
+        // A Go key names a field only in a struct's literal. A named type
+        // declared in the repository is looked up for one.
+        let go_key = (k == "literal_element" && parent.field == "key")
+            .then(|| go_key_type(p))
+            .flatten();
+        let named = go_key
+            .map(|t| {
+                t.child_by_field_name("type")
+                    .filter(|_| t.kind() == "generic_type")
+                    .unwrap_or(t)
+            })
+            .filter(|t| t.kind() == "type_identifier");
+        if let Some(t) = named {
+            n.receiver = Some(intern(pool, &self.source[t.byte_range()]));
+        }
         n.role = if matches!(k, "goto_statement" | "labeled_statement") {
             Role::Label
         } else if matches!((k, field), ("argument", "name") | ("pair_pattern", "key"))
             || k == "jsx_attribute"
-            || k == "literal_element" && parent.field == "key" && go_struct_key(p)
+            || go_key.is_some_and(|t| t.kind() == "struct_type")
         {
             Role::Member
+        } else if named.is_some() {
+            Role::Key
         } else if k == "macro_invocation" {
             Role::Macro
         } else if self.grammar == Grammar::Java

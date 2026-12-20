@@ -163,7 +163,7 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         Role::Macro => kind == Macro,
         // A Go embedded field is named by its type.
         Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
-        Role::Read => kind != Label,
+        Role::Read | Role::Key => kind != Label,
     }
 }
 /// A Java call through a receiver other than `this` may name a method that
@@ -208,7 +208,22 @@ impl Index {
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
-        if let Some(receiver) = n.receiver.as_deref() {
+        if n.role == Role::Key
+            && let Some(owner) = n.receiver.as_deref()
+        {
+            let field = |d: &Definition| d.kind == Kind::Field && d.owner.as_deref() == Some(owner);
+            let hits: Vec<_> = self
+                .candidates(f, name)
+                .filter(|(other, d)| field(d) && package(f, other))
+                .collect();
+            if !hits.is_empty() {
+                let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
+                return answer(hits, if here { Badge::Scoped } else { Badge::Resolved });
+            }
+        }
+        if let Some(receiver) = n.receiver.as_deref()
+            && n.role != Role::Key
+        {
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
                     .csharp_definitions(f, n)
@@ -693,6 +708,7 @@ impl Index {
                 Reverse(hint.is_some() && d.owner.as_deref() == hint),
                 Reverse(
                     n.receiver.is_some()
+                        && n.role != Role::Key
                         && !n.qualified
                         && matches!(d.kind, Kind::Method | Kind::Field),
                 ),
@@ -754,7 +770,7 @@ impl Index {
                 // A Go type switch variable has one definition per case.
                 if let Some(d) = local
                     && (f.path != file.path
-                        || site.receiver.is_some()
+                        || site.receiver.is_some() && site.role != Role::Key
                         || !file
                             .named(&at.name)
                             .any(|other| other.pos == d.pos && other.visible_at(site)))

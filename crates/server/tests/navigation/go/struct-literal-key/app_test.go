@@ -17,3 +17,8 @@ func table() {
     }
     _ = tests
 }
+
+func cases() {
+    cases := []struct{ name string }{{name: "z"}}
+    _ = cases
+}

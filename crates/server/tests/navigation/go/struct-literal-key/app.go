@@ -12,17 +12,21 @@ func g() *Server {
     addr := "y"
     // ^ def laddr
     return &Server{addr: addr}
-    //             ^ list field
+    //             ^ jump field
     //                   ^ jump laddr
 }
 
-// An embedded field is named by its type.
+// An embedded field is named by its type, which is what a key finds.
 type Wrapper struct{ Server }
 
 func w() Wrapper {
     return Wrapper{Server: Server{}}
     //             ^ jump server-type
 }
+
+// So is one in an anonymous struct.
+var anonymous = struct{ Server }{Server: Server{}}
+//                               ^ jump server-type
 
 // Control: a map literal's key is a value.
 func h() map[string]int {

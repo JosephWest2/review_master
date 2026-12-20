@@ -42,7 +42,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | A method's or function's own name, shared by a variable in it | `function download($id) { $download = …; }` | Never the variable. A function jumps to itself. A method gives the list every PHP method declaration gives: every method of that name in the repository, sometimes after a same-named property. | Works | `php.def.declaration-name-vs-variable` |
 | The class before `::` | `Bill::cost()` and `$Bill::cost()` | `Bill` jumps to the class. `$Bill` jumps to the variable. | Works | `php.def.class-qualifier-vs-variable` |
 | A function whose name a variable shares | `$count = count($xs);` | The call `count` never names the variable or a property: here it gets nothing, as a built-in with no card. `$f()` calls through `$f` and jumps to the variable. | Works | `php.def.variable-and-function-share-a-name` |
-| A named argument | `function g($length) { return array_slice([1, 2, 3], 0, length: 2); }` | A list of properties and methods named `length`, or nothing. Never the parameter `$length`, and the callee's parameter is not looked up. | List | `php.def.named-argument-label` |
+| A named argument | `function g($length) { return array_slice([1, 2, 3], 0, length: 2); }` | A list of properties and methods named `length`, or nothing. Never the parameter `$length`. The callee's parameter is not looked up, even for a function in the repository. | Gap, to fix | `php.def.named-argument-label` [#425](https://github.com/JosephWest2/review_master/issues/425) |
 
 ## Imports and namespaces
 

@@ -46,6 +46,9 @@ enum Role {
     // destructuring key, a Go struct literal's key or a C# initializer
     // member.
     Member,
+    // A key in the literal of a named Go type: that type's field if it has
+    // one, otherwise read as any other name, as in a named map type's literal.
+    Key,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
