@@ -179,6 +179,7 @@ impl Symbols {
             let function = std::cell::Cell::new(false);
             // The bytes of the module path a Python import names.
             let path = std::cell::Cell::new(0..0);
+            let imported = std::cell::Cell::new(0..0);
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -200,6 +201,7 @@ impl Symbols {
                         class,
                         scope: scope.clone(),
                         path: path.take(),
+                        imported: imported.take(),
                     });
                 } else {
                     self.uncertain_bindings = true;
@@ -308,6 +310,7 @@ impl Symbols {
                         let range = |n: Node| n.start_byte() as u32..n.end_byte() as u32;
                         if let Some(m) = module {
                             path.set(node.child_by_field_name("module_name").map_or(0..0, range));
+                            imported.set(range(item.child_by_field_name("name").unwrap_or(item)));
                             add(m, name, alias)
                         } else {
                             path.set(range(item.child_by_field_name("name").unwrap_or(item)));

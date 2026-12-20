@@ -31,6 +31,12 @@ impl Index {
     /// package neither declares nor rebinds a `sub` and `pkg/sub/__init__.py`
     /// or `pkg/sub.py` is in the snapshot. As in Python, the package wins.
     pub(super) fn python_submodule(&self, f: &File, i: &Import) -> Option<&File> {
+        self.python_module_named(f, i, true)
+    }
+
+    /// With `subpackages` false, only `pkg/sub.py`, and any binding of `sub`
+    /// in the package declines, as before subpackages were followed.
+    fn python_module_named(&self, f: &File, i: &Import, subpackages: bool) -> Option<&File> {
         if f.symbols.grammar != Grammar::Python || matches!(&*i.name, "" | "*") {
             return None;
         }
@@ -51,7 +57,8 @@ impl Index {
                     package.symbols.uncertain_bindings
                         || package.symbols.imports.iter().any(|p| {
                             python::binding(&p.alias) == i.name
-                                && !(p.name == i.name
+                                && !(subpackages
+                                    && p.name == i.name
                                     && p.alias == i.name
                                     && python_stems(directory(&package.path), &p.module)
                                         .contains(&stem))
@@ -69,8 +76,8 @@ impl Index {
         python_stems(dir, &module)
             .into_iter()
             .find_map(|stem| {
-                self.paths
-                    .get(&format!("{stem}/__init__.py"))
+                (self.paths.get(&format!("{stem}/__init__.py")))
+                    .filter(|_| subpackages)
                     .or_else(|| self.paths.get(&format!("{stem}.py")))
             })
             .map(|&id| &self.files[id])
@@ -130,6 +137,16 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        // On the name a `from` import takes, another statement's binding
+        // answers as before subpackages were followed.
+        let taken = (g == Grammar::Python && n.kind == OccurrenceKind::Other)
+            .then(|| {
+                f.symbols
+                    .imports
+                    .iter()
+                    .find(|i| i.imported.contains(&n.byte))
+            })
+            .flatten();
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
@@ -216,8 +233,9 @@ impl Index {
                 }
             }
             if !found && !wild {
+                let subpackages = taken.is_none_or(|t| std::ptr::eq(t, i));
                 if receiver.is_none()
-                    && let Some(module) = self.python_submodule(origin, i)
+                    && let Some(module) = self.python_module_named(origin, i, subpackages)
                 {
                     if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
                         modules.push(module);

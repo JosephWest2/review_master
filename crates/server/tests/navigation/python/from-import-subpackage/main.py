@@ -13,6 +13,8 @@ print(inner.f(), twin.g())
 #           ^ jump inner-f
 #                     ^ jump twin-package-g
 
+# entry: py.imp.import-line-names
+#
 # A name in another import's module path names that module, never the
 # `inner` bound above. A binding of the same module can answer for it.
 from other.inner import g
@@ -20,6 +22,14 @@ from other.inner import g
 #                       ^ jump other-g
 from pkg.inner import f
 #        ^ jump pkg/inner/__init__.py
+
+# The name a `from` import takes still resolves through the `inner` bound
+# above, as before subpackages were followed.
+from other import inner as other_inner
+#                 ^ jump other/inner.py; known failure: gets outside
+
+# entry: py.imp.from-import-submodule
+#
 
 # A package that imports its own submodule binds the same module.
 from selfpkg import part, whole
