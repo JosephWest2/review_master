@@ -231,7 +231,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                     .iter()
                     .rposition(|e| e.node.kind() == "type_parameter")?;
                 let param = self.ancestors.get(list + 1)?.node;
-                if param.start_byte() != self.python_parameter_start() {
+                // The grammar reads a default `[T = int]` as an error.
+                if self.ancestors[list].node.has_error()
+                    || param.start_byte() != self.python_parameter_start()
+                {
                     return None;
                 }
                 let owner = &self.ancestors[list - 1];
@@ -1114,6 +1117,19 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else {
             0..0
         };
+        // The declaration's own name, as in `func Slice[Slice ~[]int]`,
+        // is not a use of its parameter.
+        let mut hidden = hidden;
+        if let Some(name) = generic.and_then(|item| {
+            item.child_by_field_name("name").or_else(|| {
+                let alias = item.child_by_field_name("left")?.named_child(0)?;
+                alias
+                    .named_child(0)
+                    .filter(|_| alias.kind() == "generic_type")
+            })
+        }) {
+            hidden = range(name);
+        }
         let start = self.node.start_byte() - self.node.start_position().column;
         let line = self.source[start..].split('\n').next()?.trim();
         let signature = if line.len() > 320 {

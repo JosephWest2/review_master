@@ -13,7 +13,9 @@ relative imports jump, and `from pkg import sub` jumps to the file `pkg/sub.py`.
 packages outside the repository give an outside answer, or a list when a Python file declares
 the name. Re-exports through `__init__.py` and star imports give a list.
 
-`type X = …` aliases are not recognised. Built-in functions and types have reference cards.
+Wrong today: a default beside a type parameter (`[T = int]`, `def f[T](x: T = T)`) can jump to
+the wrong `T`. `type X = …` aliases are not recognised. Built-in functions and types have
+reference cards.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -40,6 +42,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | `global` and `nonlocal` | `count = 0` at module level; in a function `global count`, `print(count)`, `count = count + 1` | Yes. Every `count` in the function, assignment targets included, jumps to the module's `count`, except `count` in `from m import count`, which is what that import takes (see [A name on an import line](#imports)). In `import count` and `import m.count as count` it still jumps to the module's `count`. After `nonlocal`, to the enclosing function's binding. A global that no module-level statement binds jumps to the function's own assignment. | Works | `py.def.global-nonlocal-del` |
 | `type` alias | `type Vector = list[float]` then `v: Vector` | No. Nothing, or a list of other `Vector`s. † | Gap, to fix | `py.def.type-alias-statement` [#348](https://github.com/JosephWest2/review_master/issues/348) |
 | Type parameter | `class T: pass` then `def first[T](xs: list[T]) -> T` | Yes, on `def`, `class` and `type` statements. `T` jumps to the parameter inside the declaration and to the class `T` outside it. `T = TypeVar("T")` is an ordinary assignment. | Works | `py.def.type-parameters` |
+| Defaults beside type parameters | `class C1[T = int2]`; `def first[T](x: T = T)` | A PEP 696 default is not read: that list declares nothing, so `T` inside jumps as if there were no list. A function parameter's default `T` jumps to the type parameter, not the outer `T`. | Wrong, to fix | `py.def.type-parameter-defaults` [#449](https://github.com/JosephWest2/review_master/issues/449) |
 
 ## Uses
 

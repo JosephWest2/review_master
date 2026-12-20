@@ -42,6 +42,16 @@ record Pair<T>(T first, T second) { T left() { return first; } }
 //             ^ jump record-param
 //                                  ^ jump record-param
 
+// A declaration's own name is not a use of a parameter of that name.
+class Self<Self> { Self self; <T> void T() {} }
+//    ^ def self-class
+//    ^ jump self-class
+//         ^ def self-param
+//                 ^ jump self-param
+//                             ^ def t-param
+//                                     ^ def t-method
+//                                     ^ list t-method
+
 // Control: outside Box, T is the class.
 class Holder {
     T item;

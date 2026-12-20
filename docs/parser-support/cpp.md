@@ -13,7 +13,8 @@ named namespace, base-class members, overloads and qualified names (`ns::f`, `Wi
 a use reaches the declaration in the class.
 
 Wrong today: inside an out-of-line member body or a namespace, a name jumps to a global of the same
-name in the cases listed under a member used inside a method. A namespace alias (`namespace g2 = geo;`) gets no answer. The standard library is not
+name in the cases listed under a member used inside a method, and a constrained template
+parameter (`template <C T>`) jumps to a type of the same name. A namespace alias (`namespace g2 = geo;`) gets no answer. The standard library is not
 read, and templates and overloads are not resolved.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on hover](#documentation-on-hover), [Highlighting and files](#highlighting-and-files).
@@ -29,7 +30,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | Out-of-line member definition | `void Widget::draw() {}`, with `void draw();` in the class | No. A use such as `w.draw()` reaches the declaration in the class through a list, and the out-of-line body is never offered. | Limit | `cpp.def.out-of-line-definition` |
 | Namespace member | `namespace n { int helper(); int f() { return helper(); } }` | Yes, but a use gives a list of one, in the same namespace too. With a global `int helper();` as well, `helper()` inside the namespace jumps to the namespace's own when it is declared before the use and the namespace is opened once, with the limits of a member used inside a method. A call with arguments keeps the global, because argument-dependent lookup can choose either and argument types are not read. This is keyed on the start of the whole callee, so `log.w(v)` keeps a global `log` too, while `log.z()` jumps to `n::log`. | Gap, to fix<br>Works | `cpp.def.namespace-members` [#355](https://github.com/JosephWest2/review_master/issues/355)<br>`cpp.def.global-hides-enclosing-scope` |
 | Namespace alias | `namespace g2 = geo; g2::area()` | No. `g2` gets nothing. | Gap, to fix | `cpp.imp.namespace-alias` [#350](https://github.com/JosephWest2/review_master/issues/350) |
-| Template type parameter | `struct T {};` then `template<class T> T max(T a, T b)` | Yes, also for template template parameters and in a member defined outside the class. `T` jumps to the parameter inside the template and to the struct outside it. | Works | `cpp.def.template-type-parameters` |
+| Template type parameter | `struct T {};` then `template<class T> T max(T a, T b)` | Yes, for `class`, `typename`, packs and template template parameters, and in a member defined outside the class. `T` jumps to the parameter inside the template and to the struct outside it. | Works | `cpp.def.template-type-parameters` |
+| Constrained template parameter | `struct T {};` then `template <C T> void f(T t)` | Read as a value parameter, so `T` used as a type jumps to the struct `T`. | Wrong, to fix | `cpp.def.constrained-template-parameters` [#449](https://github.com/JosephWest2/review_master/issues/449) |
 | Template type parameter in a template that does not parse cleanly | A macro the parser cannot expand, such as `CONSTEXPR_M civil_time(const civil_time<U>&)`, inside the template | The parameter is not declared, so its uses get nothing. | Gap, to fix | `cpp.def.template-type-parameters-misparsed` [#449](https://github.com/JosephWest2/review_master/issues/449) |
 | Other parameters | `int run(int (*f)(int n))`, `template<int N>`, `requires(T v) {…}` | Yes, and each stays inside its own parameter list. | Works | `cpp.def.prototype-parameter-scope` |
 | Overloads and specializations | `void f(int); void f(double); f(1);` | All are declarations. A use gives a list of every one. | List | `cpp.def.overloads-and-specializations-listed` |

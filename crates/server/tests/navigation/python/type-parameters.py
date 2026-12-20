@@ -27,6 +27,13 @@ def call[*Ts, **P](f: Callable[P, tuple[*Ts]]) -> tuple[*Ts]: ...
 #                                        ^ jump ts
 #                                                        ^ jump ts
 
+# The declaration's own name is not a use of a parameter of that name.
+def Pair2[Pair2](x: Pair2) -> Pair2: return x
+#   ^ def pair2-func
+#   ^ jump pair2-func
+#         ^ def pair2-param
+#                   ^ jump pair2-param
+
 # Control: outside the declaration, T is the class.
 def last(xs: list[T]) -> T: return xs[-1]
 #                 ^ jump cls

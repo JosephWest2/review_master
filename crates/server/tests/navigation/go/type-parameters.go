@@ -30,6 +30,13 @@ func (b Box[T, S]) Last(other Box[T, S]) T { return b.items[len(b.items)-1] }
 //                                ^ jump receiver-t
 //                                       ^ jump receiver-t
 
+// The declaration's own name is not a use of a parameter of that name (lo).
+func Slice[T any, Slice ~[]T](items Slice) Slice { return items }
+//   ^ def slice-func
+//   ^ jump slice-func
+//                ^ def slice-param
+//                                  ^ jump slice-param
+
 // Control: outside the generic function, T is the package type.
 func Double(x T) T {
 //            ^ jump package-type
