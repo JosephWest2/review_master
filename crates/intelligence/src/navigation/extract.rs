@@ -671,6 +671,8 @@ impl Grammar {
                         && site.implicit_accessor(&n.name, token)
                     {
                         out.csharp.implicit_accessors.push(n.byte);
+                    } else if self == Grammar::CSharp && site.csharp_outside_primary(&n.name) {
+                        out.csharp.outside_primary.push(n.byte);
                     }
                     out.names.push(n);
                 }
@@ -2579,6 +2581,41 @@ impl<'t, 's> Site<'_, 't, 's> {
                 _ => field = edge.field,
             }
         }
+    }
+
+    // An attribute, a tuple element's name, and a parameter of a member
+    // whose parameters are not declarations never name a primary-constructor
+    // parameter.
+    fn csharp_outside_primary(&self, name: &str) -> bool {
+        if self.field == "name"
+            && self
+                .ancestors
+                .last()
+                .is_some_and(|e| e.node.kind() == "tuple_element")
+        {
+            return true;
+        }
+        self.ancestors
+            .iter()
+            .rev()
+            .map(|e| e.node)
+            .take_while(|node| !ty(node.kind()))
+            .any(|node| {
+                node.kind() == "attribute_list"
+                    || matches!(
+                        node.kind(),
+                        "operator_declaration"
+                            | "conversion_operator_declaration"
+                            | "indexer_declaration"
+                            | "delegate_declaration"
+                    ) && node.child_by_field_name("parameters").is_some_and(|list| {
+                        list.named_children(&mut list.walk()).any(|p| {
+                            p.child_by_field_name("name").is_some_and(|id| {
+                                csharp::identifier(&self.source[id.byte_range()]) == name
+                            })
+                        })
+                    })
+            })
     }
 
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {

@@ -474,7 +474,7 @@ impl Index {
             {
                 continue;
             }
-            if g == CSharp && !d.local {
+            if g == CSharp && (!d.local || cs::outside_primary(f, n, d)) {
                 continue;
             }
             if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
@@ -534,9 +534,10 @@ impl Index {
             scoped.retain(|(_, d)| d.hidden.end == latest);
         }
         if g == CSharp {
-            // An inner parameter can shadow value. Otherwise the implicit
-            // binding has no declaration span and hides same-named members.
-            if (name == "field" || name == "value" && scoped.is_empty())
+            // An inner parameter can shadow value, a primary-constructor one
+            // cannot. Otherwise the implicit binding has no declaration span
+            // and hides same-named members.
+            if (name == "field" || name == "value" && scoped.iter().all(|(f, d)| cs::primary(f, d)))
                 && f.symbols
                     .csharp
                     .implicit_accessors
@@ -905,14 +906,8 @@ impl Index {
                         || !file
                             .named(&at.name)
                             .any(|other| other.pos == d.pos && other.visible_at(site))
-                        // A member can hide a C# primary-constructor parameter there.
-                        || f.symbols.grammar == Grammar::CSharp
-                            && file.symbols.names[d.pos as usize].byte < d.scope.start
-                            && site.body_start > d.scope.start
-                            && !matches!(self.resolve(f, site, false),
-                                Answer::Jump { target: found, .. }
-                                    if found.span.columns == file.symbols.names[d.pos as usize].span.columns
-                                        && found.span.line == file.symbols.names[d.pos as usize].span.line))
+                        // A member can hide a C# primary-constructor parameter.
+                        || cs::primary(file, d) && !self.resolves_to(file, site, d))
                 {
                     continue;
                 }

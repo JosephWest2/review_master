@@ -128,6 +128,32 @@ impl Index {
     }
 }
 
+// It comes before its scope, which starts after its parameter list.
+pub(super) fn primary(f: &File, d: &Definition) -> bool {
+    f.symbols.grammar == Grammar::CSharp
+        && d.kind == Kind::Parameter
+        && f.symbols.names[d.pos as usize].byte < d.scope.start
+}
+
+// A primary-constructor parameter named like its type is not the qualifier of
+// a member access: `Version.Parse` is the type there.
+pub(super) fn outside_primary(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    let names = &f.symbols.names;
+    primary(f, d)
+        && (f
+            .symbols
+            .csharp
+            .outside_primary
+            .binary_search(&n.byte)
+            .is_ok()
+            || d.hint.as_deref() == Some(&*n.name)
+                && names
+                    .binary_search_by_key(&n.byte, |o| o.byte)
+                    .ok()
+                    .and_then(|i| names.get(i + 1))
+                    .is_some_and(|next| next.receiver.as_deref() == Some(&*n.name)))
+}
+
 impl Index {
     // Members any base type could supply. Constructors are never inherited.
     fn cs_inherited<'a>(
@@ -146,6 +172,20 @@ impl Index {
         })
     }
 
+    // Where used for a primary-constructor parameter keeps a use whose answer
+    // is the parameter, alone or in a list.
+    pub(super) fn resolves_to(&self, f: &File, n: &Occurrence, d: &Definition) -> bool {
+        let at = f.symbols.names[d.pos as usize].span;
+        let is = |t: &Location| {
+            t.path == f.path && t.span.line == at.line && t.span.columns == at.columns
+        };
+        match self.resolve(f, n, false) {
+            Answer::Jump { target, .. } => is(&target),
+            Answer::Matches { targets, .. } => targets.iter().any(is),
+            _ => false,
+        }
+    }
+
     // A member of a primary-constructor parameter's type, or of a type nested
     // in it, hides the parameter in a member body and at its own declaration.
     pub(super) fn csharp_member_over<'a>(
@@ -157,12 +197,7 @@ impl Index {
         let d = param.1;
         let byte = f.symbols.names[d.pos as usize].byte;
         let definition = n.kind == OccurrenceKind::Definition;
-        // Only a primary-constructor parameter comes before its scope.
-        if d.kind != Kind::Parameter
-            || byte >= d.scope.start
-            || byte == n.byte
-            || !definition && n.body_start <= d.scope.start
-        {
+        if !primary(f, d) || byte == n.byte || !definition && n.body_start <= d.scope.start {
             return None;
         }
         let facts = &f.symbols.csharp;

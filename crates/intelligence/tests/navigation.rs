@@ -759,6 +759,14 @@ fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
     };
     // The member body's use is the field's.
     assert_eq!(lines(1, 13), [(1, 22), (2, 13)]);
+    // In a derived type the body's use is a list that holds the parameter.
+    let src = "class B { protected int log; }\nclass D(int log) : B {\n  int Get() => log;\n}";
+    let mut index = Index::default();
+    add(&mut index, "b.cs", src, false);
+    assert!(matches!(
+        index.references("b.cs", 2, 13, 0),
+        Answer::Matches { targets, .. } if targets.iter().any(|t| t.span.line == 3)
+    ));
 }
 
 #[test]
