@@ -900,7 +900,7 @@ impl Index {
                 }
                 // A Go type switch variable has one definition per case.
                 if let Some(d) = local
-                    && !cs::primary_use(file, d, f, site)
+                    && !cs::primary_use(self, file, d, f, site)
                     && (f.path != file.path
                         || !accepts_definition(f.symbols.grammar, site, d)
                         || site.receiver.is_some() && site.role != Role::Key

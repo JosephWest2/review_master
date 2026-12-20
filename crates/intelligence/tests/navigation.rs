@@ -783,6 +783,32 @@ fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
     };
     assert_eq!(uses(2, 24), [("b.cs", 3)]);
     assert_eq!(uses(3, 14), [("a.cs", 3)]);
+    // In another part, a field, a method's parameter, a local and a lambda's
+    // parameter claim their names. A namesake type that is not partial is not
+    // a part.
+    let a = "namespace N;\npartial class C(int x, int shadow, int lam, int fld) { int y = x + shadow + lam + fld; }";
+    let b = "namespace N;\npartial class C {\n  int fld = 3;\n  void M(int shadow) { Use(shadow); }\n  void N() { int x = 1; Use(x); }\n  System.Func<int, int> L = lam => lam + 1;\n  int F() => fld + x;\n}";
+    let e = "namespace N;\nclass C { int G() => x; }";
+    for (other, src, x) in [("d.cs", b, Some(7)), ("e.cs", e, None)] {
+        let mut index = Index::default();
+        add(&mut index, "c.cs", a, false);
+        add(&mut index, other, src, false);
+        let uses = |column| match index.references("c.cs", 2, column, 0) {
+            Answer::Matches { targets, .. } => targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let expected: Vec<_> = [("c.cs", 2)]
+            .into_iter()
+            .chain(x.map(|l| (other, l)))
+            .collect();
+        assert_eq!(uses(21), expected);
+        for column in [28, 40, 49] {
+            assert_eq!(uses(column), [("c.cs", 2)], "{column}");
+        }
+    }
 }
 
 #[test]

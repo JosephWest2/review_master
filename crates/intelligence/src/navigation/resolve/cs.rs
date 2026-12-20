@@ -154,17 +154,22 @@ fn type_named(f: &File, n: &Occurrence, d: &Definition) -> bool {
 
 // Where used also keeps what the compiler can bind to a primary-constructor
 // parameter but go-to does not answer: a type-named qualifier, which may read
-// an instance member, and a use in another part of a partial type.
-pub(super) fn primary_use(f: &File, d: &Definition, other: &File, n: &Occurrence) -> bool {
-    let skip = &other.symbols.csharp.outside_primary;
+// an instance member, and a use in another part of the partial type that no
+// declaration there claims.
+pub(super) fn primary_use(i: &Index, f: &File, d: &Definition, o: &File, n: &Occurrence) -> bool {
+    let skip = &o.symbols.csharp.outside_primary;
     primary(f, d)
         && n.receiver.is_none()
         && n.kind == OccurrenceKind::Reference
         && skip.binary_search(&n.byte).is_err()
-        && if other.path != f.path || !d.scope.contains(&n.byte) {
+        && if o.path != f.path || !d.scope.contains(&n.byte) {
             let own = f.symbols.csharp.scope(f.symbols.names[d.pos as usize].byte);
-            let at = other.symbols.csharp.scope(n.byte);
-            at.namespace == own.namespace && at.owner == own.owner
+            let at = o.symbols.csharp.scope(n.byte);
+            let ty = own.owner.rsplit(['.', '`']).nth(1).unwrap_or_default();
+            at.namespace == own.namespace
+                && at.owner == own.owner
+                && (o.named(ty)).any(|t| t.kind == Kind::Type && t.signature.contains("partial "))
+                && !matches!(i.resolve(o, n, false), Answer::Jump { .. })
         } else {
             type_named(f, n, d)
         }
