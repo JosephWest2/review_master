@@ -4,11 +4,43 @@
 // even when the package also has a class named T.
 package app;
 
-class Box<T> {
+import java.util.List;
+
+class Box<T extends Comparable<T>> {
     //    ^ def type-param
+    //                         ^ jump type-param
     T value;
-//  ^ jump type-param; known failure: gets jump class
+//  ^ jump type-param
+
+    // A method's and a constructor's own parameters, and a wildcard bound.
+    <U> U first(List<? extends U> items, T fallback) { return items.get(0); }
+//   ^ def method-param
+//      ^ jump method-param
+//                             ^ jump method-param
+//                                       ^ jump type-param
+    <T> Box(T other) {}
+//   ^ def constructor-param
+//          ^ jump constructor-param
+
+    // An inner class sees the outer parameter. A nested class can declare its own.
+    class Inner { T inner; }
+//                ^ jump type-param
+    static class Nested<T> { T nested; }
+    //                  ^ def nested-param
+    //                       ^ jump nested-param
+    // javac rejects the outer T in a static context, but T still names it.
+    static class Static { T value; }
+//                        ^ jump type-param
 }
+
+interface Source<T> { T get(); }
+//               ^ def interface-param
+//                    ^ jump interface-param
+
+record Pair<T>(T first, T second) { T left() { return first; } }
+//          ^ def record-param
+//             ^ jump record-param
+//                                  ^ jump record-param
 
 // Control: outside Box, T is the class.
 class Holder {

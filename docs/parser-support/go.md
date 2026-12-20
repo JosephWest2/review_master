@@ -12,10 +12,9 @@ directory of the repository when there is no root `go.mod`. Other imports get an
 also for other modules in the same repository. A package whose name is not its last path
 segment, and a dot import, give a list or nothing.
 
-Wrong today: a type parameter jumps to a package type of the same name, a key in a type
-alias's literal can jump to a local of the same name, and a key of a map or slice type declared
-inside a function can jump to its element struct's field. Type aliases are not recognised.
-Predeclared names such as `len` and `error` have reference cards.
+Wrong today: a key in a type alias's literal can jump to a local of the same name, and a key of
+a map or slice type declared inside a function can jump to its element struct's field. Type
+aliases are not recognised. Predeclared names such as `len` and `error` have reference cards.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -30,7 +29,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | After the second `:=`, a list of both lines. Between them, a jump. | List | `go.def.short-var-redeclaration` |
 | Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Yes. In each case, `v` jumps to the `switch` line or the `case` line; outside it, to the outer `v`. | Works | `go.def.type-switch-and-select-bindings` |
 | Blank identifier | `id, _, err := f()` `id, _, _ = f()` `_ "unsafe"` | Not a declaration. Every `_` gives nothing, also for Where used. | Works | `go.def.blank-identifier` |
-| Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Not a declaration: every `T`, the one in `[T any]` too, jumps to `type T int`. Otherwise a list or nothing. | Wrong, to fix | `go.def.type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
+| Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Yes, on functions and types, and a method's receiver (`func (b *Box[U]) Get() U`) declares its own. `T` jumps to the parameter inside the declaration and to `type T int` outside it. | Works | `go.def.type-parameters` |
 | Type alias | `type Handler = func(ctx Context) error` | No. A list or nothing for `Handler`. † | Gap, to fix | `go.def.type-alias-not-indexed` [#330](https://github.com/JosephWest2/review_master/issues/330) |
 | Method | `func (s *Server) Run() {}` | Yes, owned by `Server`. | List | `go.mem.receiver-methods` |
 
