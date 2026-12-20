@@ -23,10 +23,10 @@ from other.inner import g
 from pkg.inner import f
 #        ^ jump pkg/inner/__init__.py
 
-# The name a `from` import takes still resolves through the `inner` bound
-# above, as before subpackages were followed.
+# The name a `from` import takes is what that statement imports, never the
+# `inner` bound above.
 from other import inner as other_inner
-#                 ^ jump other/inner.py; known failure: gets outside
+#                 ^ jump other/inner.py
 
 # entry: py.imp.from-import-submodule
 #
