@@ -233,8 +233,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 let param = self.ancestors.get(list + 1)?.node;
                 let list_node = self.ancestors[list].node;
                 if list_node.has_error() {
-                    // The grammar reads a default, `[T = int]`, as an error, so
-                    // the list is read as text: a parameter is a name after `[`
+                    // tree-sitter-python has no PEP 696 yet (upstream pull request
+                    // 346); remove this when it reads defaults. It reads a default,
+                    // `[T = int]`, as an error, so the list is read as text: a parameter is a name after `[`
                     // or a top-level `,` (and `*` or `**`), before `:`, `=`,
                     // `,` or `]`. A string or comment there declares nothing.
                     let before = &self.source[list_node.start_byte()..self.node.start_byte()];
