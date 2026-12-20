@@ -10,3 +10,5 @@ exports.halt = function halt() {};
 //      ^ def original-halt
 exports.pause = function pause() {};
 //      ^ def original-pause
+exports.idle = function idle() {};
+//      ^ def original-idle

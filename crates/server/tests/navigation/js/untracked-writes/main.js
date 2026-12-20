@@ -29,6 +29,15 @@ define("pause", { value() {} });
 lib.pause();
 //  ^ list original-pause, replacement-pause
 
+// A bound helper on a local object writes nothing to lib, so its key is
+// an ordinary property name, not a replacement for lib.idle.
+const local = {};
+const fill = Object.assign.bind(null, local);
+fill({ idle: impl });
+//     ^ list original-idle
+lib.idle();
+//  ^ jump original-idle
+
 // Control: the same write through Object.assign itself.
 Object.assign(lib, { stop() {} });
 //                   ^ def replacement-stop
