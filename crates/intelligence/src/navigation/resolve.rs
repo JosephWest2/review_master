@@ -491,6 +491,9 @@ impl Index {
             }
             if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
                 || (d.hidden_at(n) && !own)
+                || d.type_parameter
+                    && (f.symbols.python_defaults.iter())
+                        .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)

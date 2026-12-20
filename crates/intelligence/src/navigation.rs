@@ -175,11 +175,16 @@ struct Definition {
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
     type_parameter: bool,
+    // The depth of a class whose own scope declares this type parameter global.
+    class_global: Option<u8>,
     rust_string: Option<RustString>,
 }
 
 impl Definition {
     fn hidden_at(&self, n: &Occurrence) -> bool {
+        if let Some(depth) = self.class_global {
+            return n.python_class == depth && self.hidden.contains(&n.byte);
+        }
         if self.exception_alias && n.byte >= self.suite_end {
             return true;
         }
@@ -248,6 +253,9 @@ pub struct Symbols {
     imports: Vec<Import>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
+    // Python parameter defaults of a function with type parameters, and the
+    // function's start: they are evaluated outside its type parameters.
+    python_defaults: Vec<(std::ops::Range<u32>, u32)>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
     // An import-only file can contribute bindings to a caller, even when
