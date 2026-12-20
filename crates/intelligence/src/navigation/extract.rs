@@ -1895,6 +1895,34 @@ fn ty(k: &str) -> bool {
             | "enum_declaration"
     )
 }
+// The type written for the Go literal a key sits in, following an element
+// literal whose type is left out to the outer literal's element type.
+fn go_key_type(key: Node<'_>) -> Option<Node<'_>> {
+    go_value_type(key.parent()?.parent()?)
+}
+fn go_value_type(value: Node<'_>) -> Option<Node<'_>> {
+    let p = value.parent()?;
+    let t = if p.kind() == "composite_literal" {
+        p.child_by_field_name("type")?
+    } else {
+        let e = p.parent()?;
+        let keyed = e.kind() == "keyed_element";
+        let outer = go_value_type(if keyed { e.parent()? } else { e })?;
+        let part = match outer.kind() {
+            "map_type" if keyed && e.child_by_field_name("key") == Some(p) => "key",
+            "map_type" => "value",
+            "slice_type" | "array_type" | "implicit_length_array_type" => "element",
+            _ => return None,
+        };
+        outer.child_by_field_name(part)?
+    };
+    if t.kind() == "pointer_type" {
+        t.named_child(0)
+    } else {
+        Some(t)
+    }
+}
+
 fn field_text<'s>(node: Node<'_>, field: &str, source: &'s str) -> Option<&'s str> {
     let r = node.child_by_field_name(field)?.byte_range();
     (r.len() <= 512).then(|| &source[r])
@@ -2497,6 +2525,25 @@ impl<'t, 's> Site<'_, 't, 's> {
                     n.role = Role::Type;
                     return;
                 }
+                // `new W { Name = x }` names the member W.Name.
+                ("assignment_expression", "left")
+                    if p.parent()
+                        .is_some_and(|i| i.kind() == "initializer_expression") =>
+                {
+                    let created = p
+                        .parent()
+                        .and_then(|i| i.parent())
+                        .filter(|c| c.kind() == "object_creation_expression");
+                    n.receiver = Some(intern(
+                        pool,
+                        created
+                            .and_then(|c| field_text(c, "type", self.source))
+                            .unwrap_or(""),
+                    ));
+                    n.qualified = created.is_some();
+                    n.role = Role::Member;
+                    return;
+                }
                 _ => {}
             }
         }
@@ -2567,8 +2614,30 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
+        // A Go key names a field only in a struct's literal. A named type
+        // declared in the repository is looked up for one.
+        let go_key = (k == "literal_element" && parent.field == "key")
+            .then(|| go_key_type(p))
+            .flatten();
+        let named = go_key
+            .map(|t| {
+                t.child_by_field_name("type")
+                    .filter(|_| t.kind() == "generic_type")
+                    .unwrap_or(t)
+            })
+            .filter(|t| t.kind() == "type_identifier");
+        if let Some(t) = named {
+            n.receiver = Some(intern(pool, &self.source[t.byte_range()]));
+        }
         n.role = if matches!(k, "goto_statement" | "labeled_statement") {
             Role::Label
+        } else if matches!((k, field), ("argument", "name") | ("pair_pattern", "key"))
+            || k == "jsx_attribute"
+            || go_key.is_some_and(|t| t.kind() == "struct_type")
+        {
+            Role::Member
+        } else if named.is_some() {
+            Role::Key
         } else if k == "macro_invocation" {
             Role::Macro
         } else if self.grammar == Grammar::Java

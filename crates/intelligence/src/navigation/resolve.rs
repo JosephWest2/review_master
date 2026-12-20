@@ -161,7 +161,9 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         ),
         Role::Label => kind == Label,
         Role::Macro => kind == Macro,
-        Role::Read => kind != Label,
+        // A Go embedded field is named by its type.
+        Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
+        Role::Read | Role::Key => kind != Label,
     }
 }
 /// A Java call through a receiver other than `this` may name a method that
@@ -206,7 +208,27 @@ impl Index {
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
-        if let Some(receiver) = n.receiver.as_deref() {
+        if n.role == Role::Key
+            && let Some(owner) = n.receiver.as_deref()
+        {
+            let field = |d: &Definition| d.kind == Kind::Field && d.owner.as_deref() == Some(owner);
+            let hits: Vec<_> = self
+                .candidates(f, name)
+                .filter(|(other, d)| field(d) && package(f, other))
+                .collect();
+            if !hits.is_empty() {
+                let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
+                let badge = match (self.incomplete, here) {
+                    (true, _) => Badge::BestMatches,
+                    (_, true) => Badge::Scoped,
+                    _ => Badge::Resolved,
+                };
+                return answer(hits, badge);
+            }
+        }
+        if let Some(receiver) = n.receiver.as_deref()
+            && n.role != Role::Key
+        {
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
                     .csharp_definitions(f, n)
@@ -575,6 +597,8 @@ impl Index {
                     && package(f, other)
                     && accepts_use(g, n, d.kind)
                     && d.owner.is_none()
+                    // Another file cannot name an anonymous struct's field.
+                    && !(n.role == Role::Member && d.kind == Kind::Field)
                 {
                     scoped.push((other, d));
                     if scoped.len() > LIMIT {
@@ -689,6 +713,7 @@ impl Index {
                 Reverse(hint.is_some() && d.owner.as_deref() == hint),
                 Reverse(
                     n.receiver.is_some()
+                        && n.role != Role::Key
                         && !n.qualified
                         && matches!(d.kind, Kind::Method | Kind::Field),
                 ),
@@ -750,7 +775,7 @@ impl Index {
                 // A Go type switch variable has one definition per case.
                 if let Some(d) = local
                     && (f.path != file.path
-                        || site.receiver.is_some()
+                        || site.receiver.is_some() && site.role != Role::Key
                         || !file
                             .named(&at.name)
                             .any(|other| other.pos == d.pos && other.visible_at(site)))

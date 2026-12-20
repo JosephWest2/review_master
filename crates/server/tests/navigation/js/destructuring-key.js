@@ -4,7 +4,7 @@
 // Only label is declared. A local named name elsewhere is unrelated.
 function show(opts) {
     const { name: label } = opts;
-    //      ^ nothing; known failure: gets jump local
+    //      ^ nothing
     //            ^ def label
     const name = 1;
     //    ^ def local
@@ -14,7 +14,7 @@ function show(opts) {
 
 // The same in a parameter, with a parameter named after the key.
 function grow({ size: s }, size) {
-    //          ^ nothing; known failure: gets jump size
+    //          ^ nothing
     //                     ^ def size
     return s + size;
 }
