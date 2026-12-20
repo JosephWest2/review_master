@@ -48,6 +48,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | A field through a pointer or a variable | `p->x` with `struct P *p` | Always a list. The fields of the declared struct come first. | List | `c.mem.member-access-ranked` |
 | A field in a designated initializer | `struct P p = { .x = 1 };` | A list with the field and every other `x`, never a jump to the field. | List | `c.def.designated-initializer-field` |
 | A call through a function pointer variable | `int (*fp)(void) = g; fp();` | Jump to the variable. | Works | `all.def.lexical-scope-jump` |
+| A function's own name, shared by a parameter | `static int keep_alive(int keep_alive, int body_type)` | Never the parameter: a jump to the function. | Works | `c.def.declaration-name-vs-variable` |
 | A C library name | `#include <stdio.h>` then `printf(...)` | Nothing, or a list of names spelled the same in the repository. Never a card or an outside answer. | Not supported | `c.imp.angle-include-and-system-names` |
 | Where used, on any name | `helper` used in `.c` and `.cpp` files | Every use with that spelling across the C and C++ files together. A local only lists its own uses. | Works | `c.ref.name-based-across-c-and-cpp` |
 
