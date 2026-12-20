@@ -218,7 +218,12 @@ impl Index {
                 .collect();
             if !hits.is_empty() {
                 let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
-                return answer(hits, if here { Badge::Scoped } else { Badge::Resolved });
+                let badge = match (self.incomplete, here) {
+                    (true, _) => Badge::BestMatches,
+                    (_, true) => Badge::Scoped,
+                    _ => Badge::Resolved,
+                };
+                return answer(hits, badge);
             }
         }
         if let Some(receiver) = n.receiver.as_deref()

@@ -633,6 +633,33 @@ fn incomplete_indices_do_not_assert_a_unique_import() {
 }
 
 #[test]
+fn incomplete_indices_list_a_go_key_field() {
+    let src = "package app\nvar s = Server{addr: \"x\"}";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.go", src, false);
+        add(
+            &mut index,
+            "b.go",
+            "package app\ntype Server struct{ addr string }",
+            false,
+        );
+        let answer = lookup(&index, "a.go", src, "addr");
+        assert_eq!(
+            matches!(
+                answer,
+                Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+            ),
+            incomplete
+        );
+    }
+}
+
+#[test]
 fn no_lexical_jump_through_a_macro_member_or_a_shadowed_module() {
     for (path, src) in [
         ("main.rs", "fn get(){} fn f(){check!(x.get());}"),
