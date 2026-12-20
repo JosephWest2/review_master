@@ -364,8 +364,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let k = p.kind();
         let kind = match (k, field) {
+            // Also of an anonymous interface, which has no owner.
+            ("method_elem", "name") => Method,
             ("function_definition", "declarator")
-            | ("function_signature" | "method_signature" | "method_elem", "name") => Function,
+            | ("function_signature" | "method_signature", "name") => Function,
             (k, "name") if function(k) => Function,
             (
                 "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",

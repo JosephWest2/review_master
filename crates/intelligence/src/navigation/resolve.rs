@@ -184,18 +184,21 @@ fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> 
 /// A Java type parameter is named only where a type is.
 /// The grammar reads a C++ `template <C T>` as a value parameter: a type
 /// there is a parameter constrained by the concept `C`.
-fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
+fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    let g = f.symbols.grammar;
     (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
         // A qualified name, as in `ns::N<1>`, is never a template parameter.
         && !(g == Grammar::Cpp && d.type_parameter && n.qualified)
-        && !go_bare_field(g, n, d)
+        && !go_bare_field(f, n, d)
 }
-/// A Go anonymous struct's field is named through a value or as a key, never
-/// by a bare name, such as the qualifier of a parameter's type beside it.
-fn go_bare_field(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
-    g == Grammar::Go
-        && d.kind == Kind::Field
+/// A member of a Go anonymous struct or interface is named through a value
+/// or as a key, never by a bare name, such as the qualifier of a parameter's
+/// type beside it. A file the grammar misreads keeps the older answer.
+fn go_bare_field(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    f.symbols.grammar == Grammar::Go
+        && !f.symbols.parse_error
+        && matches!(d.kind, Kind::Field | Kind::Method)
         && d.owner.is_none()
         && matches!(n.role, Role::Read | Role::Call | Role::Qualifier)
         && n.receiver.is_none()
@@ -512,7 +515,7 @@ impl Index {
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
-                || !accepts_definition(g, n, d)
+                || !accepts_definition(f, n, d)
             {
                 continue;
             }
@@ -724,7 +727,7 @@ impl Index {
             for (other, d) in self.candidates(f, name) {
                 if !std::ptr::eq(other, f)
                     && package(f, other)
-                    && accepts_definition(g, n, d)
+                    && accepts_definition(f, n, d)
                     && d.owner.is_none()
                     // Another file cannot name an anonymous struct's field.
                     && !(n.role == Role::Member && d.kind == Kind::Field)
@@ -822,7 +825,7 @@ impl Index {
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts_use(g, n, d.kind)
-                    && !go_bare_field(g, n, d)
+                    && !go_bare_field(f, n, d)
                     && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
@@ -935,7 +938,7 @@ impl Index {
                 if let Some(d) = local
                     && !cs::primary_use(self, file, d, f, site)
                     && (f.path != file.path
-                        || !accepts_definition(f.symbols.grammar, site, d)
+                        || !accepts_definition(f, site, d)
                         || site.receiver.is_some() && site.role != Role::Key
                         || !file
                             .named(&at.name)

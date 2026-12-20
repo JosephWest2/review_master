@@ -1,4 +1,4 @@
-// entry: go.def.package-var-before-declaration
+// entry: go.def.recovered-short-var
 //
 // Error recovery can leave a function's `:=` at file level, as Go 1.26's
 // `new("…")` does in kubernetes' serviceaccount token test and fiber's
