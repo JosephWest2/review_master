@@ -93,7 +93,7 @@ impl Index {
                     hits.extend(
                         module
                             .named(name)
-                            .filter(|d| !d.local && d.owner.is_none() && accepts(g, n.role, d.kind))
+                            .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
                             .map(|d| (module, d)),
                     );
                     unresolved |= hits.len() == before;
@@ -130,7 +130,7 @@ impl Index {
                     let other = &self.files[id];
                     for d in other
                         .named(wanted)
-                        .filter(|d| !d.local && d.owner.is_none() && accepts(g, n.role, d.kind))
+                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
                     {
                         if hits.len() > LIMIT {
                             return Some(answer(hits, Badge::BestMatches));
@@ -142,7 +142,7 @@ impl Index {
             }
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
-                if !accepts(g, n.role, d.kind) {
+                if !accepts_use(g, n, d.kind) {
                     continue;
                 }
                 if g == Grammar::Go {

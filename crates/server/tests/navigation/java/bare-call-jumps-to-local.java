@@ -36,3 +36,17 @@ class Range {
         //                       ^ jump bounded-method
     }
 }
+
+// A call through another object may name a method generated from a field,
+// as Lombok's @Builder does in Halo's ContentWrapper
+// (`ContentWrapper.builder().snapshotName(...)`). No method is declared, so
+// the field stays a candidate.
+class Wrapper {
+    private String snapshotName;
+    //             ^ def snapshot-field
+
+    static Object build() {
+        return Wrapper.builder().snapshotName("draft");
+        //                       ^ list snapshot-field
+    }
+}
