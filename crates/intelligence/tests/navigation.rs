@@ -748,6 +748,37 @@ fn references_do_not_escape_local_scope_and_can_be_paged() {
     );
 }
 
+// A call is never a use of a Java type parameter of the same name.
+#[test]
+fn java_type_parameter_references_are_type_uses() {
+    let mut index = Index::default();
+    let src = "class R { void V() {} <V> V g(V v) { V(); return v; } }";
+    add(&mut index, "R.java", src, false);
+    let Answer::Matches { targets, .. } = index.references("R.java", 1, 24, 0) else {
+        panic!("no references");
+    };
+    let columns: Vec<u32> = targets.iter().map(|t| t.span.columns[0]).collect();
+    assert!(
+        columns.contains(&31) && !columns.contains(&38),
+        "{columns:?}"
+    );
+    // A record pattern and a declared type are uses of a local record.
+    let src = "class R {
+    int f(Object o) {
+        record Pair(int a, int b) {}
+        if (o instanceof Pair(int a, int b)) return a;
+        Pair p = null;
+        return switch (o) { case Pair(var a, var b) -> a; default -> 0; };
+    }
+}";
+    add(&mut index, "P.java", src, false);
+    let Answer::Matches { targets, .. } = index.references("P.java", 3, 16, 0) else {
+        panic!("no references");
+    };
+    let lines: Vec<u32> = targets.iter().map(|t| t.span.line).collect();
+    assert_eq!(lines, [4, 5, 6]);
+}
+
 #[test]
 fn java_qualifiers_can_be_imported_types_or_lexical_values() {
     let mut index = java_bills();

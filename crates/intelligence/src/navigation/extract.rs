@@ -2546,40 +2546,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                     break;
                 }
                 (Python, "type_alias_statement", "left")
-                | (Python, "function_definition" | "class_definition", "type_parameters") => {
-                    let inner = &self.ancestors[i + 1..];
-                    if field == "left"
-                        && inner
-                            .first()
-                            .is_some_and(|e| e.node.start_byte() == self.node.start_byte())
-                    {
-                        shadows.push((self.python_binding_scope(), n.name.clone()));
-                    } else if let Some(list) =
-                        inner.iter().position(|e| e.node.kind() == "type_parameter")
-                        && let Some(param) = inner.get(list + 1)
-                        && param.node.start_byte() == self.python_parameter_start()
-                    {
-                        shadows.push((range(edge.node), n.name.clone()));
-                    }
-                    break;
-                }
-                (Go, "function_declaration" | "type_spec" | "type_alias", "type_parameters")
-                    if self.field == "name"
-                        && self
-                            .ancestors
-                            .last()
-                            .is_some_and(|e| e.node.kind() == "type_parameter_declaration") =>
+                    if self
+                        .ancestors
+                        .get(i + 1)
+                        .is_some_and(|e| e.node.start_byte() == self.node.start_byte()) =>
                 {
-                    shadows.push((range(edge.node), n.name.clone()));
-                    break;
-                }
-                // Receiver type arguments declare the method's own parameters.
-                (Go, "method_declaration", "receiver")
-                    if self.ancestors[i + 1..]
-                        .iter()
-                        .any(|e| e.node.kind() == "type_arguments") =>
-                {
-                    shadows.push((range(edge.node), n.name.clone()));
+                    shadows.push((self.python_binding_scope(), n.name.clone()));
                     break;
                 }
                 // Another alias can write to the same module object.

@@ -186,6 +186,74 @@ impl<'t, 's> Site<'_, 't, 's> {
         (scope, gap)
     }
 
+    /// The declaration that a Java, C++, Go or Python type parameter belongs
+    /// to, when this name declares one. Rust, TypeScript and C# name theirs
+    /// in a `name` field.
+    fn type_parameter_item(&self, i: usize) -> Option<Node<'t>> {
+        use Grammar::*;
+        let up = |j: usize| self.ancestors.get(i.checked_sub(j)?).map(|e| e.node);
+        match (self.grammar, up(0)?.kind()) {
+            (Java, "type_parameter") if self.node.kind() == "type_identifier" => up(2),
+            // `class T`, `class... T` and `class T = int`, but not the default.
+            (Cpp, "type_parameter_declaration" | "variadic_type_parameter_declaration")
+            | (Cpp, "optional_type_parameter_declaration")
+                if self.node.kind() == "type_identifier" && self.field != "default_type" =>
+            {
+                // A template template parameter belongs to the outer list.
+                let list = (1..=2)
+                    .find(|&j| up(j).is_some_and(|l| l.kind() == "template_parameter_list"))?;
+                // An unexpanded macro can stretch a template over the next
+                // one, so only a template that parsed cleanly is trusted.
+                up(list + 1).filter(|t| !t.has_error())
+            }
+            (Go, "type_parameter_declaration") if self.field == "name" => up(2),
+            // `func (b *Box[T]) Get() T` declares the method's own T.
+            (Go, "type_elem") => {
+                let mut j = 1;
+                for kind in [
+                    "type_arguments",
+                    "generic_type",
+                    "pointer_type",
+                    "parameter_declaration",
+                ] {
+                    if up(j)?.kind() == kind {
+                        j += 1;
+                    } else if kind != "pointer_type" {
+                        return None;
+                    }
+                }
+                let receiver = &self.ancestors[i - j];
+                (receiver.field == "receiver").then(|| up(j + 1)).flatten()
+            }
+            (Python, "type" | "splat_type") => {
+                let list = self
+                    .ancestors
+                    .iter()
+                    .rposition(|e| e.node.kind() == "type_parameter")?;
+                let param = self.ancestors.get(list + 1)?.node;
+                // The grammar reads a default `[T = int]` as an error.
+                if self.ancestors[list].node.has_error()
+                    || param.start_byte() != self.python_parameter_start()
+                {
+                    return None;
+                }
+                let owner = &self.ancestors[list - 1];
+                match owner.node.kind() {
+                    "function_definition" | "class_definition" => Some(owner.node),
+                    // `type Alias[T] = …`
+                    "generic_type" => {
+                        let alias = self.ancestors.get(list.checked_sub(3)?)?;
+                        (alias.node.kind() == "type_alias_statement"
+                            && self.ancestors[list - 2].field == "left")
+                            .then_some(alias.node)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn declarator(&self, n: &Occurrence) -> Option<(usize, Kind)> {
         use Kind::*;
         let g = self.grammar;
@@ -299,6 +367,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name",
             )
             | ("type_definition", "declarator") => Type,
+            _ if self.type_parameter_item(i).is_some() => Type,
             ("macro_definition" | "preproc_function_def" | "preproc_def", "name") => Macro,
             ("mod_item", "name") => Module,
             (
@@ -600,8 +669,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 owner = None;
             }
         }
+        let generic = (kind == Type)
+            .then(|| self.type_parameter_item(i))
+            .flatten();
         for (depth, e) in outer.iter().enumerate().rev() {
-            if js_variable || private_name {
+            if js_variable || private_name || generic.is_some() {
                 break;
             }
             let block = e.node.kind();
@@ -909,6 +981,17 @@ impl<'t, 's> Site<'_, 't, 's> {
             owner?;
             scope = 0..0;
         }
+        // A type parameter covers the declaration that lists it, and so
+        // does a lifetime.
+        if let Some(item) = generic {
+            local = true;
+            scope = range(item);
+            // A receiver's base type, the first `Box` in `func (Box[Box])`,
+            // is outside its parameters.
+            if g == Grammar::Go && item.kind() == "method_declaration" {
+                scope.start = self.ancestors[i - 1].node.start_byte() as u32;
+            }
+        }
         // A lifetime covers the item that declares it. A label that only
         // `break` and `continue` name covers its own statement, so the next
         // loop can use the same label. A `goto` label covers its function,
@@ -1039,6 +1122,19 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else {
             0..0
         };
+        // The declaration's own name, as in `func Slice[Slice ~[]int]`,
+        // is not a use of its parameter.
+        let mut hidden = hidden;
+        if let Some(name) = generic.and_then(|item| {
+            item.child_by_field_name("name").or_else(|| {
+                let alias = item.child_by_field_name("left")?.named_child(0)?;
+                alias
+                    .named_child(0)
+                    .filter(|_| alias.kind() == "generic_type")
+            })
+        }) {
+            hidden = range(name);
+        }
         let start = self.node.start_byte() - self.node.start_position().column;
         let line = self.source[start..].split('\n').next()?.trim();
         let signature = if line.len() > 320 {
@@ -1084,6 +1180,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            type_parameter: generic.is_some(),
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {

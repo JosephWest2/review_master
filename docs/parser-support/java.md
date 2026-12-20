@@ -11,7 +11,6 @@ Inherited members and nested types also give a list. A static import is never fo
 outside answer, or a list when a Java file declares the name. A record's accessor (`p.x()`) gets
 no answer.
 
-Wrong today: a generic type parameter `<T>` jumps to a class of the same name in the package.
 Annotation types are not recognised.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
@@ -32,7 +31,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | `instanceof` pattern variable | `if (x instanceof String t && ok(t)) use(t);` | Yes, along the path where the match holds, through `!`, `&&`, ternaries and loops. | Works | `java.def.instanceof-pattern-flow` |
 | A negated match that exits | `if (!(x instanceof String t)) return;` `use(t);` | Yes, for the rest of the block. A complex exit or a loop gives a list. | Works | `java.def.instanceof-guard-exit` |
 | `case` pattern | `case String t when ok(t) -> use(t);` | Yes, in its guard and its own case. | Works | `java.def.switch-case-patterns` |
-| Generic type parameter | `class T` in the package, then `class Box<T> { T value; }` | Not a declaration: every `T`, the one in `<T>` too, jumps to `class T`. Otherwise nothing or a list. | Wrong, to fix | `java.def.generic-type-parameters` [#309](https://github.com/JosephWest2/review_master/issues/309) |
+| Generic type parameter | `class T` in the package, then `class Box<T> { T value; }` | Yes, on classes, interfaces, records, methods and constructors. `T` jumps to the parameter inside the declaration, inner classes included, and to `class T` outside it. | Works | `java.def.generic-type-parameters` |
 | Annotation type | `public @interface Cached {}` then `@Cached void f()` | No. `@Cached` is a type use: a list of other types named `Cached`, or nothing. A simple name never matches a field. A qualified name (`@Outer.Cached`) is not covered and can still list a same-named field. | Gap, to fix | `java.def.annotation-types-not-indexed` [#346](https://github.com/JosephWest2/review_master/issues/346) |
 
 ## Uses
