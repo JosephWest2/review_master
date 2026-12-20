@@ -1,7 +1,7 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
 use super::*;
 impl Index {
-    fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
+    pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
         if let Some(root) = &self.go_module {
             if module == root {
                 return Some("");

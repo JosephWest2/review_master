@@ -1989,31 +1989,62 @@ fn ty(k: &str) -> bool {
     )
 }
 // The type written for the Go literal a key sits in, following an element
-// literal whose type is left out to the outer literal's element type.
-fn go_key_type(key: Node<'_>) -> Option<Node<'_>> {
+// literal whose type is left out to the outer literal's element type. The
+// count is the element steps still to take into a named type.
+fn go_key_type(key: Node<'_>) -> Option<(Node<'_>, usize)> {
     go_value_type(key.parent()?.parent()?)
 }
-fn go_value_type(value: Node<'_>) -> Option<Node<'_>> {
+fn go_value_type(value: Node<'_>) -> Option<(Node<'_>, usize)> {
     let p = value.parent()?;
     let t = if p.kind() == "composite_literal" {
         p.child_by_field_name("type")?
     } else {
         let e = p.parent()?;
         let keyed = e.kind() == "keyed_element";
-        let outer = go_value_type(if keyed { e.parent()? } else { e })?;
+        let in_key = keyed && e.child_by_field_name("key") == Some(p);
+        let (outer, steps) = go_value_type(if keyed { e.parent()? } else { e })?;
         let part = match outer.kind() {
-            "map_type" if keyed && e.child_by_field_name("key") == Some(p) => "key",
+            "map_type" if in_key => "key",
             "map_type" => "value",
             "slice_type" | "array_type" | "implicit_length_array_type" => "element",
+            "type_identifier" | "qualified_type" | "generic_type" if !in_key => {
+                return Some((outer, steps + 1));
+            }
             _ => return None,
         };
         outer.child_by_field_name(part)?
     };
-    if t.kind() == "pointer_type" {
-        t.named_child(0)
+    let t = if t.kind() == "pointer_type" {
+        t.named_child(0)?
     } else {
-        Some(t)
-    }
+        t
+    };
+    Some((t, 0))
+}
+// What a key in a Go type's literal is looked up through: `struct` and the
+// names of its embedded types, a named type, or `[]` before the element of a
+// slice, array or map.
+fn go_composite(t: Node<'_>, src: &str) -> Option<String> {
+    let part = match t.kind() {
+        "struct_type" => {
+            let list = t.named_child(0)?;
+            let mut cursor = list.walk();
+            let embedded = (list.named_children(&mut cursor))
+                .filter(|f| f.child_by_field_name("name").is_none())
+                .filter_map(|f| go_composite(f.child_by_field_name("type")?, src));
+            return Some(embedded.fold("struct".into(), |s, e| s + " " + &e));
+        }
+        "type_identifier" | "qualified_type" => return Some(src[t.byte_range()].into()),
+        "generic_type" => return go_composite(t.child_by_field_name("type")?, src),
+        "pointer_type" => return go_composite(t.named_child(0)?, src),
+        "map_type" => "value",
+        "slice_type" | "array_type" | "implicit_length_array_type" => "element",
+        _ => return None,
+    };
+    Some(format!(
+        "[]{}",
+        go_composite(t.child_by_field_name(part)?, src)?
+    ))
 }
 
 fn field_text<'s>(node: Node<'_>, field: &str, source: &'s str) -> Option<&'s str> {
@@ -2717,15 +2748,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         let go_key = (k == "literal_element" && parent.field == "key")
             .then(|| go_key_type(p))
             .flatten();
+        // An element literal of a named type is looked up as `T[]`.
         let named = go_key
-            .map(|t| {
-                t.child_by_field_name("type")
-                    .filter(|_| t.kind() == "generic_type")
-                    .unwrap_or(t)
-            })
-            .filter(|t| t.kind() == "type_identifier");
-        if let Some(t) = named {
-            n.receiver = Some(intern(pool, &self.source[t.byte_range()]));
+            .and_then(|(t, steps)| Some(go_composite(t, self.source)? + &"[]".repeat(steps)))
+            .filter(|t| !t.starts_with('[') && t.split(' ').next() != Some("struct"));
+        if let Some(t) = &named {
+            n.receiver = Some(t.as_str().into());
         }
         // C#'s `goto case X` names a constant, not a label.
         n.role = if matches!(
@@ -2740,7 +2768,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             Role::Lifetime
         } else if matches!((k, field), ("argument", "name") | ("pair_pattern", "key"))
             || k == "jsx_attribute"
-            || go_key.is_some_and(|t| t.kind() == "struct_type")
+            || go_key.is_some_and(|(t, _)| t.kind() == "struct_type")
         {
             Role::Member
         } else if named.is_some() {
