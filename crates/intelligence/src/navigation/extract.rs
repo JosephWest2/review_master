@@ -2008,6 +2008,7 @@ fn ty(k: &str) -> bool {
             | "trait_declaration"
             | "interface_declaration"
             | "type_spec"
+            | "type_alias"
             | "struct_declaration"
             | "record_declaration"
             | "enum_declaration"

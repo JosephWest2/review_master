@@ -45,11 +45,23 @@ impl Index {
             .filter(|(o, d)| d.kind == Kind::Type && d.owner.is_none() && here(o))
             .peekable();
         if types.peek().is_none() {
-            // A type declared in a function is local, and its fields are
-            // all there is to go by.
+            // A type declared in a function is local, and its fields, or
+            // the type a local alias or defined type names, are all there
+            // is to go by.
+            let named = || {
+                let hint = f.named(t).find(|d| d.kind == Kind::Type)?.hint.as_deref()?;
+                let inner = hint.trim_start_matches("[]");
+                let depth = (hint.len() - inner.len()) / 2;
+                let head = inner.split(' ').next()?;
+                (depth <= steps && !matches!(head, "struct" | "") && hops < 8)
+                    .then(|| inner.to_owned() + &"[]".repeat(steps - depth))
+            };
             return match (dir, fields()) {
                 (Some(_), _) => unseen(),
-                (None, hits) if hits.is_empty() => Key::Value,
+                (None, hits) if hits.is_empty() => match named() {
+                    Some(next) => self.go_key(f, &next, name, hops + 1),
+                    None => Key::Value,
+                },
                 (None, hits) => Key::Fields(hits),
             };
         }

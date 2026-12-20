@@ -876,7 +876,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             template_value = parts.all(|c| c == list || !c.has_error());
         } else if kind == Parameter {
             local = true;
-            if !inside_fn && k != "arrow_function" && !primary {
+            // A Go parameter of an interface method or a function type
+            // names only itself.
+            if g == Grammar::Go && !inside_fn {
+                scope = range(self.node);
+                owner = None;
+            } else if !inside_fn && k != "arrow_function" && !primary {
                 return None;
             }
         }
@@ -1066,7 +1071,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
         // A Go type keeps what a key in its literal is looked up through.
-        let hint = if g == Grammar::Go && k == "type_spec" {
+        let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
             t.and_then(|t| go_composite(t, self.source)).map(Name::from)
         } else {
@@ -1147,6 +1152,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             0..0
         } else if kind == Variable
             && !matches!(g, Grammar::Python | Grammar::Php)
+            // A Go package variable is visible in the whole package.
+            && (local || g != Grammar::Go)
             && !matches!(
                 k,
                 "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"
