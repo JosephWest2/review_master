@@ -545,6 +545,11 @@ impl Index {
             {
                 return Some(Answer::None);
             }
+            if let [hit] = scoped[..]
+                && let Some(member) = self.csharp_member_over(f, n, hit)
+            {
+                return Some(member);
+            }
             if scoped.is_empty() {
                 return self.csharp_definitions(f, n);
             }
@@ -899,7 +904,15 @@ impl Index {
                         || site.receiver.is_some() && site.role != Role::Key
                         || !file
                             .named(&at.name)
-                            .any(|other| other.pos == d.pos && other.visible_at(site)))
+                            .any(|other| other.pos == d.pos && other.visible_at(site))
+                        // A member can hide a C# primary-constructor parameter there.
+                        || f.symbols.grammar == Grammar::CSharp
+                            && file.symbols.names[d.pos as usize].byte < d.scope.start
+                            && site.body_start > d.scope.start
+                            && !matches!(self.resolve(f, site, false),
+                                Answer::Jump { target: found, .. }
+                                    if found.span.columns == file.symbols.names[d.pos as usize].span.columns
+                                        && found.span.line == file.symbols.names[d.pos as usize].span.line))
                 {
                     continue;
                 }

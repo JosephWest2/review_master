@@ -13,9 +13,8 @@ static call `Widget.Make()`, they do not. In a type with a base class, a name
 that another type also declares gives a list, because base classes are not followed. Namespaces
 from assemblies and NuGet packages are not read.
 
-Wrong today: in `class Svc(int logger)` a field initializer's `logger` jumps to a field of the
-same name, not the parameter. Delegates, events with accessors, record parameters, and attribute
-names written without `Attribute` are not recognised.
+Not recognised today: delegates, events with accessors, a record parameter read as a property
+from another type (`p.X`), and attribute names written without `Attribute`.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#using-directives), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -41,7 +40,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | `value` in a setter and `field` in a property | `set => this.value = value;` | No declaration: nothing. | Works | `cs.def.accessor-value-and-field` |
 | Declarations under `#if` | `#if NET8_0 class Shim {} #else class Shim {} #endif` | Every branch is kept: a list when both declare. A declaration only in an inactive branch still jumps. † | List | `cs.def.conditional-compilation` |
 | Delegates, events with accessors, and some parameters | `record P(int X); … p.X`, operator and indexer parameters | No. Nothing or a list. † | Gap, to fix | `cs.def.undeclared-member-kinds` [#347](https://github.com/JosephWest2/review_master/issues/347) |
-| Primary-constructor parameter | `class Svc(int logger) { private readonly int logger = logger; }` | The initializer's `logger` jumps to the field, not the parameter. | Wrong, to fix | `cs.def.primary-constructor-parameter` [#357](https://github.com/JosephWest2/review_master/issues/357) |
+| Primary-constructor parameter | `class Svc(int logger) { private readonly int logger = logger; }` | Yes, in the type after its list. An initializer or base argument jumps to the parameter, a member body to a member of the same name. | Works | `cs.def.primary-constructor-parameter` |
 | Members a source generator creates | `[ObservableProperty] string name;` then `Name = "x";` | No. Generated files committed to the repository are read. † | Not supported | `cs.def.source-generated-members` |
 
 ## Uses

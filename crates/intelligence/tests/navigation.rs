@@ -717,6 +717,51 @@ fn incomplete_indices_list_a_go_key_field() {
 }
 
 #[test]
+fn incomplete_indices_list_a_csharp_member_over_a_primary_constructor_parameter() {
+    // The other part's member is looked up through the type, the parameter
+    // is file-local.
+    let src = "partial class S(int n, int m) {\n  int A() => n + m;\n}";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.cs", src, false);
+        add(&mut index, "b.cs", "partial class S { int n; }", false);
+        let member = lookup(&index, "a.cs", src, "n + m");
+        if incomplete {
+            assert!(matches!(
+                member,
+                Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(member, Answer::Jump { target, .. } if target.path == "b.cs"));
+        }
+        assert!(matches!(
+            lookup(&index, "a.cs", src, "m;"),
+            Answer::Jump { badge: Badge::Scoped, target, .. } if target.span.line == 1
+        ));
+    }
+}
+
+#[test]
+fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
+    let src = "class S(int log) : B(log) {\n  int log = log;\n  int Get() => log;\n}";
+    let mut index = Index::default();
+    add(&mut index, "a.cs", src, false);
+    let lines = |line, column| match index.references("a.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // The member body's use is the field's.
+    assert_eq!(lines(1, 13), [(1, 22), (2, 13)]);
+}
+
+#[test]
 fn no_lexical_jump_through_a_macro_member_or_a_shadowed_module() {
     for (path, src) in [
         ("main.rs", "fn get(){} fn f(){check!(x.get());}"),

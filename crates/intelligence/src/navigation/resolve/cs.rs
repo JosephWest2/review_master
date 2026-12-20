@@ -128,6 +128,74 @@ impl Index {
     }
 }
 
+impl Index {
+    // Members any base type could supply. Constructors are never inherited.
+    fn cs_inherited<'a>(
+        &'a self,
+        file: &'a File,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> impl Iterator<Item = Hit<'a>> {
+        self.candidates(file, name).filter(move |(other, d)| {
+            d.owner
+                .as_deref()
+                .is_some_and(|owner| d.kind != Kind::Method || owner != name)
+                && accepts(Grammar::CSharp, role, d.kind)
+                && other.cs_accepts(d, count)
+        })
+    }
+
+    // A member of a primary-constructor parameter's type, or of a type nested
+    // in it, hides the parameter in a member body and at its own declaration.
+    pub(super) fn csharp_member_over<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        param: Hit<'a>,
+    ) -> Option<Answer<'a>> {
+        let d = param.1;
+        let byte = f.symbols.names[d.pos as usize].byte;
+        let definition = n.kind == OccurrenceKind::Definition;
+        // Only a primary-constructor parameter comes before its scope.
+        if d.kind != Kind::Parameter
+            || byte >= d.scope.start
+            || byte == n.byte
+            || !definition && n.body_start <= d.scope.start
+        {
+            return None;
+        }
+        let facts = &f.symbols.csharp;
+        let own = facts.scope(byte);
+        let site = Site {
+            file: f,
+            byte: n.byte,
+            in_using: false,
+            definition,
+        };
+        let mut lookup = Lookup {
+            index: self,
+            remaining: 1024,
+            uncertain: false,
+        };
+        let mut scope = site.scope().clone();
+        let until = own.owner.rfind('.')?;
+        let count = facts.arity(n.byte);
+        match lookup.enclosing(site, &mut scope, &n.name, count, n.role, until) {
+            // The full lookup reaches the same member first.
+            Some(_) => self.csharp_definitions(f, n),
+            _ if lookup.uncertain => {
+                let inherited = self.cs_inherited(f, &n.name, count, n.role);
+                Some(answer(
+                    [param].into_iter().chain(inherited).collect(),
+                    Badge::BestMatches,
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
 struct Lookup<'a> {
     index: &'a Index,
     // A directive may itself use an alias from an outer namespace. Bound
@@ -271,6 +339,37 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    // Walk out through enclosing types while the owner is longer than `until`.
+    fn enclosing(
+        &mut self,
+        site: Site<'a>,
+        scope: &mut Scope,
+        name: &'a str,
+        count: u32,
+        role: Role,
+        until: usize,
+    ) -> Option<Binding<'a>> {
+        while scope.owner.len() > until {
+            if let Some(hit) = self.member(site, scope, name, count, role) {
+                return Some(hit);
+            }
+            // An inherited member would win before we leave this type.
+            // We don't resolve base chains, so keep possible members in the list.
+            if self.index.cs_derived.contains(scope)
+                && self
+                    .index
+                    .cs_inherited(site.file, name, count, role)
+                    .next()
+                    .is_some()
+            {
+                self.uncertain = true;
+                return None;
+            }
+            scope.owner.truncate(scope.owner.rfind('.')?);
+        }
+        None
+    }
+
     fn simple(
         &mut self,
         site: Site<'a>,
@@ -280,27 +379,12 @@ impl<'a> Lookup<'a> {
         alias_only: bool,
     ) -> Option<Binding<'a>> {
         let mut scope = site.scope().clone();
-        while !scope.owner.is_empty() {
-            if !alias_only && let Some(hit) = self.member(site, &scope, name, count, role) {
-                return Some(hit);
-            }
-            // An inherited member would win before we leave this type.
-            // We don't resolve base chains, so keep possible members in the list.
-            if !alias_only
-                && self.index.cs_derived.contains(&scope)
-                && self.index.candidates(site.file, name).any(|(other, d)| {
-                    // Constructors are never inherited.
-                    d.owner
-                        .as_deref()
-                        .is_some_and(|owner| d.kind != Kind::Method || owner != name)
-                        && accepts(Grammar::CSharp, role, d.kind)
-                        && other.cs_accepts(d, count)
-                })
-            {
-                self.uncertain = true;
-                return None;
-            }
-            scope.owner.truncate(scope.owner.rfind('.')?);
+        if alias_only {
+            scope.owner.clear();
+        } else if let Some(hit) = self.enclosing(site, &mut scope, name, count, role, 0) {
+            return Some(hit);
+        } else if self.uncertain {
+            return None;
         }
         loop {
             if !alias_only && let Some(hit) = self.direct(site.file, &scope, name, count, role) {

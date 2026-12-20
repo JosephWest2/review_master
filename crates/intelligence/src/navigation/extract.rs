@@ -597,7 +597,7 @@ impl Grammar {
                         span,
                         byte: node.start_byte() as u32,
                         python_class: 0,
-                        python_closure: 0,
+                        body_start: 0,
                         role: Role::Read,
                         receiver: None,
                         kind: OccurrenceKind::Reference,
@@ -2338,7 +2338,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             let node = edge.node;
             match node.kind() {
                 "function_definition" | "lambda" if field == "body" => {
-                    n.python_closure = scope_range(self.grammar, node).start;
+                    n.body_start = scope_range(self.grammar, node).start;
                     return;
                 }
                 "class_definition" if field == "body" && class_visible => {
@@ -2358,7 +2358,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     });
                     if !first_iterable {
                         if node.kind() == "generator_expression" {
-                            n.python_closure = node.start_byte() as u32 + 1;
+                            n.body_start = node.start_byte() as u32 + 1;
                             return;
                         }
                         class_visible = false;
@@ -2584,6 +2584,29 @@ impl<'t, 's> Site<'_, 't, 's> {
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
         if self.grammar == Grammar::Python {
             self.python_scopes(n);
+        } else if self.grammar == Grammar::CSharp {
+            // A member body, unlike an initializer, sees a same-named member
+            // before a primary-constructor parameter.
+            n.body_start = self
+                .ancestors
+                .iter()
+                .rev()
+                .map(|e| e.node)
+                .take_while(|node| !ty(node.kind()))
+                .filter(|node| {
+                    matches!(
+                        node.kind(),
+                        "method_declaration"
+                            | "constructor_declaration"
+                            | "destructor_declaration"
+                            | "operator_declaration"
+                            | "conversion_operator_declaration"
+                            | "accessor_declaration"
+                            | "arrow_expression_clause"
+                    )
+                })
+                .last()
+                .map_or(0, |node| node.start_byte() as u32);
         }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.

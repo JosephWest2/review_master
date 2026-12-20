@@ -806,6 +806,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             _ => None,
         };
+        // A primary-constructor parameter is in scope in its type, after its list.
+        let primary = g == Grammar::CSharp
+            && kind == Parameter
+            && matches!(outer, [.., t, list]
+                if ty(t.node.kind()) && list.node.kind() == "parameter_list");
         if k == "catch_clause" {
             scope = range(p);
             local = true;
@@ -846,9 +851,13 @@ impl<'t, 's> Site<'_, 't, 's> {
             local = true;
         } else if kind == Parameter {
             local = true;
-            if !inside_fn && k != "arrow_function" {
+            if !inside_fn && k != "arrow_function" && !primary {
                 return None;
             }
+        }
+        // Default values in the list do not see the parameters.
+        if primary {
+            scope.start = range(outer.last()?.node).end;
         }
         let mut uncertain_from = u32::MAX;
         let pattern_scope = match (g, k) {
@@ -958,7 +967,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if pattern_scope.is_some() || handler.is_some() {
             class = None;
             local = true;
-        } else if owner.is_some() && !inside_fn && !js_variable && !private_name {
+        } else if owner.is_some() && !inside_fn && !js_variable && !private_name && !primary {
             if kind == Function {
                 kind = Method
             }
