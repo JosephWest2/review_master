@@ -295,6 +295,19 @@ impl<'t, 's> Site<'_, 't, 's> {
                 _ => {}
             }
         }
+        // tree-sitter-go splits a list of ten or more names, reading the first
+        // ones as unnamed parameters of a type. Go has no list that mixes
+        // named and unnamed parameters, so where the last one has a name, so do they.
+        if g == Grammar::Go
+            && (p.kind(), field, self.node.kind())
+                == ("parameter_declaration", "type", "type_identifier")
+            && p.child_by_field_name("name").is_none()
+            && p.parent()
+                .and_then(|list| list.named_child(list.named_child_count().checked_sub(1)? as u32))
+                .is_some_and(|last| last.child_by_field_name("name").is_some())
+        {
+            return Some((i, Parameter));
+        }
         let mut callable = false;
         // Follow declarator and binding patterns only on their binding edge.
         while i > 0

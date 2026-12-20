@@ -680,6 +680,10 @@ impl Grammar {
                         def.pos = out.names.len() as u32;
                         let defs = out.definitions.entry(n.name.clone()).or_default();
                         if self == Grammar::Go {
+                            // A name the grammar read as a type (see `declarator`).
+                            if def.kind == Kind::Parameter {
+                                n.role = Role::Read;
+                            }
                             for scope in site.go_type_case_scopes().into_iter().skip(1) {
                                 defs.push(Definition {
                                     scope,
