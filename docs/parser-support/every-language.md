@@ -50,7 +50,8 @@ On this page: [Finding the declaration](#finding-the-declaration), [Imports](#im
 | Any name | `f()` in `a.py` and `b.py` | Every use with the same spelling in the family, changed files first, 64 per page. Names spelled the same but unrelated are included. | List | `all.ref.name-based-uses` |
 | A local | `fn f(value:i32){read(value);} fn g(value:i32){read(value);}` | The uses of that local only. | List | `all.ref.local-scope-narrowing` |
 | A declaration with only one candidate | `type T = number; T(1); let x: T` | A call to a type, such as `T(1)`, is still listed. † | Limit | `all.ref.role-filter` |
-| A name imported under another name | `import {Work as Alias}` then `Alias()` | `Alias()` is listed among the uses of `Work` wherever it jumps to `Work`, and Where used on `Alias` adds the uses of `Work`. | Works | `all.ref.aliases-not-followed` |
+| A name imported under another name | `import {Work as Alias}` then `Alias()` | Where used on `Work` lists a use of `Alias` wherever go to definition on it jumps to `Work`. Where used on `Alias` adds every use spelled `Work`. | Works | `all.ref.aliases-not-followed` |
+| A name imported under another name, where go to definition does not jump | An import the index cannot resolve, or a tree with a skipped file | A use of `Alias` that gets a list, nothing or an outside answer is missing from the uses of `Work`, and nothing marks the list as incomplete. | Wrong, to fix | `all.ref.alias-uses-without-jump` [#436](https://github.com/JosephWest2/review_master/issues/436) |
 
 ## Reference cards
 
