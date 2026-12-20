@@ -547,9 +547,11 @@ impl Index {
             ));
         }
         // A single-type import binds the simple name even if its target is
-        // missing. Neither a sibling nor a wildcard can fill in for it.
+        // missing. Neither a sibling nor a wildcard can fill in for it. A PHP
+        // `use function` binds a called name the same way.
+        let call = g == Php && n.role == Role::Call;
         if matches!(g, Java | Php)
-            && matches!(n.role, Role::Type | Role::Qualifier)
+            && (call || matches!(n.role, Role::Type | Role::Qualifier))
             && scoped.is_empty()
         {
             let mut explicit = f
@@ -558,6 +560,7 @@ impl Index {
                 .iter()
                 .filter(|i| {
                     i.scope.contains(&n.byte)
+                        && i.function == call
                         && (i.alias == name || g == Php && i.alias.eq_ignore_ascii_case(name))
                 })
                 .map(|i| (f, i))

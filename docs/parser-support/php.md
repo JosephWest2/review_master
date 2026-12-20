@@ -11,10 +11,7 @@ Any other method call is a list (`$w->draw()`, `Widget::make()`). A parameter ty
 typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not. Qualified names
 (`\App\Models\User`) and `include` forms other than a quoted relative path give a list.
 
-Wrong today: `extends`, `implements`, `instanceof` and a trait `use` inside a class ignore the
-file's `use` import and jump to the same-namespace class, and `use function` is ignored, so the
-call jumps to a same-namespace function of that name. A named argument `length:` jumps to a
-variable `$length`. Constants, enum cases and catch variables are not recognised, and
+Wrong today: a named argument `length:` jumps to a variable `$length`. Constants, enum cases and catch variables are not recognised, and
 `composer.json` is not read.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespaces](#imports-and-namespaces), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
@@ -53,10 +50,10 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A class `use` in a type position | `use Pricing\Bill; function f(Bill $b)` | Jump to the imported class, ahead of one in the same namespace. `new Bill()` too. | Works | `php.imp.class-use-precedence` |
-| `extends`, `implements` and `instanceof` | `use Lib\Base; class Child extends Base {}` with `App\Base` beside it | Jump to `App\Base` instead of the imported `Lib\Base`. | Wrong, to fix | `php.imp.use-in-extends-implements-instanceof` [#308](https://github.com/JosephWest2/review_master/issues/308) |
-| A trait `use` inside a class | `use Lib\Loggable; class Svc { use Loggable; }` with `App\Loggable` beside it | Jump to `App\Loggable` instead of the imported `Lib\Loggable`. | Wrong, to fix | `php.imp.trait-use-in-class` [#308](https://github.com/JosephWest2/review_master/issues/308) |
+| `extends`, `implements` and `instanceof` | `use Lib\Base; class Child extends Base {}` with `App\Base` beside it | Jump to the imported `Lib\Base`, as in a type position. | Works | `php.imp.use-in-extends-implements-instanceof` |
+| A trait `use` inside a class | `use Lib\Loggable; class Svc { use Loggable; }` with `App\Loggable` beside it | Jump to the imported `Lib\Loggable`. | Works | `php.imp.trait-use-in-class` |
 | `include` and `require` | `require_once 'helpers.php'; helper();` | Jump, for a quoted path relative to the file. `require('x.php')` and `__DIR__ . '/x.php'` are ignored: a list. † | Gap, to fix | `php.imp.literal-relative-include` [#326](https://github.com/JosephWest2/review_master/issues/326) |
-| `use function` and `use const` | `use function Pricing\total; total();` | Ignored. `total()` jumps to a same-namespace `total` if there is one, otherwise a list or nothing. | Wrong, to fix | `php.imp.use-function-and-const` [#308](https://github.com/JosephWest2/review_master/issues/308) |
+| `use function` and `use const` | `use function Pricing\total; total();` | `total()` jumps to `Pricing\total`, ahead of a same-namespace `total`. A built-in (`use function strlen;`) is outside. Until a function declared inside a `function_exists` guard is read ([#409](https://github.com/JosephWest2/review_master/issues/409)), a guarded namespaced function gets nothing, and a guarded global one (`use function tap;`) gets a list of methods of that name, or a wrong outside answer where there are none. `use const` waits on constants ([#329](https://github.com/JosephWest2/review_master/issues/329)). | Works | `php.imp.use-function-and-const` |
 | Qualified names | `new \App\Models\User()` | A list of every `User`, never a jump. † | Gap, to fix | `php.imp.qualified-names` [#326](https://github.com/JosephWest2/review_master/issues/326) |
 | Composer autoloading | `use Vendor\External;` | `composer.json` is not read. An outside answer for classes not in the repository; committed `vendor/` classes are found by namespace. | Not supported | `php.imp.composer-psr4` |
 

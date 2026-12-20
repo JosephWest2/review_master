@@ -176,6 +176,7 @@ impl Symbols {
                             !matches!(p.kind(), "function_definition" | "class_definition")
                         })
                 });
+            let function = std::cell::Cell::new(false);
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -193,6 +194,7 @@ impl Symbols {
                         conditional,
                         commonjs: k == "variable_declarator",
                         local,
+                        function: function.get(),
                         class,
                         scope: scope.clone(),
                     });
@@ -355,7 +357,9 @@ impl Symbols {
                     }
                 }
                 Php if k == "namespace_use_declaration" => {
-                    if field("type").is_some() {
+                    // `use const` is skipped: PHP constants are not declarations yet.
+                    let kind = |n: Node<'_>| n.child_by_field_name("type").map(|t| t.kind());
+                    if kind(node) == Some("const") {
                         continue;
                     }
                     let group = node.child_by_field_name("body");
@@ -366,11 +370,11 @@ impl Symbols {
                     });
                     let mut walk = node.walk();
                     for clause in group.unwrap_or(node).named_children(&mut walk) {
-                        if clause.kind() != "namespace_use_clause"
-                            || clause.child_by_field_name("type").is_some()
+                        if clause.kind() != "namespace_use_clause" || kind(clause) == Some("const")
                         {
                             continue;
                         }
+                        function.set(kind(node).or(kind(clause)) == Some("function"));
                         let Some(path) = clause
                             .named_children(&mut clause.walk())
                             .find(|p| matches!(p.kind(), "qualified_name" | "name"))
