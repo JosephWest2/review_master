@@ -60,7 +60,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A member of a `require`d module that is written to | `api.read = patch; api.read()` | A list with the local replacement. Other members still jump. | List | `js.mem.require-member-writes` |
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
 | Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | `lib.run` jumps to `exports.run` in `lib.js`, although the call runs the replacement. | Wrong, to fix | `js.mem.untracked-writes` [#310](https://github.com/JosephWest2/review_master/issues/310) |
-| Where used, through an import alias | `import {a as b}` | Uses of `b` are missing from the uses of `a`, and the other way round. † | Wrong, to fix | `js.ref.import-alias-uses-missed` [#324](https://github.com/JosephWest2/review_master/issues/324) |
+| Where used, through an import alias | `import {a as b}` | Uses of `b` are listed among the uses of `a`, and the other way round. A renamed re-export is not followed yet ([#433](https://github.com/JosephWest2/review_master/issues/433)). | Works | `js.ref.import-alias-uses-missed` |
 
 ## Imports and exports
 

@@ -4729,3 +4729,60 @@ fn documentation_keeps_operators_inside_block_comments() {
         ("x.c", "/**\n * @license MIT\n */\nvoid read() {}", None),
     ]);
 }
+
+fn uses(index: &Index, path: &str, source: &str, name: &str) -> Vec<String> {
+    let (before, _) = source.split_once(name).unwrap();
+    let line = before.matches('\n').count() as u32 + 1;
+    let column = before.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
+    let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+        panic!("{path} {name}")
+    };
+    let mut sites = targets
+        .iter()
+        .map(|t| format!("{}:{}:{}", t.path, t.span.line, t.span.columns[0]))
+        .collect::<Vec<_>>();
+    sites.sort();
+    sites
+}
+
+// Where used follows a renamed import (#324). A parameter and a declaration
+// elsewhere spelled like the alias are not uses of the imported declaration.
+#[test]
+fn references_follow_renamed_imports() {
+    let work = "export function Work(){}\nWork()";
+    let app = "import {Work as Alias} from './w'\nAlias()\nfunction f(Alias){ return Alias() }";
+    let mut index = Index::default();
+    add(&mut index, "w.ts", work, false);
+    add(&mut index, "a.ts", app, false);
+    add(&mut index, "u.ts", "function Alias(){}\nAlias()", false);
+    assert_eq!(
+        uses(&index, "w.ts", work, "Work"),
+        ["a.ts:1:17", "a.ts:1:9", "a.ts:2:1", "w.ts:2:1"]
+    );
+    // From the alias, the declaration's uses join those spelled like it.
+    assert_eq!(
+        uses(&index, "a.ts", app, "Alias()"),
+        [
+            "a.ts:1:17",
+            "a.ts:1:9",
+            "a.ts:2:1",
+            "a.ts:3:27",
+            "u.ts:2:1",
+            "w.ts:2:1"
+        ]
+    );
+}
+
+// C# names the declaration in the alias's target path.
+#[test]
+fn references_follow_csharp_using_aliases() {
+    let work = "namespace O {public class Work {}}";
+    let mut index = Index::default();
+    add(&mut index, "w.cs", work, false);
+    let app = "using Alias = O.Work;\nclass A { void R(){new Alias();} }";
+    add(&mut index, "a.cs", app, false);
+    assert_eq!(
+        uses(&index, "w.cs", work, "Work"),
+        ["a.cs:1:17", "a.cs:2:24"]
+    );
+}
