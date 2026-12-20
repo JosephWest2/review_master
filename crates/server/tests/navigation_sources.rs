@@ -9,8 +9,13 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+// No parse time limit: a busy machine must not change the answers.
+fn blobs() -> Blobs {
+    Blobs::without_time_limit()
+}
+
 fn build(files: &[(&str, &[u8])], budgets: Budgets) -> (Index, Stats) {
-    build_with(&mut Blobs::default(), files, budgets)
+    build_with(&mut blobs(), files, budgets)
 }
 
 fn build_with(blobs: &mut Blobs, files: &[(&str, &[u8])], budgets: Budgets) -> (Index, Stats) {
@@ -284,7 +289,7 @@ static inline int run(int class, int (*apply)(int)) {
 
 #[test]
 fn header_grammar_is_independent_of_cached_source_suffixes() {
-    let mut blobs = Blobs::default();
+    let mut blobs = blobs();
     let lambda = b"inline int f(int x) { return [x = x + 1] { return x; }(); }";
     let array = b"int items[3] = { [1] = 2 };";
     let (sources, _) = build_with(
