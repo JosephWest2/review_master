@@ -79,3 +79,20 @@ void QA<int>::QB<char>::f() { x = 1; }
 namespace na::nb { int helper(); int f() { return helper(); } }
 //                     ^ def nested-helper
 //                                                ^ jump nested-helper
+template <class T, class = void> struct E { int x; int run(); };
+template <class T> struct E<T, std::enable_if_t<(sizeof(T) > 4)>> { int run(); };
+template <class T> int E<T, std::enable_if_t<(sizeof(T) > 4)>>::run() { return x; }
+//                                                                             ^ jump gx
+struct Pm { int m; }; Pm *pm;
+template <class T> struct D { int x; int run(); };
+template <> struct D<decltype(pm->m)> { int run(); };
+int D<int>::run() { return x; }
+//                         ^ jump gx
+template <class T> struct QC { struct QCB { int x; void f(); }; };
+template <> struct QC<int>::QCB { int y; void f(); };
+void QC<int>::QCB::f() { x = 1; }
+//                       ^ jump gx
+namespace qn { template <class T> struct QNA { template <class U> struct QNB { static int helper(); }; };
+template <> template <> struct QNA<int>::QNB<char> { int run(); }; }
+int qn::QNA<int>::QNB<char>::run() { return helper(); }
+//                                          ^ jump global

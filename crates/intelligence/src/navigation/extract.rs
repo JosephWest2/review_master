@@ -1902,19 +1902,21 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
 }
 fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
     let namespace = node.kind() == "namespace_definition";
-    if let Some(name) = container(Grammar::Cpp, node, src)
-        .or_else(|| field_text(node, "name", src).filter(|_| namespace))
+    // A specialisation such as `W<int>` or `A<int>::B` counts as a second
+    // `W` or `B`. A namespace keeps its whole name, `a::b`.
+    let mut named = node
+        .child_by_field_name("name")
+        .filter(|_| namespace || ty(node.kind()));
+    while let Some(n) = named.filter(|_| !namespace)
+        && matches!(n.kind(), "qualified_identifier" | "template_type")
     {
-        // A specialisation such as `W<int>` or `A<int>::B` counts as a
-        // second `W` or `B`. A namespace keeps its whole name, `a::b`.
-        let mut depth = 0;
-        let args = name.rfind(|c| {
-            depth += (c == '>') as i32 - (c == '<') as i32;
-            depth == 0 && c == '<'
-        });
-        let class = &name[..args.filter(|_| name.ends_with('>')).unwrap_or(name.len())];
-        let class = class.rsplit("::").next().unwrap_or(class);
-        let name = intern(pool, if namespace { name } else { class });
+        named = n.child_by_field_name("name");
+    }
+    if let Some(name) = named
+        .map(|n| &src[n.byte_range()])
+        .filter(|n| n.len() <= 512)
+    {
+        let name = intern(pool, name);
         if namespace {
             let mut parent = cpp.namespaces.len().checked_sub(1);
             while let Some(p) =
