@@ -36,7 +36,7 @@ impl Index {
         }
         if self
             .candidates(f, &i.name)
-            .any(|(other, d)| module_matches(f, other, d, i))
+            .any(|(other, d)| module_matches(&self.paths, f, other, d, i))
         {
             return None;
         }
@@ -227,7 +227,7 @@ impl Index {
                     {
                         continue;
                     }
-                } else if !module_matches(f, other, d, i) {
+                } else if !module_matches(&self.paths, f, other, d, i) {
                     continue;
                 }
                 found = true;
@@ -349,7 +349,13 @@ fn relative(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
+fn module_matches(
+    paths: &HashMap<String, usize>,
+    f: &File,
+    other: &File,
+    d: &Definition,
+    i: &Import,
+) -> bool {
     use Grammar::*;
     let m = &*i.module;
     let path = &*other.path;
@@ -385,19 +391,11 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
         }
         Rust => {
             let mut root = dir.to_owned();
+            let mut main = false;
             let mut parts = m.split("::").peekable();
             match parts.peek() {
                 Some(&"crate") => {
-                    root = dir
-                        .rsplit_once("/src/")
-                        .map(|(p, _)| format!("{p}/src"))
-                        .unwrap_or_else(|| {
-                            if dir.starts_with("src/") {
-                                "src".into()
-                            } else {
-                                dir.into()
-                            }
-                        });
+                    (root, main) = crate_root(paths, dir);
                     parts.next();
                 }
                 Some(&"self" | &"super") => {
@@ -428,8 +426,35 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
                 || directory(path) == base
                     && (path.rsplit('/').next() == Some("mod.rs")
                         || module.is_empty() && path.rsplit('/').next() == Some("lib.rs"))
+                || main && module.is_empty() && path == format!("{root}/main.rs")
         }
         _ => false,
+    }
+}
+
+/// The directory `crate::` names from a file in `dir` by Cargo's default
+/// layout. Under `src/bin/`, `examples/`, `tests/` and `benches/`, a directory
+/// with a `main.rs` is one target, and that file is its root.
+fn crate_root(paths: &HashMap<String, usize>, dir: &str) -> (String, bool) {
+    let parts = dir.split('/').collect::<Vec<_>>();
+    let src = parts.iter().rposition(|&p| p == "src");
+    let kind = match src {
+        Some(s) if parts.get(s + 1) == Some(&"bin") => s + 1,
+        Some(s) => return (parts[..=s].join("/"), false),
+        None => match parts
+            .iter()
+            .rposition(|p| matches!(*p, "examples" | "tests" | "benches"))
+        {
+            Some(k) => k,
+            None => return (dir.into(), false),
+        },
+    };
+    let shared = parts[..=kind].join("/");
+    match parts.get(kind + 1) {
+        Some(name) if paths.contains_key(&format!("{shared}/{name}/main.rs")) => {
+            (format!("{shared}/{name}"), true)
+        }
+        _ => (shared, false),
     }
 }
 

@@ -7,5 +7,5 @@ use crate::util::helper;
 
 fn main() {
     helper();
-//  ^ jump bin-helper; known failure: gets jump lib-helper
+//  ^ jump bin-helper
 }

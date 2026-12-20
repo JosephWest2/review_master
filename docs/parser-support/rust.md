@@ -11,8 +11,7 @@ type's name (`t: &Widget`, `t: &mut Widget`, `let v: Widget`), that type's metho
 When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`), they do not. Qualified paths (`util::parse`, `Ticket::new`), glob imports from another file, `pub use`
 re-exports, other crates in the workspace and registry crates give a list or nothing.
 
-Wrong today: `crate::` resolves against the wrong root in `src/bin/` and in crates without
-`src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
+Wrong today: `crate::` resolves against the wrong root in crates without `src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
 
 Reference cards cover `str::chars`, `Iterator::count` and the primitive types, and the card is
 withheld wherever the crate could have replaced the standard library.
@@ -73,8 +72,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| `use crate::`, `self::`, `super::` | `use crate::dep::Remote; Remote(1);` | Jump when exactly one file matches (`dep.rs` or `dep/mod.rs` under the nearest `src/`), otherwise a list. | Works | `rust.imp.use-crate-self-super` |
-| `crate::` in a binary under `src/bin/` | `src/bin/tool.rs`: `mod util; use crate::util::helper; helper();` | The call jumps to `src/util.rs` instead of `src/bin/util.rs`. | Wrong, to fix | `rust.imp.crate-root-of-binaries` [#307](https://github.com/JosephWest2/review_master/issues/307) |
+| `use crate::`, `self::`, `super::` | `use crate::dep::Remote; Remote(1);` | Jump when exactly one file matches (`dep.rs` or `dep/mod.rs` under the crate's root directory), otherwise a list. | Works | `rust.imp.use-crate-self-super` |
+| `crate::` in a binary, example, test or bench | `src/bin/tool.rs`: `mod util; use crate::util::helper; helper();` | `crate::` names the target's directory by Cargo's default layout: `src/bin/`, `examples/`, `tests/` or `benches/`, or a directory under one that holds a `main.rs`. A package nested in another's `src/` has its own. `Cargo.toml` is not read, so a target with its own `path` is placed by its directory alone. | Works | `rust.imp.crate-root-of-binaries` |
 | `crate::` in a crate with no `src/` directory | `[lib] path = "lib.rs"`; `a/b.rs`: `use crate::c::f; f();` | The call jumps to `a/c.rs` instead of `c.rs` at the crate root. | Wrong, to fix | `rust.imp.crate-root-outside-src` [#307](https://github.com/JosephWest2/review_master/issues/307) |
 | `use` groups and aliases | `use crate::dep::{Work as Alias, Other};` | One level of braces and `as` work. A nested group drops the whole `use`: a list or nothing. † | Gap, to fix | `rust.imp.use-groups-and-aliases` [#321](https://github.com/JosephWest2/review_master/issues/321) |
 | `use` inside a block | `fn f() { use crate::other::run; run(); }` | Applies inside the block only. | Works | `rust.imp.block-local-use` |
