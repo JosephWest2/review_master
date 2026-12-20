@@ -76,6 +76,43 @@ impl Index {
             .map(|&id| &self.files[id])
     }
 
+    /// Whether Python import `i` can answer for `n`, a name in the module
+    /// path of import `path`: it binds the module the path names up to `n`,
+    /// or `n` ends the path and `i` imports a member of that module, such as
+    /// `from socket import socket`, that is not itself a submodule.
+    pub(super) fn binds_path_module(
+        &self,
+        f: &File,
+        n: &Occurrence,
+        path: &Import,
+        i: &Import,
+    ) -> bool {
+        let end = (n.byte - path.path.start) as usize + n.name.len();
+        let Some(prefix) = path.module.get(..end).filter(|p| p.ends_with(&*n.name)) else {
+            return false;
+        };
+        let dir = directory(&f.path);
+        let named = python_stems(dir, prefix);
+        let same = |module: &str| python_stems(dir, module).iter().any(|s| named.contains(s));
+        match &*i.name {
+            "*" if i.alias == i.module => same(i.module.split('.').next().unwrap_or_default()),
+            "*" => same(&i.module),
+            name if same(&format!(
+                "{}{}{name}",
+                i.module,
+                if i.module.ends_with('.') { "" } else { "." }
+            )) =>
+            {
+                true
+            }
+            _ => {
+                end == path.module.len()
+                    && (std::ptr::eq(i, path) || i.name == n.name.as_ref() && same(&i.module))
+                    && self.python_submodule(f, i).is_none()
+            }
+        }
+    }
+
     pub(super) fn resolve_imports<'a>(
         &'a self,
         f: &'a File,

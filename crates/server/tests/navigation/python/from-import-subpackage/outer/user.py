@@ -10,6 +10,7 @@ from . import kit
 
 if typing.TYPE_CHECKING:
     import kit
+    #      ^ jump kit/__init__.py; known failure: gets nothing
 
 print(kit.Factory())
 #         ^ list kit-factory, top-factory

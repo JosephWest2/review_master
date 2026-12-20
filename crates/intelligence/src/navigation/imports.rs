@@ -177,6 +177,8 @@ impl Symbols {
                         })
                 });
             let function = std::cell::Cell::new(false);
+            // The bytes of the module path a Python import names.
+            let path = std::cell::Cell::new(0..0);
             let mut add = |module: &str, name: &str, alias: &str| {
                 if self.imports.len() < 1024
                     && module.len() <= 512
@@ -197,6 +199,7 @@ impl Symbols {
                         function: function.get(),
                         class,
                         scope: scope.clone(),
+                        path: path.take(),
                     });
                 } else {
                     self.uncertain_bindings = true;
@@ -302,9 +305,12 @@ impl Symbols {
                         // Keep the full receiver for pkg.sub.total().
                         // Only the first component binds a local name.
                         let alias = value("alias").unwrap_or(name);
+                        let range = |n: Node| n.start_byte() as u32..n.end_byte() as u32;
                         if let Some(m) = module {
+                            path.set(node.child_by_field_name("module_name").map_or(0..0, range));
                             add(m, name, alias)
                         } else {
+                            path.set(range(item.child_by_field_name("name").unwrap_or(item)));
                             add(name, "*", alias)
                         }
                     }

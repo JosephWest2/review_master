@@ -207,6 +207,8 @@ struct Import {
     // an outer binding.
     class: Option<ClassBinding>,
     scope: std::ops::Range<u32>,
+    // The module path a Python import names, as bytes in the file.
+    path: std::ops::Range<u32>,
 }
 
 impl Import {

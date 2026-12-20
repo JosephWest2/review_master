@@ -13,6 +13,14 @@ print(inner.f(), twin.g())
 #           ^ jump inner-f
 #                     ^ jump twin-package-g
 
+# A name in another import's module path names that module, never the
+# `inner` bound above. A binding of the same module can answer for it.
+from other.inner import g
+#          ^ jump other/inner.py; known failure: gets nothing
+#                       ^ jump other-g
+from pkg.inner import f
+#        ^ jump pkg/inner/__init__.py
+
 # A package that imports its own submodule binds the same module.
 from selfpkg import part, whole
 #                   ^ jump selfpkg/part.py

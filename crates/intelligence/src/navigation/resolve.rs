@@ -360,6 +360,17 @@ impl Index {
         let g = f.symbols.grammar;
         let name = &*n.name;
         let class = f.class_lookup(n, name);
+        // A name in an import's module path names a module, not a binding.
+        if g == Python
+            && let Some(path) = f.symbols.imports.iter().find(|i| i.path.contains(&n.byte))
+        {
+            let imports = f.symbols.imports.iter().filter(|i| {
+                python::binding(&i.alias) == name
+                    && class.import_visible(i, n)
+                    && self.binds_path_module(f, n, path, i)
+            });
+            return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new());
+        }
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
