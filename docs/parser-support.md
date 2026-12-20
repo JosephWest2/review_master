@@ -22,7 +22,7 @@ run. Where a row has several entries, its statuses follow their order.
 | Limit | The reader gets less than the code says, and no fix is planned. | 26 |
 | To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. | 30 |
 | Not supported | The language, file type or construct is not read. | 10 |
-| **Total** | | **394** |
+| **Total** | | **395** |
 
 ## Languages
 
@@ -41,5 +41,5 @@ recounts both tables.
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 31 | 10 | 1 | 14 | 5 | 2 | 0 |
 | [PHP](parser-support/php.md) | 11 | 1 | 0 | 10 | 1 | 0 | 1 |
 | [Python](parser-support/python.md) | 22 | 4 | 1 | 8 | 5 | 1 | 0 |
-| [Rust](parser-support/rust.md) | 28 | 4 | 2 | 8 | 2 | 11 | 2 |
+| [Rust](parser-support/rust.md) | 29 | 4 | 2 | 8 | 2 | 11 | 2 |
 | [Highlight-only formats](parser-support/highlight-only.md) | 7 | 0 | 0 | 0 | 1 | 0 | 0 |
