@@ -1831,6 +1831,21 @@ pub(super) fn scope_range(g: Grammar, node: Node<'_>) -> std::ops::Range<u32> {
     }
     range(node)
 }
+/// Error recovery can read a C# `case T x:` under `#if` as a statement
+/// `case T` that lacks its `;`, then a label, and a PHP template's
+/// `{{ name }}` as a label that lacks its `:`.
+fn written_label(name: Node<'_>) -> bool {
+    let cut_short = |s: Node<'_>| {
+        s.children(&mut s.walk())
+            .last()
+            .is_some_and(|l| l.is_missing())
+    };
+    name.next_sibling().is_some_and(|c| c.kind() == ":")
+        && !name
+            .parent()
+            .and_then(|s| s.prev_sibling())
+            .is_some_and(cut_short)
+}
 fn is_name(k: &str) -> bool {
     matches!(
         k,
@@ -2633,12 +2648,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         // C#'s `goto case X` names a constant, not a label.
         n.role = if matches!(
             k,
-            "goto_statement"
-                | "labeled_statement"
-                | "named_label_statement"
-                | "break_statement"
-                | "continue_statement"
+            "goto_statement" | "labeled_statement" | "break_statement" | "continue_statement"
         ) && !p.children(&mut p.walk()).any(|c| c.kind() == "case")
+            || k == "named_label_statement" && written_label(self.node)
             || self.grammar == Grammar::Rust && k == "label"
         {
             Role::Label

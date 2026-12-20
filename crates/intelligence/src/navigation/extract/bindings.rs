@@ -322,11 +322,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 | "property_promotion_parameter",
                 "name" | "property",
             ) => Field,
-            ("labeled_statement", "label") | ("named_label_statement", _) => Label,
-            // Recovery reads a `case` under `#if` as a label followed by an error.
-            ("labeled_statement", "")
-                if p.named_child(0) == Some(self.node)
-                    && self.node.next_sibling().is_some_and(|c| c.kind() == ":") =>
+            ("labeled_statement", "label") => Label,
+            ("labeled_statement" | "named_label_statement", "")
+                if p.named_child(0) == Some(self.node) && written_label(self.node) =>
             {
                 Label
             }

@@ -429,6 +429,22 @@ fn references_keep_labels_and_variables_apart() {
     }
 }
 
+// Under `#if`, `case Index key:` reads as a declaration and a label. The name
+// is not a label, so Where used still finds both of its places.
+#[test]
+fn references_reach_a_case_pattern_misread_as_a_label() {
+    let src = "class A { int F(object o) {\n    switch (o) {\n    case int i:\n        return i;\n#if X\n    case Index key:\n        return key.Value;\n#endif\n    }\n    return 0;\n} }";
+    let mut index = Index::default();
+    add(&mut index, "A.cs", src, false);
+    for (line, column) in [(6, 16), (7, 16)] {
+        let Answer::Matches { targets, .. } = index.references("A.cs", line, column, 0) else {
+            panic!()
+        };
+        let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
+        assert_eq!(lines, [6, 7], "{line}:{column}");
+    }
+}
+
 #[test]
 fn aliases_resolve_in_their_own_modules() {
     for (path, source, other, dependency) in [
