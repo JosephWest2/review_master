@@ -1172,6 +1172,11 @@ mod tests {
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
 
+    // No parse time limit: a busy machine must not change the answers.
+    fn blobs() -> Blobs {
+        Blobs::without_time_limit()
+    }
+
     fn rust_index(root: &std::path::Path, blobs: &mut Blobs) -> Index {
         let objects = tempfile::tempdir().unwrap();
         let reader =
@@ -1215,7 +1220,7 @@ mod tests {
         for &(file, source) in files {
             write(file, source);
         }
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let mut indexes = vec![];
         for &(contents, expected) in sides {
             write(changed, contents);
@@ -1644,7 +1649,7 @@ mod tests {
         ] {
             fs::write(dir.join(path), text).unwrap();
         }
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         // Both files are in the nested package. Only one is also an outer target.
         for (link, shared, independent) in [("examples", direct, child), ("src", child, direct)] {
             std::os::unix::fs::symlink("alt", dir.join(link)).unwrap();
@@ -1675,7 +1680,7 @@ mod tests {
         fs::write(dir.join("receipt.rs"), RECEIPT).unwrap();
         fs::write(dir.join("alt/main.rs"), "fn main() {}").unwrap();
         std::os::unix::fs::symlink("../alt", dir.join("src/bin")).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         for (target, show) in [("fn main() {}", true), ("mod hidden; fn main() {}", false)] {
             fs::write(dir.join("alt/more.rs"), target).unwrap();
             let cards = rust_cards(&rust_index(dir, &mut blobs), "receipt.rs");
@@ -1961,7 +1966,7 @@ mod tests {
         fs::create_dir(dir.join("app")).unwrap();
         fs::write(dir.join("app/Cargo.toml"), "[package]\nname='shop'").unwrap();
         fs::write(dir.join("receipt.rs"), RECEIPT).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let plain = r#"include!("../receipt.rs");"#;
         // Stay under the line limit while exercising the per-file and
         // aggregate byte limits. The bridge itself also uses one slot.
@@ -2020,7 +2025,7 @@ mod tests {
         let objects = tempfile::tempdir().unwrap();
         let reader =
             Reader::new(dir, Arc::new(DirectoryStore::new(objects.path()).unwrap())).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         for alias in ["", "use support::Ticket as str;"] {
             fs::write(
                 dir.join("app/saved.in"),
@@ -2066,7 +2071,7 @@ mod tests {
         let nested = format!("{}mod part {{\n", option.repeat(9)).repeat(4);
         let code = format!("{RECEIPT}\n{nested}mod child;\n{}", "}".repeat(4));
         fs::write(root.path().join("main.rs"), code).unwrap();
-        let index = rust_index(root.path(), &mut Blobs::default());
+        let index = rust_index(root.path(), &mut blobs());
         assert!(rust_cards(&index, "main.rs").is_empty());
         assert!(matches!(
             index.lookup("main.rs", 2, 5),
@@ -2088,7 +2093,7 @@ mod tests {
         fs::write(dir.join("src/main.rs"), r#"include!("bridge.in");"#).unwrap();
         fs::write(dir.join("bridge.in"), "// visible at the link").unwrap();
         std::os::unix::fs::symlink("src/main.rs", dir.join("alias.rs")).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         assert!(rust_cards(&rust_index(dir, &mut blobs), "receipt.rs").is_empty());
         fs::write(dir.join("src/bridge.in"), "// visible at the target").unwrap();
         assert!(
@@ -2223,7 +2228,7 @@ mod tests {
         fs::write(dir.join("src/receipt.rs"), RECEIPT).unwrap();
         fs::write(dir.join("src/other.rs"), "// ordinary").unwrap();
         std::os::unix::fs::symlink("../../opaque", dir.join("src/K")).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         for (target, main) in [
             ("src/start.entry", ""),
             ("src/main.rs", r#"#[path="start.entry"] mod shop;"#),
@@ -2431,7 +2436,7 @@ mod tests {
         fs::create_dir(dir.join("saved")).unwrap();
         fs::write(dir.join("saved/other.rs"), "// unrelated").unwrap();
         let link = |name: &str| std::os::unix::fs::symlink("saved", dir.join(name)).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let mut check = |ordinary| {
             let keys = rust_cards(&rust_index(dir, &mut blobs), "receipt.rs");
             assert_eq!(keys.contains(&"rust.str::chars"), ordinary);
@@ -2491,7 +2496,7 @@ mod tests {
         fs::remove_file(dir.join("src/alias.in")).unwrap();
         symlink("loop", dir.join("src/alias.in")).unwrap();
         symlink("alias.in", dir.join("src/loop")).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let alias = rust_snapshot(&reader, &changed, &mut blobs);
         let standard = rust_snapshot(&reader, &plain, &mut blobs);
         assert_eq!(
@@ -2560,7 +2565,7 @@ mod tests {
         let code = "fn f(s: &str) { s.chars().count(); let t = \"ab\"; t.chars().count(); \"ab\".chars().count(); }";
         fs::write(root.path().join(path), code).unwrap();
         fs::write(root.path().join("Cargo.toml"), "[dependencies]\nstd='1'").unwrap();
-        let index = rust_index(root.path(), &mut Blobs::default());
+        let index = rust_index(root.path(), &mut blobs());
         // The prelude can supply str and count, but a literal still has
         // the real slice type and its inherent chars method.
         assert_eq!(
@@ -2956,7 +2961,7 @@ mod tests {
             });
         let shot = reader.snapshot("WORKTREE").unwrap();
         assert!(shot.files()["shop/Cargo.toml"].unavailable());
-        let index = rust_snapshot(&reader, &shot, &mut Blobs::default());
+        let index = rust_snapshot(&reader, &shot, &mut blobs());
         assert!(rust_cards(&index, path).is_empty());
     }
 
@@ -3167,7 +3172,7 @@ mod tests {
         std::os::unix::fs::symlink("visible", dir.join("release.tree")).unwrap();
         let path = "receipt.rs";
         fs::write(dir.join(path), "fn f(s: &str) { s.chars().count(); }").unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         for (manifest, show) in [
             ("[workspace]\nexclude=['release.tree']", true),
             ("[workspace]\nmembers=['visible/*']", true),
@@ -3264,7 +3269,7 @@ mod tests {
         fs::write(dir.join("src/receipt.rs"), &consumer).unwrap();
         fs::write(dir.join("src/plain.rs"), source).unwrap();
         std::os::unix::fs::symlink("../notes", dir.join("src/notes.txt")).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let regular = rust_index(dir, &mut blobs);
         fs::remove_file(dir.join("src/main.rs")).unwrap();
         std::os::unix::fs::symlink("../shared/main.rs", dir.join("src/main.rs")).unwrap();
@@ -3303,7 +3308,7 @@ mod tests {
         let manifest = dir.join("shop/Cargo.toml");
         let package = "[package]\nname='shop'\nedition='2024'";
         fs::write(&manifest, package).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         fs::write(&main, "mod receipt;").unwrap();
         let plain = rust_index(dir, &mut blobs);
         fs::write(&main, "extern crate foreign as core; mod receipt;").unwrap();
@@ -3329,7 +3334,7 @@ mod tests {
     fn rust_string_methods_check_directory_links_that_can_hide_cargo_roots() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let path = "receipt.rs";
         fs::write(
             dir.join(path),
@@ -3487,7 +3492,7 @@ mod tests {
             shots.push((save("src/bridge", &first), expected, true, true));
         }
         let keys = ["rust.str::chars", "rust.Iterator::count"];
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let mut previous: Option<Index> = None;
         for (shot, imported, plain, hidden_caller) in shots.iter().chain(shots.iter().rev()) {
             let index = rust_snapshot(&reader, shot, &mut blobs);
@@ -3542,7 +3547,7 @@ mod tests {
             "fn width(s: String) { s.chars().count(); }",
         )
         .unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         for name in [".other", ".cargo", ".cargo/config", ".cargo/config.toml"] {
             let path = root.path().join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3576,7 +3581,7 @@ mod tests {
             format!("use core::fmt::Write; {code}"),
         )
         .unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let regular = rust_index(root.path(), &mut blobs);
         assert_eq!(
             rust_cards(&regular, "plain.rs"),
@@ -3617,7 +3622,7 @@ mod tests {
         let code = "use core::fmt::Write;\nfn f(s: String) { s.chars().count(); }";
         fs::write(root.path().join(path), code).unwrap();
         fs::write(root.path().join("other.rs"), format!("{code}\n")).unwrap();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         let mut previous: Option<Index> = None;
         let renamed = "[dependencies]\ncore = { package = 'foreign', path = '../other' }";
         let custom = "#[path = \"../../other.rs\"] mod receipt;";
@@ -3723,7 +3728,7 @@ mod tests {
         )
         .unwrap();
         let mut more = b"namespace N; partial class Widget { void Print(int x) {} }".to_vec();
-        let mut blobs = Blobs::default();
+        let mut blobs = blobs();
         for (size, capture_limit, skipped) in
             [(256, 512, 0), (256, 128, 1), ((1 << 20) + 1, 2 << 20, 1)]
         {
