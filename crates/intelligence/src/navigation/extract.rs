@@ -332,6 +332,7 @@ impl Grammar {
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
+            cpp: Default::default(),
             imports: vec![],
             uncertain_bindings: tree.root_node().has_error(),
             rust_module_paths: false,
@@ -445,6 +446,10 @@ impl Grammar {
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
+            }
+            // Error recovery can drop a namespace or invent a qualifier.
+            if self == Grammar::Cpp && !tree.root_node().has_error() {
+                cpp_scopes(&mut out.cpp, node, source, &mut pool);
             }
             let site = Site {
                 source,
@@ -1894,6 +1899,79 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
+    let namespace = node.kind() == "namespace_definition";
+    // A specialisation such as `W<int>` or `A<int>::B` counts as a second
+    // `W` or `B`. A namespace keeps its whole name, `a::b`.
+    let mut named = node
+        .child_by_field_name("name")
+        .filter(|_| namespace || ty(node.kind()));
+    while let Some(n) = named.filter(|_| !namespace)
+        && matches!(n.kind(), "qualified_identifier" | "template_type")
+    {
+        named = n.child_by_field_name("name");
+    }
+    if let Some(name) = named
+        .map(|n| &src[n.byte_range()])
+        .filter(|n| n.len() <= 512)
+    {
+        let name = intern(pool, name);
+        if namespace {
+            let mut parent = cpp.namespaces.len().checked_sub(1);
+            while let Some(p) =
+                parent.filter(|&p| !cpp.namespaces[p].0.contains(&range(node).start))
+            {
+                parent = cpp.namespaces[p].2;
+            }
+            cpp.namespaces.push((range(node), name.clone(), parent));
+        }
+        cpp.scopes
+            .entry(name)
+            .and_modify(|s| *s = None)
+            .or_insert(Some((range(node), namespace)));
+    }
+    match node.kind() {
+        "friend_declaration" => cpp.friends.push(range(node)),
+        "call_expression" => {
+            let function = node.child_by_field_name("function");
+            let name = function.and_then(|f| match f.kind() {
+                "template_function" => f.child_by_field_name("name"),
+                _ => Some(f),
+            });
+            if let Some(arguments) = node.child_by_field_name("arguments")
+                && arguments.named_child_count() > 0
+                && let Some(name) = name
+            {
+                cpp.calls.insert(name.start_byte() as u32);
+            }
+        }
+        // The qualifiers of an out-of-line definition such as
+        // `int detail::Reader::run()` apply inside its body.
+        "function_definition" => {
+            let Some(body) = node.child_by_field_name("body") else {
+                return;
+            };
+            let mut declarator = node.child_by_field_name("declarator");
+            while let Some(d) = declarator
+                && d.kind() != "qualified_identifier"
+            {
+                declarator = d.child_by_field_name("declarator").or_else(|| {
+                    d.named_child(0)
+                        .filter(|_| d.kind() == "reference_declarator")
+                });
+            }
+            while let Some(q) = declarator {
+                if let Some(scope) = field_text(q, "scope", src) {
+                    cpp.bodies.push((range(body), intern(pool, simple(scope))));
+                }
+                declarator = q
+                    .child_by_field_name("name")
+                    .filter(|n| n.kind() == "qualified_identifier");
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Copy)]

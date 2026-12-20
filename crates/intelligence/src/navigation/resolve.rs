@@ -96,6 +96,31 @@ impl File {
             .find(|(r, _)| r.contains(&n.byte))
             .map(|(_, s)| s.as_ref())
     }
+
+    // Innermost first: the qualifiers of the out-of-line body around the
+    // use, then the namespaces around it.
+    fn cpp_owners(&self, n: &Occurrence) -> impl Iterator<Item = &str> {
+        let cpp = &self.symbols.cpp;
+        let end = cpp.bodies.partition_point(|(r, _)| r.start <= n.byte);
+        let bodies = cpp.bodies[..end].iter().rev();
+        let bodies = bodies.take_while(|(r, _)| r.contains(&n.byte));
+        let bodies = bodies.map(|(_, s)| s.as_ref());
+        // The last namespace opened before the use, or one around it.
+        let mut next = cpp
+            .namespaces
+            .partition_point(|(r, ..)| r.start <= n.byte)
+            .checked_sub(1);
+        let namespaces = std::iter::from_fn(move || {
+            while let Some((r, s, parent)) = next.map(|i| &cpp.namespaces[i]) {
+                next = *parent;
+                if r.contains(&n.byte) {
+                    return Some(s.as_ref());
+                }
+            }
+            None
+        });
+        bodies.chain(namespaces)
+    }
 }
 
 fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
@@ -444,6 +469,66 @@ impl Index {
                 let imports =
                     imports.filter(|i| i.scope == inner.scope || fallback && i.scope.start == 0);
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
+            }
+        }
+        // In an expression, a C++ class or namespace variable or function
+        // hides a global one of the same name inside the namespace and in
+        // the class's out-of-line function bodies.
+        let value = |d: &Definition| {
+            !d.local
+                && matches!(
+                    d.kind,
+                    Kind::Variable
+                        | Kind::Field
+                        | Kind::Constant
+                        | Kind::Function
+                        | Kind::Method
+                        | Kind::Declaration
+                )
+        };
+        if g == Cpp
+            && n.kind != OccurrenceKind::Definition
+            && matches!(n.role, Role::Read | Role::Call)
+            && !scoped.is_empty()
+            && scoped.iter().all(|(_, d)| value(d) && d.owner.is_none())
+        {
+            let cpp = &f.symbols.cpp;
+            let named = f
+                .named(name)
+                .filter(|d| d.owner.is_some() && f.symbols.names[d.pos as usize].byte < n.byte);
+            let named = named.collect::<Vec<_>>();
+            for owner in f.cpp_owners(n) {
+                // A name for two classes or namespaces, such as a::detail and
+                // b::detail, or for one declared in another file.
+                let Some(Some((scope, namespace))) = cpp.scopes.get(owner) else {
+                    break;
+                };
+                // Argument-dependent lookup can find a function in the
+                // namespace of an argument instead.
+                if *namespace && cpp.calls.contains(&n.byte) {
+                    break;
+                }
+                let members = named
+                    .iter()
+                    .filter(|d| {
+                        let byte = f.symbols.names[d.pos as usize].byte;
+                        let friend = cpp.friends.partition_point(|r| r.start <= byte);
+                        // Declared in the scope itself: not in an unnamed
+                        // struct inside it, and not as a friend.
+                        d.owner.as_deref() == Some(owner)
+                            && d.scope == *scope
+                            && value(d)
+                            && accepts(g, n.role, d.kind)
+                            && !friend
+                                .checked_sub(1)
+                                .is_some_and(|i| cpp.friends[i].contains(&byte))
+                    })
+                    .copied()
+                    .map(|d| (f, d))
+                    .collect::<Vec<_>>();
+                if !members.is_empty() {
+                    return Some(answer(members, Badge::Scoped));
+                }
             }
         }
         if !scoped.is_empty()

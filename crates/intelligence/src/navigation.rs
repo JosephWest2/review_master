@@ -223,6 +223,7 @@ pub struct Symbols {
     names: Vec<Occurrence>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
+    cpp: CppScopes,
     imports: Vec<Import>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
@@ -238,6 +239,22 @@ pub struct Symbols {
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
+}
+
+// What a C++ file that parsed cleanly says about the classes and namespaces
+// a name can belong to.
+#[derive(Default)]
+struct CppScopes {
+    // The qualifiers of each out-of-line function body, outermost first.
+    bodies: Vec<(std::ops::Range<u32>, Name)>,
+    // Each with the index of the namespace around it.
+    namespaces: Vec<(std::ops::Range<u32>, Name, Option<usize>)>,
+    // Each class or namespace name with its range and whether it is a
+    // namespace, or None when the file has more than one by that name.
+    scopes: HashMap<Name, Option<(std::ops::Range<u32>, bool)>>,
+    friends: Vec<std::ops::Range<u32>>,
+    // The names of calls with arguments.
+    calls: HashSet<u32>,
 }
 
 impl Symbols {
@@ -306,7 +323,10 @@ impl Symbols {
                 .map(|v| 112 + v.capacity() * size_of::<python::ClassDeletion>())
                 .sum::<usize>()
             + 512
-            + self.containers.capacity() * 64
+            + (self.containers.capacity() + self.cpp.bodies.capacity()) * 64
+            + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
+            + self.cpp.friends.capacity() * 8
+            + self.cpp.calls.capacity() * 8
     }
 }
 
