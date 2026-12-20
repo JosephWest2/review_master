@@ -2776,11 +2776,26 @@ impl<'t, 's> Site<'_, 't, 's> {
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
         // The name before `=` in `Trait<X = …>` is the trait's associated
-        // type, received through the trait the path names.
+        // type. It is received through the trait only where the path is
+        // bare or `self::` and the nearest module or block declares that
+        // trait, since nothing else there can be named so.
         if self.grammar == Grammar::Rust && k == "type_binding" && field == "name" {
             let path = p.parent().and_then(|a| a.parent());
-            let path = path.and_then(|t| field_text(t, "type", self.source));
-            n.receiver = Some(intern(pool, path.map_or("", simple)));
+            let path = path.and_then(|t| t.child_by_field_name("type"));
+            let path = path.filter(|t| {
+                t.kind() == "type_identifier" || field_text(*t, "path", self.source) == Some("self")
+            });
+            let trait_name = path.map(|t| simple(&self.source[t.byte_range()]));
+            let module = self.ancestors.iter().rev().map(|e| e.node).find(|m| {
+                matches!(m.kind(), "block" | "source_file")
+                    || m.parent().is_some_and(|i| i.kind() == "mod_item")
+            });
+            let declared = module.is_some_and(|m| {
+                m.named_children(&mut m.walk()).any(|c| {
+                    c.kind() == "trait_item" && field_text(c, "name", self.source) == trait_name
+                })
+            });
+            n.receiver = Some(intern(pool, trait_name.filter(|_| declared).unwrap_or("")));
         }
         // A Go key names a field only in a struct's literal. A named type
         // declared in the repository is looked up for one.

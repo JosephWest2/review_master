@@ -2,6 +2,7 @@
 //
 // A trait declared in another file of the repository gives a list of every
 // type of the name, though its import says which trait is meant.
+mod a;
 mod base;
 use crate::base::Base;
 
