@@ -271,6 +271,18 @@ impl Index {
         if let Some(receiver) = n.receiver.as_deref()
             && n.role != Role::Key
         {
+            // A binding in `Trait<X = …>` names the trait's associated type:
+            // the one this file declares, or else what the trait's path gives.
+            if g == Rust && n.role == Role::Type && !n.qualified && !receiver.is_empty() {
+                let hits = f
+                    .named(name)
+                    .filter(|d| d.owner.as_deref() == Some(receiver) && d.scope.is_empty())
+                    .map(|d| (f, d))
+                    .collect::<Vec<_>>();
+                if !hits.is_empty() {
+                    return answer(hits, Badge::Scoped);
+                }
+            }
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
                     .csharp_definitions(f, n)

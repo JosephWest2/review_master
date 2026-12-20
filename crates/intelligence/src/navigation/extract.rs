@@ -2775,6 +2775,13 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
+        // The name before `=` in `Trait<X = …>` is the trait's associated
+        // type, received through the trait the path names.
+        if self.grammar == Grammar::Rust && k == "type_binding" && field == "name" {
+            let path = p.parent().and_then(|a| a.parent());
+            let path = path.and_then(|t| field_text(t, "type", self.source));
+            n.receiver = Some(intern(pool, path.map_or("", simple)));
+        }
         // A Go key names a field only in a struct's literal. A named type
         // declared in the repository is looked up for one.
         let go_key = (k == "literal_element" && parent.field == "key")
