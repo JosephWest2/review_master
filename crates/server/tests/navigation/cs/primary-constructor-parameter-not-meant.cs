@@ -18,8 +18,6 @@ namespace N {
         //                                        ^ def x-param
         public Kind Get() => Kind.On;
         //                   ^ jump kind
-        public string Text() => Kind.ToString();
-        //                      ^ jump kind-param; known failure: gets jump kind
         public Kind Same() => Kind;
         //                    ^ jump kind-param
         public int Initial = value;

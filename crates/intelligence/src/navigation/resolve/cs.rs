@@ -105,6 +105,11 @@ impl Index {
         }
         match binding {
             Binding::Definitions(mut hits) => {
+                if let ([hit], None) = (&hits[..], &n.receiver)
+                    && let Some(color) = lookup.color(site, n, *hit)
+                {
+                    return Some(color);
+                }
                 hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
                 let badge = if self.incomplete || lookup.remaining == 0 {
                     Badge::BestMatches
@@ -135,27 +140,22 @@ pub(super) fn primary(f: &File, d: &Definition) -> bool {
         && f.symbols.names[d.pos as usize].byte < d.scope.start
 }
 
-// A primary-constructor parameter named like its type is not the qualifier of
-// a member access: `Version.Parse` is the type there.
 pub(super) fn outside_primary(f: &File, n: &Occurrence, d: &Definition) -> bool {
     let skip = &f.symbols.csharp.outside_primary;
-    primary(f, d) && (skip.binary_search(&n.byte).is_ok() || type_named(f, n, d))
+    primary(f, d) && skip.binary_search(&n.byte).is_ok()
 }
 
-fn type_named(f: &File, n: &Occurrence, d: &Definition) -> bool {
+// The member access after a value named like its type: `Color.Red`.
+fn type_named<'a>(f: &'a File, n: &Occurrence, d: &Definition) -> Option<&'a Occurrence> {
     let names = &f.symbols.names;
-    d.hint.as_deref() == Some(&*n.name)
-        && names
-            .binary_search_by_key(&n.byte, |o| o.byte)
-            .ok()
-            .and_then(|i| names.get(i + 1))
-            .is_some_and(|next| next.receiver.as_deref() == Some(&*n.name))
+    let next = names.get(names.binary_search_by_key(&n.byte, |o| o.byte).ok()? + 1)?;
+    (d.hint.as_deref() == Some(&*n.name) && next.receiver.as_deref() == Some(&*n.name))
+        .then_some(next)
 }
 
-// Where used also keeps what the compiler can bind to a primary-constructor
-// parameter but go-to does not answer: a type-named qualifier, which may read
-// an instance member, and a use in another part of the partial type that no
-// declaration there claims.
+// Where used also keeps a use in another part of the partial type that no
+// declaration there claims, which the compiler can bind to a
+// primary-constructor parameter but go-to does not answer.
 pub(super) fn primary_use(i: &Index, f: &File, d: &Definition, o: &File, n: &Occurrence) -> bool {
     let skip = &o.symbols.csharp.outside_primary;
     primary(f, d)
@@ -171,7 +171,7 @@ pub(super) fn primary_use(i: &Index, f: &File, d: &Definition, o: &File, n: &Occ
                 && (o.named(ty)).any(|t| t.kind == Kind::Type && t.signature.contains("partial "))
                 && !matches!(i.resolve(o, n, false), Answer::Jump { .. })
         } else {
-            type_named(f, n, d)
+            false
         }
 }
 
@@ -218,11 +218,6 @@ impl Index {
         let d = param.1;
         let byte = f.symbols.names[d.pos as usize].byte;
         let definition = n.kind == OccurrenceKind::Definition;
-        if !primary(f, d) || byte == n.byte || !definition && n.body_start <= d.scope.start {
-            return None;
-        }
-        let facts = &f.symbols.csharp;
-        let own = facts.scope(byte);
         let site = Site {
             file: f,
             byte: n.byte,
@@ -234,6 +229,14 @@ impl Index {
             remaining: 1024,
             uncertain: false,
         };
+        if let Some(color) = lookup.color(site, n, param) {
+            return Some(color);
+        }
+        if !primary(f, d) || byte == n.byte || !definition && n.body_start <= d.scope.start {
+            return None;
+        }
+        let facts = &f.symbols.csharp;
+        let own = facts.scope(byte);
         let mut scope = site.scope().clone();
         let until = own.owner.rfind('.')?;
         let count = facts.arity(n.byte);
@@ -262,6 +265,41 @@ struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
+    // A value named like its type is the type before a static member, nested
+    // type or enum member, and the value before an instance member. Where the
+    // tree shows neither, it may be either. None keeps the value.
+    fn color(&mut self, site: Site<'a>, n: &'a Occurrence, value: Hit<'a>) -> Option<Answer<'a>> {
+        let next = type_named(site.file, n, value.1)?;
+        let types = match self.path(site, &n.name) {
+            Some(Binding::Definitions(types)) => types,
+            // Elsewhere a type the tree lacks is rarely in scope at all.
+            _ if !primary(value.0, value.1) => return None,
+            _ => Vec::new(),
+        };
+        let count = site.file.symbols.csharp.arity(next.byte);
+        let scope = Binding::Definitions(types.clone()).container();
+        let members = scope.and_then(|s| self.direct(site.file, &s, &next.name, count, next.role));
+        // The signature is the declaration's line, which may hold others.
+        let fixed = |(_, d): &Hit| {
+            let head = d.signature.split(&*next.name).next().unwrap_or_default();
+            let head = head.rsplit([';', '{']).next().unwrap_or_default();
+            matches!(d.kind, Kind::Type | Kind::Constant)
+                || head
+                    .split_whitespace()
+                    .any(|w| w == "static" || w == "const")
+        };
+        match members {
+            Some(Binding::Definitions(m)) if !self.uncertain && m.iter().all(fixed) => {
+                Some(answer(types, Badge::Resolved))
+            }
+            Some(Binding::Definitions(m)) if !self.uncertain && !m.iter().any(fixed) => None,
+            _ => Some(answer(
+                [value].into_iter().chain(types).collect(),
+                Badge::BestMatches,
+            )),
+        }
+    }
+
     fn direct(
         &self,
         from: &'a File,
