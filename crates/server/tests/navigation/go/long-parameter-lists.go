@@ -36,6 +36,28 @@ var callback = func(a, b, c, d, e, f, g, h, i, j int) int { return a }
 //                  ^ def literal-a
 //                                                                 ^ jump literal-a
 
+// A function type's names are left as they were, so a later use still means
+// the outer declaration.
+var x = 1
+//  ^ def outer-x
+
+func typeLocal() int {
+    var cb func(x, b, c, d, e, f, g, h, i, j int)
+    _ = cb
+    return x
+//         ^ jump outer-x
+}
+
+func typeParam(cb func(x, b, c, d, e, f, g, h, i, j int)) int { return x }
+//                                                                     ^ jump outer-x
+
+func typeElement() int {
+    m := map[string]func(x, b, c, d, e, f, g, h, i, j int){}
+    _ = m
+    return x
+//         ^ jump outer-x
+}
+
 // Control: a list of types alone stays a list of types, and a receiver's
 // type stays a type.
 func unnamed(a, a, a, a, a, a, a, a, a, a, a) {}

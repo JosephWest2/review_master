@@ -302,7 +302,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             && (p.kind(), field, self.node.kind())
                 == ("parameter_declaration", "type", "type_identifier")
             && p.child_by_field_name("name").is_none()
+            // A function type's names are declared in the enclosing function (#473).
             && p.parent()
+                .filter(|list| list.parent().is_some_and(|o| o.kind() != "function_type"))
                 .and_then(|list| list.named_child(list.named_child_count().checked_sub(1)? as u32))
                 .is_some_and(|last| last.child_by_field_name("name").is_some())
         {
