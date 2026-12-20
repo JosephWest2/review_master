@@ -986,6 +986,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         if let Some(item) = generic {
             local = true;
             scope = range(item);
+            // A receiver's base type, the first `Box` in `func (Box[Box])`,
+            // is outside its parameters.
+            if item.kind() == "method_declaration" {
+                scope.start = self.ancestors[i - 1].node.start_byte() as u32;
+            }
         }
         // A lifetime covers the item that declares it. A label that only
         // `break` and `continue` name covers its own statement, so the next

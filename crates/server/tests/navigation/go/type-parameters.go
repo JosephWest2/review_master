@@ -37,6 +37,14 @@ func Slice[T any, Slice ~[]T](items Slice) Slice { return items }
 //                ^ def slice-param
 //                                  ^ jump slice-param
 
+// A receiver's base type is the type, even when a parameter takes its name.
+type Pack[T any] struct{ v T }
+//   ^ def pack
+func (p *Pack[Pack]) Get() Pack { return p.v }
+//       ^ jump pack
+//            ^ def pack-param
+//                         ^ jump pack-param
+
 // Control: outside the generic function, T is the package type.
 func Double(x T) T {
 //            ^ jump package-type

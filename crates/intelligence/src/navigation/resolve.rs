@@ -181,6 +181,15 @@ fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> 
         && d.scope.is_empty()
         && !(std::ptr::eq(f, other) && other.symbols.names[d.pos as usize].byte == n.byte)
 }
+/// A Java type parameter is named only where a type is.
+fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
+    accepts_use(g, n, d.kind)
+        && !(g == Grammar::Java
+            && d.local
+            && d.kind == Kind::Type
+            && n.kind != OccurrenceKind::Definition
+            && matches!(n.role, Role::Call | Role::Read))
+}
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
@@ -477,7 +486,7 @@ impl Index {
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
-                || !accepts_use(g, n, d.kind)
+                || !accepts_definition(g, n, d)
             {
                 continue;
             }
@@ -890,6 +899,7 @@ impl Index {
                 // A Go type switch variable has one definition per case.
                 if let Some(d) = local
                     && (f.path != file.path
+                        || !accepts_definition(f.symbols.grammar, site, d)
                         || site.receiver.is_some() && site.role != Role::Key
                         || !file
                             .named(&at.name)

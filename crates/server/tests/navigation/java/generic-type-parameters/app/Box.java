@@ -52,6 +52,16 @@ class Self<Self> { Self self; <T> void T() {} }
 //                                     ^ def t-method
 //                                     ^ list t-method
 
+// A call names a method, never a type parameter of that name.
+class R { void V() {} <V> void g() { V(); } <U> U U() { return U(); } }
+//             ^ def r-method
+//                     ^ def r-param
+//                                   ^ jump r-method
+//                                           ^ def u-param
+//                                              ^ jump u-param
+//                                                ^ def u-method
+//                                                             ^ jump u-method
+
 // Control: outside Box, T is the class.
 class Holder {
     T item;
