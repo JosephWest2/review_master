@@ -182,9 +182,13 @@ fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> 
         && !(std::ptr::eq(f, other) && other.symbols.names[d.pos as usize].byte == n.byte)
 }
 /// A Java type parameter is named only where a type is.
+/// The grammar reads a C++ `template <C T>` as a value parameter: a type
+/// there is a parameter constrained by the concept `C`.
 fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
-    accepts_use(g, n, d.kind)
+    (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
+        // A qualified name, as in `ns::N<1>`, is never a template parameter.
+        && !(g == Grammar::Cpp && d.type_parameter && n.qualified)
 }
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
@@ -906,10 +910,11 @@ impl Index {
                     continue;
                 }
                 let site = &f.symbols.names[pos as usize];
-                if target
-                    .as_ref()
-                    .and_then(|t| t.kind)
-                    .is_some_and(|kind| !accepts_use(f.symbols.grammar, site, kind))
+                if local.is_none()
+                    && target
+                        .as_ref()
+                        .and_then(|t| t.kind)
+                        .is_some_and(|kind| !accepts_use(f.symbols.grammar, site, kind))
                 {
                     continue;
                 }

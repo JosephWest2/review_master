@@ -2798,6 +2798,13 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
+        // `ns::N<1>`, `ns::N<1>::type` and `ns::template N<1>` are qualified
+        // names too, while `N<1>::type` is not.
+        if self.grammar == Grammar::Cpp && k == "template_type" && field == "name" {
+            let before = self.source[..self.node.start_byte()].trim_end();
+            let before = before.strip_suffix("template").unwrap_or(before);
+            n.qualified = before.trim_end().ends_with("::");
+        }
         // The name before `=` in `Trait<X = …>` is the trait's associated
         // type. It is received through the trait only where the path is
         // bare or `self::` and the nearest module, or block for a bare path,

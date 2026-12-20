@@ -859,6 +859,25 @@ fn references_do_not_escape_local_scope_and_can_be_paged() {
 }
 
 // A call is never a use of a Java type parameter of the same name.
+// A type named by a C++ constrained template parameter is a use of it.
+#[test]
+fn cpp_constrained_template_parameter_references() {
+    let mut index = Index::default();
+    let src = "template <class X> concept C = true;
+struct T {};
+template <C T> void f(T t) { T u = t; ns::T<1> v; }
+void g(T t) {}";
+    add(&mut index, "a.cpp", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.cpp", 3, 13, 0) else {
+        panic!("no references");
+    };
+    let sites: Vec<_> = targets
+        .iter()
+        .map(|t| (t.span.line, t.span.columns[0]))
+        .collect();
+    assert_eq!(sites, [(3, 23), (3, 30)]);
+}
+
 #[test]
 fn java_type_parameter_references_are_type_uses() {
     let mut index = Index::default();

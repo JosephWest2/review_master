@@ -689,6 +689,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let generic = (kind == Type)
             .then(|| self.type_parameter_item(i))
             .flatten();
+        let mut template_value = false;
         for (depth, e) in outer.iter().enumerate().rev() {
             if js_variable || private_name || generic.is_some() {
                 break;
@@ -868,6 +869,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             scope = range(t.node);
             local = true;
+            // As for a type parameter, only a template that parsed cleanly
+            // outside its list, where a default such as `= int` can fail.
+            let list = outer.last()?.node;
+            let mut parts = (0..t.node.child_count()).filter_map(|c| t.node.child(c as u32));
+            template_value = parts.all(|c| c == list || !c.has_error());
         } else if kind == Parameter {
             local = true;
             if !inside_fn && k != "arrow_function" && !primary {
@@ -1209,7 +1215,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
-            type_parameter: generic.is_some(),
+            type_parameter: generic.is_some() || template_value,
             class_global: None,
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
