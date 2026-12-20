@@ -706,7 +706,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else if let Some(handler) = handler {
             scope = range(handler);
         } else if kind == Parameter
-            && g == Grammar::Cpp
+            && (g == Grammar::Cpp || g == Grammar::C && inside_fn)
             && let Some(prototype) = cpp_prototype(outer.iter().rev().map(|e| e.node))
         {
             scope = range(outer.last()?.node).start..range(prototype).end;

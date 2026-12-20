@@ -8,7 +8,7 @@ int count;
 int run(int (*cb)(int count)) {
     //                ^ def callback-param
     return count;
-    //     ^ jump global; known failure: gets jump callback-param
+    //     ^ jump global
 }
 
 // The same with a parameter of run named count after the callback.
@@ -16,7 +16,7 @@ void each(void (*cb)(int count), int count) {
     //                   ^ def each-callback-param
     //                                   ^ def each-param
     cb(count);
-    // ^ jump each-param; known failure: gets list each-callback-param, each-param
+    // ^ jump each-param
 }
 
 // Control: a callback parameter with another name.
