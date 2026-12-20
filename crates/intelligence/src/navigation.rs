@@ -158,6 +158,8 @@ struct Definition {
     // Python for, with and except targets shadow earlier bindings in the suite.
     suite_end: u32,
     exception_alias: bool,
+    // Only Python has the closure rule in hidden_at.
+    closure: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
@@ -187,7 +189,7 @@ impl Definition {
         // A closure can run after a later enclosing assignment. A
         // comprehension's own gap still applies.
         self.hidden.contains(&n.byte)
-            && !(self.hidden.start == 0 && n.body_start > self.scope.start)
+            && !(self.closure && self.hidden.start == 0 && n.body_start > self.scope.start)
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {

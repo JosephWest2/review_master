@@ -767,6 +767,22 @@ fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
         index.references("b.cs", 2, 13, 0),
         Answer::Matches { targets, .. } if targets.iter().any(|t| t.span.line == 3)
     ));
+    // Another part of a partial type, but not another type, and a type-named
+    // qualifier, which may read an instance member.
+    let mut index = Index::default();
+    let a = "namespace App;\npartial class Tray(int seconds) {}\nrecord V(Dev Dev) : W(Dev.Lat);";
+    add(&mut index, "a.cs", a, false);
+    let b = "namespace App;\npartial class Tray {\n  int B() => seconds;\n}\nclass O { int D() => seconds; }";
+    add(&mut index, "b.cs", b, false);
+    let uses = |line, column| match index.references("a.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.path, t.span.line))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(uses(2, 24), [("b.cs", 3)]);
+    assert_eq!(uses(3, 14), [("a.cs", 3)]);
 }
 
 #[test]

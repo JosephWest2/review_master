@@ -138,20 +138,36 @@ pub(super) fn primary(f: &File, d: &Definition) -> bool {
 // A primary-constructor parameter named like its type is not the qualifier of
 // a member access: `Version.Parse` is the type there.
 pub(super) fn outside_primary(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    let skip = &f.symbols.csharp.outside_primary;
+    primary(f, d) && (skip.binary_search(&n.byte).is_ok() || type_named(f, n, d))
+}
+
+fn type_named(f: &File, n: &Occurrence, d: &Definition) -> bool {
     let names = &f.symbols.names;
+    d.hint.as_deref() == Some(&*n.name)
+        && names
+            .binary_search_by_key(&n.byte, |o| o.byte)
+            .ok()
+            .and_then(|i| names.get(i + 1))
+            .is_some_and(|next| next.receiver.as_deref() == Some(&*n.name))
+}
+
+// Where used also keeps what the compiler can bind to a primary-constructor
+// parameter but go-to does not answer: a type-named qualifier, which may read
+// an instance member, and a use in another part of a partial type.
+pub(super) fn primary_use(f: &File, d: &Definition, other: &File, n: &Occurrence) -> bool {
+    let skip = &other.symbols.csharp.outside_primary;
     primary(f, d)
-        && (f
-            .symbols
-            .csharp
-            .outside_primary
-            .binary_search(&n.byte)
-            .is_ok()
-            || d.hint.as_deref() == Some(&*n.name)
-                && names
-                    .binary_search_by_key(&n.byte, |o| o.byte)
-                    .ok()
-                    .and_then(|i| names.get(i + 1))
-                    .is_some_and(|next| next.receiver.as_deref() == Some(&*n.name)))
+        && n.receiver.is_none()
+        && n.kind == OccurrenceKind::Reference
+        && skip.binary_search(&n.byte).is_err()
+        && if other.path != f.path || !d.scope.contains(&n.byte) {
+            let own = f.symbols.csharp.scope(f.symbols.names[d.pos as usize].byte);
+            let at = other.symbols.csharp.scope(n.byte);
+            at.namespace == own.namespace && at.owner == own.owner
+        } else {
+            type_named(f, n, d)
+        }
 }
 
 impl Index {

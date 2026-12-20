@@ -442,6 +442,8 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name" | "pattern" | "declarator",
             )
             | ("typed_parameter", "") => Parameter,
+            // The grammar puts a params parameter directly on the list.
+            ("parameter_list", "name") if g == Grammar::CSharp => Parameter,
             ("optional_parameter_declaration" | "variadic_parameter_declaration", "declarator")
                 if g == Grammar::Cpp =>
             {
@@ -810,7 +812,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         let primary = g == Grammar::CSharp
             && kind == Parameter
             && matches!(outer, [.., t, list]
-                if ty(t.node.kind()) && list.node.kind() == "parameter_list");
+                if ty(t.node.kind()) && list.node.kind() == "parameter_list"
+                    // A misparsed base argument list can follow it.
+                    && t.node.children(&mut t.node.walk()).find(|c| c.kind() == "parameter_list") == Some(list.node));
         if k == "catch_clause" {
             scope = range(p);
             local = true;
@@ -1180,6 +1184,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             hidden,
             suite_end,
             exception_alias,
+            closure: g == Grammar::Python,
             uncertain_from,
             class,
             owner,
