@@ -36,7 +36,7 @@ impl Index {
         }
         if self
             .candidates(f, &i.name)
-            .any(|(other, d)| module_matches(&self.paths, f, other, d, i))
+            .any(|(other, d)| module_matches(self, f, other, d, i))
         {
             return None;
         }
@@ -227,7 +227,7 @@ impl Index {
                     {
                         continue;
                     }
-                } else if !module_matches(&self.paths, f, other, d, i) {
+                } else if !module_matches(self, f, other, d, i) {
                     continue;
                 }
                 found = true;
@@ -349,13 +349,7 @@ fn relative(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn module_matches(
-    paths: &HashMap<String, usize>,
-    f: &File,
-    other: &File,
-    d: &Definition,
-    i: &Import,
-) -> bool {
+fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Import) -> bool {
     use Grammar::*;
     let m = &*i.module;
     let path = &*other.path;
@@ -391,11 +385,11 @@ fn module_matches(
         }
         Rust => {
             let mut root = dir.to_owned();
-            let mut main = false;
+            let (mut main, mut other) = (false, None);
             let mut parts = m.split("::").peekable();
             match parts.peek() {
                 Some(&"crate") => {
-                    (root, main) = crate_root(paths, dir);
+                    (root, main, other) = crate_root(index, dir);
                     parts.next();
                 }
                 Some(&"self" | &"super") => {
@@ -419,42 +413,55 @@ fn module_matches(
                 _ => return false,
             }
             let module = parts.collect::<Vec<_>>().join("/");
-            let Some(base) = relative(&root, &module) else {
-                return false;
-            };
-            stem == base
-                || directory(path) == base
-                    && (path.rsplit('/').next() == Some("mod.rs")
-                        || module.is_empty() && path.rsplit('/').next() == Some("lib.rs"))
-                || main && module.is_empty() && path == format!("{root}/main.rs")
+            [Some(root), other].into_iter().flatten().any(|root| {
+                let Some(base) = relative(&root, &module) else {
+                    return false;
+                };
+                stem == base
+                    || directory(path) == base
+                        && (path.rsplit('/').next() == Some("mod.rs")
+                            || module.is_empty() && path.rsplit('/').next() == Some("lib.rs"))
+                    || main && module.is_empty() && path == format!("{root}/main.rs")
+            })
         }
         _ => false,
     }
 }
 
 /// The directory `crate::` names from a file in `dir` by Cargo's default
-/// layout. Under `src/bin/`, `examples/`, `tests/` and `benches/`, a directory
-/// with a `main.rs` is one target, and that file is its root.
-fn crate_root(paths: &HashMap<String, usize>, dir: &str) -> (String, bool) {
+/// layout, whether its `main.rs` is the root, and another it may name. Under
+/// `src/bin/`, `examples/`, `tests/` and `benches/`, a directory with a
+/// `main.rs` is one target; any other can be a module of the targets beside it.
+fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
     let parts = dir.split('/').collect::<Vec<_>>();
-    let src = parts.iter().rposition(|&p| p == "src");
+    let package = |i: usize| index.rust_packages.contains(&parts[..i].join("/"));
+    let srcs = || (0..parts.len()).filter(|&i| parts[i] == "src");
+    let src = srcs().rev().find(|&i| package(i)).or(srcs().next());
     let kind = match src {
         Some(s) if parts.get(s + 1) == Some(&"bin") => s + 1,
-        Some(s) => return (parts[..=s].join("/"), false),
+        Some(s) => return (parts[..=s].join("/"), false, None),
         None => match parts
             .iter()
             .rposition(|p| matches!(*p, "examples" | "tests" | "benches"))
         {
             Some(k) => k,
-            None => return (dir.into(), false),
+            None => return (dir.into(), false, None),
         },
     };
     let shared = parts[..=kind].join("/");
     match parts.get(kind + 1) {
-        Some(name) if paths.contains_key(&format!("{shared}/{name}/main.rs")) => {
-            (format!("{shared}/{name}"), true)
+        Some(name)
+            if index
+                .paths
+                .contains_key(&format!("{shared}/{name}/main.rs")) =>
+        {
+            (format!("{shared}/{name}"), true, None)
         }
-        _ => (shared, false),
+        Some(_) => match (kind + 2..=parts.len()).rev().find(|&i| package(i)) {
+            Some(i) => (parts[..i].join("/"), false, None),
+            None => (shared, false, Some(dir.into())),
+        },
+        None => (shared, false, None),
     }
 }
 

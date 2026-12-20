@@ -468,6 +468,7 @@ pub struct Index {
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
     rust_unseen_root: bool,
+    rust_packages: HashSet<String>,
     pub incomplete: bool,
 }
 
@@ -487,6 +488,11 @@ impl Index {
                 .or_default()
                 .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
         }
+    }
+
+    pub fn add_rust_package(&mut self, manifest: &str) {
+        self.rust_packages
+            .insert(resolve::directory(manifest).to_owned());
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
