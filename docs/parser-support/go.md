@@ -12,8 +12,7 @@ directory of the repository when there is no root `go.mod`. Other imports get an
 also for other modules in the same repository. A package whose name is not its last path
 segment, and a dot import, give a list or nothing.
 
-Wrong today: a type parameter jumps to a package type of the same name, and a struct-literal key
-(`Server{addr: addr}`) jumps to a local of the same name. Type aliases are not
+Wrong today: a type parameter jumps to a package type of the same name. Type aliases are not
 recognised, and `break` and `goto` labels get no answer. Predeclared names such as `len` and
 `error` have reference cards.
 
@@ -41,7 +40,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A method call on a variable of a declared type | `var s Server; s.Run()`, `func f(s *Server)` | A list of every `Run`, with `Server`'s first. Never a jump. | List | `go.mem.receiver-methods` |
 | A method call on a variable set with `:=` | `t := NewServer(); t.Run()` | A list of every `Run`, in no particular order of type. | List | `all.mem.member-access-lists` |
 | A field | `s.addr` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
-| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | The key `addr` jumps to the local `addr`. Without such a local, a list. | Wrong, to fix | `go.def.struct-literal-key` [#305](https://github.com/JosephWest2/review_master/issues/305) |
+| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | A list of fields named `addr`, never the local. A key in an anonymous struct's literal jumps to the field above it, and an embedded field's key to its type. A key of a named map type gets nothing. | List | `go.def.struct-literal-key` |
 | A method promoted from an embedded struct | `type Server struct{ Base }`, `s.Hello()` | A list. | List | `all.mem.member-access-lists` |
 | A method call on an interface value | `func f(r Runner) { r.Go() }` | A list. | List | `all.mem.member-access-lists` |
 

@@ -41,6 +41,11 @@ enum Role {
     Qualifier,
     Label,
     Macro,
+    // A label before `:` or `=` names a member or parameter of something
+    // else, never a local: a named argument, a JSX attribute, a
+    // destructuring key, a Go struct literal's key or a C# initializer
+    // member.
+    Member,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

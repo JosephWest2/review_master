@@ -13,11 +13,9 @@ static call `Widget.Make()`, they do not. In a type with a base class, a name
 that another type also declares gives a list, because base classes are not followed. Namespaces
 from assemblies and NuGet packages are not read.
 
-Wrong today: a named argument (`Foo(count: count)`) or object-initializer member
-(`new W { Name = Name }`) jumps to a local of the same name, and in `class Svc(int logger)` a
-field initializer's `logger` jumps to a field of the same name, not the parameter. Delegates,
-events with accessors, record parameters, and attribute names written without `Attribute` are
-not recognised.
+Wrong today: in `class Svc(int logger)` a field initializer's `logger` jumps to a field of the
+same name, not the parameter. Delegates, events with accessors, record parameters, and attribute
+names written without `Attribute` are not recognised.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#using-directives), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -52,7 +50,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | --- | --- | --- | --- | --- |
 | A simple name | `namespace Domain.View { class App { Model m; } }` | Jump to the declaration the compiler would find through enclosing types, namespaces, aliases and `using`s. With a base class in play, a list. | Works | `cs.def.enclosing-type-and-namespace-lookup` |
 | An attribute | `[JsonProperty("id")]` with `class JsonPropertyAttribute` | Nothing, or unrelated names: the `Attribute` suffix is not added. `[JsonPropertyAttribute]` jumps. † | Gap, to fix | `cs.def.attribute-names` [#347](https://github.com/JosephWest2/review_master/issues/347) |
-| A named argument or initializer member | `Foo(count: count)`, `new W { Name = Name }` | The label and the member jump to a local or parameter of the same name. | Wrong, to fix | `cs.def.named-arguments-and-initializer-members` [#305](https://github.com/JosephWest2/review_master/issues/305) |
+| A named argument or initializer member | `Foo(count: count)`, `new W { Name = Name }` | The member jumps to `W.Name`. An inherited member, or a type that is not found, gives a list of members of that name. The label `count` gets nothing or a list of fields of that name: the callee's parameter is not looked up. Never a local. | Gap, to fix | `cs.def.named-arguments-and-initializer-members` [#305](https://github.com/JosephWest2/review_master/issues/305) |
 | `this.X` | `this.Paint(3)` in `partial class Panel` | Jump to the member in any part, or a list of overloads. | Works | `cs.mem.this-member` |
 | A method call on a variable of a declared type | `void F(Widget p) { p.Draw(); }`, `Widget w = new Widget(); w.Draw();` | A list of every `Draw`, with `Widget`'s first when the type is written as a plain name. Never a jump. | List | `cs.mem.receiver-member-list` |
 | A method call on a nullable type | `void G(Widget? q) { q?.Draw(); }` | A list of every `Draw`, in no particular order of type. | Gap, to fix | `cs.mem.nullable-receiver-type` [#327](https://github.com/JosephWest2/review_master/issues/327) |

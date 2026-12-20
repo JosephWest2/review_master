@@ -96,7 +96,7 @@ impl Index {
             Some("this") if !n.qualified => lookup.this_member(site, n, count),
             Some(path) => {
                 let scope = lookup.path(site, path)?.container()?;
-                lookup.direct(f, &scope, &n.name, count, Role::Type)
+                lookup.direct(f, &scope, &n.name, count, n.role)
             }
             None => lookup.simple(site, &n.name, count, n.role, false),
         }?;

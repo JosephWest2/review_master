@@ -15,9 +15,8 @@ list when the repository declares the name. Default imports and export lists giv
 name only. Re-exports and `tsconfig` path aliases give a list, the name only or nothing, and
 several CommonJS export forms give a list or nothing.
 
-Wrong today: a JSX attribute name, the key of a renamed destructuring property, a
-`break` or `continue` label, and a member replaced through an alias of a helper such as
-`const assign = Object.assign`.
+Wrong today: a `break` or `continue` label, and a member replaced through an alias of a helper
+such as `const assign = Object.assign`.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports](#imports-and-exports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -45,8 +44,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| A JSX attribute name | `function f(title) { return <Card title={title} />; }` | The attribute `title` jumps to the parameter `title`. | Wrong, to fix | `js.def.jsx-attribute-name` [#305](https://github.com/JosephWest2/review_master/issues/305) |
-| The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | The key `name` jumps to the local `name`. | Wrong, to fix | `js.def.destructuring-key` [#305](https://github.com/JosephWest2/review_master/issues/305) |
+| A JSX attribute name | `function f(title) { return <Card title={title} />; }` | A list of fields and methods named `title`, such as a props interface's, or nothing. Never the parameter: the component's prop is not looked up. | Gap, to fix | `js.def.jsx-attribute-name` [#305](https://github.com/JosephWest2/review_master/issues/305) |
+| The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | A list of fields and methods named `name`, or nothing. Never the local. | List | `js.def.destructuring-key` |
 | `this.m()` inside a class declaration | `class A { m() {} run() { this.m(); } }` | Jump to the member, instance or static. A list when there are several. Arrow functions and computed keys see the outer `this`. | Works | `js.mem.this-in-class-declaration` |
 | `this` anywhere else | `const C = class { m() { this.n(); } }`, object methods, abstract classes | A list, same file first. | List | `js.mem.this-outside-class-declaration` |
 | A field assigned in the class | `constructor() { this.size = 1 }` then `this.size` | A list instead of a jump, for every read of `this.size` in the class. | List | `js.mem.this-field-assignment-lists` |

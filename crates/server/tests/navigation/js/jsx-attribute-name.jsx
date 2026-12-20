@@ -10,7 +10,7 @@ function Card({ title }) {
 function Page(title) {
     //        ^ def param
     return <Card title={title} />;
-    //           ^ jump prop; known failure: gets jump param
+    //           ^ jump prop; known failure: gets nothing
     //                  ^ jump param
 }
 

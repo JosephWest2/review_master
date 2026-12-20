@@ -161,6 +161,8 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         ),
         Role::Label => kind == Label,
         Role::Macro => kind == Macro,
+        // A Go embedded field is named by its type.
+        Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
         Role::Read => kind != Label,
     }
 }
@@ -575,6 +577,8 @@ impl Index {
                     && package(f, other)
                     && accepts_use(g, n, d.kind)
                     && d.owner.is_none()
+                    // Another file cannot name an anonymous struct's field.
+                    && !(n.role == Role::Member && d.kind == Kind::Field)
                 {
                     scoped.push((other, d));
                     if scoped.len() > LIMIT {

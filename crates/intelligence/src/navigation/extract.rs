@@ -1895,6 +1895,24 @@ fn ty(k: &str) -> bool {
             | "enum_declaration"
     )
 }
+// The key of a Go keyed element names a field unless the literal is a map,
+// slice or array, whose keys are values. An element literal nested without
+// its own type is taken as a struct.
+fn go_struct_key(key: Node<'_>) -> bool {
+    let literal = key
+        .parent()
+        .and_then(|e| e.parent())
+        .and_then(|v| v.parent());
+    !literal
+        .and_then(|l| l.child_by_field_name("type"))
+        .is_some_and(|t| {
+            matches!(
+                t.kind(),
+                "map_type" | "slice_type" | "array_type" | "implicit_length_array_type"
+            )
+        })
+}
+
 fn field_text<'s>(node: Node<'_>, field: &str, source: &'s str) -> Option<&'s str> {
     let r = node.child_by_field_name(field)?.byte_range();
     (r.len() <= 512).then(|| &source[r])
@@ -2497,6 +2515,25 @@ impl<'t, 's> Site<'_, 't, 's> {
                     n.role = Role::Type;
                     return;
                 }
+                // `new W { Name = x }` names the member W.Name.
+                ("assignment_expression", "left")
+                    if p.parent()
+                        .is_some_and(|i| i.kind() == "initializer_expression") =>
+                {
+                    let created = p
+                        .parent()
+                        .and_then(|i| i.parent())
+                        .filter(|c| c.kind() == "object_creation_expression");
+                    n.receiver = Some(intern(
+                        pool,
+                        created
+                            .and_then(|c| field_text(c, "type", self.source))
+                            .unwrap_or(""),
+                    ));
+                    n.qualified = created.is_some();
+                    n.role = Role::Member;
+                    return;
+                }
                 _ => {}
             }
         }
@@ -2569,6 +2606,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         n.role = if matches!(k, "goto_statement" | "labeled_statement") {
             Role::Label
+        } else if matches!((k, field), ("argument", "name") | ("pair_pattern", "key"))
+            || k == "jsx_attribute"
+            || k == "literal_element" && parent.field == "key" && go_struct_key(p)
+        {
+            Role::Member
         } else if k == "macro_invocation" {
             Role::Macro
         } else if self.grammar == Grammar::Java

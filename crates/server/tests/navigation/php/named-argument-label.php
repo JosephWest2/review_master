@@ -6,7 +6,7 @@
 function g($length) {
     //      ^ def length
     return array_slice([], length: 2) + $length;
-    //                     ^ outside or nothing; known failure: gets jump length
+    //                     ^ outside or nothing
     //                                   ^ jump length
 }
 
