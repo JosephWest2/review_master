@@ -518,7 +518,7 @@ impl Index {
                         d.owner.as_deref() == Some(owner)
                             && d.scope == *scope
                             && value(d)
-                            && accepts(n.role, d.kind)
+                            && accepts(g, n.role, d.kind)
                             && !friend
                                 .checked_sub(1)
                                 .is_some_and(|i| cpp.friends[i].contains(&byte))
