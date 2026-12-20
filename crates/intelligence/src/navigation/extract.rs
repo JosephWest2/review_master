@@ -387,6 +387,7 @@ impl Grammar {
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
         let mut call_writes = HashMap::new();
+        let mut aliases = JavascriptAliases::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
@@ -473,6 +474,27 @@ impl Grammar {
             if self == Grammar::Cpp && !tree.root_node().has_error() {
                 cpp_scopes(&mut out.cpp, node, source, &mut pool);
             }
+            if js
+                && kind == "variable_declarator"
+                && let Some(name) = node.child_by_field_name("name")
+                && name.kind() == "identifier"
+                && let Some(value) = node.child_by_field_name("value")
+                && value.byte_range().len() <= 256
+                && ["Object.", "Reflect.", ".bind("]
+                    .iter()
+                    .any(|helper| source[value.byte_range()].contains(helper))
+                && let Some(list) = node.parent().and_then(|d| d.parent())
+                && matches!(
+                    list.kind(),
+                    "program" | "statement_block" | "switch_case" | "switch_default"
+                )
+            {
+                let scope = node.end_byte()..list.end_byte();
+                aliases
+                    .entry(&source[name.byte_range()])
+                    .or_default()
+                    .push((scope, value));
+            }
             let site = Site {
                 source,
                 ancestors: &stack,
@@ -480,6 +502,8 @@ impl Grammar {
                 node,
                 grammar: self,
                 typedefs: &conditions.typedefs,
+                aliases: &aliases,
+                receivers: &js_receivers,
             };
             if js {
                 if kind == "class_heritage"
@@ -660,6 +684,16 @@ impl Grammar {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     out.bind_declared(declared);
+                    // A bound helper in a variable names its target before the call.
+                    for (target, pending) in call_writes.into_values() {
+                        let byte = target.start_byte() as u32;
+                        if target.kind() == "identifier"
+                            && js_receivers.contains(&source[target.byte_range()])
+                            && let Ok(pos) = out.names.binary_search_by_key(&byte, |n| n.byte)
+                        {
+                            writes.extend(pending.into_iter().map(|write| (pos, write)));
+                        }
+                    }
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }
@@ -1351,13 +1385,19 @@ struct Invocation<'t> {
 }
 
 impl<'t> Invocation<'t> {
-    fn new(call: Node<'t>, source: &str, choices: &mut JavascriptChoices) -> Option<Self> {
+    fn new(
+        call: Node<'t>,
+        source: &str,
+        aliases: &JavascriptAliases<'_, 't>,
+        choices: &mut JavascriptChoices,
+    ) -> Option<Self> {
         let function = if call.kind() == "new_expression" {
             let constructor = choices.value(call.child_by_field_name("constructor")?);
             // new Object(obj) returns obj when it is already an object.
             (choices.builtin(constructor, source) == Some("Object")).then_some(constructor)?
         } else {
-            choices.value(call.child_by_field_name("function")?)
+            let function = choices.value(call.child_by_field_name("function")?);
+            javascript_alias(aliases, function, source).map_or(function, |v| choices.value(v))
         };
         // Avoid expanding arguments on ordinary calls.
         if function.kind() != "call_expression"
@@ -1394,6 +1434,7 @@ impl<'t> Invocation<'t> {
     fn peel(
         mut self,
         source: &str,
+        aliases: &JavascriptAliases<'_, 't>,
         choices: &mut JavascriptChoices,
         budget: &mut usize,
     ) -> Option<JavascriptCall<'t>> {
@@ -1402,7 +1443,7 @@ impl<'t> Invocation<'t> {
             *budget = budget.checked_sub(1)?;
             let callee = choices.value(self.function);
             if callee.kind() == "call_expression" {
-                let mut inner = Self::new(callee, source, choices)?;
+                let mut inner = Self::new(callee, source, aliases, choices)?;
                 self.later.push(self.args);
                 inner.later = self.later;
                 self = inner;
@@ -1541,7 +1582,25 @@ fn javascript_write_targets<'t>(
     Ok(targets)
 }
 
-type CallWrites<'t> = HashMap<usize, Vec<JavascriptWrite<'t>>>;
+type CallWrites<'t> = HashMap<usize, (Node<'t>, Vec<JavascriptWrite<'t>>)>;
+
+// A variable holding a helper (`const assign = Object.assign`, or a bound
+// helper). Like a required module, it applies to later code in its statement list.
+type JavascriptAliases<'s, 't> = HashMap<&'s str, Vec<(std::ops::Range<usize>, Node<'t>)>>;
+
+fn javascript_alias<'t>(
+    aliases: &JavascriptAliases<'_, 't>,
+    node: Node<'t>,
+    source: &str,
+) -> Option<Node<'t>> {
+    let name = (node.kind() == "identifier").then(|| &source[node.byte_range()])?;
+    let scopes = aliases.get(name)?;
+    let (_, value) = scopes
+        .iter()
+        .rev()
+        .find(|(scope, _)| scope.contains(&node.start_byte()))?;
+    Some(*value)
+}
 
 // The cursor visits outer calls first. Move writes to the returned object
 // down to its target, keeping the inner call's own writes as well.
@@ -1558,13 +1617,15 @@ fn javascript_call_writes<'t>(
     let mut budget = JAVASCRIPT_CALL_BUDGET;
     loop {
         budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
-        if let Some(invocation) = Invocation::new(site.node, site.source, &mut choices)
-            && let Some(call) = invocation.peel(site.source, &mut choices, &mut budget)
+        if let Some(invocation) =
+            Invocation::new(site.node, site.source, site.aliases, &mut choices)
+            && let Some(call) =
+                invocation.peel(site.source, site.aliases, &mut choices, &mut budget)
         {
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
             javascript_record_call(
                 call,
-                site.source,
+                site,
                 outer,
                 &mut forwarded,
                 writes,
@@ -1587,13 +1648,14 @@ fn javascript_record_call<'t>(
         returns_target,
         args,
     }: JavascriptCall<'t>,
-    source: &str,
+    site: &Site<'_, 't, '_>,
     outer: &[JavascriptWrite<'t>],
     forwarded: &mut HashSet<usize>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
     budget: &mut usize,
 ) -> Result<(), Limit> {
+    let source = site.source;
     let JavascriptArgs {
         values: args,
         opaque_tail,
@@ -1670,8 +1732,22 @@ fn javascript_record_call<'t>(
                     keys: keys.clone(),
                 });
             }
+            // A bound helper in a variable names its target before the call,
+            // so mark the keys here, ahead of the walk reaching them.
+            if target.start_byte() < site.node.start_byte()
+                && site.receivers.contains(&source[target.byte_range()])
+            {
+                for write in &pending {
+                    if let JavascriptWrite::Members { keys, .. } = write {
+                        mark_write_keys(marked, keys);
+                    }
+                }
+            }
             if !pending.is_empty() {
-                writes.entry(target.id()).or_default().extend(pending);
+                let entry = writes
+                    .entry(target.id())
+                    .or_insert_with(|| (target, Vec::new()));
+                entry.1.extend(pending);
             }
         }
     }
@@ -2052,6 +2128,8 @@ struct Site<'a, 't, 's> {
     node: Node<'t>,
     grammar: Grammar,
     typedefs: &'a HashMap<usize, usize>,
+    aliases: &'a JavascriptAliases<'s, 't>,
+    receivers: &'a HashSet<&'s str>,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.
@@ -2132,7 +2210,10 @@ impl<'t, 's> Site<'_, 't, 's> {
     }
 
     fn javascript_writes(&self, pending: &mut CallWrites<'t>) -> Vec<JavascriptWrite<'t>> {
-        let mut writes = pending.remove(&self.node.id()).unwrap_or_default();
+        let mut writes = pending
+            .remove(&self.node.id())
+            .map(|(_, w)| w)
+            .unwrap_or_default();
         if let Some(write) = self.javascript_write() {
             writes.push(write);
         }
