@@ -91,6 +91,11 @@ template <int N> struct Q {
 //             ^ list qn-n
   typename ::qn::N<1>::type m;
 //               ^ list qn-n
+  typename qn:: template N<1> p;
+//                       ^ list qn-n
+  typename qn::
+    template N<1>::type q;
+//           ^ list qn-n
   // Control: with nothing in front, the name is the parameter.
   int n = N;
 //        ^ jump q-n
