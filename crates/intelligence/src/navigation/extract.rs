@@ -51,6 +51,27 @@ fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'
     Some(prototype)
 }
 
+// With an unknown return type, a local `RET (*f)(T *x);` parses cleanly as
+// a call of a call, `RET(*f)(T * x)`, and its parameters as expressions.
+fn misread_function_pointer(function: Node<'_>) -> bool {
+    let Some(body) = function.child_by_field_name("body") else {
+        return false;
+    };
+    body.named_children(&mut body.walk()).any(|statement| {
+        let call = statement
+            .named_child(0)
+            .filter(|c| c.kind() == "call_expression");
+        let inner = call.and_then(|c| c.child_by_field_name("function"));
+        let args = inner.filter(|f| f.kind() == "call_expression");
+        args.and_then(|f| f.child_by_field_name("arguments"))
+            .is_some_and(|a| {
+                a.named_child_count() == 1
+                    && a.named_child(0)
+                        .is_some_and(|p| p.kind() == "pointer_expression")
+            })
+    })
+}
+
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
 // try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
 // Inside braces even [&x=expr] can parse as a subscript designator. The

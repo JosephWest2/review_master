@@ -1,7 +1,6 @@
 # C++
 
-Everything on the [C page](c.md) holds for C++ as well, except that a callback parameter is
-scoped correctly. This page adds what C++ brings.
+Everything on the [C page](c.md) holds for C++ as well. This page adds what C++ brings.
 
 Classes, structs, type aliases, lambdas, condition and range-for variables, catch parameters and
 captures are recognised, and a use in the same file jumps. A class used in another file jumps
