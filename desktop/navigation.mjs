@@ -185,8 +185,12 @@ foreign = "1"
         "def apply(sum, prices):",
         "    return sum(prices)",
         "",
+        "from shop import hollow",
+        "",
       ].join("\n"),
     );
+    mkdirSync(join(repo, "shop/hollow"), { recursive: true });
+    file("shop/hollow/__init__.py", "");
     file(
       "lib.ts",
       `${"\n".repeat(n - 1)}/** Adds ${n} to <value> 🍐 */\nexport function compute(value: number) {\n  return value + ${n};\n}\n`,
@@ -1693,6 +1697,18 @@ export async function bundledReferences(page, { review, repo }, window) {
     await press("Escape");
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
+    if (!window) {
+      // A jump to an empty file opens it, in Peek and in the viewer.
+      await point(page, "from shop", "hollow");
+      await press("v");
+      await page.locator(".peek").filter({ hasText: "empty file" }).waitFor();
+      await press("Escape");
+      await press("g");
+      const empty = page.locator(".readingSurface .empty");
+      await empty.filter({ hasText: /^Empty file$/ }).waitFor();
+      await press("Alt+ArrowLeft");
+      await page.locator('.code[aria-label="sales.py"] .source').first().waitFor();
+    }
 
     await resize(610, 900);
     await explore("sales.py");

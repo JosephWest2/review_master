@@ -28,9 +28,15 @@ impl Index {
     }
 
     /// The module file that a Python `from pkg import sub` names, when the
-    /// package neither declares nor imports a `sub` and `pkg/sub.py` is in
-    /// the snapshot.
+    /// package neither declares nor rebinds a `sub` and `pkg/sub/__init__.py`
+    /// or `pkg/sub.py` is in the snapshot. As in Python, the package wins.
     pub(super) fn python_submodule(&self, f: &File, i: &Import) -> Option<&File> {
+        self.python_module_named(f, i, true)
+    }
+
+    /// With `subpackages` false, only `pkg/sub.py`, and any binding of `sub`
+    /// in the package declines, as before subpackages were followed.
+    fn python_module_named(&self, f: &File, i: &Import, subpackages: bool) -> Option<&File> {
         if f.symbols.grammar != Grammar::Python || matches!(&*i.name, "" | "*") {
             return None;
         }
@@ -42,16 +48,21 @@ impl Index {
         }
         let dir = directory(&f.path);
         // An import in the package, or a star import, can rebind the name.
+        // `from . import sub` in the package binds the same submodule.
         let rebinds = python_stems(dir, &i.module).into_iter().any(|stem| {
             self.paths
                 .get(&format!("{stem}/__init__.py"))
                 .is_some_and(|&id| {
-                    let package = &self.files[id].symbols;
-                    package.uncertain_bindings
-                        || package
-                            .imports
-                            .iter()
-                            .any(|p| python::binding(&p.alias) == i.name)
+                    let package = &self.files[id];
+                    package.symbols.uncertain_bindings
+                        || package.symbols.imports.iter().any(|p| {
+                            python::binding(&p.alias) == i.name
+                                && !(subpackages
+                                    && p.name == i.name
+                                    && p.alias == i.name
+                                    && python_stems(directory(&package.path), &p.module)
+                                        .contains(&stem))
+                        })
                 })
         });
         if rebinds {
@@ -64,8 +75,49 @@ impl Index {
         };
         python_stems(dir, &module)
             .into_iter()
-            .find_map(|stem| self.paths.get(&format!("{stem}.py")))
+            .find_map(|stem| {
+                (self.paths.get(&format!("{stem}/__init__.py")))
+                    .filter(|_| subpackages)
+                    .or_else(|| self.paths.get(&format!("{stem}.py")))
+            })
             .map(|&id| &self.files[id])
+    }
+
+    /// Whether Python import `i` can answer for `n`, a name in the module
+    /// path of import `path`: it binds the module the path names up to `n`,
+    /// or `n` ends the path and `i` imports a member of that module, such as
+    /// `from socket import socket`, that is not itself a submodule.
+    pub(super) fn binds_path_module(
+        &self,
+        f: &File,
+        n: &Occurrence,
+        path: &Import,
+        i: &Import,
+    ) -> bool {
+        let end = (n.byte - path.path.start) as usize + n.name.len();
+        let Some(prefix) = path.module.get(..end).filter(|p| p.ends_with(&*n.name)) else {
+            return false;
+        };
+        let dir = directory(&f.path);
+        let named = python_stems(dir, prefix);
+        let same = |module: &str| python_stems(dir, module).iter().any(|s| named.contains(s));
+        match &*i.name {
+            "*" if i.alias == i.module => same(i.module.split('.').next().unwrap_or_default()),
+            "*" => same(&i.module),
+            name if same(&format!(
+                "{}{}{name}",
+                i.module,
+                if i.module.ends_with('.') { "" } else { "." }
+            )) =>
+            {
+                true
+            }
+            _ => {
+                end == path.module.len()
+                    && (std::ptr::eq(i, path) || i.name == n.name.as_ref() && same(&i.module))
+                    && self.python_submodule(f, i).is_none()
+            }
+        }
     }
 
     pub(super) fn resolve_imports<'a>(
@@ -84,20 +136,35 @@ impl Index {
         let mut unresolved = !hits.is_empty();
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
+        let mut reexported = false;
+        // On the name a `from` import takes, another statement's binding
+        // answers as before subpackages were followed.
+        let taken = (g == Grammar::Python && n.kind == OccurrenceKind::Other)
+            .then(|| {
+                f.symbols
+                    .imports
+                    .iter()
+                    .find(|i| i.imported.contains(&n.byte))
+            })
+            .flatten();
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 // `from pkg import sub` then `sub.run()`: a member of the module.
                 if !wild && let Some(module) = self.python_submodule(origin, i) {
-                    let before = hits.len();
-                    hits.extend(
-                        module
-                            .named(name)
-                            .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
-                            .map(|d| (module, d)),
-                    );
-                    unresolved |= hits.len() == before;
+                    let found = module
+                        .named(name)
+                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
+                        .collect::<Vec<_>>();
+                    // The module may re-export the member (#322).
+                    reexported |= found.is_empty();
+                    // Two statements can import the same module.
+                    for d in found {
+                        if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
+                            hits.push((module, d));
+                        }
+                    }
                 }
                 continue;
             }
@@ -166,10 +233,13 @@ impl Index {
                 }
             }
             if !found && !wild {
+                let subpackages = taken.is_none_or(|t| std::ptr::eq(t, i));
                 if receiver.is_none()
-                    && let Some(module) = self.python_submodule(origin, i)
+                    && let Some(module) = self.python_module_named(origin, i, subpackages)
                 {
-                    modules.push(module);
+                    if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
+                        modules.push(module);
+                    }
                     continue;
                 }
                 unresolved = true;
@@ -237,6 +307,10 @@ impl Index {
         }
         if hits.is_empty() {
             outside
+        } else if reexported {
+            // The declarations found through other imports may not be the
+            // member a module re-exports, so they are not the whole answer.
+            None
         } else {
             Some(answer(
                 hits,
