@@ -72,3 +72,10 @@ template <class T> struct K { int x; int run(); };
 //                                ^ def kx
 template <> int K<int>::run() { return x; }
 //                                     ^ jump kx
+template <class T> struct QA { template <class U> struct QB { int x; void f(); }; };
+template <> template <> struct QA<int>::QB<char> { int y; void f(); };
+void QA<int>::QB<char>::f() { x = 1; }
+//                            ^ jump gx
+namespace na::nb { int helper(); int f() { return helper(); } }
+//                     ^ def nested-helper
+//                                                ^ jump nested-helper
