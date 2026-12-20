@@ -597,7 +597,7 @@ impl Grammar {
                         span,
                         byte: node.start_byte() as u32,
                         python_class: 0,
-                        python_closure: 0,
+                        body_start: 0,
                         role: Role::Read,
                         receiver: None,
                         kind: OccurrenceKind::Reference,
@@ -671,6 +671,8 @@ impl Grammar {
                         && site.implicit_accessor(&n.name, token)
                     {
                         out.csharp.implicit_accessors.push(n.byte);
+                    } else if self == Grammar::CSharp && site.csharp_outside_primary(&n.name) {
+                        out.csharp.outside_primary.push(n.byte);
                     }
                     out.names.push(n);
                 }
@@ -2338,7 +2340,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             let node = edge.node;
             match node.kind() {
                 "function_definition" | "lambda" if field == "body" => {
-                    n.python_closure = scope_range(self.grammar, node).start;
+                    n.body_start = scope_range(self.grammar, node).start;
                     return;
                 }
                 "class_definition" if field == "body" && class_visible => {
@@ -2358,7 +2360,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     });
                     if !first_iterable {
                         if node.kind() == "generator_expression" {
-                            n.python_closure = node.start_byte() as u32 + 1;
+                            n.body_start = node.start_byte() as u32 + 1;
                             return;
                         }
                         class_visible = false;
@@ -2581,9 +2583,67 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
     }
 
+    // An attribute, a tuple element's name, and a parameter of a member
+    // whose parameters are not declarations never name a primary-constructor
+    // parameter.
+    fn csharp_outside_primary(&self, name: &str) -> bool {
+        if self.field == "name"
+            && self
+                .ancestors
+                .last()
+                .is_some_and(|e| e.node.kind() == "tuple_element")
+        {
+            return true;
+        }
+        self.ancestors
+            .iter()
+            .rev()
+            .map(|e| e.node)
+            .take_while(|node| !ty(node.kind()))
+            .any(|node| {
+                node.kind() == "attribute_list"
+                    || matches!(
+                        node.kind(),
+                        "operator_declaration"
+                            | "conversion_operator_declaration"
+                            | "indexer_declaration"
+                            | "delegate_declaration"
+                    ) && node.child_by_field_name("parameters").is_some_and(|list| {
+                        list.named_children(&mut list.walk()).any(|p| {
+                            p.child_by_field_name("name").is_some_and(|id| {
+                                csharp::identifier(&self.source[id.byte_range()]) == name
+                            })
+                        })
+                    })
+            })
+    }
+
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
         if self.grammar == Grammar::Python {
             self.python_scopes(n);
+        } else if self.grammar == Grammar::CSharp {
+            // A member body, unlike an initializer, sees a same-named member
+            // before a primary-constructor parameter.
+            n.body_start = self
+                .ancestors
+                .iter()
+                .rev()
+                .map(|e| e.node)
+                .take_while(|node| !ty(node.kind()))
+                .filter(|node| {
+                    matches!(
+                        node.kind(),
+                        "method_declaration"
+                            | "constructor_declaration"
+                            | "destructor_declaration"
+                            | "operator_declaration"
+                            | "conversion_operator_declaration"
+                            | "accessor_declaration"
+                            | "arrow_expression_clause"
+                    )
+                })
+                .last()
+                .map_or(0, |node| node.start_byte() as u32);
         }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.

@@ -145,6 +145,8 @@ pub(super) struct Facts {
     join_gaps: Vec<(Range<u32>, Range<u32>)>,
     // Uses of implicit accessor bindings in source order.
     pub(super) implicit_accessors: Vec<u32>,
+    // Uses that cannot name a primary-constructor parameter, in source order.
+    pub(super) outside_primary: Vec<u32>,
     // Name offsets of members eligible for using static.
     static_imports: HashSet<u32>,
 }
@@ -275,7 +277,10 @@ impl Facts {
         (self.arities.capacity() + self.static_imports.capacity() + self.this_calls.capacity()) * 16
             + self.methods.capacity() * 24
             + self.join_gaps.capacity() * 16
-            + (self.derived.capacity() + self.implicit_accessors.capacity()) * 4
+            + (self.derived.capacity()
+                + self.implicit_accessors.capacity()
+                + self.outside_primary.capacity())
+                * 4
             + self.directives.len() * 24
             + self
                 .scopes

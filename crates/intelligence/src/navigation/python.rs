@@ -103,7 +103,7 @@ impl ClassLookup {
 
     pub(super) fn import_visible(&self, i: &Import, n: &Occurrence) -> bool {
         i.visible_at(n)
-            && (i.byte <= n.byte || n.python_closure > i.scope.start)
+            && (i.byte <= n.byte || n.body_start > i.scope.start)
             && self.allows(i.class, &i.scope, i.byte)
     }
 

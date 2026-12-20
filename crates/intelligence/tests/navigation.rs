@@ -717,6 +717,101 @@ fn incomplete_indices_list_a_go_key_field() {
 }
 
 #[test]
+fn incomplete_indices_list_a_csharp_member_over_a_primary_constructor_parameter() {
+    // The other part's member is looked up through the type, the parameter
+    // is file-local.
+    let src = "partial class S(int n, int m) {\n  int A() => n + m;\n}";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.cs", src, false);
+        add(&mut index, "b.cs", "partial class S { int n; }", false);
+        let member = lookup(&index, "a.cs", src, "n + m");
+        if incomplete {
+            assert!(matches!(
+                member,
+                Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(member, Answer::Jump { target, .. } if target.path == "b.cs"));
+        }
+        assert!(matches!(
+            lookup(&index, "a.cs", src, "m;"),
+            Answer::Jump { badge: Badge::Scoped, target, .. } if target.span.line == 1
+        ));
+    }
+}
+
+#[test]
+fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
+    let src = "class S(int log) : B(log) {\n  int log = log;\n  int Get() => log;\n}";
+    let mut index = Index::default();
+    add(&mut index, "a.cs", src, false);
+    let lines = |line, column| match index.references("a.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // The member body's use is the field's.
+    assert_eq!(lines(1, 13), [(1, 22), (2, 13)]);
+    // In a derived type the body's use is a list that holds the parameter.
+    let src = "class B { protected int log; }\nclass D(int log) : B {\n  int Get() => log;\n}";
+    let mut index = Index::default();
+    add(&mut index, "b.cs", src, false);
+    assert!(matches!(
+        index.references("b.cs", 2, 13, 0),
+        Answer::Matches { targets, .. } if targets.iter().any(|t| t.span.line == 3)
+    ));
+    // Another part of a partial type, but not another type, and a type-named
+    // qualifier, which may read an instance member.
+    let mut index = Index::default();
+    let a = "namespace App;\npartial class Tray(int seconds) {}\nrecord V(Dev Dev) : W(Dev.Lat);";
+    add(&mut index, "a.cs", a, false);
+    let b = "namespace App;\npartial class Tray {\n  int B() => seconds;\n}\nclass O { int D() => seconds; }";
+    add(&mut index, "b.cs", b, false);
+    let uses = |line, column| match index.references("a.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.path, t.span.line))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(uses(2, 24), [("b.cs", 3)]);
+    assert_eq!(uses(3, 14), [("a.cs", 3)]);
+    // In another part, a field, a method's parameter, a local and a lambda's
+    // parameter claim their names. A namesake type that is not partial is not
+    // a part.
+    let a = "namespace N;\npartial class C(int x, int shadow, int lam, int fld) { int y = x + shadow + lam + fld; }";
+    let b = "namespace N;\npartial class C {\n  int fld = 3;\n  void M(int shadow) { Use(shadow); }\n  void N() { int x = 1; Use(x); }\n  System.Func<int, int> L = lam => lam + 1;\n  int F() => fld + x;\n}";
+    let e = "namespace N;\nclass C { int G() => x; }";
+    for (other, src, x) in [("d.cs", b, Some(7)), ("e.cs", e, None)] {
+        let mut index = Index::default();
+        add(&mut index, "c.cs", a, false);
+        add(&mut index, other, src, false);
+        let uses = |column| match index.references("c.cs", 2, column, 0) {
+            Answer::Matches { targets, .. } => targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let expected: Vec<_> = [("c.cs", 2)]
+            .into_iter()
+            .chain(x.map(|l| (other, l)))
+            .collect();
+        assert_eq!(uses(21), expected);
+        for column in [28, 40, 49] {
+            assert_eq!(uses(column), [("c.cs", 2)], "{column}");
+        }
+    }
+}
+
+#[test]
 fn no_lexical_jump_through_a_macro_member_or_a_shadowed_module() {
     for (path, src) in [
         ("main.rs", "fn get(){} fn f(){check!(x.get());}"),

@@ -474,7 +474,7 @@ impl Index {
             {
                 continue;
             }
-            if g == CSharp && !d.local {
+            if g == CSharp && (!d.local || cs::outside_primary(f, n, d)) {
                 continue;
             }
             if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
@@ -534,9 +534,10 @@ impl Index {
             scoped.retain(|(_, d)| d.hidden.end == latest);
         }
         if g == CSharp {
-            // An inner parameter can shadow value. Otherwise the implicit
-            // binding has no declaration span and hides same-named members.
-            if (name == "field" || name == "value" && scoped.is_empty())
+            // An inner parameter can shadow value, a primary-constructor one
+            // cannot. Otherwise the implicit binding has no declaration span
+            // and hides same-named members.
+            if (name == "field" || name == "value" && scoped.iter().all(|(f, d)| cs::primary(f, d)))
                 && f.symbols
                     .csharp
                     .implicit_accessors
@@ -544,6 +545,11 @@ impl Index {
                     .is_ok()
             {
                 return Some(Answer::None);
+            }
+            if let [hit] = scoped[..]
+                && let Some(member) = self.csharp_member_over(f, n, hit)
+            {
+                return Some(member);
             }
             if scoped.is_empty() {
                 return self.csharp_definitions(f, n);
@@ -894,12 +900,15 @@ impl Index {
                 }
                 // A Go type switch variable has one definition per case.
                 if let Some(d) = local
+                    && !cs::primary_use(self, file, d, f, site)
                     && (f.path != file.path
                         || !accepts_definition(f.symbols.grammar, site, d)
                         || site.receiver.is_some() && site.role != Role::Key
                         || !file
                             .named(&at.name)
-                            .any(|other| other.pos == d.pos && other.visible_at(site)))
+                            .any(|other| other.pos == d.pos && other.visible_at(site))
+                        // A member can hide a C# primary-constructor parameter.
+                        || cs::primary(file, d) && !self.resolves_to(file, site, d))
                 {
                     continue;
                 }

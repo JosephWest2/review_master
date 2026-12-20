@@ -77,8 +77,10 @@ struct Occurrence {
     // Within a containing byte range the class's tree depth identifies it
     // uniquely. Zero is the module. The walk allows at most 256 ancestors.
     python_class: u8,
-    // Function body starts are distinct from zero, even at the first statement.
-    python_closure: u32,
+    // Where the enclosing body starts, or zero outside one: a Python function,
+    // lambda or generator, or a C# member within its type. Starts are distinct
+    // from zero, even at the first statement.
+    body_start: u32,
     role: Role,
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
@@ -156,6 +158,8 @@ struct Definition {
     // Python for, with and except targets shadow earlier bindings in the suite.
     suite_end: u32,
     exception_alias: bool,
+    // Only Python has the closure rule in hidden_at.
+    closure: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
@@ -185,7 +189,7 @@ impl Definition {
         // A closure can run after a later enclosing assignment. A
         // comprehension's own gap still applies.
         self.hidden.contains(&n.byte)
-            && !(self.hidden.start == 0 && n.python_closure > self.scope.start)
+            && !(self.closure && self.hidden.start == 0 && n.body_start > self.scope.start)
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {
