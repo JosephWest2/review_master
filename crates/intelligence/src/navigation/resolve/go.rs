@@ -53,6 +53,9 @@ impl Index {
                 (None, hits) => Key::Fields(hits),
             };
         }
+        // A struct declared under one build tag comes before a type another
+        // tag defines over something else, which is followed only after.
+        let mut next = None;
         for (o, d) in types {
             // The fields owned by `t` are those of the struct at the end of
             // its hint, so a key matches them only at that struct's level.
@@ -68,14 +71,16 @@ impl Index {
                     };
                 }
                 "struct" | "" => {}
-                _ if depth <= steps && hops < 8 => {
-                    let next = inner.to_owned() + &"[]".repeat(steps - depth);
-                    return self.go_key(o, &next, name, hops + 1);
+                _ if depth <= steps => {
+                    next = next.or(Some((o, inner.to_owned() + &"[]".repeat(steps - depth))));
                 }
                 _ => {}
             }
         }
-        Key::Value
+        match next {
+            Some((o, next)) if hops < 8 => self.go_key(o, &next, name, hops + 1),
+            _ => Key::Value,
+        }
     }
 
     /// Every field or type named `name`, nearest first.

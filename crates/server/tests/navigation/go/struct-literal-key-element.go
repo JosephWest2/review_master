@@ -49,3 +49,17 @@ func grid(v int) Grid {
     //            ^ jump cell-field
     //               ^ jump grid-param
 }
+
+const idx = 0
+//    ^ def idx-const
+
+type Entry struct{ idx int }
+//                 ^ def entry-idx
+
+type Indexed []Entry
+
+func indexed() Indexed {
+    return Indexed{idx: {idx: 1}}
+    //             ^ jump idx-const
+    //                   ^ jump entry-idx
+}
