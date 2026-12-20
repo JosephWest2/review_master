@@ -193,6 +193,8 @@ struct Import {
     commonjs: bool,
     conditional: bool,
     local: bool,
+    // A PHP `use function`, which binds a called name and no other.
+    function: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
     class: Option<ClassBinding>,
@@ -424,6 +426,7 @@ pub struct Index {
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
+    php_namespaces: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
     cs_namespaces: HashSet<String>,
@@ -560,6 +563,9 @@ impl Index {
             .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
+        }
+        if symbols.grammar == Grammar::Php {
+            self.php_namespaces.insert(symbols.package.clone());
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's

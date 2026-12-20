@@ -20,6 +20,7 @@ impl Index {
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
+                && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
                 && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
         });
@@ -182,7 +183,14 @@ impl Index {
                     Grammar::Rust => {
                         matches!(i.module.split("::").next(), Some("std" | "core" | "alloc"))
                     }
-                    Grammar::Java | Grammar::Php => true,
+                    // A function the repository's own namespace declares can
+                    // sit behind a `function_exists` guard, which is not read.
+                    Grammar::Php => {
+                        !(i.function
+                            && !i.module.is_empty()
+                            && self.php_namespaces.contains(&i.module))
+                    }
+                    Grammar::Java => true,
                     _ => false,
                 };
                 if external

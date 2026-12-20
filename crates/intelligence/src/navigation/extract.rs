@@ -2576,7 +2576,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                     "scoped_call_expression" | "scoped_property_access_expression"
                 ) && field == "scope"
                     || k == "class_constant_access_expression"
-                        && self.node.start_byte() == p.start_byte())
+                        && self.node.start_byte() == p.start_byte()
+                    // A class after extends, implements or instanceof, or a
+                    // trait a class uses.
+                    || matches!(k, "base_clause" | "class_interface_clause" | "use_declaration")
+                    || k == "binary_expression" && field == "right"
+                        && p.child_by_field_name("operator")
+                            .is_some_and(|o| o.kind() == "instanceof"))
             || matches!(field, "type" | "returns")
             // An annotation names its type, never a field.
             || self.grammar == Grammar::Java

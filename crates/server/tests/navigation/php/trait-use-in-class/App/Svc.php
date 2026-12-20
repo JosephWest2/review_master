@@ -9,7 +9,7 @@ use Lib\Loggable;
 
 class Svc {
     use Loggable;
-    //  ^ jump lib-trait; known failure: gets jump app-trait
+    //  ^ jump lib-trait
 }
 
 // Control: the imported name in a parameter type.
