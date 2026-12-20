@@ -74,6 +74,20 @@ class Patterns {
     }
 }
 
+// A bare read names a field, never a type parameter of that name.
+class Fld<W> { int W; int f() { return W; } }
+//        ^ def fld-param
+//                 ^ def fld-field
+//                                     ^ jump fld-field
+
+// A generic method's parameters cover its annotations, as javac reads them.
+class W {}
+//    ^ def w-class
+@interface Tag { Class<?> value(); }
+class Ann { @Tag(W.class) <W> void h() {} }
+//               ^ jump w-param
+//                         ^ def w-param
+
 // Control: outside Box, T is the class.
 class Holder {
     T item;
