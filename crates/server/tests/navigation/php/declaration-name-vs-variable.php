@@ -3,8 +3,9 @@
 //
 // A method's or function's own name is its declaration, even when a
 // variable in it has the same name (Composer's `download()` assigning
-// `$download`). A PHP method declaration gives a list of itself, as every
-// PHP method declaration does.
+// `$download`). A PHP method declaration gives the list every PHP method
+// declaration gives, of every method of that name in the repository: here
+// only itself.
 class Store {
     public function download($id) {
     //              ^ def method
