@@ -196,14 +196,16 @@ fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
             && (d.type_parameter || d.owner.is_none() && namespace_type(f, &n.name)))
         && !go_bare_field(f, n, d)
 }
-fn cpp_namespace(f: &File, owner: &Option<Name>) -> bool {
-    owner
-        .as_ref()
-        .is_some_and(|w| matches!(f.symbols.cpp.scopes.get(w), Some(Some((_, true)))))
-}
+/// Whether the file declares a type of this name in a namespace, which can
+/// be opened more than once.
 fn namespace_type(f: &File, name: &str) -> bool {
-    f.named(name)
-        .any(|o| o.kind == Kind::Type && cpp_namespace(f, &o.owner))
+    let namespaces = &f.symbols.cpp.namespaces;
+    f.named(name).any(|o| {
+        o.kind == Kind::Type
+            && namespaces
+                .iter()
+                .any(|(_, s, _)| Some(s) == o.owner.as_ref())
+    })
 }
 /// A member of a Go anonymous struct or interface is named through a value
 /// or as a key, never by a bare name, such as the qualifier of a parameter's
@@ -532,11 +534,9 @@ impl Index {
             {
                 continue;
             }
-            // A C++ namespace member or nested type still names itself.
             if !d.local
                 && d.owner.is_some()
                 && d.class.is_none()
-                && !(own && g == Cpp && (d.kind == Kind::Type || cpp_namespace(f, &d.owner)))
                 && (d.owner.as_deref() != f.owner(n)
                     || matches!(
                         g,
@@ -562,6 +562,15 @@ impl Index {
                 }
                 scoped.push((f, d))
             }
+        }
+        // A C++ namespace's or class's declaration names itself, never an
+        // outer namesake that lookup reaches instead.
+        if let Some(d) = own_declaration.filter(|d| {
+            !d.local && (d.owner.as_ref()).is_some_and(|w| f.symbols.cpp.scopes.contains_key(w))
+        }) && !scoped.is_empty()
+            && !scoped.iter().any(|(_, s)| std::ptr::eq(*s, d))
+        {
+            return Some(answer(vec![(f, d)], Badge::Scoped));
         }
         if !possible.is_empty() {
             possible.retain(|(_, d)| d.scope.len() <= depth);

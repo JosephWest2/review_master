@@ -879,6 +879,24 @@ void g(T t) {}";
 }
 
 #[test]
+fn cpp_namespace_member_references_keep_misread_uses() {
+    // Where used from a namespace member's own name still lists the uses the
+    // parser misreads after an unexpanded macro, as `const Options&` in leveldb.
+    let mut index = Index::default();
+    let src = "#define EXPORT
+namespace n { struct EXPORT Opt {}; void use(const Opt&); Opt make(); }";
+    add(&mut index, "a.cpp", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.cpp", 2, 29, 0) else {
+        panic!("no references");
+    };
+    let sites: Vec<_> = targets
+        .iter()
+        .map(|t| (t.span.line, t.span.columns[0]))
+        .collect();
+    assert_eq!(sites, [(2, 52), (2, 59)]);
+}
+
+#[test]
 fn java_type_parameter_references_are_type_uses() {
     let mut index = Index::default();
     let src = "class R { void V() {} <V> V g(V v) { V(); return v; } }";
