@@ -369,6 +369,7 @@ impl Grammar {
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
+            declared_imports: Vec::new(),
         };
         if !self.navigable() {
             return Ok(out);

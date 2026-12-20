@@ -31,12 +31,6 @@ impl Index {
     /// package neither declares nor rebinds a `sub` and `pkg/sub/__init__.py`
     /// or `pkg/sub.py` is in the snapshot. As in Python, the package wins.
     pub(super) fn python_submodule(&self, f: &File, i: &Import) -> Option<&File> {
-        self.python_module_named(f, i, true)
-    }
-
-    /// With `subpackages` false, only `pkg/sub.py`, and any binding of `sub`
-    /// in the package declines, as before subpackages were followed.
-    fn python_module_named(&self, f: &File, i: &Import, subpackages: bool) -> Option<&File> {
         if f.symbols.grammar != Grammar::Python || matches!(&*i.name, "" | "*") {
             return None;
         }
@@ -57,8 +51,7 @@ impl Index {
                     package.symbols.uncertain_bindings
                         || package.symbols.imports.iter().any(|p| {
                             python::binding(&p.alias) == i.name
-                                && !(subpackages
-                                    && p.name == i.name
+                                && !(p.name == i.name
                                     && p.alias == i.name
                                     && python_stems(directory(&package.path), &p.module)
                                         .contains(&stem))
@@ -77,7 +70,6 @@ impl Index {
             .into_iter()
             .find_map(|stem| {
                 (self.paths.get(&format!("{stem}/__init__.py")))
-                    .filter(|_| subpackages)
                     .or_else(|| self.paths.get(&format!("{stem}.py")))
             })
             .map(|&id| &self.files[id])
@@ -120,6 +112,33 @@ impl Index {
         }
     }
 
+    /// The name `from M import N` takes is what that statement imports.
+    /// When it finds neither a declaration nor a submodule, the answer is
+    /// nothing if `M` is in the snapshot or the import is renamed (an
+    /// outside answer there would be about the alias). Otherwise it stays
+    /// outside, and the name answers as an unrenamed import always has.
+    pub(super) fn python_imported<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        i: &'a Import,
+    ) -> Option<Answer<'a>> {
+        let own = self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+        let here = || {
+            let stems = python_stems(directory(&f.path), &i.module);
+            stems.iter().any(|s| {
+                ["py", "pyi"].iter().any(|e| {
+                    self.paths.contains_key(&format!("{s}.{e}"))
+                        || self.paths.contains_key(&format!("{s}/__init__.{e}"))
+                })
+            })
+        };
+        match own {
+            Some(Answer::Outside { .. }) if i.name != i.alias || here() => None,
+            own => own,
+        }
+    }
+
     pub(super) fn resolve_imports<'a>(
         &'a self,
         f: &'a File,
@@ -137,16 +156,6 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
-        // On the name a `from` import takes, another statement's binding
-        // answers as before subpackages were followed.
-        let taken = (g == Grammar::Python && n.kind == OccurrenceKind::Other)
-            .then(|| {
-                f.symbols
-                    .imports
-                    .iter()
-                    .find(|i| i.imported.contains(&n.byte))
-            })
-            .flatten();
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
@@ -233,9 +242,8 @@ impl Index {
                 }
             }
             if !found && !wild {
-                let subpackages = taken.is_none_or(|t| std::ptr::eq(t, i));
                 if receiver.is_none()
-                    && let Some(module) = self.python_module_named(origin, i, subpackages)
+                    && let Some(module) = self.python_submodule(origin, i)
                 {
                     if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
                         modules.push(module);

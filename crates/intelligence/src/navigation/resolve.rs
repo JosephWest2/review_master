@@ -361,18 +361,34 @@ impl Index {
         let g = f.symbols.grammar;
         let name = &*n.name;
         let class = f.class_lookup(n, name);
-        // A name in an import's module path names a module, not a binding.
+        // The name an import under `global` or `nonlocal` takes is still what
+        // that statement imports, never the outer binding.
         if g == Python
-            && let Some(path) = f.symbols.imports.iter().find(|i| i.path.contains(&n.byte))
+            && n.kind == OccurrenceKind::Other
+            && let Some(i) =
+                (f.symbols.declared_imports.iter()).find(|i| i.imported.contains(&n.byte))
         {
-            let imports = f.symbols.imports.iter().filter(|i| {
-                python::binding(&i.alias) == name
-                    && class.import_visible(i, n)
-                    && self.binds_path_module(f, n, path, i)
-            });
-            let module = self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new());
-            // Outside from the statement's own member only means that the
-            // member was not found: then the name answers as any other does.
+            return self.python_imported(f, n, i);
+        }
+        // A name on an import line names what that statement imports: the
+        // module its path spells up to the name, or the name it takes.
+        if g == Python
+            && n.kind == OccurrenceKind::Other
+            && let Some(path) = (f.symbols.imports.iter())
+                .find(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
+        {
+            let module = if path.imported.contains(&n.byte) {
+                self.python_imported(f, n, path)
+            } else {
+                let imports = f.symbols.imports.iter().filter(|i| {
+                    python::binding(&i.alias) == name
+                        && class.import_visible(i, n)
+                        && self.binds_path_module(f, n, path, i)
+                });
+                self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new())
+            };
+            // Outside from the statement itself only means that it found
+            // nothing: then the name answers as any other does.
             if !matches!(module, Some(Answer::Outside { line, .. }) if line == Some(path.line)) {
                 return module;
             }
