@@ -2775,6 +2775,34 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
+        // The name before `=` in `Trait<X = …>` is the trait's associated
+        // type. It is received through the trait only where the path is
+        // bare or `self::` and the nearest module, or block for a bare path,
+        // declares that trait with that type, since nothing else there can
+        // be named so.
+        if k == "type_binding" && field == "name" {
+            let path = p.parent().and_then(|a| a.parent());
+            let path = path.and_then(|t| t.child_by_field_name("type"));
+            let bare = path.is_some_and(|t| t.kind() == "type_identifier");
+            let path = path.filter(|t| bare || field_text(*t, "path", self.source) == Some("self"));
+            let trait_name = path.map(|t| simple(&self.source[t.byte_range()]));
+            let module = self.ancestors.iter().rev().map(|e| e.node).find(|m| {
+                matches!((m.kind(), bare), ("block", true) | ("source_file", _))
+                    || m.parent().is_some_and(|i| i.kind() == "mod_item")
+            });
+            let named = |n: Node, name| field_text(n, "name", self.source) == name;
+            let item = field_text(p, "name", self.source);
+            let declared = module.is_some_and(|m| {
+                m.named_children(&mut m.walk())
+                    .filter(|c| c.kind() == "trait_item" && named(*c, trait_name))
+                    .filter_map(|c| c.child_by_field_name("body"))
+                    .any(|b| {
+                        b.named_children(&mut b.walk())
+                            .any(|t| t.kind() == "associated_type" && named(t, item))
+                    })
+            });
+            n.receiver = Some(intern(pool, trait_name.filter(|_| declared).unwrap_or("")));
+        }
         // A Go key names a field only in a struct's literal. A named type
         // declared in the repository is looked up for one.
         let go_key = (k == "literal_element" && parent.field == "key")
