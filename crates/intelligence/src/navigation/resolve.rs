@@ -1,5 +1,6 @@
 mod builtins;
 mod cs;
+mod go;
 mod modules;
 use super::*;
 use builtins::builtin;
@@ -184,7 +185,11 @@ fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
 }
 
 impl Index {
-    fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+    fn candidates<'a, 'n>(
+        &'a self,
+        file: &'a File,
+        name: &'n str,
+    ) -> impl Iterator<Item = Hit<'a>> + use<'a, 'n> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
@@ -215,14 +220,30 @@ impl Index {
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
         if n.role == Role::Key
-            && let Some(owner) = n.receiver.as_deref()
+            && let Some(ty) = n.receiver.as_deref()
         {
-            let field = |d: &Definition| d.kind == Kind::Field && d.owner.as_deref() == Some(owner);
-            let hits: Vec<_> = self
-                .candidates(f, name)
-                .filter(|(other, d)| field(d) && package(f, other))
-                .collect();
-            if !hits.is_empty() {
+            let hits = match self.go_key(f, ty, name, 0) {
+                go::Key::Fields(hits) => Some(hits),
+                // An embedded field is named by its type, which can be one of
+                // the struct's package.
+                go::Key::Struct(Some((o, s))) => Some(
+                    self.candidates(o, name)
+                        .filter(|(other, d)| {
+                            d.kind == Kind::Type
+                                && d.owner.is_none()
+                                && package(o, other)
+                                && !std::ptr::eq(*d, s)
+                        })
+                        .collect(),
+                ),
+                go::Key::Struct(None) => Some(Vec::new()),
+                // Read as any other name.
+                go::Key::Value => None,
+            };
+            if let Some(hits) = hits {
+                if hits.is_empty() {
+                    return self.go_fields(f, name, expand);
+                }
                 let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
                 let badge = match (self.incomplete, here) {
                     (true, _) => Badge::BestMatches,

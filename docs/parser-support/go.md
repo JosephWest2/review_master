@@ -12,9 +12,9 @@ directory of the repository when there is no root `go.mod`. Other imports get an
 also for other modules in the same repository. A package whose name is not its last path
 segment, and a dot import, give a list or nothing.
 
-Wrong today: a type parameter jumps to a package type of the same name, and a struct-literal key
-outside a same-package struct type's literal can jump to a local of the same name. Type aliases
-are not recognised. Predeclared names such as `len` and `error` have reference cards.
+Wrong today: a type parameter jumps to a package type of the same name, and a key in a type
+alias's literal can jump to a local of the same name. Type aliases are not recognised.
+Predeclared names such as `len` and `error` have reference cards.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -40,8 +40,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A method call on a variable of a declared type | `var s Server; s.Run()`, `func f(s *Server)` | A list of every `Run`, with `Server`'s first. Never a jump. | List | `go.mem.receiver-methods` |
 | A method call on a variable set with `:=` | `t := NewServer(); t.Run()` | A list of every `Run`, in no particular order of type. | List | `all.mem.member-access-lists` |
 | A field | `s.addr` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
-| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | Jump to `Server.addr`, never the local, for an anonymous struct and a struct type declared in the same package; a list where the package has several types named `Server`. An embedded field's key jumps to its type. A key in a map, slice or array literal, including a named map type and an element literal that leaves its type out, is read as any other name. | Works | `go.def.struct-literal-key` |
-| A key in other struct literals | `func f(name string) Rows { return Rows{{name: name}} }` with `type Rows []struct{ name string }`; also a type from another package, an alias or defined type, and an embedded field named like a local | The key is read as a plain name and can jump to a local, parameter, function or variable of the same name. | Wrong, to fix | `go.def.struct-literal-key-other-types` [#426](https://github.com/JosephWest2/review_master/issues/426) |
+| A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | Jump to `Server.addr`, never the local, for an anonymous struct, a struct type of this package or of another package the imports resolve, a type defined over one (`type State terminalState`), and an element literal of a named slice, array or map type (`Rows{{name: name}}`); a list where the package has several types named `Server`. An embedded field's key jumps to its type. A key in a map, slice or array literal, including a named map type and an element literal that leaves its type out, is read as any other name. | Works | `go.def.struct-literal-key` |
+| A key in the literal of a type the index does not see | `http.Server{Addr: addr}`, or a type from another module of the repository | Another package's field is exported, so a capitalised key gives a list of every field and type of that name, or nothing; never a local, parameter, function or variable. A lower-case key is a map key, as in `http.Header{key: v}`, and is read as any other name. | List | `go.def.struct-literal-key-unseen-type` |
+| A key in a type alias's literal | `type A = B`, then `A{name: name}` | Read as a plain name, because the alias is not a declaration: it can jump to a local or parameter of the same name. | Wrong, to fix | `go.def.struct-literal-key-alias` [#426](https://github.com/JosephWest2/review_master/issues/426) |
 | A function's own name, shared by a parameter or named result | `func tag(tag string)`, `func versions() (versions []string)` | Never the parameter or result: a jump to the function. | Works | `go.def.declaration-name-vs-variable` |
 | A field's or method's own name, shared by a package-level name | `Action Action` in a struct, `func (a Action) UniqueKey() UniqueKey`, `url *url.URL` | Never a jump to the type, function or import: the list every field or method declaration gives, of every member of that name with other names spelled the same, sometimes the type first. The type in `Action Action`, a literal key and a selector answer as any other use. | Works | `go.def.member-name-vs-package-name` |
 | A method promoted from an embedded struct | `type Server struct{ Base }`, `s.Hello()` | A list. | List | `all.mem.member-access-lists` |

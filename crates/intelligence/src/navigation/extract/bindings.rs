@@ -930,17 +930,23 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
-        let hint = field_text(p, "type", self.source)
-            .or_else(|| {
-                if matches!(k, "variable_declarator" | "property_element") {
-                    field_text(outer.last()?.node, "type", self.source)
-                } else {
-                    None
-                }
-            })
-            .map(simple)
-            .filter(|s| !s.is_empty() && *s != "var")
-            .map(|s| intern(pool, s));
+        // A Go type keeps what a key in its literal is looked up through.
+        let hint = if g == Grammar::Go && k == "type_spec" {
+            let t = p.child_by_field_name("type");
+            t.and_then(|t| go_composite(t, self.source)).map(Name::from)
+        } else {
+            field_text(p, "type", self.source)
+                .or_else(|| {
+                    if matches!(k, "variable_declarator" | "property_element") {
+                        field_text(outer.last()?.node, "type", self.source)
+                    } else {
+                        None
+                    }
+                })
+                .map(simple)
+                .filter(|s| !s.is_empty() && *s != "var")
+                .map(|s| intern(pool, s))
+        };
         let exception_alias = g == Grammar::Python && k == "except_clause";
         let mut suite_end = 0;
         let hidden = if let Some((region, gap)) = pattern_scope {
