@@ -456,8 +456,62 @@ export function renderCode(
       return;
     }
   }
+  // The height in the pane the reader is looking at, if the mouse is over
+  // the code. The pointer can be unset while the mouse rests there, after
+  // a zoom or when this viewer replaced another.
+  const looker = () => pointer ?? (drag ? undefined : mouse);
+  function readingY() {
+    const at = looker();
+    if (!at) return;
+    const box = host.getBoundingClientRect();
+    if (
+      at === pointer ||
+      (at.x >= box.left &&
+        at.x < box.right &&
+        at.y >= box.top &&
+        at.y < box.bottom)
+    )
+      return at.y - box.top;
+  }
   let height = host.clientHeight;
-  function draw(readingRow?: number, pinnedOffset = 0) {
+  let width = host.clientWidth;
+  // The scale of the current layout.
+  let laidOut = scale;
+  // The wrapped row under the mouse and how far into it, noted while the
+  // rows on screen match the measured heights. A zoom or resize relays the
+  // rows out and puts that spot back under the mouse, if it has not moved.
+  let reading: { row: number; into: number; at: [number, number] } | undefined;
+  function noteReading() {
+    if (!wrap || devicePixelRatio !== laidOut || host.clientWidth !== width)
+      return;
+    const y = readingY();
+    if (y === undefined) {
+      reading = undefined;
+      return;
+    }
+    const row = heights.row(host.scrollTop + y);
+    reading = {
+      row,
+      into: host.scrollTop + y - heights.top(row),
+      at: screenAt(),
+    };
+  }
+  // Where the mouse is on the screen. A zoom keeps this, and the pointer
+  // events of one position give separate objects with the same value.
+  function screenAt(): [number, number] {
+    const at = looker();
+    return at ? [at.x * devicePixelRatio, at.y * devicePixelRatio] : [NaN, NaN];
+  }
+  const sameSpot = (noted: [number, number]) =>
+    screenAt().every((v, i) => Math.abs(v - noted[i]) < 0.5);
+  // A spot inside a row that may have become shorter.
+  const within = (into: number, rowHeight: number) =>
+    into < rowHeight ? into : Math.max(0, rowHeight - 1);
+  function draw(
+    readingRow?: number,
+    pinnedOffset = 0,
+    place?: { into: number; y: number },
+  ) {
     // A zoom can redraw the source before the sidebar takes its new
     // position. Keep the last target until we can hit-test that layout.
     // A second zoom can return to the old scale before that hit test runs,
@@ -553,7 +607,11 @@ export function renderCode(
                 pinnedOffset,
                 Math.max(0, heights.top(anchor + 1) - start - heights.line),
               )
-            : y + start - before;
+            : place
+              ? start +
+                within(place.into, heights.top(anchor + 1) - start) -
+                place.y
+              : y + start - before;
       }
       // Follow the same anchor unless the reader has already scrolled away.
       if (hintTop === y) hintTop = host.scrollTop;
@@ -568,6 +626,7 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.move();
+    noteReading();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) afterJump = undefined;
     if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
@@ -608,6 +667,7 @@ export function renderCode(
     return hits.get(row)?.(x, y, side, boundary);
   }
   function point(x: number, y: number, moved = false) {
+    noteReading();
     if (nameTarget) {
       nameTarget = false;
       shade(rows, lines, selection);
@@ -1164,14 +1224,23 @@ export function renderCode(
     },
     { signal },
   );
-  let width = host.clientWidth;
   function layout(fontChanged = false) {
     let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
+    let place: { into: number; y: number } | undefined;
     if (width !== host.clientWidth || line !== heights.line) {
       width = host.clientWidth;
+      laidOut = devicePixelRatio;
+      const looking =
+        wrap &&
+        !fontChanged &&
+        followsMouse() &&
+        reading &&
+        sameSpot(reading.at)
+          ? readingY()
+          : undefined;
       // Ignore the sliver of the previous row left by fractional scroll
       // rounding. Reuse the same row when measuring the new wrapped heights.
       const delta = pointer
@@ -1180,11 +1249,21 @@ export function renderCode(
           ? heights.line / 2
           : 0;
       const index =
-        !followsMouse() || (fontChanged && pinned && visible(active))
-          ? active
-          : heights.row(host.scrollTop + delta);
-      if (fontChanged) readingRow = index;
+        looking !== undefined && reading
+          ? reading.row
+          : !followsMouse() || (fontChanged && pinned && visible(active))
+            ? active
+            : heights.row(host.scrollTop + delta);
       const offset = host.scrollTop - heights.top(index);
+      // The new heights are estimates until draw measures the wrapped rows,
+      // so a row found from them is not the one the reader was looking at.
+      // Keep this row where it was, or under the mouse.
+      if (fontChanged || wrap) readingRow = index;
+      if (wrap)
+        place =
+          looking !== undefined && reading
+            ? { into: reading.into, y: looking }
+            : { into: offset, y: 0 };
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
@@ -1193,7 +1272,10 @@ export function renderCode(
       // A partly scrolled keyboard target may be many lines tall. Until
       // draw measures it, any offset past the first line hits another row.
       if (wrap && !followsMouse() && offset > 0) pinnedOffset = offset;
-      host.scrollTop = heights.top(index) + offset - pinnedOffset;
+      host.scrollTop =
+        heights.top(index) +
+        (place ? place.into - place.y : offset) -
+        pinnedOffset;
     } else if (fontChanged) {
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
@@ -1219,7 +1301,7 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.draw();
-    draw(readingRow, pinnedOffset);
+    draw(readingRow, pinnedOffset, place);
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);

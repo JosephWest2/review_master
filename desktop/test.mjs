@@ -873,7 +873,12 @@ async function installed(t, phase) {
   await window.evaluate((w) => w.setContentSize(1280, 840));
   await zoom("=", 1.1);
   await zoom("=", 1.25);
-  await zoomComments(page, sample, zoom);
+  // Change the width only, and wait until the page has it.
+  const resize = async (width) => {
+    await window.evaluate((w, width) => w.setContentSize(width, 840), width);
+    await page.waitForFunction((width) => innerWidth === width, width);
+  };
+  await zoomComments(page, sample, zoom, resize);
   await zoom("0", 1);
   await page.goto(code.review.items[4].url);
   await pane.locator(".row").first().waitFor();
