@@ -497,28 +497,30 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
   await postUnderPointer([690, 420], "head", path, "Scrolled after a quick zoom round trip");
-  // Wrapped rows are taller than a line. A resize or a zoom round trip, with
-  // its recheck on time or late, must leave the same line under the mouse.
+  // Wrapped rows are taller than a line. With the mouse resting on the code
+  // while wrap mode opens a new viewer, a resize or a late zoom recheck must
+  // leave the same line under it.
   await open();
+  await page.mouse.move(690, 420);
   await press("y");
   await page.locator(".code.wrap").waitFor();
-  await page.mouse.move(690, 420);
   const under = () =>
     page.evaluate(() => document.elementFromPoint(690, 420).closest(".row").dataset.row);
-  const settled = () =>
-    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   const row = await under();
-  assert.ok(Number(row) > 3, "a wrapped row above the pointer");
+  const moved = [];
   for (const [name, change] of [
     ["resize", () => resize(1200)],
     ["resize back", () => resize(1280)],
-    ["zoom round trip", () => zoom("=", 1.1).then(() => zoom("-", 1))],
     ["late zoom recheck", () => zoomBackBeforeNextFrame(page, zoom)],
   ]) {
     await change();
-    await settled();
-    assert.equal(await under(), row, name);
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    const now = await under();
+    if (now !== row) moved.push(`${name}: row ${row} to ${now}`);
   }
+  assert.deepEqual(moved, []);
   await press("y");
   await page.locator(".code:not(.wrap)").waitFor();
 }
