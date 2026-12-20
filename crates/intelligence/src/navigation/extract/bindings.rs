@@ -896,7 +896,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         let go_body = go_fn.and_then(|f| f.child_by_field_name("body")).map(range);
         let go_own = go_body.is_some() && outer.last().and_then(|l| l.node.parent()) == go_fn;
         let go_signature = go_body.as_ref().is_none_or(|b| n.byte < b.start);
-        if g == Grammar::Go && kind == Parameter && (!inside_fn || !go_own) {
+        // Error recovery can read a function literal as a type, so one
+        // beside an error keeps a body's parameter.
+        let go_type = outer.last().and_then(|l| l.node.parent()?.parent());
+        let go_trusted = go_signature || !go_type.is_some_and(|t| t.has_error());
+        if g == Grammar::Go && kind == Parameter && (!inside_fn || !go_own && go_trusted) {
             scope = range(self.node);
             owner = None;
         }

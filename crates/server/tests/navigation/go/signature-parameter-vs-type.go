@@ -61,3 +61,14 @@ func Options() int {
     return len(opts)
     //         ^ jump opts-var
 }
+
+// The grammar reads Go 1.26's `new(func(err error) { … })` as a function
+// type followed by an error, so the literal's parameter still names its uses.
+func (b *Batch) Close(old *func(error)) {
+    b.closeFunc.Store(new(func(err error) {
+        //                     ^ def store-err
+        b.closeFunc.Store(nil)
+        (*old)(err)
+        //     ^ jump store-err
+    }))
+}
