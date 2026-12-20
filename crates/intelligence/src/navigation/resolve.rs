@@ -167,6 +167,11 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
 }
+/// The declaration whose own name `n` is, other than a parameter.
+fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
+    f.named(&n.name)
+        .find(|d| d.kind != Kind::Parameter && f.symbols.names[d.pos as usize].byte == n.byte)
+}
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
@@ -393,12 +398,32 @@ impl Index {
                 return module;
             }
         }
+        // A declaration's own name is never a use of another declaration. A
+        // PHP method's or property's, a Go field's or method's, or a Rust
+        // method's skips the lexical and package lookup, which can find a
+        // function, class, type, module or import of that name, and gives
+        // the list other member declarations give. In Go, Rust, C and C# a function's or method's
+        // skips its parameters, as Java's and PHP's do through their scope.
+        let own_declaration = own_declaration(f, n);
+        if own_declaration.is_some_and(|d| {
+            (matches!(g, Php | Go) || g == Rust && matches!(d.kind, Kind::Function | Kind::Method))
+                && d.owner.is_some()
+                && !d.local
+        }) {
+            return None;
+        }
+        let own_function = own_declaration.is_some_and(|d| {
+            matches!(g, Go | Rust | C | CSharp) && matches!(d.kind, Kind::Function | Kind::Method)
+        });
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
+            if own_function && d.kind == Kind::Parameter {
+                continue;
+            }
             // A Go case variable is declared before its scope begins.
             if d.js_member || own && g == Go && !d.scope.contains(&n.byte) {
                 if own {
