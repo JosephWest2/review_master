@@ -51,9 +51,12 @@ template <Enum E> int first() { return E; }
 //                                     ^ jump e
 
 // A qualified name is never the template parameter, as in `qn::N<1>`.
-namespace qn { template <int> struct N {}; template <class> struct T {}; }
-//                                   ^ def qn-n
-//                                                                 ^ def qn-t
+namespace qn {
+template <int> struct N { static const int value = 1; using type = int; template <int> struct X {}; };
+//                    ^ def qn-n
+template <class> struct U { static const int value = 1; using type = int; };
+//                      ^ def qn-u
+}
 struct Holder { int N; };
 //                  ^ def holder-n
 template <int N> struct Q {
@@ -73,11 +76,38 @@ template <int N> struct Q {
 //                   ^ list qn-n
   int e(Holder h) { return h.N; }
 //                           ^ list holder-n, qn-n
+  // A qualified template name that is itself a qualifier.
+  typename qn::N<1>::type g;
+//             ^ list qn-n
+  int h = qn::N<1>::value;
+//            ^ list qn-n
+  typename qn::N<1>::template X<2> i;
+//             ^ list qn-n
+  qn::N<1>::type j;
+//    ^ list qn-n
+  int k = sizeof(qn::N<1>::type);
+//                   ^ list qn-n
+  decltype(qn::N<1>::value) l;
+//             ^ list qn-n
+  typename ::qn::N<1>::type m;
+//               ^ list qn-n
+  // Control: with nothing in front, the name is the parameter.
+  int n = N;
+//        ^ jump q-n
+  int o = N<1>::value;
+//        ^ jump q-n
 };
-template <C T> struct QT { qn::T<int> a; };
-//                             ^ jump qn-t; known failure: gets jump struct
-template <class T> struct QU { qn::T<int> a; };
-//                                 ^ jump qn-t; known failure: gets jump struct
+template <C U> struct QU { typename qn::U<int>::type a; int b = qn::U<int>::value; };
+//                                      ^ list qn-u
+//                                                                  ^ list qn-u
+template <class U> struct QV { typename qn::U<int>::type a; int b = qn::U<int>::value; };
+//                                          ^ list qn-u
+//                                                                      ^ list qn-u
+// Control: a bare qualifier is the parameter.
+template <class P> struct QP { typename P::type a; typename P::template rebind<int> b; };
+//              ^ def qp
+//                                      ^ jump qp
+//                                                          ^ jump qp
 
 // Control: outside the templates, T is the struct.
 void outside(T t) {}
