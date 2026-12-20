@@ -2853,6 +2853,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         ) && !p.children(&mut p.walk()).any(|c| c.kind() == "case")
             || k == "named_label_statement" && written_label(self.node)
             || self.grammar == Grammar::Rust && k == "label"
+            // The name in Go's `package x` is no use, and no label is in
+            // scope there.
+            || k == "package_clause"
         {
             Role::Label
         } else if self.grammar == Grammar::Rust && k == "lifetime" {

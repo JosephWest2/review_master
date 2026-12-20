@@ -49,3 +49,27 @@ func local(rows []string) {
         //      ^ jump mode-field
     }
 }
+
+// A local type of the same name in another function is not this one.
+func second() {
+    name := "k"
+    // ^ def second-name
+    type row map[string]int
+    _ = row{name: 1}
+    //      ^ jump second-name
+}
+
+// Error recovery around Go 1.26's `new("…")` can end a function's scope
+// early, as in gitea's `modules/web/router_test.go`. The key still follows
+// the function's own alias.
+func routes(run func(func())) {
+    type route = terminalState
+    check := func(r route) {}
+    run(func() { _ = new("/{a}/{b|c}") })
+    run(func() {
+        for _, mode := range []int{1} {
+            check(route{mode: mode})
+            //          ^ jump mode-field
+        }
+    })
+}

@@ -464,6 +464,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Parameter
             }
+            ("variadic_parameter_declaration", "name") if g == Grammar::Go => Parameter,
             ("catch_clause", "parameter")
                 if matches!(
                     g,
@@ -876,12 +877,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             template_value = parts.all(|c| c == list || !c.has_error());
         } else if kind == Parameter {
             local = true;
-            // A Go parameter of an interface method or a function type
-            // names only itself.
-            if g == Grammar::Go && !inside_fn {
-                scope = range(self.node);
-                owner = None;
-            } else if !inside_fn && k != "arrow_function" && !primary {
+            if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
                 return None;
             }
         }
@@ -889,8 +885,26 @@ impl<'t, 's> Site<'_, 't, 's> {
         if primary {
             scope.start = range(outer.last()?.node).end;
         }
+        // A Go function's own parameter is in scope in its body. One of an
+        // interface method or of a function type in a signature names only
+        // itself.
+        let go_fn = outer
+            .iter()
+            .rev()
+            .find(|e| function(e.node.kind()))
+            .map(|e| e.node);
+        let go_body = go_fn.and_then(|f| f.child_by_field_name("body")).map(range);
+        let go_own = go_body.is_some() && outer.last().and_then(|l| l.node.parent()) == go_fn;
+        let go_signature = go_body.as_ref().is_none_or(|b| n.byte < b.start);
+        if g == Grammar::Go && kind == Parameter && (!inside_fn || go_signature && !go_own) {
+            scope = range(self.node);
+            owner = None;
+        }
         let mut uncertain_from = u32::MAX;
         let pattern_scope = match (g, k) {
+            (Grammar::Go, _) if kind == Parameter && go_signature && go_own => {
+                Some((scope.clone(), 0..go_body?.start))
+            }
             (Grammar::Cpp, _) if kind == Parameter => {
                 // A name in an earlier parameter or in this parameter's
                 // own type still sees the enclosing binding.

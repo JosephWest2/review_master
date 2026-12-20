@@ -239,7 +239,7 @@ impl Index {
         if n.role == Role::Key
             && let Some(ty) = n.receiver.as_deref()
         {
-            let hits = match self.go_key(f, ty, name, 0) {
+            let hits = match self.go_key(f, n.byte, ty, name, 0) {
                 go::Key::Fields(hits) => Some(hits),
                 // An embedded field is named by its type: one of the struct's
                 // package, or an imported one, which gets the list. A key the

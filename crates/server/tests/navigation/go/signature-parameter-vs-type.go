@@ -30,3 +30,23 @@ type Clock interface {
 
 type Timer func(time time.Duration)
 //                   ^ outside
+
+// A function's own parameter is in scope in its body, not in its signature,
+// and a parameter of a function type in the signature names only itself.
+func Sleep(time ...time.Duration) int { return len(time) }
+//                 ^ outside
+//                                                 ^ jump sleep-time
+//         ^ def sleep-time
+
+func Each(ids []int, get func(ids int) int) int { return get(ids[0]) }
+//                            ^ def each-inner
+//                            ^ jump each-inner
+//                                                           ^ jump each-ids
+//        ^ def each-ids
+
+// A function declared without a body, as one written in assembly.
+func raw(fn uintptr) (r1 uintptr)
+//       ^ def raw-fn
+//       ^ jump raw-fn
+//                    ^ def raw-r1
+//                    ^ jump raw-r1

@@ -13,8 +13,16 @@ pub(super) enum Key<'a> {
 impl Index {
     /// `ty` is the literal's type as `T` or `pkg.T`, with one `[]` for each
     /// element literal between it and the key. Defined types and element
-    /// types are followed through each type's hint.
-    pub(super) fn go_key<'a>(&'a self, f: &'a File, ty: &str, name: &str, hops: u8) -> Key<'a> {
+    /// types are followed through each type's hint. `at` is the key's byte
+    /// in `f`, where a type declared in a function must be in scope.
+    pub(super) fn go_key<'a>(
+        &'a self,
+        f: &'a File,
+        at: u32,
+        ty: &str,
+        name: &str,
+        hops: u8,
+    ) -> Key<'a> {
         let base = ty.trim_end_matches("[]");
         let steps = (ty.len() - base.len()) / 2;
         // Another package's struct field is exported, so a lower-case key
@@ -47,9 +55,12 @@ impl Index {
         if types.peek().is_none() {
             // A type declared in a function is local, and its fields, or
             // the type a local alias or defined type names, are all there
-            // is to go by.
+            // is to go by. The one in scope at the key comes first; another
+            // is used only when error recovery has cut the scope short.
             let named = || {
-                let hint = f.named(t).find(|d| d.kind == Kind::Type)?.hint.as_deref()?;
+                let local = f.named(t).filter(|d| d.kind == Kind::Type);
+                let near = |d: &&Definition| (!d.scope.contains(&at), d.scope.len());
+                let hint = local.min_by_key(near)?.hint.as_deref()?;
                 let inner = hint.trim_start_matches("[]");
                 let depth = (hint.len() - inner.len()) / 2;
                 let head = inner.split(' ').next()?;
@@ -59,7 +70,7 @@ impl Index {
             return match (dir, fields()) {
                 (Some(_), _) => unseen(),
                 (None, hits) if hits.is_empty() => match named() {
-                    Some(next) => self.go_key(f, &next, name, hops + 1),
+                    Some(next) => self.go_key(f, at, &next, name, hops + 1),
                     None => Key::Value,
                 },
                 (None, hits) => Key::Fields(hits),
@@ -90,7 +101,10 @@ impl Index {
             }
         }
         match next {
-            Some((o, next)) if hops < 8 => self.go_key(o, &next, name, hops + 1),
+            Some((o, next)) if hops < 8 => {
+                let at = if std::ptr::eq(o, f) { at } else { u32::MAX };
+                self.go_key(o, at, &next, name, hops + 1)
+            }
             _ => Key::Value,
         }
     }
