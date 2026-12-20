@@ -1,9 +1,9 @@
 # Go
 
-Functions, types, constants, variables and parameters are recognised. A package-level name jumps
-from any file of the same package in the same directory. A package-level `var` is not visible to
-code above it in the same file, which gives a list. Locals and parameters jump. A variable
-redeclared by a second `:=` gives a list of both lines.
+Functions, types, type aliases, constants, variables and parameters are recognised. A
+package-level name jumps from any file of the same package in the same directory, also above its
+declaration. Locals and parameters jump. A variable redeclared by a second `:=` gives a list of
+both lines.
 
 A method call or field access is a list. When the variable has a declared type
 (`var s Server`, `s *Server`), that type's methods come first. When it is set with `:=`, they do
@@ -12,9 +12,8 @@ directory of the repository when there is no root `go.mod`. Other imports get an
 also for other modules in the same repository. A package whose name is not its last path
 segment, and a dot import, give a list or nothing.
 
-Wrong today: a key in a type alias's literal can jump to a local of the same name, and a key of
-a map or slice type declared inside a function can jump to its element struct's field. Type
-aliases are not recognised. Predeclared names such as `len` and `error` have reference cards.
+Wrong today: a key of a map or slice type declared inside a function can jump to its element
+struct's field. Predeclared names such as `len` and `error` have reference cards.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -23,14 +22,20 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | Declaration | Example | Recognised | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Package-level function, type, constant or variable | `func Work() {}` in `b.go`, `Work()` in `a.go` | Yes. A use in any file of the package jumps to it. Build-tagged duplicates give a list. | Works | `go.imp.same-package` |
-| A package `var` used above its declaration | `func f() int { return limit }` `var limit = 3` | Not from the same file: a list or nothing. Other files of the package jump. † | Gap, to fix | `go.def.package-var-before-declaration` [#330](https://github.com/JosephWest2/review_master/issues/330) |
+| A package `var` used above its declaration | `func f() int { return limit }` `var limit = 3` | Yes, a jump, also in the same file and inside a `var ( … )` group. | Works | `go.def.package-var-before-declaration` |
+| A `:=` that error recovery leaves at file level | Go 1.26 `new("/{a}")` in a function above it | No package variable. A use below it gets a list, and a parameter of the same name above it can get nothing. | Gap, to fix | `go.def.recovered-short-var` [#452](https://github.com/JosephWest2/review_master/issues/452) |
 | Local variable and parameter | `x := 1; use(x)` | Yes. Two declarations in the same scope, such as `err :=` twice, give a list. | Works | `all.def.lexical-scope-jump` |
+| A parameter of an interface method or a function type | `Find(message string) error`, `type Walk func(fs fs.Fs)` | Names only itself, also when a type, an import or a variable has its name, and also inside a function body (`var cb func(limit int); _ = limit` jumps to the outer `limit`). Beside a parse error, as around Go 1.26's `new(func(err error) { … })`, which the grammar reads as a function type, a function literal's parameter keeps its body's uses. | Works | `go.def.signature-parameter-vs-type` |
+| A field of an anonymous struct, or a method of an anonymous interface | `func f(ev []struct{ fs fs.FS }) (fs fs.FS)` | Named only by its declaration, a selector and a literal key. A bare name it shares, such as the `fs` of `fs.FS` beside it, answers as if the field were not there. The method's own name gives the list every method declaration gives. | Works | `go.def.anonymous-struct-field` |
+| An anonymous interface's method beside a function of its name | `pkg.F()` where the package also has `interface{ F() }` | A list of the function and the method, instead of a jump to the function. | Gap, to fix | `go.def.anonymous-member-list` [#452](https://github.com/JosephWest2/review_master/issues/452) |
+| A bare name that matches an anonymous struct's field, in a file the grammar misreads | A use of `tls` beside `struct{ tls bool }` in a file with a parse error | The field is still an answer, so the name can jump to it. | Wrong, to fix | `go.def.anonymous-struct-field-misparsed` [#452](https://github.com/JosephWest2/review_master/issues/452) |
+| The name in a package clause | `package log` beside `import "log"` | Nothing. | Works | `go.def.package-clause` |
 | `range` variable and named result | `for i, v := range xs { total += i + v }`, `func f() (total int)` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
 | A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | After the second `:=`, a list of both lines. Between them, a jump. | List | `go.def.short-var-redeclaration` |
 | Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Yes. In each case, `v` jumps to the `switch` line or the `case` line; outside it, to the outer `v`. | Works | `go.def.type-switch-and-select-bindings` |
 | Blank identifier | `id, _, err := f()` `id, _, _ = f()` `_ "unsafe"` | Not a declaration. Every `_` gives nothing, also for Where used. | Works | `go.def.blank-identifier` |
 | Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Yes, on functions and types, and a method's receiver (`func (b *Box[U]) Get() U`) declares its own. `T` jumps to the parameter inside the declaration and to `type T int` outside it. | Works | `go.def.type-parameters` |
-| Type alias | `type Handler = func(ctx Context) error` | No. A list or nothing for `Handler`. † | Gap, to fix | `go.def.type-alias-not-indexed` [#330](https://github.com/JosephWest2/review_master/issues/330) |
+| Type alias | `type Handler = func(ctx Context) error` | Yes, as any other type. Where build tags give a package an alias and a type of the same name, as in `golang.org/x/tools/go/analysis`, a use gets a list of both. | Works | `go.def.type-alias` |
 | Method | `func (s *Server) Run() {}` | Yes, owned by `Server`. | List | `go.mem.receiver-methods` |
 
 ## Uses
@@ -42,8 +47,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A field | `s.addr` | A list, even with one candidate. | List | `all.mem.member-access-lists` |
 | A key in a struct literal | `addr := "y"; s := &Server{addr: addr}` | Jump to `Server.addr`, never the local, for an anonymous struct, a struct type of this package or of another package the imports resolve, a type defined over one (`type State terminalState`), and an element literal of a named slice, array or map type, nested or not (`Rows{{name: name}}`). Where build tags give a package several types named `Server`, two struct twins with the key give a list, a struct twin beside a defined-type twin jumps to the struct's field, and two defined-type twins jump through whichever file comes first. An embedded field's key jumps to the type of that name in the struct's package. The key of an embedded type from another package, and of a field promoted from an embedded struct, gets a list of every field and type of that name; an embedded `error` gets nothing. A key in a map, slice or array literal, including a named map type, a slice or map of structs, and an element literal that leaves its type out, is read as any other name. | Works | `go.def.struct-literal-key` |
 | A key in the literal of a map, slice or array type declared inside a function | `type byKey map[int]struct{ key int }`, then `byKey{key: …}` | Jumps to the element struct's field of that name, as a field of the type itself would. | Wrong, to fix | `go.def.struct-literal-key-local-type` [#438](https://github.com/JosephWest2/review_master/issues/438) |
-| A key in the literal of a type the index does not see | `http.Server{Addr: addr}`, a type from another module of the repository, or a package imported by a path ending in `/vN` (`caddy.CustomLog{BaseLog: l}`) | Another package's field is exported, so a capitalised key gives a list of every field and type of that name, or nothing; never a local, parameter, function or variable. That includes a capitalised constant used as a map key, as in `cache.Indexers{PodNodeNameKeyIndex: f}`. A lower-case key is a map key, as in `http.Header{key: v}`, and is read as any other name. A file of a nested module that imports a path under the root module's, as with a `replace`, follows the root module's package as the import itself does, and its keys can jump to that package's fields. | List | `go.def.struct-literal-key-unseen-type` |
-| A key in a type alias's literal | `type A = B`, then `A{name: name}` | Read as a plain name, because the alias is not a declaration: it can jump to a local or parameter of the same name. | Wrong, to fix | `go.def.struct-literal-key-alias` [#330](https://github.com/JosephWest2/review_master/issues/330) |
+| A key in the literal of a type the index does not see | `http.Server{Addr: addr}`, a type from another module of the repository, or a package imported by a path ending in `/vN` (`caddy.CustomLog{BaseLog: l}`) | Another package's field is exported, so a capitalised key gives a list of every field and type of that name, or nothing; never a local, parameter, function or variable. That includes a capitalised constant used as a map key, as in `cache.Indexers{PodNodeNameKeyIndex: f}`. A lower-case key is a map key, as in `http.Header{key: v}`, and is read as any other name, except in a cgo literal (`C.struct_pair{b: 1}`), where it is a C field and gets the capitalised key's answer. A file of a nested module that imports a path under the root module's, as with a `replace`, follows the root module's package as the import itself does, and its keys can jump to that package's fields. | List | `go.def.struct-literal-key-unseen-type` |
+| A key in a type alias's literal | `type A = B`, then `A{name: name}` | Jump to the field of the struct the alias stands for, as for a defined type: also through another alias, an anonymous struct, a generic instantiation (`type IntBox = Box[int]`), an imported type and an alias declared in a function. An alias of a type the index does not see gets that type's answer. | Works | `go.def.struct-literal-key-alias` |
+| A key in a type alias's literal, in a file the grammar misreads | A function's scope ends early at a parse error | The key can follow a local type of that name from another function. | Wrong, to fix | `go.def.struct-literal-key-alias-misparsed` [#452](https://github.com/JosephWest2/review_master/issues/452) |
 | A function's own name, shared by a parameter or named result | `func tag(tag string)`, `func versions() (versions []string)` | Never the parameter or result: a jump to the function. | Works | `go.def.declaration-name-vs-variable` |
 | A field's or method's own name, shared by a package-level name | `Action Action` in a struct, `func (a Action) UniqueKey() UniqueKey`, `url *url.URL` | Never a jump to the type, function or import: the list every field or method declaration gives, of every member of that name with other names spelled the same, sometimes the type first. The type in `Action Action`, a literal key and a selector answer as any other use. | Works | `go.def.member-name-vs-package-name` |
 | A method promoted from an embedded struct | `type Server struct{ Base }`, `s.Hello()` | A list. | List | `all.mem.member-access-lists` |

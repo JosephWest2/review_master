@@ -17,3 +17,9 @@ func build(key, value string) {
     _ = user_model.Labels{key: value}
     //                    ^ jump key
 }
+
+// An alias of a struct from another package.
+type Person = user_model.User
+
+var person = Person{Name: Name()}
+//                  ^ jump user-name

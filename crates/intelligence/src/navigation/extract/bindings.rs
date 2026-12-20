@@ -364,8 +364,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let k = p.kind();
         let kind = match (k, field) {
+            // Also of an anonymous interface, which has no owner.
+            ("method_elem", "name") => Method,
             ("function_definition", "declarator")
-            | ("function_signature" | "method_signature" | "method_elem", "name") => Function,
+            | ("function_signature" | "method_signature", "name") => Function,
             (k, "name") if function(k) => Function,
             (
                 "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
@@ -464,6 +466,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             {
                 Parameter
             }
+            ("variadic_parameter_declaration", "name") if g == Grammar::Go => Parameter,
             ("catch_clause", "parameter")
                 if matches!(
                     g,
@@ -786,6 +789,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 local = true;
             }
         }
+        // Error recovery can leave a Go `:=` outside any function, where it
+        // is an uncertain local.
+        let recovered = g == Grammar::Go && k == "short_var_declaration" && !local;
+        local |= recovered;
         if k == "delete_statement" {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
             return None;
@@ -876,7 +883,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             template_value = parts.all(|c| c == list || !c.has_error());
         } else if kind == Parameter {
             local = true;
-            if !inside_fn && k != "arrow_function" && !primary {
+            if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
                 return None;
             }
         }
@@ -884,8 +891,30 @@ impl<'t, 's> Site<'_, 't, 's> {
         if primary {
             scope.start = range(outer.last()?.node).end;
         }
-        let mut uncertain_from = u32::MAX;
+        // A Go function's own parameter is in scope in its body. One of an
+        // interface method or of a function type in a signature names only
+        // itself.
+        let go_fn = outer
+            .iter()
+            .rev()
+            .find(|e| function(e.node.kind()))
+            .map(|e| e.node);
+        let go_body = go_fn.and_then(|f| f.child_by_field_name("body")).map(range);
+        let go_own = go_body.is_some() && outer.last().and_then(|l| l.node.parent()) == go_fn;
+        let go_signature = go_body.as_ref().is_none_or(|b| n.byte < b.start);
+        // Error recovery can read a function literal as a type, so one
+        // beside an error keeps a body's parameter.
+        let go_type = outer.last().and_then(|l| l.node.parent()?.parent());
+        let go_trusted = go_signature || !go_type.is_some_and(|t| t.has_error());
+        if g == Grammar::Go && kind == Parameter && (!inside_fn || !go_own && go_trusted) {
+            scope = range(self.node);
+            owner = None;
+        }
+        let mut uncertain_from = if recovered { 0 } else { u32::MAX };
         let pattern_scope = match (g, k) {
+            (Grammar::Go, _) if kind == Parameter && go_signature && go_own => {
+                Some((scope.clone(), 0..go_body?.start))
+            }
             (Grammar::Cpp, _) if kind == Parameter => {
                 // A name in an earlier parameter or in this parameter's
                 // own type still sees the enclosing binding.
@@ -1066,7 +1095,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
         // A Go type keeps what a key in its literal is looked up through.
-        let hint = if g == Grammar::Go && k == "type_spec" {
+        let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
             t.and_then(|t| go_composite(t, self.source)).map(Name::from)
         } else {
@@ -1147,6 +1176,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             0..0
         } else if kind == Variable
             && !matches!(g, Grammar::Python | Grammar::Php)
+            // A Go package variable is visible in the whole package.
+            && (local || g != Grammar::Go)
             && !matches!(
                 k,
                 "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"
