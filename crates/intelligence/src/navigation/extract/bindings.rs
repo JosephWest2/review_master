@@ -565,9 +565,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut owner = outer
             .iter()
             .rev()
-            // A Go field declared in a function belongs to no type outside it.
-            .take_while(|e| !(g == Grammar::Go && kind == Field && function(e.node.kind())))
-            .find_map(|e| container(g, e.node, self.source))
+            .find_map(|e| {
+                let c = container(g, e.node, self.source);
+                // A Go field declared in a method is not its receiver's.
+                match g == Grammar::Go && kind == Field && function(e.node.kind()) {
+                    true => c.map(|_| "func"),
+                    false => c,
+                }
+            })
             .or_else(|| container(g, p, self.source).filter(|_| kind == Function));
         let mut scope = 0..u32::MAX;
         let mut local = false;
