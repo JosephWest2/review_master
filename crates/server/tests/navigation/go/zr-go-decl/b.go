@@ -24,7 +24,7 @@ const depth = 8
 // A type parameter hides a package variable declared further down.
 func pick[V any]() V { return *(*V)(nil) }
 //        ^ def type-v
-//                               ^ jump type-v; known failure: gets jump var-v
+//                               ^ jump type-v
 
 var V = 1
 //  ^ def var-v

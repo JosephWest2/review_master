@@ -741,8 +741,9 @@ impl Index {
             }
         }
         // Python imports already competed with local bindings above. Retrying
-        // without those visibility checks would resurrect deleted names.
-        if g == Python {
+        // without those visibility checks would resurrect deleted names. No
+        // import is a label.
+        if g == Python || n.role == Role::Label {
             None
         } else {
             self.imported(f, n, None)

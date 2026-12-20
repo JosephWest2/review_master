@@ -56,9 +56,11 @@ impl Index {
             // A type declared in a function is local, and its fields, or
             // the type a local alias or defined type names, are all there
             // is to go by. The one in scope at the key comes first; another
-            // is used only when error recovery has cut the scope short.
+            // is used only in a file whose parse error can cut a scope short.
             let named = || {
-                let local = f.named(t).filter(|d| d.kind == Kind::Type);
+                let broken = f.symbols.parse_error;
+                let local = (f.named(t))
+                    .filter(|d| d.kind == Kind::Type && (broken || d.scope.contains(&at)));
                 let near = |d: &&Definition| (!d.scope.contains(&at), d.scope.len());
                 let hint = local.min_by_key(near)?.hint.as_deref()?;
                 let inner = hint.trim_start_matches("[]");

@@ -50,3 +50,14 @@ func raw(fn uintptr) (r1 uintptr)
 //       ^ jump raw-fn
 //                    ^ def raw-r1
 //                    ^ jump raw-r1
+
+// A function type's parameter inside a body names only itself too.
+var opts = []string{}
+//  ^ def opts-var
+
+func Options() int {
+    var h func(opts ...string)
+    _ = h
+    return len(opts)
+    //         ^ jump opts-var
+}

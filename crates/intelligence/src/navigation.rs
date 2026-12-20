@@ -244,6 +244,7 @@ struct JsThis {
 
 pub struct Symbols {
     grammar: Grammar,
+    parse_error: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
