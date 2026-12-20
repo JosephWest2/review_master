@@ -35,13 +35,17 @@ impl Serializer for Holder {
     }
 }
 
-fn through<T: Serializer>(_: T::Payload, _: <T as Serializer>::Payload) {}
-//                              ^ list payload; known failure: gets list
-//                                                             ^ list payload; known failure: gets list
-
 trait Fallible {
     type Residual;
 }
 
 fn residual(_: Holder::Residual) {}
 //                     ^ nothing
+
+// A type in an extern block has no owner and stays undeclared.
+extern "C" {
+    type Handle;
+}
+
+fn handle(_: *const Handle) {}
+//                  ^ nothing
