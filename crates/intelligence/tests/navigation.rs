@@ -865,7 +865,7 @@ fn cpp_constrained_template_parameter_references() {
     let mut index = Index::default();
     let src = "template <class X> concept C = true;
 struct T {};
-template <C T> void f(T t) { T u = t; }
+template <C T> void f(T t) { T u = t; ns::T<1> v; }
 void g(T t) {}";
     add(&mut index, "a.cpp", src, false);
     let Answer::Matches { targets, .. } = index.references("a.cpp", 3, 13, 0) else {

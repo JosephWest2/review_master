@@ -50,6 +50,35 @@ template <Enum E> int first() { return E; }
 //             ^ def e
 //                                     ^ jump e
 
+// A qualified name is never the template parameter, as in `qn::N<1>`.
+namespace qn { template <int> struct N {}; template <class> struct T {}; }
+//                                   ^ def qn-n
+//                                                                 ^ def qn-t
+struct Holder { int N; };
+//                  ^ def holder-n
+template <int N> struct Q {
+//            ^ def q-n
+  qn::N<1> a;
+//    ^ list qn-n
+  ::qn::N<N> b;
+//      ^ list qn-n
+//        ^ jump q-n
+  typename qn::template N<1> c;
+//                      ^ list qn-n
+  void f(qn::N<N>);
+//           ^ list qn-n
+  using X = qn::N<N>;
+//              ^ list qn-n
+  int d = sizeof(qn::N);
+//                   ^ list qn-n
+  int e(Holder h) { return h.N; }
+//                           ^ list holder-n, qn-n
+};
+template <C T> struct QT { qn::T<int> a; };
+//                             ^ jump qn-t; known failure: gets jump struct
+template <class T> struct QU { qn::T<int> a; };
+//                                 ^ jump qn-t; known failure: gets jump struct
+
 // Control: outside the templates, T is the struct.
 void outside(T t) {}
 //           ^ jump struct

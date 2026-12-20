@@ -187,6 +187,8 @@ fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> 
 fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
     (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
+        // A qualified name, as in `ns::N<1>`, is never a template parameter.
+        && !(g == Grammar::Cpp && d.type_parameter && n.qualified)
 }
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
