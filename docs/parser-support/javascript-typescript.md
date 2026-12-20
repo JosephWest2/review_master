@@ -15,8 +15,7 @@ list when the repository declares the name. Default imports and export lists giv
 name only. Re-exports and `tsconfig` path aliases give a list, the name only or nothing, and
 several CommonJS export forms give a list or nothing.
 
-Wrong today: a member replaced through an alias of a helper such as `const assign =
-Object.assign`.
+Wrong today: Where used misses the uses through a re-export or a destructured `require` alias.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports](#imports-and-exports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -59,7 +58,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A member of a TypeScript namespace | `export namespace N { export const x = 1; }` imported, then `N.x` | Nothing. | Gap, to fix | `ts.mem.namespace-members` [#328](https://github.com/JosephWest2/review_master/issues/328) |
 | A member of a `require`d module that is written to | `api.read = patch; api.read()` | A list with the local replacement. Other members still jump. | List | `js.mem.require-member-writes` |
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
-| Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | `lib.run` jumps to `exports.run` in `lib.js`, although the call runs the replacement. | Wrong, to fix | `js.mem.untracked-writes` [#310](https://github.com/JosephWest2/review_master/issues/310) |
+| Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | A list with the export and the replacement, when the alias is declared earlier in the same statement list or an enclosing one. | Works | `js.mem.untracked-writes` |
 | Where used, through an import alias | `import {a as b}` | A use of `b` is listed among the uses of `a` wherever go to definition on it jumps to `a`. Where used on `b` adds every use spelled `a`. | Works | `js.ref.import-alias-uses-missed` |
 | Where used, through a re-export or a destructured `require` | `export {a as b}`, `export {a} from` then `import {a as b}`, `const {a: b} = require(…)` | The uses of `b` are missing from the uses of `a`, and nothing marks the list as incomplete. So are aliases of an overloaded or merged declaration, which get a list. | Wrong, to fix | `js.ref.alias-uses-without-jump` [#433](https://github.com/JosephWest2/review_master/issues/433) [#436](https://github.com/JosephWest2/review_master/issues/436) |
 

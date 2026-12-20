@@ -7,7 +7,14 @@ const assign = Object.assign;
 assign(lib, { run() {} });
 //            ^ def replacement
 lib.run();
-//  ^ list original, replacement; known failure: gets jump original
+//  ^ list original, replacement
+
+// A bound helper stored in a variable names its target before the call.
+const extend = Object.assign.bind(null, lib);
+extend({ start() {} });
+//       ^ def replacement-start
+lib.start();
+//  ^ list original-start, replacement-start
 
 // Control: the same write through Object.assign itself.
 Object.assign(lib, { stop() {} });

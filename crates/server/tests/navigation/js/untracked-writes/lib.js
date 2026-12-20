@@ -2,3 +2,7 @@ exports.run = function run() {};
 //      ^ def original
 exports.stop = function stop() {};
 //      ^ def original-stop
+exports.start = function start() {};
+//      ^ def original-start
+exports.load = function load() {};
+//      ^ def original-load
