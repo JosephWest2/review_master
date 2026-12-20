@@ -164,7 +164,7 @@ impl<'a> Lookup<'a> {
                 found.namespace == scope.namespace
                     && found.owner == scope.owner
                     && (scope.owner.is_empty() || found.file_local == scope.file_local)
-                    && accepts(role, d.kind)
+                    && accepts(Grammar::CSharp, role, d.kind)
                     && other.cs_accepts(d, count)
             })
             .take(LIMIT + 1)
@@ -293,7 +293,7 @@ impl<'a> Lookup<'a> {
                     d.owner
                         .as_deref()
                         .is_some_and(|owner| d.kind != Kind::Method || owner != name)
-                        && accepts(role, d.kind)
+                        && accepts(Grammar::CSharp, role, d.kind)
                         && other.cs_accepts(d, count)
                 })
             {
