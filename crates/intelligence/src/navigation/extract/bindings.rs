@@ -787,6 +787,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 local = true;
             }
         }
+        // Error recovery can leave a Go `:=` outside any function, where it
+        // is an uncertain local.
+        let recovered = g == Grammar::Go && k == "short_var_declaration" && !local;
+        local |= recovered;
         if k == "delete_statement" {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
             return None;
@@ -904,7 +908,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(self.node);
             owner = None;
         }
-        let mut uncertain_from = u32::MAX;
+        let mut uncertain_from = if recovered { 0 } else { u32::MAX };
         let pattern_scope = match (g, k) {
             (Grammar::Go, _) if kind == Parameter && go_signature && go_own => {
                 Some((scope.clone(), 0..go_body?.start))
@@ -1170,9 +1174,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             0..0
         } else if kind == Variable
             && !matches!(g, Grammar::Python | Grammar::Php)
-            // A Go package variable is visible in the whole package. Error
-            // recovery can leave a `:=` at file level, which is not one.
-            && (local || g != Grammar::Go || k == "short_var_declaration")
+            // A Go package variable is visible in the whole package.
+            && (local || g != Grammar::Go)
             && !matches!(
                 k,
                 "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"

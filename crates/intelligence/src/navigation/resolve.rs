@@ -189,22 +189,22 @@ fn accepts_definition(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
         // A qualified name, as in `ns::N<1>`, is never a template parameter.
         && !(g == Grammar::Cpp && d.type_parameter && n.qualified)
+        && !go_bare_field(g, n, d)
+}
+/// A Go anonymous struct's field is named through a value or as a key, never
+/// by a bare name, such as the qualifier of a parameter's type beside it.
+fn go_bare_field(g: Grammar, n: &Occurrence, d: &Definition) -> bool {
+    g == Grammar::Go
+        && d.kind == Kind::Field
+        && d.owner.is_none()
+        && matches!(n.role, Role::Read | Role::Call | Role::Qualifier)
+        && n.receiver.is_none()
+        && n.kind != OccurrenceKind::Definition
 }
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
 fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
-    // A Go field is named by its declaration, through a value or as a key,
-    // never by a bare name, such as one of an anonymous struct's in a
-    // signature.
-    if g == Grammar::Go
-        && kind == Kind::Field
-        && matches!(n.role, Role::Read | Role::Call | Role::Qualifier)
-        && n.receiver.is_none()
-        && n.kind != OccurrenceKind::Definition
-    {
-        return false;
-    }
     accepts(g, n.role, kind)
         || g == Grammar::Java
             && n.role == Role::Call
@@ -724,7 +724,7 @@ impl Index {
             for (other, d) in self.candidates(f, name) {
                 if !std::ptr::eq(other, f)
                     && package(f, other)
-                    && accepts_use(g, n, d.kind)
+                    && accepts_definition(g, n, d)
                     && d.owner.is_none()
                     // Another file cannot name an anonymous struct's field.
                     && !(n.role == Role::Member && d.kind == Kind::Field)
@@ -822,6 +822,7 @@ impl Index {
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts_use(g, n, d.kind)
+                    && !go_bare_field(g, n, d)
                     && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
