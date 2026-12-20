@@ -1902,10 +1902,11 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
 }
 fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
     let namespace = node.kind() == "namespace_definition";
-    if let Some(name) =
-        container(Grammar::Cpp, node, src).or(field_text(node, "name", src).filter(|_| namespace))
+    if let Some(name) = container(Grammar::Cpp, node, src)
+        .or_else(|| field_text(node, "name", src).filter(|_| namespace))
     {
-        let name = intern(pool, name);
+        // A specialisation such as `W<int>` counts as a second `W`.
+        let name = intern(pool, simple(name));
         if namespace {
             let mut parent = cpp.namespaces.len().checked_sub(1);
             while let Some(p) =

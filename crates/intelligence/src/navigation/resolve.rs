@@ -493,6 +493,10 @@ impl Index {
             && scoped.iter().all(|(_, d)| value(d) && d.owner.is_none())
         {
             let cpp = &f.symbols.cpp;
+            let named = f
+                .named(name)
+                .filter(|d| d.owner.is_some() && f.symbols.names[d.pos as usize].byte < n.byte);
+            let named = named.collect::<Vec<_>>();
             for owner in f.cpp_owners(n) {
                 // A name for two classes or namespaces, such as a::detail and
                 // b::detail, or for one declared in another file.
@@ -504,19 +508,22 @@ impl Index {
                 if *namespace && cpp.calls.contains(&n.byte) {
                     break;
                 }
-                let members = f
-                    .named(name)
+                let members = named
+                    .iter()
                     .filter(|d| {
                         let byte = f.symbols.names[d.pos as usize].byte;
+                        let friend = cpp.friends.partition_point(|r| r.start <= byte);
                         // Declared in the scope itself: not in an unnamed
                         // struct inside it, and not as a friend.
-                        value(d)
-                            && accepts(n.role, d.kind)
-                            && d.owner.as_deref() == Some(owner)
+                        d.owner.as_deref() == Some(owner)
                             && d.scope == *scope
-                            && !cpp.friends.iter().any(|r| r.contains(&byte))
-                            && byte < n.byte
+                            && value(d)
+                            && accepts(n.role, d.kind)
+                            && !friend
+                                .checked_sub(1)
+                                .is_some_and(|i| cpp.friends[i].contains(&byte))
                     })
+                    .copied()
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
                 if !members.is_empty() {

@@ -64,3 +64,11 @@ int& Ref::get() { return x; }
 namespace outer { int helper(); namespace sib {} int f() { return helper(); } }
 //                    ^ def outer-helper
 //                                                                ^ jump outer-helper
+template <class T> struct Sp { int x; void run(); };
+template <> struct Sp<int> { int y; void run(); };
+void Sp<int>::run() { x = 1; }
+//                    ^ jump gx
+template <class T> struct K { int x; int run(); };
+//                                ^ def kx
+template <> int K<int>::run() { return x; }
+//                                     ^ jump kx
