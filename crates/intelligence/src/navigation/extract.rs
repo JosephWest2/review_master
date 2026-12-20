@@ -1844,6 +1844,7 @@ fn is_name(k: &str) -> bool {
             | "namespace_identifier"
             | "package_identifier"
             | "statement_identifier"
+            | "label_name"
             | "name"
             | "self"
             | "primitive_type"
@@ -2629,8 +2630,20 @@ impl<'t, 's> Site<'_, 't, 's> {
         if let Some(t) = named {
             n.receiver = Some(intern(pool, &self.source[t.byte_range()]));
         }
-        n.role = if matches!(k, "goto_statement" | "labeled_statement") {
+        // C#'s `goto case X` names a constant, not a label.
+        n.role = if matches!(
+            k,
+            "goto_statement"
+                | "labeled_statement"
+                | "named_label_statement"
+                | "break_statement"
+                | "continue_statement"
+        ) && !p.children(&mut p.walk()).any(|c| c.kind() == "case")
+            || self.grammar == Grammar::Rust && k == "label"
+        {
             Role::Label
+        } else if self.grammar == Grammar::Rust && k == "lifetime" {
+            Role::Lifetime
         } else if matches!((k, field), ("argument", "name") | ("pair_pattern", "key"))
             || k == "jsx_attribute"
             || go_key.is_some_and(|t| t.kind() == "struct_type")

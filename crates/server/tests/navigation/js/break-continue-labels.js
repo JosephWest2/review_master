@@ -9,18 +9,32 @@ function scan(rows) {
     // ^ def label
         for (const v of row) {
             if (v < 0) break outer;
-            //               ^ jump label; known failure: gets jump function
+            //               ^ jump label
         }
     }
     return outer();
     //     ^ jump function
 }
 
-// Control: a label with no namesake. Today it gets nothing, not a wrong jump.
+// A label with no namesake.
 function walk(row) {
     loop: for (const v of row) {
     // ^ def free-label
         if (v < 0) break loop;
-        //               ^ jump free-label; known failure: gets nothing
+        //               ^ jump free-label
+    }
+}
+
+// Two loops in a row can use the same label.
+function twice(rows) {
+    retry: for (const r of rows) {
+    // ^ def first-retry
+        continue retry;
+        //       ^ jump first-retry
+    }
+    retry: for (const r of rows) {
+    // ^ def second-retry
+        continue retry;
+        //       ^ jump second-retry
     }
 }

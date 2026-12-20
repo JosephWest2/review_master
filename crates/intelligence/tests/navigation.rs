@@ -388,6 +388,47 @@ fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
     assert_eq!(lines.collect::<Vec<_>>(), [(2, 28), (3, 12)]);
 }
 
+// Where used for a variable leaves out a label spelled like it, and the reverse.
+#[test]
+fn references_keep_labels_and_variables_apart() {
+    for (path, src, variable, label) in [
+        (
+            "a.rs",
+            "fn f() {\n    let outer = 1;\n    'outer: loop { break 'outer; }\n    read(outer);\n}",
+            (2, 9),
+            (3, 6),
+        ),
+        (
+            "a.js",
+            "function f() {\n    let outer = 1;\n    outer: for (;;) { break outer; }\n    read(outer);\n}",
+            (2, 9),
+            (3, 5),
+        ),
+        (
+            "A.java",
+            "class A { void f() {\n    int outer = 1;\n    outer: for (;;) { break outer; }\n    read(outer);\n} }",
+            (2, 9),
+            (3, 5),
+        ),
+        (
+            "a.go",
+            "package p; func f() {\n    outer := 1\nouter: for { break outer }\n    read(outer)\n}",
+            (2, 5),
+            (3, 1),
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, src, false);
+        for ((line, column), expected) in [(variable, 4), (label, 3)] {
+            let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+                panic!("{path}")
+            };
+            assert!(!targets.is_empty(), "{path}");
+            assert!(targets.iter().all(|t| t.span.line == expected), "{path}");
+        }
+    }
+}
+
 #[test]
 fn aliases_resolve_in_their_own_modules() {
     for (path, source, other, dependency) in [

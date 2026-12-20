@@ -29,8 +29,8 @@ On this page: [Finding the declaration](#finding-the-declaration), [Imports](#im
 | A member through `self` or `this` | `return self.get()` | Jump to the enclosing type's member in the same file. Several give a list. `cls`, Go receivers, and members that are inherited or in another file give a list. | Limit | `all.mem.self-receiver-owner` |
 | A bare name that matches a method | `class A:` `def get(self): get()` | Not the method: members are not plain names. Imports are tried, then a list. † | Works | `all.def.class-members-not-lexical` |
 | A name that might not be bound | `if (!(o instanceof String s)) return; use(s);` | A list of the possible and the certain candidates. | List | `all.def.uncertain-bindings-list` |
-| A `goto` label | `goto done; … done: return;` | Jump in C and C++. Nothing in Go, C# and PHP. | Gap, to fix | `all.def.goto-labels` [#304](https://github.com/JosephWest2/review_master/issues/304) |
-| A `break` or `continue` label | `function outer() {}` … `outer: for (;;) { break outer; }` | In JavaScript, TypeScript and Java, a jump to a function, field or local of the same name. In Go, nothing. | Wrong, to fix | `all.def.break-continue-labels` [#304](https://github.com/JosephWest2/review_master/issues/304) |
+| A `goto` label | `goto done; … done: return;` | A jump to the label in the same function. | Works | `all.def.goto-labels` |
+| A `break` or `continue` label | `function outer() {}` … `outer: for (;;) { break outer; }` | A jump to the label, never to a function, field or local of the same name. The next loop can use the same label. | Works | `all.def.break-continue-labels` |
 | Which files see each other | a `.ts` file importing a `.js` export | JavaScript, JSX, TypeScript and TSX are one family, and C and C++ another. Every other language is on its own. Jumps and lists stay in the family. | Works | `all.def.language-families` |
 | The position of the pointer | `fn main(雪:i32){ let 雪=2; use_it(雪); }` | The name under the pointer, counting characters. Nothing between names. | Works | `all.def.positions-in-scalars` |
 | A very long name | a 600-byte identifier | Not a link. † | Works | `all.def.identifier-limits` |
@@ -73,7 +73,7 @@ On this page: [Finding the declaration](#finding-the-declaration), [Imports](#im
 | A very long doc comment | a 100-line doc comment, in any language | Text from the middle of the comment, not its first line. † | Wrong, to fix | `all.doc.walk-limit-64` [#303](https://github.com/JosephWest2/review_master/issues/303) |
 | A comment after a declaration on the same line | `var Timeout = 3 // seconds`, `Timeout int // seconds` | Never documentation. A variable's line shows it as part of the signature. | Gap, to fix | `all.doc.trailing-same-line-comment` [#312](https://github.com/JosephWest2/review_master/issues/312) |
 | Lines starting `#!` or `////` | `/// Reads.` `//// note` `fn read() {}` | They end the comment: a card without text when nearest. | Works | `all.doc.shebang-and-quad-slash-stop` |
-| Which declarations get text | `// retry once` above `let n = 3;` | Every kind, locals included. Parameters and labels get none, even with `@param`. † | Limit | `all.doc.kinds-documented` |
+| Which declarations get text | `// retry once` above `let n = 3;` | Every kind, locals included. Parameters, labels and lifetimes get none, even with `@param`. † | Limit | `all.doc.kinds-documented` |
 | Answers that show a card |  | A jump shows the signature and documentation. An outside answer for a built-in shows its reference card. Lists show no card. | Works | `all.doc.jump-answers-only` |
 | Length |  | At most 320 characters, ending in `…`. | Works | `all.doc.excerpt-limit` |
 | Layout |  | Line breaks, paragraphs and the indentation of examples are kept. | Works | `all.doc.reader-layout` |

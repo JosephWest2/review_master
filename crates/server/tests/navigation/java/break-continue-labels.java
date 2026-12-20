@@ -11,21 +11,36 @@ class Grid {
         for (int[] row : rows) {
             for (int v : row) {
                 if (v < 0) break outer;
-                //               ^ jump label; known failure: gets jump field
+                //               ^ jump label
             }
         }
         return outer;
         //     ^ jump field
     }
 
-    // Control: a label with no namesake. Today it gets nothing, not a wrong
-    // jump.
+    // A label with no namesake.
     void walk(int[] row) {
         loop:
         // ^ def free-label
         for (int v : row) {
             if (v < 0) break loop;
-            //               ^ jump free-label; known failure: gets nothing
+            //               ^ jump free-label
+        }
+    }
+
+    // Two loops in a row can use the same label.
+    void twice(int[] row) {
+        retry:
+        // ^ def first-retry
+        for (int v : row) {
+            continue retry;
+            //       ^ jump first-retry
+        }
+        retry:
+        // ^ def second-retry
+        for (int v : row) {
+            continue retry;
+            //       ^ jump second-retry
         }
     }
 }

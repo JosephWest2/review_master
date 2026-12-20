@@ -11,8 +11,7 @@ type's name (`t: &Widget`, `t: &mut Widget`, `let v: Widget`), that type's metho
 When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`), they do not. Qualified paths (`util::parse`, `Ticket::new`), glob imports from another file, `pub use`
 re-exports, other crates in the workspace and registry crates give a list or nothing.
 
-Wrong today: the name inside a lifetime or a loop label jumps to a variable or function of the
-same name, and `crate::` resolves against the wrong root in `src/bin/` and in crates without
+Wrong today: `crate::` resolves against the wrong root in `src/bin/` and in crates without
 `src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
 
 Reference cards cover `str::chars`, `Iterator::count` and the primitive types, and the card is
@@ -37,8 +36,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | `macro_rules!` macro | `macro_rules! sq { … } fn f() { sq!(2); }` | Yes. `sq!` jumps within the file, and gives a list from another file. † | Works | `rust.def.macro-rules-definitions` |
 | Item inside an inline module | `mod m { pub fn g() {} } fn f() { m::g(); }` | Inside the module, yes. `m::g()` from outside gets nothing. | Gap, to fix | `rust.def.inline-module-items` [#349](https://github.com/JosephWest2/review_master/issues/349) |
 | Items under `#[cfg]` | `#[cfg(unix)] fn imp() {} #[cfg(windows)] fn imp() {}` | Both are kept, so a use gives a list. `cfg` is not evaluated. | List | `rust.def.cfg-alternatives-listed` |
-| Lifetime | `fn f<'s>(s: &'s str)` | Not a lifetime. The `s` in `<'s>` and in `&'s` jumps to the parameter `s`. | Wrong, to fix | `rust.def.lifetimes` [#304](https://github.com/JosephWest2/review_master/issues/304) |
-| Loop label | `let outer = 1; 'outer: loop { break 'outer; }` | Not a label. `break 'outer` jumps to `let outer`, or to a `fn outer` in scope. | Wrong, to fix | `rust.def.loop-labels` [#304](https://github.com/JosephWest2/review_master/issues/304) |
+| Lifetime | `fn f<'s>(s: &'s str)` | `&'s` jumps to `<'s>` on the function, `impl` or type that declares it, never to the parameter `s`. `'static` gets nothing. | Works | `rust.def.lifetimes` |
+| Loop label | `let outer = 1; 'outer: loop { break 'outer; }` | `break 'outer` jumps to `'outer:`, never to `let outer` or a `fn outer`. | Works | `rust.def.loop-labels` |
 | Items a macro creates | `bitflags! { struct Flags: u32 { const A = 1; } }` then `Flags::A` | No. Nothing, or a list of unrelated names spelled the same. † | Not supported | `rust.def.macro-generated-items` |
 | A line starting `#! [` | `#! [allow(dead_code)] use shop::Ticket as str;` | Read as an inner attribute, so the items on that line are coloured and navigable. | To be removed | `rust.def.spaced-inner-attribute-recovery` [#340](https://github.com/JosephWest2/review_master/issues/340) |
 

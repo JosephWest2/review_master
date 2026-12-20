@@ -14,8 +14,7 @@ segment, and a dot import, give a list or nothing.
 
 Wrong today: a type parameter jumps to a package type of the same name, and a struct-literal key
 outside a same-package struct type's literal can jump to a local of the same name. Type aliases
-are not recognised, and `break` and `goto` labels get no answer. Predeclared names such as `len`
-and `error` have reference cards.
+are not recognised. Predeclared names such as `len` and `error` have reference cards.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 

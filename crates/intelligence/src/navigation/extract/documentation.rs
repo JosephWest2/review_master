@@ -653,7 +653,7 @@ fn docstring(node: Node<'_>, source: &str) -> Option<Box<Documentation>> {
 
 impl Site<'_, '_, '_> {
     pub(super) fn documentation(&self, i: usize, kind: Kind) -> Option<Box<Documentation>> {
-        if matches!(kind, Kind::Parameter | Kind::Label) {
+        if matches!(kind, Kind::Parameter | Kind::Label | Kind::Lifetime) {
             return None;
         }
         let mut node = self.ancestors[i].node;
