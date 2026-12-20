@@ -272,7 +272,7 @@ impl Index {
             && n.role != Role::Key
         {
             // A binding in `Trait<X = …>` names the associated type of the
-            // trait its module declares. Only a Rust trait's has no scope.
+            // trait its module declares: the owned type with no scope.
             if n.role == Role::Type && !n.qualified {
                 let hits = f
                     .named(name)
