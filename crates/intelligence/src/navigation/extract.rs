@@ -2500,6 +2500,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                     || k == "class_constant_access_expression"
                         && self.node.start_byte() == p.start_byte())
             || matches!(field, "type" | "returns")
+            // An annotation names its type, never a field.
+            || self.grammar == Grammar::Java
+                && matches!(k, "annotation" | "marker_annotation")
+                && field == "name"
             || matches!(
                 k,
                 "named_type" | "object_creation_expression" | "new_expression" | "type"
