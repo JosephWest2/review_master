@@ -1,4 +1,5 @@
 // entry: rust.imp.crate-root-of-binaries
+pub mod parser;
 pub mod util;
 
 // Control: in the library, crate:: is src/.

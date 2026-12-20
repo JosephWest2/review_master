@@ -1072,6 +1072,9 @@ impl Blobs {
                 if cargo_file(path) {
                     cargo.record(index, snapshot, path, bytes.as_deref());
                 }
+                if path.rsplit('/').next() == Some("Cargo.toml") {
+                    index.write().unwrap().add_rust_package(path);
+                }
             }
             let cache = &self.parsed;
             let parse_time = self.parse_time;
