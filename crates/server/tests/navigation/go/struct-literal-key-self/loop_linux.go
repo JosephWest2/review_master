@@ -1,7 +1,7 @@
 // entry: go.def.struct-literal-key
 //
-// A struct can embed a pointer to itself, and a twin under another build
-// tag declares the same type, so a key named like the struct gets the list.
+// A struct can embed a pointer to itself. A twin under another build tag
+// declares the same type, so the key gets both.
 package app
 
 type Loop struct{ *Loop }
