@@ -173,6 +173,14 @@ fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
     f.named(&n.name)
         .find(|d| d.kind != Kind::Parameter && f.symbols.names[d.pos as usize].byte == n.byte)
 }
+/// A trait's associated type is named at its own declaration or through
+/// `Self::` in the trait. A bare or otherwise qualified name never finds it.
+fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> bool {
+    d.kind == Kind::Type
+        && d.owner.is_some()
+        && d.scope.is_empty()
+        && !(std::ptr::eq(f, other) && other.symbols.names[d.pos as usize].byte == n.byte)
+}
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
@@ -734,6 +742,11 @@ impl Index {
                     && f.symbols.names[d.pos as usize].receiver == n.receiver
             })
             .peekable();
+        let known = known
+            && (g != Grammar::Rust
+                || self
+                    .candidates(f, name)
+                    .any(|(o, d)| !trait_type_hidden(f, n, o, d)));
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
                 && !self.incomplete
@@ -767,6 +780,7 @@ impl Index {
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts_use(g, n, d.kind)
+                    && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
             .collect::<Vec<_>>();
