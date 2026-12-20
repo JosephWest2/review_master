@@ -1210,6 +1210,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             exported,
             js_member,
             type_parameter: generic.is_some(),
+            class_global: None,
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {

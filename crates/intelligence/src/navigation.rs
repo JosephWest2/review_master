@@ -175,11 +175,16 @@ struct Definition {
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
     type_parameter: bool,
+    // The depth of a class whose own scope declares this type parameter global.
+    class_global: Option<u8>,
     rust_string: Option<RustString>,
 }
 
 impl Definition {
     fn hidden_at(&self, n: &Occurrence) -> bool {
+        if let Some(depth) = self.class_global {
+            return n.python_class == depth && self.hidden.contains(&n.byte);
+        }
         if self.exception_alias && n.byte >= self.suite_end {
             return true;
         }

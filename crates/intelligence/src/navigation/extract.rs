@@ -454,6 +454,10 @@ impl Grammar {
                     .find(|n| matches!(n.kind(), "function_definition" | "class_definition"))
             {
                 let body = scope_range(self, item);
+                // A class's `global` reaches only the class's own scope.
+                let class = (item.kind() == "class_definition")
+                    .then(|| stack.iter().rposition(|e| e.node == item))
+                    .flatten();
                 let mut cursor = node.walk();
                 let names = node.named_children(&mut cursor);
                 for name in names.filter(|n| n.kind() == "identifier") {
@@ -462,6 +466,7 @@ impl Grammar {
                     for d in out.definitions.get_mut(&name).into_iter().flatten() {
                         if d.type_parameter && d.scope.start == item.start_byte() as u32 {
                             d.hidden = body.clone();
+                            d.class_global = class.map(|i| i as u8);
                         }
                     }
                     if item.kind() == "function_definition" {
