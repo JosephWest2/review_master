@@ -399,10 +399,10 @@ impl Index {
             }
         }
         // A declaration's own name is never a use of another declaration. A
-        // PHP method's or property's, or a Go field's or method's, skips the
-        // lexical and package lookup, which can find a function, class, type
-        // or import of that name, and gives the list other member
-        // declarations give. In Go, Rust, C and C# a function's or method's
+        // PHP method's or property's, a Go field's or method's, or a Rust
+        // method's skips the lexical and package lookup, which can find a
+        // function, class, type, module or import of that name, and gives
+        // the list other member declarations give. In Go, Rust, C and C# a function's or method's
         // skips its parameters, as Java's and PHP's do through their scope.
         let own_declaration = own_declaration(f, n);
         if own_declaration.is_some_and(|d| {
