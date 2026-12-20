@@ -18,6 +18,8 @@ decisions, plans and other review types are out of scope for now (D34).
 - One issue is one pull request. The branch name describes the work and carries no tool or vendor
   prefix. The pull request says `Closes #N`, what was built, how it was tested, and anything the
   design left open that had to be decided.
+- An issue or pull request about the built-in parser carries the `parser` label: highlighting,
+  navigation, hover text, the index behind them, and the pages under `docs/parser-support/`.
 - Where code and a document disagree, fix one of them in the same pull request and say which.
   Usually that means correcting or deleting the document's sentence. Where the design leaves a
   case open, choose the simplest behaviour and cover it with a test. Write it into a document
