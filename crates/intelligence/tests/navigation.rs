@@ -2451,6 +2451,43 @@ fn documentation_between_exported_class_decorators() {
     }
 }
 
+// A long doc comment shows its first lines. One too long to read to its
+// start shows nothing rather than its middle.
+#[test]
+fn documentation_starts_at_the_first_line_of_a_long_comment() {
+    for (path, head, marker, item) in [
+        ("x.rs", "", "///", "fn read() {}"),
+        ("x.go", "package x\n", "//", "func read() {}"),
+        ("x.c", "", "///", "int read(void);"),
+        ("x.js", "", "//", "function read() {}"),
+        ("x.ts", "", "//", "function read() {}"),
+        ("x.py", "", "#", "def read(): pass"),
+    ] {
+        for (lines, shown) in [(65, true), (200, true), (1100, false)] {
+            let comment: String = (0..lines)
+                .map(|i| format!("{marker} line {i} x\n"))
+                .collect();
+            let source = format!("{head}{comment}{item}");
+            let mut index = Index::default();
+            add(&mut index, path, &source, false);
+            let Answer::Jump { target, .. } = lookup(&index, path, &source, "read") else {
+                panic!("unresolved {path}");
+            };
+            let start = target
+                .documentation
+                .map(|d| d.starts_with("line 0 x line 1 x "));
+            assert_eq!(start, shown.then_some(true), "{path} {lines}");
+        }
+    }
+    // An ordinary Rust run above a doc comment is not part of it.
+    let ordinary: String = (0..100).map(|i| format!("// note {i}\n")).collect();
+    check_documentation(&[(
+        "x.rs",
+        &format!("{ordinary}/// Reads.\nfn read() {{}}"),
+        Some("Reads."),
+    )]);
+}
+
 fn check_documentation(cases: &[(&str, &str, Option<&str>)]) {
     for &(path, source, expected) in cases {
         let mut index = Index::default();
