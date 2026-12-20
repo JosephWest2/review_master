@@ -11,9 +11,9 @@ Inherited members and nested types also give a list. A static import is never fo
 outside answer, or a list when a Java file declares the name. A record's accessor (`p.x()`) gets
 no answer.
 
-Wrong today: a bare call such as `size()` jumps to a local or field named `size`, a
-`break` or `continue` label jumps to a variable of the same name, and a generic type parameter
-`<T>` jumps to a class of the same name in the package. Annotation types are not recognised.
+Wrong today: a `break` or `continue` label jumps to a variable of the same name, and a generic
+type parameter `<T>` jumps to a class of the same name in the package. Annotation types are not
+recognised.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -41,7 +41,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `this.x` | `this.n` | Jump in the innermost named class. Not found gives a list. `super.x` gives a list. | Works | `java.mem.this-receiver` |
-| A bare call with a local of the same name | `int size = 2; return size();` | The call jumps to the variable `size`. | Wrong, to fix | `java.def.bare-call-jumps-to-local` [#306](https://github.com/JosephWest2/review_master/issues/306) |
+| A bare call with a local of the same name | `int size = 2; return size();` | The call jumps to the method `size`. A call never names a local, parameter or field, so `this.size()` beside a field `size` jumps to the method too. | Works | `java.def.bare-call-jumps-to-local` |
 | A method call on a variable of a declared type | `void f(View v) { v.render(); }`, `View w = new View(); w.render();` | A list of every `render`, with `View`'s first. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
 | A method call on a `var` variable | `var z = new View(); z.render();` | A list of every `render`, in no particular order of class. | List | `all.mem.member-access-lists` |
 | A static method or enum constant through its type | `View.make()`, `Color.RED` | A list, even with one candidate. For `View.make()`, `View`'s methods come first. | Gap, to fix | `java.mem.named-type-access` [#370](https://github.com/JosephWest2/review_master/issues/370) |

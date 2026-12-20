@@ -7,7 +7,7 @@
 function total($xs) {
     $count = count($xs);
     //^ def variable
-    //       ^ outside or nothing; known failure: gets jump variable
+    //       ^ outside or nothing
     return $count;
     //      ^ jump variable
 }
@@ -17,4 +17,21 @@ function size($xs) {
     $n = count($xs);
     //   ^ outside or nothing
     return $n;
+}
+
+// A call through a variable, `$f()`, is a use of the variable.
+function apply($f) {
+    //          ^ def callback
+    return $f(1);
+    //      ^ jump callback
+}
+
+// A property and a method of the same name, as in Laravel's GuardHelpers
+// (`$user` and `user()`): `$this->user()` calls the method.
+class Guard {
+    protected $user;
+    public function user() { return $this->user; }
+    //              ^ def method
+    public function check() { return $this->user() !== null; }
+    //                                      ^ jump method
 }

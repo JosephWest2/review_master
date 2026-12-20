@@ -119,11 +119,17 @@ fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         truncated,
     }
 }
-fn accepts(role: Role, kind: Kind) -> bool {
+fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
     use Kind::*;
     match role {
         Role::Type => matches!(kind, Type | Module),
         Role::Qualifier => matches!(kind, Type | Parameter | Variable | Field | Constant),
+        // Java and PHP look a called name up among methods and functions
+        // only: a variable is never called by its bare name. A PHP call
+        // through a variable, `$f()`, is a read of `$f`.
+        Role::Call if matches!(g, Grammar::Java | Grammar::Php) => {
+            matches!(kind, Method | Function | Declaration | Type | Macro)
+        }
         Role::Call => matches!(
             kind,
             Method | Function | Declaration | Type | Macro | Variable | Field | Parameter
@@ -181,7 +187,7 @@ impl Index {
                             let site = &f.symbols.names[d.pos as usize];
                             d.js_member
                                 && f.symbols.js_this.get(&site.byte) == Some(identity)
-                                && accepts(n.role, d.kind)
+                                && accepts(g, n.role, d.kind)
                         })
                         .map(|d| (f, d))
                         .collect::<Vec<_>>();
@@ -218,7 +224,7 @@ impl Index {
                 let hits = f
                     .named(name)
                     .filter(|d| {
-                        !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
+                        !d.local && d.owner.as_deref() == Some(owner) && accepts(g, n.role, d.kind)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
@@ -326,7 +332,7 @@ impl Index {
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
-                || !accepts(n.role, d.kind)
+                || !accepts(g, n.role, d.kind)
             {
                 continue;
             }
@@ -469,7 +475,7 @@ impl Index {
             for (other, d) in self.candidates(f, name) {
                 if !std::ptr::eq(other, f)
                     && package(f, other)
-                    && accepts(n.role, d.kind)
+                    && accepts(g, n.role, d.kind)
                     && d.owner.is_none()
                 {
                     scoped.push((other, d));
@@ -558,7 +564,7 @@ impl Index {
             .candidates(f, name)
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
-                accepts(n.role, d.kind)
+                accepts(g, n.role, d.kind)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
             .collect::<Vec<_>>();
@@ -639,7 +645,7 @@ impl Index {
                 if target
                     .as_ref()
                     .and_then(|t| t.kind)
-                    .is_some_and(|kind| !accepts(site.role, kind))
+                    .is_some_and(|kind| !accepts(f.symbols.grammar, site.role, kind))
                 {
                     continue;
                 }

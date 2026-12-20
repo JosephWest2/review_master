@@ -13,9 +13,9 @@ typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not.
 
 Wrong today: `extends`, `implements`, `instanceof` and a trait `use` inside a class ignore the
 file's `use` import and jump to the same-namespace class, and `use function` is ignored, so the
-call jumps to a same-namespace function of that name. `count($xs)` jumps to a
-variable `$count`, and a named argument `length:` jumps to a variable `$length`. Constants,
-enum cases and catch variables are not recognised, and `composer.json` is not read.
+call jumps to a same-namespace function of that name. A named argument `length:` jumps to a
+variable `$length`. Constants, enum cases and catch variables are not recognised, and
+`composer.json` is not read.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespaces](#imports-and-namespaces), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -44,7 +44,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | A method call on a variable set by `new` | `$w = new Widget(); $w->draw();` | A list of every `draw`, in no particular order of class. | List | `all.mem.member-access-lists` |
 | A static method | `Widget::make()` | A list, even with one candidate, without `Widget`'s first. | Gap, to fix | `php.mem.named-type-access` [#370](https://github.com/JosephWest2/review_master/issues/370) |
 | The class before `::` | `Bill::cost()` and `$Bill::cost()` | `Bill` jumps to the class. `$Bill` jumps to the variable. | Works | `php.def.class-qualifier-vs-variable` |
-| A function whose name a variable shares | `$count = count($xs);` | The call `count` jumps to the variable `$count`. | Wrong, to fix | `php.def.variable-and-function-share-a-name` [#306](https://github.com/JosephWest2/review_master/issues/306) |
+| A function whose name a variable shares | `$count = count($xs);` | The call `count` never names the variable or a property: here it gets nothing, as a built-in with no card. `$f()` calls through `$f` and jumps to the variable. | Works | `php.def.variable-and-function-share-a-name` |
 | A named argument | `function g($length) { return array_slice([1, 2, 3], 0, length: 2); }` | The label `length` jumps to the parameter `$length`. | Wrong, to fix | `php.def.named-argument-label` [#305](https://github.com/JosephWest2/review_master/issues/305) |
 
 ## Imports and namespaces

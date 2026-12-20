@@ -10,7 +10,7 @@ class Basket {
         int size = 2;
         //  ^ def local
         return size() + size;
-        //     ^ jump method; known failure: gets jump local
+        //     ^ jump method
         //              ^ jump local
     }
 
@@ -19,5 +19,20 @@ class Basket {
         int n = 2;
         return size() + n;
         //     ^ jump method
+    }
+}
+
+// A field and a method of the same name, as in Guava's GeneralRange
+// (`hasUpperBound` and `hasUpperBound()`): a call names the method.
+class Range {
+    private final boolean bounded = true;
+    //                    ^ def field
+    boolean bounded() { return bounded; }
+    //      ^ def bounded-method
+
+    boolean check() {
+        return bounded() && this.bounded();
+        //     ^ jump bounded-method
+        //                       ^ jump bounded-method
     }
 }
