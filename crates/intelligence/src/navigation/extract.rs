@@ -1592,9 +1592,8 @@ fn javascript_alias<'t>(
     node: Node<'t>,
     source: &str,
 ) -> Option<Node<'t>> {
-    let scopes = aliases
-        .get(&source[node.byte_range()])
-        .filter(|_| node.kind() == "identifier")?;
+    let name = (node.kind() == "identifier").then(|| &source[node.byte_range()])?;
+    let scopes = aliases.get(name)?;
     let (_, value) = scopes
         .iter()
         .rev()
