@@ -43,11 +43,18 @@ export function paneOf(code: HTMLElement, side: string): Pane {
     ? code.querySelector<HTMLElement>(`.row [data-side=${side}]`)
     : null;
   const own = cell?.getBoundingClientRect();
+  // Within the window too, where the window is smaller than the layout.
+  const { clientWidth, clientHeight } = document.documentElement;
   return {
     left: Math.max(view.left, own?.left ?? view.left) + 8,
-    right: Math.min(view.left + code.clientWidth, own?.right ?? Infinity) - 8,
-    top: view.top + margin,
-    bottom: view.top + code.clientHeight - margin,
+    right:
+      Math.min(
+        view.left + code.clientWidth,
+        own?.right ?? Infinity,
+        clientWidth,
+      ) - 8,
+    top: Math.max(view.top, 0) + margin,
+    bottom: Math.min(view.top + code.clientHeight, clientHeight) - margin,
   };
 }
 

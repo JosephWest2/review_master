@@ -210,12 +210,7 @@ function NavigationPanel(props: PanelProps) {
       pinned = undefined;
       if (!position) return;
       createEffect(
-        on([props.viewer, l.opened], () => position.jump(), { defer: true }),
-      );
-      createEffect(
-        on(l.landed, (id) => id !== l.opened() && position.moved(), {
-          defer: true,
-        }),
+        on([props.viewer, l.landed], () => position.moved(), { defer: true }),
       );
       onCleanup(position.destroy);
     }),

@@ -52,17 +52,9 @@ export function locationLists(
   // its row has been painted before measuring the space for the list.
   let sequence = 0;
   const [landed, setLanded] = createSignal(0);
-  // A jump that opens one of the list's results holds an open list still.
-  // Any other cursor move does so only if it lands under the list.
-  const [opened, setOpened] = createSignal(0);
-  let opening = false;
   function beginJump() {
     const id = ++sequence;
-    const result = opening;
-    return () => {
-      if (result) setOpened(id);
-      setLanded(id);
-    };
+    return () => setLanded(id);
   }
   // Search has a streaming cursor. An agent list follows the checked
   // target actually opened, including Back, Forward and cancelled jumps.
@@ -102,12 +94,7 @@ export function locationLists(
     if (!current?.locations[i] || current.locations[i].status === "unverified")
       return;
     setCursor(i);
-    opening = true;
-    try {
-      visit(current.snapshot, current.locations[i], current.origin?.());
-    } finally {
-      opening = false;
-    }
+    visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
     const entries = list()?.locations ?? [];
@@ -130,7 +117,6 @@ export function locationLists(
     beginJump,
     jumped: () => sequence,
     landed,
-    opened,
   };
 }
 export type Locations = ReturnType<typeof locationLists>;
