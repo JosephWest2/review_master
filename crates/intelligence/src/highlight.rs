@@ -576,6 +576,14 @@ mod tests {
         use Grammar::*;
         for (path, grammar) in [
             ("Dockerfile", Dockerfile),
+            ("Dockerfile.alpine", Dockerfile),
+            ("Containerfile.dev", Dockerfile),
+            // A known extension keeps its language.
+            ("Dockerfile.md", Markdown),
+            ("Containerfile.md", Markdown),
+            ("Dockerfile.py", Python),
+            ("Dockerfile.sh", Shell),
+            ("Makefile.toml", Toml),
             ("Containerfile", Dockerfile),
             ("app.dockerfile", Dockerfile),
             ("Makefile", Make),
@@ -590,6 +598,7 @@ mod tests {
         ] {
             assert_eq!(Grammar::detect(path, ""), Some(grammar), "{path}");
         }
+        assert!(Grammar::detect("Dockerfile.py", "").unwrap().navigable());
     }
 
     #[test]

@@ -48,15 +48,28 @@ pub enum Grammar {
 impl Grammar {
     pub fn detect(path: &str, first_line: &str) -> Option<Self> {
         let name = path.rsplit('/').next()?;
+        Self::detect_name(name, first_line).or_else(|| Self::named_file(name))
+    }
+
+    /// Configuration files known by name alone. These only apply when the
+    /// extension and first line name no language, so `Dockerfile.md` stays
+    /// Markdown while `Dockerfile.dev` is a Dockerfile.
+    fn named_file(name: &str) -> Option<Self> {
+        Some(match name {
+            "Dockerfile" | "Containerfile" => Self::Dockerfile,
+            _ if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") => {
+                Self::Dockerfile
+            }
+            "Makefile" | "makefile" | "GNUmakefile" => Self::Make,
+            ".editorconfig" | ".gitconfig" | ".gitmodules" | "setup.cfg" => Self::Ini,
+            _ => return None,
+        })
+    }
+
+    fn detect_name(name: &str, first_line: &str) -> Option<Self> {
         match name {
             "Cargo.lock" | "Pipfile" | "poetry.lock" => return Some(Self::Toml),
             ".bashrc" | ".profile" | ".bash_profile" | ".zshrc" => return Some(Self::Shell),
-            "Dockerfile" | "Containerfile" => return Some(Self::Dockerfile),
-            "Makefile" | "makefile" | "GNUmakefile" => return Some(Self::Make),
-            ".editorconfig" | ".gitconfig" | ".gitmodules" | "setup.cfg" => return Some(Self::Ini),
-            _ if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") => {
-                return Some(Self::Dockerfile);
-            }
             _ => {}
         }
         if let Some((_, ext)) = name.rsplit_once('.') {
