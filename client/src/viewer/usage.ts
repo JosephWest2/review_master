@@ -72,6 +72,21 @@ export function placeNavigation(
         { width: definition ? 260 : 320, wide: definition ? 464 : 768, float },
         keep,
       );
+    // Rows wholly inside the list's viewport, or all of them.
+    const shown = () => {
+      const list = panel.querySelector<HTMLElement>(".results");
+      const rows = list?.querySelectorAll("button") ?? [];
+      if (!list || !rows.length) return 3;
+      const end =
+        list.getBoundingClientRect().top +
+        list.clientTop +
+        list.clientHeight +
+        1;
+      let count = 0;
+      for (const row of rows)
+        if (row.getBoundingClientRect().bottom <= end) count++;
+      return count === rows.length ? 3 : count;
+    };
     // A list that can't show its first result gives up a kept box, then
     // uses the window in a short reader.
     const clipped = () => {
@@ -86,12 +101,47 @@ export function placeNavigation(
           1
       );
     };
-    kept = at(false, kept);
+    // While the code scrolls, a list above or below the name stays on
+    // that side instead of flipping as the room on each side changes.
+    const vertical = scrolled ? side : undefined;
+    scrolled = false;
+    let float = false;
+    kept = at(false, kept ?? vertical);
+    // Uses can need more room than the card had above or below the name.
+    if (kept && kept !== vertical && kept.arrow !== "left" && !definition) {
+      const before = shown();
+      if (before < 3) {
+        const box = kept;
+        kept = at(false);
+        if (shown() <= before) kept = at(false, box);
+      }
+    }
     if (clipped()) kept = at(false);
-    if (!kept && clipped()) kept = at(true);
+    if (!kept && clipped()) {
+      float = true;
+      kept = at(true);
+    }
+    const arrow = panel.dataset.arrow;
+    side =
+      arrow === "up" || arrow === "down"
+        ? {
+            arrow,
+            left: Number.parseFloat(panel.style.left),
+            dy: 0,
+            width: panel.offsetWidth,
+            outside: float,
+          }
+        : undefined;
+    if (kept === vertical) kept = undefined;
   };
+  let side: Kept | undefined;
+  let scrolled = false;
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(place);
+  };
+  const scroll = () => {
+    scrolled = true;
+    schedule();
   };
 
   // Keep the panel still. Scroll the source so an opened result isn't under
@@ -183,7 +233,7 @@ export function placeNavigation(
     place();
   });
   rows.observe(panel, { childList: true, subtree: true });
-  code.addEventListener("scroll", schedule, true);
+  code.addEventListener("scroll", scroll, true);
   return {
     jump,
     destroy() {
@@ -191,7 +241,7 @@ export function placeNavigation(
       cancelAnimationFrame(frame);
       observer.disconnect();
       rows.disconnect();
-      code.removeEventListener("scroll", schedule, true);
+      code.removeEventListener("scroll", scroll, true);
       canvas.style.marginTop = "";
       canvas.style.marginBottom = "";
     },
