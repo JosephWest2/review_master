@@ -17,6 +17,7 @@ declare none. Only a name from a package that no Java, Kotlin, Groovy or Scala f
 such as `java.util`, gets an outside answer, and only where nothing in the snapshot can take the
 name first: an inherited member, or an enum constant in a `case` label, gives a list instead. A
 name in a declared package that the index does not know gets nothing.
+
 In a project that mixes Java with Kotlin, Groovy or Scala, a name a Java class inherits from a
 superclass in one of those languages can be answered as outside this project.
 
