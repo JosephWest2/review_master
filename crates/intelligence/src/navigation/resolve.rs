@@ -1,11 +1,13 @@
 mod builtins;
 mod cs;
+mod exports;
 mod go;
 mod java;
 mod modules;
 use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
+pub(super) use exports::ExportMap;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
@@ -128,7 +130,15 @@ impl File {
     }
 }
 
-fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
+fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
+    // A C macro replaces an enum constant of its name, as in
+    // `enum { X = 1 }; #define X X`.
+    if badge != Badge::BestMatches
+        && hits.iter().any(|(_, d)| d.kind == Kind::Macro)
+        && hits.iter().any(|(f, d)| c_enum_constant(f, d))
+    {
+        hits.retain(|(f, d)| !c_enum_constant(f, d));
+    }
     if let [(f, d)] = hits.as_slice()
         && badge != Badge::BestMatches
     {
@@ -171,6 +181,11 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
+}
+/// A C enum constant named outside its enum, from the end of its enumerator,
+/// keeps its enum as owner, for display, but is named without it.
+pub(super) fn c_enum_constant(f: &File, d: &Definition) -> bool {
+    f.symbols.grammar == Grammar::C && d.kind == Kind::Constant && d.hidden.end > 0
 }
 /// The declaration whose own name `n` is, other than a parameter.
 fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
@@ -270,6 +285,24 @@ impl Index {
             .definitions
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
+        // A namespace in a PHP name declares nothing. The first one can be
+        // a `use` alias.
+        if g == Php && n.qualified && n.receiver.as_deref().is_none_or(|r| !r.ends_with('\\')) {
+            let mut alias = (f.symbols.imports.iter())
+                .filter(|i| {
+                    n.receiver.is_none()
+                        && !i.function
+                        && i.scope.contains(&n.byte)
+                        && i.alias.eq_ignore_ascii_case(name)
+                })
+                .map(|i| (f, i))
+                .peekable();
+            return match alias.peek() {
+                Some(_) => self.resolve_imports(f, n, None, alias, Vec::new()),
+                None => None,
+            }
+            .unwrap_or(Answer::None);
+        }
         let mut hint = None;
         if n.role == Role::Key
             && let Some(ty) = n.receiver.as_deref()
@@ -365,6 +398,10 @@ impl Index {
                     }
                 }
                 return self.ranked(f, n, known, expand, None);
+            }
+            if g == Php && receiver.ends_with('\\') {
+                return (self.php_qualified(f, n, receiver))
+                    .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
             }
             if matches!(
                 (g, receiver),
@@ -501,6 +538,16 @@ impl Index {
         {
             return None;
         }
+        if let Some(d) = own_declaration.filter(|d| c_enum_constant(f, d)) {
+            return Some(answer(vec![(f, d)], Badge::Scoped));
+        }
+        // A macro replaces an enum constant of its name from where it is
+        // defined, which neither scope says.
+        let defined = |d: &Definition| f.symbols.names[d.pos as usize].byte <= n.byte;
+        let macro_named = g == C && f.named(name).any(|d| d.kind == Kind::Macro && defined(d));
+        let enum_named = g == C
+            && (f.named(name))
+                .any(|d| c_enum_constant(f, d) && d.scope.contains(&n.byte) && !d.hidden_at(n));
         let own_function = own_declaration.is_some_and(|d| {
             matches!(g, Go | Rust | C | CSharp) && matches!(d.kind, Kind::Function | Kind::Method)
         });
@@ -510,7 +557,10 @@ impl Index {
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
-            if own_function && d.kind == Kind::Parameter {
+            if own_function && d.kind == Kind::Parameter
+                || macro_named && c_enum_constant(f, d)
+                || enum_named && d.kind == Kind::Macro && !defined(d)
+            {
                 continue;
             }
             // A Go case variable is declared before its scope begins.
@@ -546,6 +596,7 @@ impl Index {
             if !d.local
                 && d.owner.is_some()
                 && d.class.is_none()
+                && !c_enum_constant(f, d)
                 && (d.owner.as_deref() != f.owner(n)
                     || matches!(
                         g,
@@ -819,6 +870,54 @@ impl Index {
         imported
     }
 
+    /// PHP's `\\App\\User`, `Models\\User` after `use App\\Models` and
+    /// `namespace\\User` name a declaration in that namespace. With none in
+    /// the repository the name keeps the list.
+    fn php_qualified<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        prefix: &str,
+    ) -> Option<Answer<'a>> {
+        let path = prefix.trim_end_matches('\\');
+        let here = &*f.symbols.package;
+        let namespace = if let Some(path) = path.strip_prefix('\\') {
+            path.to_owned()
+        } else if here == "?" {
+            // A file with several namespaces has none of its own.
+            return None;
+        } else {
+            let (first, rest) = path
+                .split_once('\\')
+                .map_or((path, None), |(a, b)| (a, Some(b)));
+            let base = if first.eq_ignore_ascii_case("namespace") {
+                here.to_owned()
+            } else if let Some(i) = f.symbols.imports.iter().find(|i| {
+                !i.function && i.scope.contains(&n.byte) && i.alias.eq_ignore_ascii_case(first)
+            }) {
+                [&*i.module, &*i.name].join("\\")
+            } else {
+                [here, first].join("\\")
+            };
+            let base = base.trim_start_matches('\\');
+            rest.map_or(base.to_owned(), |rest| format!("{base}\\{rest}"))
+        };
+        let hits = (self.candidates(f, &n.name))
+            .filter(|(other, d)| {
+                other.symbols.package == namespace
+                    && d.owner.is_none()
+                    && !matches!(d.kind, Kind::Variable | Kind::Parameter)
+                    && accepts_definition(f, n, d)
+            })
+            .collect::<Vec<_>>();
+        let badge = match hits.iter().all(|(other, _)| std::ptr::eq(*other, f)) {
+            _ if self.incomplete => Badge::BestMatches,
+            true => Badge::Scoped,
+            false => Badge::Resolved,
+        };
+        (!hits.is_empty()).then(|| answer(hits, badge))
+    }
+
     fn ranked<'a>(
         &'a self,
         f: &'a File,
@@ -831,7 +930,7 @@ impl Index {
         let name = &*n.name;
         // Local method replacements aren't in the snapshot name index.
         // Offer them alongside the module's exports only in their scope.
-        let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
+        let js = (family(g) == Grammar::Typescript && n.receiver.is_some())
             .then(|| f.named(name))
             .into_iter()
             .flatten()
@@ -840,7 +939,15 @@ impl Index {
                     && d.js_member
                     && d.scope.contains(&n.byte)
                     && f.symbols.names[d.pos as usize].receiver == n.receiver
-            })
+            });
+        // So is a C enum constant in a block of the file, which an `#if` or a
+        // misread can leave a use outside of.
+        let c = (g == Grammar::C)
+            .then(|| f.named(name))
+            .into_iter()
+            .flatten();
+        let mut replacements = js
+            .chain(c.filter(|d| d.local && c_enum_constant(f, d)))
             .peekable();
         let known = known
             && (g != Grammar::Rust
@@ -1078,6 +1185,17 @@ impl Index {
     /// in the files whose `changed` matches. A use counts only where go to
     /// definition jumps to `t`, so a shadowing or unrelated name stays out.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
+        // A JavaScript default import names the default export, whatever its
+        // local name, when its module exports this declaration as `default`.
+        let js = family(from.symbols.grammar) == Grammar::Typescript;
+        let default = |f: &File, i: &Import| {
+            js && i.name == "default"
+                && (self.js_imported(f, &i.module, "default").decls.iter())
+                    .filter_map(|&d| self.js_declaration(d))
+                    .any(|(file, d)| {
+                        file.path == t.path && file.symbols.names[d.pos as usize].span == t.span
+                    })
+        };
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1087,6 +1205,7 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
+                    || default(f, i)
                 {
                     bound.push((&*i.alias, id as u32));
                 }
