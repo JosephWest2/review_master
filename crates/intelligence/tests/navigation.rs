@@ -5061,6 +5061,133 @@ fn references_follow_renamed_imports() {
     );
 }
 
+// Where used follows a default import under any local name (#313). An
+// unrelated declaration spelled like the local name is not a use.
+#[test]
+fn references_follow_default_imports() {
+    let make = "export default function make(){}\nmake()";
+    let app = "import build from './make'\nbuild()";
+    let mut index = Index::default();
+    add(&mut index, "make.ts", make, false);
+    add(&mut index, "a.ts", app, false);
+    add(&mut index, "u.ts", "function build(){}\nbuild()", false);
+    assert_eq!(
+        uses(&index, "make.ts", make, "make"),
+        ["a.ts:1:8", "a.ts:2:1", "make.ts:2:1"]
+    );
+    assert_eq!(
+        uses(&index, "a.ts", app, "build()"),
+        ["a.ts:1:8", "a.ts:2:1", "make.ts:2:1", "u.ts:2:1"]
+    );
+}
+
+// A renamed import through a barrel file is a use where go to definition
+// jumps through the re-export (#313).
+#[test]
+fn references_follow_renamed_imports_through_a_barrel() {
+    let work = "export function work(){}";
+    let mut index = Index::default();
+    add(&mut index, "lib/work.ts", work, false);
+    add(&mut index, "lib/index.ts", "export * from './work';", false);
+    add(
+        &mut index,
+        "a.ts",
+        "import {work as task} from './lib'\ntask()",
+        false,
+    );
+    assert_eq!(
+        uses(&index, "lib/work.ts", work, "work"),
+        ["a.ts:1:17", "a.ts:1:9", "a.ts:2:1"]
+    );
+}
+
+// A chain of re-exports is followed to its end, up to a length no real
+// project reaches. A longer chain gives a list, never a jump.
+#[test]
+fn reexport_chains_have_a_length_limit() {
+    for (length, jumps) in [(30, true), (40, false)] {
+        let mut index = Index::default();
+        add(&mut index, "m0.ts", "export function work() {}", false);
+        for i in 1..=length {
+            let barrel = format!("export * from './m{}';", i - 1);
+            add(&mut index, &format!("m{i}.ts"), &barrel, false);
+        }
+        let app = format!("import {{ work }} from './m{length}';\nwork();");
+        add(&mut index, "app.ts", &app, false);
+        let answer = lookup(&index, "app.ts", &app, "work");
+        assert_eq!(
+            matches!(answer, Answer::Jump { .. }),
+            jumps,
+            "{length}: {answer:?}"
+        );
+    }
+}
+
+// Where a limit cut short what was read of a module's exports, a lookup
+// through it gives a list or nothing, never a jump chosen from the part that
+// was read. A long export statement is still read in full.
+#[test]
+fn cut_export_lists_give_no_jump() {
+    let app = "import { x } from './barrel';\nx;";
+    let answer = |barrel: &str, far: Option<&str>| {
+        let mut index = Index::default();
+        add(&mut index, "real.ts", "export const x = 'real';", false);
+        add(&mut index, "other.ts", "export const x = 'other';", false);
+        if let Some(far) = far {
+            add(&mut index, far, "export const w = 'far';", false);
+        }
+        add(&mut index, "barrel.ts", barrel, false);
+        add(&mut index, "app.ts", app, false);
+        format!("{:?}", lookup(&index, "app.ts", app, "x"))
+    };
+    let names = |count: usize, spelling: &str| {
+        (0..count)
+            .map(|k| format!("{spelling}{k}"))
+            .collect::<Vec<_>>()
+            .join(",\n")
+    };
+    let star = "export * from './other';";
+    // Past 1,024 entries, the explicit `export { x }` is dropped.
+    let many = names(1100, "n");
+    let barrel =
+        format!("{star}\nexport {{ {many} }} from './many';\nexport {{ x }} from './real';");
+    let a = answer(&barrel, None);
+    assert!(!a.starts_with("Jump"), "{a}");
+    // A module path over 512 bytes.
+    let dir = "d".repeat(520);
+    let barrel = format!("const w = 'local';\nexport {{ w as x }} from './{dir}/m';\n{star}");
+    let a = answer(&barrel, Some(&format!("{dir}/m.ts")));
+    assert!(!a.starts_with("Jump"), "{a}");
+    // An import over 8 KiB is not read, so the export list that names it
+    // cannot be followed, and `export *` does not stand in for it.
+    let long = names(600, "a_rather_long_imported_name_");
+    let barrel = format!("import {{ {long}, x }} from './real';\nexport {{ x }};\n{star}");
+    let a = answer(&barrel, None);
+    assert!(!a.starts_with("Jump"), "{a}");
+    // An export statement over 8 KiB is read in full.
+    let barrel = format!("{star}\nexport {{ {long}, x }} from './real';");
+    let a = answer(&barrel, None);
+    assert!(a.contains("real.ts") && a.starts_with("Jump"), "{a}");
+    // Past 20,000 names gathered through `export *`, the rest are not read.
+    let mut index = Index::default();
+    let mut barrel = String::new();
+    for p in 0..20 {
+        let names = names(1024, &format!("p{p}_"));
+        add(
+            &mut index,
+            &format!("p{p}.ts"),
+            &format!("export {{ {names} }} from './z';"),
+            false,
+        );
+        barrel.push_str(&format!("export * from './p{p}';\n"));
+    }
+    add(&mut index, "other.ts", "export const x = 'other';", false);
+    add(&mut index, "barrel.ts", &format!("{barrel}{star}"), false);
+    add(&mut index, "app.ts", app, false);
+    let a = format!("{:?}", lookup(&index, "app.ts", app, "x"));
+    assert!(!a.starts_with("Jump"), "{a}");
+}
+
 // C# names the declaration in the alias's target path.
 #[test]
 fn references_follow_csharp_using_aliases() {
