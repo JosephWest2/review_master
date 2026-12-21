@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
 
@@ -102,6 +102,15 @@ fn main() { println!("{}", width("ab".into())); }
           "console.log(item2);",
         ].join("\n"),
       );
+    // A renamed file, with unchanged, removed and added lines.
+    const renamed = [
+      "function inner(local: number) { return local; }",
+      "const value = inner(3);",
+      ...Array(6).fill("// unchanged"),
+      n === 1 ? "let old = inner(value);" : "let fresh = inner(value + 1);",
+    ].join("\n");
+    rmSync(join(repo, "rb.ts"), { force: true });
+    file(n === 1 ? "rb.ts" : "rn.ts", renamed);
     file(
       "counts.ts",
       [
@@ -237,6 +246,7 @@ foreign = "1"
       { path: "receipt.rs" },
       { path: "included.rs" },
       ...examples.map(({ path }) => ({ path })),
+      { path: "rn.ts" },
     ],
   };
   const review = JSON.parse(
@@ -542,17 +552,20 @@ export async function followNames(page) {
     await page.locator(".peek").waitFor({ state: "detached" });
     // In a comparison, f makes the pointed line's occurrence current on
     // either side: removed, added, and both columns of an unchanged line.
-    const currentAt = async (y) => {
+    const currentAt = async (y, name = "local") => {
       await press("f");
-      const handle = await page.waitForFunction((y) => {
-        const match = CSS.highlights.get("current-match")?.values().next().value;
-        const box = match?.getBoundingClientRect();
-        const status = document.querySelector(".findBar")?.textContent ?? "";
-        const place = status.match(/\d+ \/ \d+/)?.[0];
-        return match?.toString() === "local" && Math.abs((box.top + box.bottom) / 2 - y) < 4
-          ? place
-          : undefined;
-      }, y);
+      const handle = await page.waitForFunction(
+        ({ y, name }) => {
+          const match = CSS.highlights.get("current-match")?.values().next().value;
+          const box = match?.getBoundingClientRect();
+          const status = document.querySelector(".findBar")?.textContent ?? "";
+          const place = status.match(/\d+ \/ \d+/)?.[0];
+          return match?.toString() === name && Math.abs((box.top + box.bottom) / 2 - y) < 4
+            ? place
+            : undefined;
+        },
+        { y, name },
+      );
       const place = await handle.jsonValue();
       await press("Escape");
       await bar.waitFor({ state: "detached" });
@@ -589,6 +602,31 @@ export async function followNames(page) {
     }
     await press("s");
     await page.locator(".code:not(.split) .row").first().waitFor();
+    // Peek of either side of a renamed open file, under the old path on
+    // the base side.
+    await page.locator(".item .itemLink").filter({ hasText: "rn.ts" }).click();
+    await page.locator('.code[aria-label="rn.ts"] .source').first().waitFor();
+    const unchanged = async () => {
+      const b = await nameBox(page.locator(".code"), "function inner", "inner", "head");
+      return (b.top + b.bottom) / 2;
+    };
+    for (const [line, side, path] of [
+      ["let old", "base", "rb.ts"],
+      ["let fresh", "head", "rn.ts"],
+    ]) {
+      await point(page, line, "inner", side);
+      await press("v");
+      const excerpt = page
+        .locator(`.peek[data-side=${side}][data-path="${path}"] .excerpt code`)
+        .filter({ hasText: "function inner" });
+      await excerpt.waitFor();
+      await hover(await textBox(excerpt, "inner"));
+      assert.equal(await currentAt(await unchanged(), "inner"), "1 / 4");
+      await press("Escape");
+      await page.locator(".peek").waitFor({ state: "detached" });
+    }
+    await page.goBack();
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await point(page, "twice(local)", "twice");
     const geometry = () =>
       card.evaluate((element) => {

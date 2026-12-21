@@ -412,13 +412,18 @@ export function searchTools(
     const head = Number(row?.head);
     const column =
       [...(code.textContent ?? "").slice(0, found.index)].length + 1;
-    // Search reports an unchanged line once, on the head side.
+    // Peek shows the open file when it shows that side's path, which for
+    // the base of a renamed file is its old path. Search reports an
+    // unchanged line once, on the head side.
+    const side = peek?.dataset.side;
+    const open =
+      side === "base" ? (viewer()?.rows.page?.previous ?? path()) : path();
     const at =
-      peek?.dataset.path !== path() || !peek?.dataset.side || !line
+      !open || peek?.dataset.path !== open || !side || !line
         ? undefined
         : head
           ? { side: "head", line: head, column }
-          : { side: peek.dataset.side, line, column };
+          : { side, line, column };
     return { word: found.word, at };
   }
   function pick() {
