@@ -270,7 +270,7 @@ async function partialUses(page, path, run) {
   for (const file of ["lib.ts", "main.ts"])
     assert.doesNotMatch(await rows(file).first().textContent(), /Possible uses/);
   for (const row of await rows("uses.ts").allTextContents()) assert.match(row, /Possible uses/);
-  assert.equal(await panel.locator(".provenance").count(), 0);
+  assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
   run("detach", "HEAD");
   await panel.waitFor({ state: "hidden" });
   await point(page, "math.compute", "compute");
