@@ -425,7 +425,7 @@ impl Index {
                     if receiver == "static" {
                         let mut hits = hits;
                         hits.extend(self.php_redeclared(f, n, owner));
-                        let badge = if self.incomplete {
+                        let badge = if self.unsure(g, name) {
                             Badge::BestMatches
                         } else {
                             Badge::Scoped
