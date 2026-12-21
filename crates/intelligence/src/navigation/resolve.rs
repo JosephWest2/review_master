@@ -575,7 +575,9 @@ impl Index {
         // declaration's own name names itself.
         if g == Java
             && scoped.iter().any(|(_, d)| d.java_component)
-            && let Some(&own) = scoped.iter().find(|(_, d)| f.symbols.names[d.pos as usize].byte == n.byte)
+            && let Some(&own) = scoped
+                .iter()
+                .find(|(_, d)| f.symbols.names[d.pos as usize].byte == n.byte)
         {
             scoped = vec![own];
         }
@@ -804,7 +806,9 @@ impl Index {
         // A Java declaration's own name, such as a for-each variable's
         // before its scope, names that declaration and never an import.
         if g == Java
-            && let Some(own) = f.named(name).find(|d| f.symbols.names[d.pos as usize].byte == n.byte)
+            && let Some(own) = f
+                .named(name)
+                .find(|d| f.symbols.names[d.pos as usize].byte == n.byte)
             && let Some(other) = &imported
             && !matches!(other, Answer::Jump { target, .. }
                 if target.path == f.path && target.span == f.location(own).span)
