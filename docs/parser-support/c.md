@@ -4,8 +4,8 @@ Functions, prototypes, structs, unions and enums with a body, typedefs, enum con
 macros, global and local variables, parameters and labels are recognised. A forward declaration
 (`struct S;`) and names a macro creates are not. A name declared in the same file jumps to its declaration, and so does a name declared
 in a header the file includes with quotes. Fields (`p->x`, `s.x`) always give a list, with the
-fields of the variable's declared struct first. Enum constants and names declared in files that
-are not included also give a list. A prototype with its definition in the same file, and
+fields of the variable's declared struct first. Names declared in files that are not included
+give a list. A prototype with its definition in the same file, and
 `typedef struct Foo {…} Foo`, give a list of two.
 
 Standard headers such as `<stdio.h>` are not read, macros are not expanded, and there are no
@@ -27,10 +27,10 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | Forward declaration | `struct S;` | No. It is a use of `S`, not a declaration. | Works | `c.def.top-level-kinds` |
 | Typedef | `typedef int Count;` | Yes. `Count total;` jumps to it. | Works | `c.def.top-level-kinds` |
 | Typedef with the same name as its struct | `typedef struct Foo { int x; } Foo;` | Both are declarations, so `Foo` gives a list of two items on the same line. | Gap, to fix | `c.def.typedef-struct-same-name` [#318](https://github.com/JosephWest2/review_master/issues/318) |
-| Enum constant | `enum Color { RED };` | Yes, but every use gives a list, even in the same file. | Gap, to fix | `c.def.enum-constants` [#354](https://github.com/JosephWest2/review_master/issues/354) |
+| Enum constant | `enum Color { RED };` | Yes, in the scope around the enum. A use jumps to it in the same file and through an included header; a macro of the same name wins. | Works | `c.def.enum-constants` |
 | Field | `struct P { int x; };` | Yes. Uses give a list (see uses below). | Works | `c.def.top-level-kinds` |
 | Nested struct field and bit-field | `struct Outer { struct Inner { int depth; } in; int bits : 3; };` | Yes. `o->in.depth` and `o->bits` give a list of one. | List | `c.mem.member-access-ranked` |
-| Constant of an anonymous enum | `enum { MAX_ITEMS = 8 };` | Yes. A use gives a list of one. | Gap, to fix | `c.def.enum-constants` [#354](https://github.com/JosephWest2/review_master/issues/354) |
+| Constant of an anonymous enum | `enum { MAX_ITEMS = 8 };` | Yes. A use jumps to it, as for a named enum. | Works | `c.def.enum-constants` |
 | Macro | `#define LIMIT 10`, `#define SQ(x) ((x) * (x))` | Yes. `LIMIT` and `SQ(y)` jump to the `#define` in the same file. A macro parameter inside the body gets nothing. | Works<br>Not supported | `c.def.top-level-kinds`<br>`c.def.macros-not-expanded` |
 | Global variable | `int counter;` | Yes. A use in the same file jumps to it. | Works | `all.def.lexical-scope-jump` |
 | Local variable | `int count = sizeof(count), next = sizeof(count);` | Yes, from the end of its own declarator, so its own initializer already sees it. | Works | `c.def.declarator-visibility` |

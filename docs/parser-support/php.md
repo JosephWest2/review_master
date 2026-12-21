@@ -8,8 +8,7 @@ assignment. Variables assigned by `[$a, $b] = …` or `list($a, $b) = …` get n
 
 Any other method call is a list (`$w->draw()`, `Widget::make()`). A parameter type
 (`Widget $p`, `?Widget $p`) puts that class's methods first. A variable set by `new Widget()`, a
-typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not. Qualified names
-(`\App\Models\User`) and `include` forms other than a quoted relative path give a list.
+typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not.
 
 Constants, enum cases and catch variables are not recognised, and `composer.json` is not read.
 
@@ -52,9 +51,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | A class `use` in a type position | `use Pricing\Bill; function f(Bill $b)` | Jump to the imported class, ahead of one in the same namespace. `new Bill()` too. | Works | `php.imp.class-use-precedence` |
 | `extends`, `implements` and `instanceof` | `use Lib\Base; class Child extends Base {}` with `App\Base` beside it | Jump to the imported `Lib\Base`, as in a type position. | Works | `php.imp.use-in-extends-implements-instanceof` |
 | A trait `use` inside a class | `use Lib\Loggable; class Svc { use Loggable; }` with `App\Loggable` beside it | Jump to the imported `Lib\Loggable`. | Works | `php.imp.trait-use-in-class` |
-| `include` and `require` | `require_once 'helpers.php'; helper();` | Jump, for a quoted path relative to the file. `require('x.php')` and `__DIR__ . '/x.php'` are ignored: a list. † | Gap, to fix | `php.imp.literal-relative-include` [#326](https://github.com/JosephWest2/review_master/issues/326) |
+| `include` and `require` | `require_once 'helpers.php'; helper();` | Jump, for a quoted path relative to the file, also in parentheses or after `__DIR__ .`. Other paths are not read. | Works | `php.imp.literal-relative-include` |
 | `use function` and `use const` | `use function Pricing\total; total();` | `total()` jumps to `Pricing\total`, ahead of a same-namespace `total`. A built-in (`use function strlen;`) is outside. Until a function declared inside a `function_exists` guard is read ([#409](https://github.com/JosephWest2/review_master/issues/409)), a guarded namespaced function gets nothing, and a guarded global one (`use function tap;`) gets a list of methods of that name, or a wrong outside answer where there are none. `use const` waits on constants ([#329](https://github.com/JosephWest2/review_master/issues/329)). | Works | `php.imp.use-function-and-const` |
-| Qualified names | `new \App\Models\User()` | A list of every `User`, never a jump. † | Gap, to fix | `php.imp.qualified-names` [#326](https://github.com/JosephWest2/review_master/issues/326) |
+| Qualified names | `new \App\Models\User()`, `new Models\User()`, `use App\Models\User;` | Jump to `User` in that namespace, read through a `use` alias or the file's namespace when the name has no leading `\`. Several give a list, and one not in the repository the list of every `User`. The namespaces in the name (`App`, `Models`) get nothing, except a first one that is a `use` alias. | Works | `php.imp.qualified-names` |
 | Composer autoloading | `use Vendor\External;` | `composer.json` is not read. An outside answer for classes not in the repository; committed `vendor/` classes are found by namespace. | Not supported | `php.imp.composer-psr4` |
 
 ## Documentation on hover
