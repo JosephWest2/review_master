@@ -377,11 +377,24 @@ async fn agent(
     } else {
         None
     };
-    if let Some(session) = session {
-        api.respond(api.dispatch(op, session, input).await)
+    let mut result = if let Some(session) = session {
+        api.dispatch(op, session, input).await
     } else {
-        api.respond(api.command_line(op, input).await)
+        api.command_line(op, input).await
+    };
+    // Every test that calls an operation also checks its declared format,
+    // and fails with this error where it differs.
+    if cfg!(debug_assertions)
+        && let Ok(value) = &result
+        && let Some(found) = op.mismatch(value)
+    {
+        let message = format!(
+            "{} result does not match its declared format: {found}",
+            op.name
+        );
+        result = Err(rvw_core::Error::Permanent(message));
     }
+    api.respond(result)
 }
 
 const CREDENTIAL: &str =

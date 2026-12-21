@@ -512,6 +512,10 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
     let attached = agent.call("attach_index", args.clone());
     assert_eq!(attached["occurrences"], 2);
     assert_eq!(attached["documents"], 1);
+    assert_eq!(
+        (&attached["skipped"], &attached["skipped_files"]),
+        (&json!(0), &json!([]))
+    );
     let revision = attached["commit"].as_str().unwrap();
     assert_eq!(
         h.rvw(&["index", "attach", revision, "../index.scip"]),
