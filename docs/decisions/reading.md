@@ -142,3 +142,25 @@ the language as upstream did.
 **Alternatives.** Waiting for upstream: the misreading stays. Vendoring a patched grammar: the
 same result, but the repository carries a generated parser and its upkeep. Working around the
 misreading in navigation: each new syntax needs its own repair, and highlighting stays wrong.
+
+## D37: Navigation reads `Cargo.toml`
+
+**Decision.** Rust navigation reads each package's library name and root, and the dependency
+tables of the importing file's package, so that `use other_crate::Thing` jumps to the crate in
+the same repository. Nothing is run, and a manifest that cannot be read leaves the answer as it
+was without it.
+
+**Status.** Accepted 2026-12-20 (option C on [#333](https://github.com/JosephWest2/review_master/issues/333)). Built.
+
+**Reason.** The crate name in a `use` line is set by Cargo, not by directory names: a dependency
+can be renamed, take its path from the workspace or have a library name of its own. On ten
+workspaces most cross-crate imports gave a list before this. Each new answer was checked: its
+crate against `cargo metadata`, its item against the `use` path from that crate's library root,
+and by hand where that check could not place it. Reading only these fields keeps it small and needs no toolchain.
+
+**What would change it.** An attached index or language server (D3) answering these imports.
+
+**Alternatives.** Matching crate names to directory names: wrong for renames and `[lib] name`.
+Reading the workspace's member list as well: dependencies already name the crates a file can
+see. Calling `cargo metadata`: needs a toolchain and can run build code.
+

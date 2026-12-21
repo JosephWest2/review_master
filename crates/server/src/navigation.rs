@@ -1032,6 +1032,10 @@ impl Blobs {
                     linked_paths |= linked && !name.contains('.');
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
+                        if name == "Cargo.toml" {
+                            // An unread manifest still marks its package.
+                            index.write().unwrap().add_rust_package(path, None);
+                        }
                     } else if !regular && Grammar::detect(path, "") == Some(Grammar::Rust)
                         || linked && linked_cargo_target(snapshot, path)
                     {
@@ -1073,7 +1077,10 @@ impl Blobs {
                     cargo.record(index, snapshot, path, bytes.as_deref());
                 }
                 if path.rsplit('/').next() == Some("Cargo.toml") {
-                    index.write().unwrap().add_rust_package(path);
+                    index
+                        .write()
+                        .unwrap()
+                        .add_rust_package(path, bytes.as_deref());
                 }
             }
             let cache = &self.parsed;
