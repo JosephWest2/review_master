@@ -1,0 +1,6 @@
+[workspace]
+members = ["app", "shapes", "geom", "tools", "broken"]
+
+[workspace.dependencies]
+shapes = { path = "shapes" }
+geometry = { package = "geom-core", path = "geom" }
