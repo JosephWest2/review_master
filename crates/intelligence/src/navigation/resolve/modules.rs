@@ -372,12 +372,20 @@ impl Index {
             // `use` declarations and globs, which can be followed, or not.
             if g == Grammar::Rust
                 && crates
-                && !vague
                 && let Some(module) = self.rust_module(origin, &i.module)
             {
-                let export = self.rust_export(module, wanted, origin);
-                let spaces = rust_modules::spaces(f, n);
-                reexported |= !export.settles(spaces);
+                // A name of no known namespace keeps the list wherever the
+                // module binds it through a `use`, as without following.
+                let binds = |j: &Import| !j.local && (j.alias == wanted || j.alias == "*");
+                let export = match vague {
+                    true => rust_modules::Export::UNKNOWN,
+                    false => self.rust_export(module, wanted, origin),
+                };
+                let spaces = rust_modules::spaces(f, n, statement.is_some());
+                reexported |= match vague {
+                    true => module.symbols.imports.iter().any(binds),
+                    false => !export.settles(spaces),
+                };
                 let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
                 for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
                     found = true;
@@ -439,16 +447,32 @@ impl Index {
         // name that a `pub use` re-exports, which is not followed.
         reexported |=
             crossed && statement.is_some() && hits.iter().all(|(_, d)| d.kind == Kind::Macro);
-        // Without an import of the name, the file's globs can supply it.
+        // Without an import of the name, the file's globs can supply it,
+        // but not to a name in a `use`, one a nested group that is not read
+        // may import, or a macro a `macro_rules!` in the crate may name first.
+        let spaces = rust_modules::spaces(f, n, false);
+        let grouped = || {
+            (f.symbols.rust_unread.iter())
+                .any(|(s, w)| s.contains(&n.byte) && (&**w == name || &**w == "*"))
+        };
+        let textual = || {
+            n.role == Role::Macro
+                && (self.candidates(f, name)).any(|(o, d)| {
+                    d.kind == Kind::Macro
+                        && self.rust_package(&o.path) == self.rust_package(&f.path)
+                })
+        };
         if globs
             && !vague
             && !named
+            && statement.is_none()
             && hits.is_empty()
+            && !grouped()
+            && !textual()
             && receiver.is_none()
             && let Some(export) = self.rust_globs(f, n, name)
-            && export.settles(rust_modules::spaces(f, n))
+            && export.settles(spaces)
         {
-            let spaces = rust_modules::spaces(f, n);
             let found = export
                 .hits
                 .into_iter()

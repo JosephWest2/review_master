@@ -15,3 +15,11 @@ macro_rules! audit {
     () => {};
 }
 pub(crate) use audit;
+
+// Modules and an alias named like an attribute, a binding and a parameter.
+pub mod test {}
+//      ^ def test-mod
+pub mod time {}
+//      ^ def time-mod
+pub type Result<T> = core::result::Result<T, ()>;
+//              ^ def alias-t

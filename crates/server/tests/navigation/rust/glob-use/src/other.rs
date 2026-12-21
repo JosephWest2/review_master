@@ -8,3 +8,6 @@ pub struct Ticket;
 fn price() {}
 // ^ def other-price
 pub fn refund() {}
+
+#[allow(dead_code)]
+pub(self) fn ledger() {}

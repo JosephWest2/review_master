@@ -4,6 +4,14 @@ mod shop;
 mod other;
 pub mod traced;
 pub mod gadget;
+pub mod component;
+mod error;
+pub use error::*;
+#[macro_export]
+macro_rules! mac {
+//           ^ def dep-mac
+    () => {};
+}
 
 pub use inner::Thing;
 pub use shop::*;

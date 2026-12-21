@@ -1276,7 +1276,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             exported,
             reach,
             js_member,
-            type_parameter: generic.is_some() || template_value,
+            type_parameter: generic.is_some()
+                || template_value
+                || g == Grammar::Rust && matches!(k, "type_parameter" | "const_parameter"),
             class_global: None,
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)

@@ -636,8 +636,11 @@ impl Grammar {
                     site.usage(&mut n, &mut pool);
                     // In a macro's tokens, a name before `::` is a path, and
                     // one before `!`, `(` or `::<` a macro or call. Any other
-                    // could be a field or a binding.
+                    // could be a field or a binding. An attribute's name is a
+                    // macro or built in, and a name in a pattern is usually a
+                    // new binding: their namespaces are not known either.
                     let parent = stack.last().map(|e| e.node.kind());
+                    let above = stack.iter().rev().nth(1).map(|e| e.node.kind());
                     let tokens = parent == Some("token_tree");
                     let next = source[node.end_byte()..].trim_start();
                     if self == Grammar::Rust
@@ -650,9 +653,10 @@ impl Grammar {
                     {
                         out.rust_paths.push(n.byte);
                     } else if self == Grammar::Rust
-                        && tokens
-                        && !next.starts_with(['!', '('])
-                        && !next.starts_with("::")
+                        && (tokens && !next.starts_with(['!', '(']) && !next.starts_with("::")
+                            || parent == Some("attribute")
+                            || parent == Some("scoped_identifier") && above == Some("attribute")
+                            || parent.is_some_and(|p| p.ends_with("_pattern")) && field != "type")
                     {
                         out.rust_vague.push(n.byte);
                     }

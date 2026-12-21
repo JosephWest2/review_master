@@ -9,3 +9,9 @@ pub fn traced(_: TokenStream, item: TokenStream) -> TokenStream {
 
 pub fn gadget() {}
 //     ^ def attrs-gadget
+
+#[proc_macro_derive(Component)]
+pub fn derive_component(item: TokenStream) -> TokenStream {
+//     ^ def derive-component
+    item
+}

@@ -205,7 +205,7 @@ impl Definition {
 
 /// How far a Rust item or `use` can be named from: inside its own module,
 /// in its crate (`pub(…)`), or from other crates (`pub`).
-#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Reach {
     #[default]
     Module,
@@ -288,7 +288,8 @@ pub struct Symbols {
     rust_inline: Vec<std::ops::Range<u32>>,
     // Rust names before `::`, which name a module or type, by position.
     rust_paths: Vec<u32>,
-    // Other Rust names in a macro's tokens, which may not be uses at all.
+    // Rust names whose namespace is not known: in a macro's tokens, an
+    // attribute's name, or a pattern.
     rust_vague: Vec<u32>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,

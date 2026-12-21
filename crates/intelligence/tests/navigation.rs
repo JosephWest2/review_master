@@ -5080,3 +5080,46 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
         assert!(!tree.root_node().has_error(), "{path} has a parse error");
     }
 }
+
+#[test]
+fn rust_glob_answers_are_lists_in_an_incomplete_index() {
+    let user = "use crate::model::*;\nfn sell() { price(); }";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "src/lib.rs", "mod model;\nmod user;", false);
+        add(&mut index, "src/model.rs", "pub fn price() {}", false);
+        add(&mut index, "src/user.rs", user, false);
+        let badge = match lookup(&index, "src/user.rs", user, "price") {
+            Answer::Jump { badge, .. } | Answer::Matches { badge, .. } => badge,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(badge == Badge::BestMatches, incomplete);
+    }
+}
+
+/// A `use` over 8 KiB is not read, so a module that globs this one cannot
+/// rule out another `price`.
+#[test]
+fn rust_a_module_with_unread_imports_may_supply_any_name() {
+    let names = (0..1024)
+        .map(|i| format!("price as p{i}"))
+        .collect::<Vec<_>>();
+    let big = format!("pub use crate::other::{{price, {}}};\n", names.join(", "));
+    let user = "use crate::big::*;\nuse crate::model::*;\nfn sell() { price(); }";
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "src/lib.rs",
+        "mod big;\nmod model;\nmod other;\nmod user;",
+        false,
+    );
+    add(&mut index, "src/big.rs", &big, false);
+    add(&mut index, "src/model.rs", "pub fn price() {}", false);
+    add(&mut index, "src/other.rs", "pub fn price() {}", false);
+    add(&mut index, "src/user.rs", user, false);
+    assert!(matches!(
+        lookup(&index, "src/user.rs", user, "price"),
+        Answer::Matches { .. }
+    ));
+}
