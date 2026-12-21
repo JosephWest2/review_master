@@ -106,11 +106,10 @@ impl Index {
         let g = f.symbols.grammar;
         // An unread file could declare a nearer container on the path, or
         // the type behind a `using` alias.
-        let unsure = self.unread_family(g)
-            && (n.receiver.iter())
-                .flat_map(|path| path.split(['.', ':']))
-                .chain([&*n.name])
-                .any(|part| self.unsure_spelled(f, part));
+        let unsure = (n.receiver.iter())
+            .flat_map(|path| path.split(['.', ':']))
+            .chain([&*n.name])
+            .any(|part| self.unsure_spelled(f, part));
         match binding {
             Binding::Definitions(mut hits) => {
                 if let ([hit], None) = (&hits[..], &n.receiver)

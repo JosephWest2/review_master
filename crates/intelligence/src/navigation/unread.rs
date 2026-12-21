@@ -2,7 +2,7 @@
 //! file, so an unread file can only change the answer for a name it spells,
 //! and only in its own language family. Go names are package scoped, so in Go
 //! the directory narrows it further.
-use super::{File, Import, Index, Occurrence, resolve};
+use super::{File, Import, Index, resolve};
 use crate::Grammar;
 use std::{
     cell::Cell,
@@ -173,19 +173,17 @@ impl Index {
             || self.unsure(g, &last.to_lowercase())
     }
 
-    /// Whether an unread file could add a declaration or a use of this name:
-    /// it may spell it, or be the module it is imported from. An answer is
-    /// also marked when its resolution consulted unread files (`noting`).
-    pub(super) fn unsure_name(&self, f: &File, n: &Occurrence) -> bool {
-        self.unread_family(f.symbols.grammar) && self.unsure_spelled(f, &n.name)
-    }
-
-    /// `unsure` for a name spelled in `f`, which may be an import alias.
+    /// Whether an unread file could add a declaration or a use of a name
+    /// spelled in `f`: it may spell it too, or be the module an import alias
+    /// names. An answer is also marked when its resolution consulted unread
+    /// files (`noting`).
     pub(super) fn unsure_spelled(&self, f: &File, name: &str) -> bool {
         let g = f.symbols.grammar;
-        self.unsure(g, name)
-            || (f.symbols.imports.iter())
-                .any(|i| *i.alias == *name && self.unsure_import(g, name, i))
+        self.incomplete
+            || self.unread.contains_key(&resolve::family(g))
+                && (self.unsure(g, name)
+                    || (f.symbols.imports.iter())
+                        .any(|i| *i.alias == *name && self.unsure_import(g, name, i)))
     }
 
     /// Whether some unread file of this family exists.

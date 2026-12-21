@@ -506,7 +506,7 @@ impl<'a> Identifier<'a> {
             span: self.span(),
             answer,
             doc: None,
-            incomplete: unsure || self.index.unsure_name(self.file, self.occurrence),
+            incomplete: unsure || self.index.unsure_spelled(self.file, &self.occurrence.name),
         }
     }
 }
@@ -818,7 +818,7 @@ impl Index {
         self.at(path, line, column)
             .map_or(self.incomplete, |(f, n)| {
                 let (_, unsure) = unread::noting(|| self.resolve(f, n, Expansion::Full));
-                unsure || self.unsure_name(f, n)
+                unsure || self.unsure_spelled(f, &n.name)
             })
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
