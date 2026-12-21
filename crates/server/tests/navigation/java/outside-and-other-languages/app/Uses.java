@@ -21,6 +21,7 @@ import sc.chained.Chained;
 import next.line.Next;
 import org.junit.Test;
 import greet.elsewhere.Far;
+import next.elsewhere.Gone;
 
 class Uses {
     Greeter g;
@@ -55,4 +56,6 @@ class Uses {
     // ^ outside
     Far far;
   //^ outside
+    Gone gone;
+    // ^ outside
 }

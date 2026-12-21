@@ -2,6 +2,7 @@
 @file:JvmName("Next")
 
 package
-    next.line
+    next.
+    line
 
 class Next

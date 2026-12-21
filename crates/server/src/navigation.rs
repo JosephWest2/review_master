@@ -1234,6 +1234,8 @@ mod tests {
             fs::write(root.path().join("app/Uses.java"), java).unwrap();
             fs::write(root.path().join("Greeter.java"), namesake).unwrap();
             fs::write(root.path().join("Big.kt"), "/".repeat(size)).unwrap();
+            // A link is not a source the index skips.
+            std::os::unix::fs::symlink("Big.kt", root.path().join("Link.kt")).unwrap();
             let objects = tempfile::tempdir().unwrap();
             let reader = Reader::new(
                 root.path(),

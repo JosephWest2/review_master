@@ -381,7 +381,7 @@ impl Index {
                             && !i.module.is_empty()
                             && self.php_namespaces.contains(&i.module))
                     }
-                    Grammar::Java => !self.java_known(&i.module),
+                    Grammar::Java => !self.java_known(&i.module) && !self.java_binds_first(f, n),
                     _ => false,
                 };
                 if external
@@ -406,7 +406,7 @@ impl Index {
         }
         // A member around the use, or an inherited one, hides a static import.
         if statics {
-            for hit in self.java_hidden(f, n) {
+            for hit in self.java_hidden(f, n, true) {
                 if !hits.iter().any(|&(_, d)| std::ptr::eq(d, hit.1)) {
                     hits.push(hit);
                     unresolved = true;

@@ -14,8 +14,9 @@ A nested type is named through the types around it, and a type through its packa
 member it names. A member around the use, or one a supertype in the snapshot declares, can hide
 the import, and then the reader gets a list of both; a supertype outside the snapshot is taken to
 declare none. Only a name from a package that no Java, Kotlin, Groovy or Scala file declares,
-such as `java.util`, gets an outside answer; a name in a declared package that the index does not
-know gets none.
+such as `java.util`, gets an outside answer, and only where nothing in the snapshot can take the
+name first: an inherited member, or an enum constant in a `case` label, gives a list instead. A
+name in a declared package that the index does not know gets nothing.
 
 Annotation types are not recognised.
 

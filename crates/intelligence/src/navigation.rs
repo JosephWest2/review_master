@@ -285,6 +285,8 @@ pub struct Symbols {
     // (`Outer.Inner` without type arguments): an inherited member can hide
     // a static import there.
     java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
+    // Where a Java `case` label is a name, which can be an enum constant.
+    java_cases: Vec<u32>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -370,6 +372,7 @@ impl Symbols {
                 .iter()
                 .map(|(_, s)| 32 + s.capacity() * 16)
                 .sum::<usize>()
+            + self.java_cases.capacity() * 4
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -780,7 +783,6 @@ impl Index {
             self.php_namespaces.insert(symbols.package.clone());
         }
         if symbols.grammar == Grammar::Java {
-            self.packages.insert(symbols.package.clone());
             self.packages.extend(jvm::path(&symbols.package, false));
         }
         self.rust_module_paths |= symbols.rust_module_paths;

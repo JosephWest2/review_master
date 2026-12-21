@@ -370,6 +370,7 @@ impl Grammar {
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
             java_derived: vec![],
+            java_cases: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
@@ -505,6 +506,14 @@ impl Grammar {
                     .map(|t| intern(&mut pool, t))
                     .collect();
                 out.java_derived.push((range(node), supertypes));
+            }
+            if self == Grammar::Java && node.kind() == "switch_label" {
+                let mut cursor = node.walk();
+                (out.java_cases).extend(
+                    (node.named_children(&mut cursor))
+                        .filter(|c| c.kind() == "identifier")
+                        .map(|c| c.start_byte() as u32),
+                );
             }
             // Error recovery can drop a namespace or invent a qualifier.
             if self == Grammar::Cpp && !tree.root_node().has_error() {

@@ -100,6 +100,15 @@ impl Index {
             .any(|prefix| self.packages.contains(prefix))
     }
 
+    /// Whether a declaration in the snapshot can take `n` before an import
+    /// does: a member that a type around `n` declares or inherits from a type
+    /// it finds, or the enum constant a `case` label names.
+    pub(super) fn java_binds_first(&self, f: &File, n: &Occurrence) -> bool {
+        !self.java_hidden(f, n, false).is_empty()
+            || f.symbols.java_cases.contains(&n.byte)
+                && (self.candidates(f, &n.name)).any(|(_, d)| d.kind == Kind::Constant)
+    }
+
     /// The part `n` of a qualified name `receiver.n`: `a.b.Outer.Inner` with
     /// a package, or `Outer.Inner` with a type found by its simple name. The
     /// declarations with that full name, or the list any qualified name gets.
@@ -240,23 +249,29 @@ impl Index {
     /// Members that can hide a statically imported one at `n`: one of the
     /// same kind that a type around `n` declares or inherits from a type in
     /// the snapshot. A type outside it is taken to declare none. Where a
-    /// supertype cannot be found, any member of that name can.
-    pub(super) fn java_hidden<'a>(&'a self, f: &'a File, n: &Occurrence) -> Vec<Hit<'a>> {
+    /// supertype cannot be found, any member of that name can if `unknown`.
+    pub(super) fn java_hidden<'a>(
+        &'a self,
+        f: &'a File,
+        n: &Occurrence,
+        unknown: bool,
+    ) -> Vec<Hit<'a>> {
         // Finding a supertype by its name can pass through a static import
         // again. That inner lookup takes the import as it is.
         thread_local!(static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if ACTIVE.replace(true) {
             return Vec::new();
         }
-        let hidden = self.java_hidden_walk(f, n);
+        let hidden = self.java_hidden_walk(f, n, unknown);
         ACTIVE.set(false);
         hidden
     }
 
-    fn java_hidden_walk<'a>(&'a self, f: &'a File, n: &Occurrence) -> Vec<Hit<'a>> {
+    fn java_hidden_walk<'a>(&'a self, f: &'a File, n: &Occurrence, unknown: bool) -> Vec<Hit<'a>> {
         let kind = |d: &Definition| match n.role {
             Role::Call => d.kind == Kind::Method,
             Role::Type => d.kind == Kind::Type,
+            Role::Qualifier => matches!(d.kind, Kind::Type | Kind::Field | Kind::Constant),
             _ => matches!(d.kind, Kind::Field | Kind::Constant),
         };
         // The types around the use, an anonymous class among them, each
@@ -282,8 +297,15 @@ impl Index {
             hidden.extend(
                 o.named(&n.name)
                     .filter(|d| {
+                        // A member type's own declaration is not the one around it.
                         let at = o.symbols.names[d.pos as usize].byte;
-                        !d.local && kind(d) && d.owner.is_some() && innermost(o, at) == Some(range)
+                        let around = (o.symbols.containers.iter()).rfind(|(r, t)| {
+                            r.contains(&at) && (d.kind != Kind::Type || *t != n.name)
+                        });
+                        !d.local
+                            && kind(d)
+                            && d.owner.is_some()
+                            && around.map(|(r, _)| r) == Some(range)
                     })
                     .map(|d| (o, d)),
             );
@@ -300,6 +322,7 @@ impl Index {
                         }
                     }
                     TypeRef::Outside(_) => {}
+                    TypeRef::Unknown if !unknown => {}
                     TypeRef::Unknown => {
                         return (self.candidates(f, &n.name))
                             .filter(|(_, d)| kind(d) && d.owner.is_some())
