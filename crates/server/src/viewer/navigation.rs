@@ -331,6 +331,12 @@ fn prefer_parser(
             targets,
             ..
         } => targets.iter().all(missing),
+        // A guess list stays when one guess could be the omitted declaration.
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            targets,
+            ..
+        } => targets.iter().any(missing),
         Answer::Outside {
             reference: Some(_), ..
         } => matches!(
@@ -418,15 +424,18 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
             Entry::Ready(link) => link,
             Entry::Syntax(id) => id.preload(&mut lists),
             Entry::External(id, link) => {
-                let basic = id.basic();
-                if prefer_parser(
-                    &basic.answer,
-                    &link.answer,
-                    semantic.as_ref(),
-                    &index,
-                    link.span,
-                ) {
-                    basic
+                // Only a ranked list can hold the declaration a stale or
+                // partial export left out. An unused list costs some bytes.
+                let mut local = id.basic();
+                if matches!(local.answer, Answer::NameOnly) {
+                    local = id.preload(&mut lists);
+                }
+                let answer = match local.answer {
+                    Answer::Candidates { id } => &lists.answers()[id],
+                    ref answer => answer,
+                };
+                if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
+                    local
                 } else {
                     link
                 }

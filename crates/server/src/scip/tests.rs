@@ -1041,3 +1041,55 @@ run(true);
     nav.api.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn an_index_without_the_declaring_file_keeps_the_parser_best_matches() -> Result<()> {
+    // Seen on rust-analyzer: an index for another commit no longer fits
+    // change.rs, so that file is skipped and its declarations are absent.
+    let f = Fixture::new(&[
+        (
+            "lib.rs",
+            "mod change;\npub use crate::{change::FileChange};\npub use std::fmt::Display;\n",
+        ),
+        ("change.rs", "pub struct FileChange;\n"),
+    ]);
+    let mut lib = doc(
+        "lib.rs",
+        vec![
+            record(
+                "rust-analyzer cargo app 1 change/FileChange#",
+                false,
+                &[1, 24, 34],
+            ),
+            record(
+                "rust-analyzer cargo core 1 fmt/Display#",
+                false,
+                &[2, 18, 25],
+            ),
+        ],
+    );
+    // The module's entry marks package app as part of this repository.
+    let module = "rust-analyzer cargo app 1 change/";
+    lib.occurrences.push(record(module, true, &[0, 4, 10]));
+    lib.symbols.push(wire::Symbol {
+        symbol: module.into(),
+        ..Default::default()
+    });
+    let nav = Navigation::attach(&f, &[lib], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let local = nav.point("head", "definition", 2, 25).await?;
+    assert_eq!(local["answer"]["kind"], "matches", "{local}");
+    assert_eq!(local["answer"]["targets"][0]["path"], "change.rs");
+    // The link stream sends a ranked list once and refers to it by id.
+    let listed = &link(&page, 2, 25)["answer"];
+    assert_eq!(listed["kind"], "candidates", "{listed}");
+    let id = listed["id"].as_u64().unwrap() as usize;
+    assert_eq!(page["candidates"][id], local["answer"]);
+    let external = nav.point("head", "definition", 3, 19).await?;
+    assert_eq!(
+        external["answer"]["origin"], "core::fmt::Display",
+        "{external}"
+    );
+    nav.api.shutdown().await;
+    Ok(())
+}
