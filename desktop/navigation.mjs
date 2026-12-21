@@ -18,6 +18,21 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  // The index skips a file with a line over 16 KiB. It spells only marked_total.
+  file("skipped.py", `# ${"x".repeat(16 << 10)}\nmarked_total = 0\n`);
+  file(
+    "ledger.py",
+    [
+      "def marked_total():",
+      '    """Spelled in a skipped file."""',
+      "",
+      "",
+      "def clean_total():",
+      '    """Spelled in no skipped file."""',
+      "",
+    ].join("\n"),
+  );
+  file("ledger_use.py", "from ledger import marked_total, clean_total\n\nmarked_total()\nclean_total()\n");
   for (let n = 1; n <= 7; n++)
     file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
@@ -247,6 +262,7 @@ foreign = "1"
       { path: "included.rs" },
       ...examples.map(({ path }) => ({ path })),
       { path: "rn.ts" },
+      { path: "ledger_use.py" },
     ],
   };
   const review = JSON.parse(
@@ -998,6 +1014,24 @@ export async function followExploration(page, { repo, review }) {
     timeout: 10000,
   });
   await peek("head", 3);
+}
+
+// A skipped file leaves a list and "Index incomplete" only on the names it spells.
+export async function skippedNames(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  await page.goto(review.items.at(-1).url);
+  await page.locator('.code[aria-label="ledger_use.py"] .source').first().waitFor();
+  const card = page.locator(".signature");
+  await point(page, "clean_total()", "clean_total");
+  await card.locator(".documentation").filter({ hasText: "Spelled in no skipped file." }).waitFor();
+  await point(page, "marked_total()", "marked_total");
+  await press("g");
+  const definitions = page.locator(".locations.definitionPanel");
+  await definitions.filter({ hasText: "Index incomplete" }).waitFor();
+  await page.getByRole("button", { name: "Close locations" }).click();
+  await point(page, "clean_total()", "clean_total");
+  await press("g");
+  await page.locator('.code[aria-label="ledger.py"] .row.active[data-active=head]').waitFor();
 }
 
 // Point at the new position before the browser delivers the scroll event.

@@ -117,7 +117,9 @@ impl Index {
                 u.whole
                     || u.non_ascii && !name.is_ascii()
                     || u.names.contains(name)
-                    || g == Grammar::Php && u.names.contains(name.to_lowercase().as_str())
+                    || g == Grammar::Php
+                        && name.chars().any(char::is_uppercase)
+                        && u.names.contains(name.to_lowercase().as_str())
             })
     }
 
