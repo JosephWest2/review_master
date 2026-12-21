@@ -534,7 +534,9 @@ impl Index {
                         .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
-                || !class.allows(d.class, &d.scope, byte)
+                // A class binding the same name sends lookups in its body past
+                // function scopes, but a declaration's own name is not a lookup.
+                || !own && !class.allows(d.class, &d.scope, byte)
                 || !accepts_definition(f, n, d)
             {
                 continue;
