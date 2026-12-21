@@ -460,6 +460,31 @@ fn python_where_used_follows_a_package_reexport() {
     );
 }
 
+// A submodule the package takes by name before it rebinds that name is not
+// a use of the later binding.
+#[test]
+fn python_where_used_skips_a_submodule_the_package_rebinds() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "orm/mapper.py",
+        "class Mapper:\n    pass",
+        false,
+    );
+    let constructors = "def mapper_fn():\n    pass";
+    add(&mut index, "orm/constructors.py", constructors, false);
+    let init = "from . import mapper as mapperlib\nfrom .constructors import mapper_fn as mapper";
+    add(&mut index, "orm/__init__.py", init, false);
+    let Answer::Matches { targets, .. } = index.references("orm/constructors.py", 1, 5, 0) else {
+        panic!()
+    };
+    let uses = (targets.iter())
+        .map(|t| (t.path, t.span.line))
+        .collect::<Vec<_>>();
+    assert!(uses.contains(&("orm/__init__.py", 2)), "{uses:?}");
+    assert!(!uses.contains(&("orm/__init__.py", 1)), "{uses:?}");
+}
+
 // A module that binds a name twice, as a class and again under a condition,
 // gives both as best matches: which one runs is not known.
 #[test]

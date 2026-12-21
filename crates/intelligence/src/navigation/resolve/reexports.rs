@@ -144,7 +144,7 @@ impl Index {
         seen: &mut Seen<'a>,
     ) -> Export<'a> {
         let files = self.python_modules(dir, module);
-        if files.is_empty() {
+        if files.is_empty() || !files.iter().all(|m| self.submodule_settled(dir, m, name)) {
             return Export::Unknown;
         }
         files
@@ -152,6 +152,80 @@ impl Index {
             .map(|m| self.namespace(m, name, seen))
             .reduce(Export::or)
             .unwrap_or(Export::Unknown)
+    }
+
+    /// Whether `from P import name`, run from a file in `dir` where `m` is
+    /// P's `__init__`, surely takes what `m` binds `name` to although P has a
+    /// submodule `name`. Python gives P's attribute, which is the submodule
+    /// from when it is first loaded until P binds the name over it. A file
+    /// inside P can run while P is still importing, so there it is not known,
+    /// unless P binds the name only by `from .name import name`. Outside, it
+    /// is P's binding unless P loads the submodule after it.
+    fn submodule_settled(&self, dir: &str, m: &File, name: &str) -> bool {
+        let Some(package) =
+            (m.path.strip_suffix("/__init__.py")).or_else(|| m.path.strip_suffix("/__init__.pyi"))
+        else {
+            return true;
+        };
+        let sub = format!("{package}/{name}");
+        if !["/__init__.py", "/__init__.pyi", ".py", ".pyi"]
+            .iter()
+            .any(|end| self.paths.contains_key(&format!("{sub}{end}")))
+        {
+            return true;
+        }
+        let module = |i: &Import| i.scope.start == 0 && !i.local && i.class.is_none();
+        let declared = (m.named(name))
+            .any(|d| d.scope.start == 0 && !d.local && d.class.is_none() && d.owner.is_none());
+        let mut imports = (m.symbols.imports.iter())
+            .filter(|i| module(i) && python::binding(&i.alias) == name)
+            .peekable();
+        // `from .sub import sub` loads the submodule and binds its member in
+        // one statement, before anything can see the submodule by that name,
+        // unless the package itself takes it by name, as `from . import sub`.
+        let takes = |i: &Import| {
+            i.name == name
+                && python_stems(package, &i.module)
+                    .iter()
+                    .any(|s| s == package)
+        };
+        if !declared
+            && imports.peek().is_some()
+            && imports.all(|i| {
+                i.name == name && python_stems(package, &i.module).iter().any(|s| *s == sub)
+            })
+            && !m.symbols.imports.iter().any(takes)
+        {
+            return true;
+        }
+        if dir == package || dir.starts_with(&format!("{package}/")) {
+            return false;
+        }
+        let first = (m.named(name))
+            .filter(|d| d.scope.start == 0 && !d.local && d.class.is_none() && d.owner.is_none())
+            .map(|d| m.symbols.names[d.pos as usize].byte)
+            .chain(
+                (m.symbols.imports.iter())
+                    .filter(|i| module(i) && python::binding(&i.alias) == name)
+                    .map(|i| i.byte),
+            )
+            .chain(
+                m.symbols
+                    .python_stars
+                    .iter()
+                    .filter(|i| module(i))
+                    .map(|i| i.byte),
+            )
+            .min();
+        let inner = format!("{sub}/");
+        let loads = |i: &&Import| {
+            let stems = python_stems(package, &i.module);
+            stems.iter().any(|s| *s == sub || s.starts_with(&inner)) || takes(i)
+        };
+        !(m.symbols.imports.iter().chain(&m.symbols.python_stars))
+            .filter(|i| module(i))
+            .filter(loads)
+            .any(|i| first.is_some_and(|first| i.byte > first))
     }
 
     /// What `m` binds `name` to once it has run, kept for later lookups

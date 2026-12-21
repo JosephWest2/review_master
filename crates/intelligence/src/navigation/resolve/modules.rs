@@ -158,6 +158,10 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        // A segment of a module path names a module, never what a package
+        // re-exports under the same spelling.
+        let on_path =
+            g == Grammar::Python && (f.symbols.imports.iter()).any(|i| i.path.contains(&n.byte));
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
@@ -254,6 +258,7 @@ impl Index {
             if !found && !wild {
                 // `from pkg import Model` where `pkg/__init__.py` imports it.
                 if g == Grammar::Python
+                    && !on_path
                     && let Export::Found(more, certain) =
                         self.python_export(origin, &i.module, wanted)
                 {

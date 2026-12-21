@@ -50,3 +50,33 @@ from shop import Loop
 # The package deletes the name it imported.
 from shop import Retired
 #                ^ nothing; known failure: gets list retired
+
+# A segment of a module path names a module, never a name of the same
+# spelling that the package re-exports.
+from web.apps import apps
+#         ^ jump web/apps/__init__.py; known failure: gets list apps-class
+#                     ^ jump apps-class
+import web.apps
+#           ^ jump web/apps/__init__.py; known failure: gets list apps-class
+from sym.simplify import simplify
+#        ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
+#                        ^ jump simplify-function
+
+# In code, `web.apps` is the submodule and `sym.simplify.simplify` the
+# function the package binds over its submodule of that name.
+web.apps
+#   ^ jump web/apps/__init__.py; known failure: gets list apps-class
+import sym.simplify
+#          ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
+
+sym.simplify.simplify()
+#   ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
+#            ^ jump simplify-function
+
+# From outside, the package has run: `mapper` is what it bound last.
+from orm import mapper
+#               ^ jump mapper-fn
+
+# Loading the submodule after binding its name sets the name to the submodule.
+from late import tool
+#                ^ jump late/tool.py; known failure: gets list impl-tool
