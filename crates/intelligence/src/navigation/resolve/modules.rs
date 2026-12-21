@@ -2,7 +2,7 @@
 use super::*;
 use std::borrow::Cow;
 
-use gomod::Found;
+use gomod::{Found, Replaced};
 
 fn join(dir: &str, rest: &str) -> String {
     match (dir, rest) {
@@ -60,15 +60,17 @@ impl Index {
             }
             match m.replaces.get(prefix) {
                 // A replacement with no Go files here cannot be built from here.
-                Some(Some(to)) => {
+                // A pinned version may not be the one selected: a list.
+                Some(r @ (Replaced::Dir(to) | Replaced::Pinned(to))) => {
                     let dir = join(to, rest);
                     return match self.go_directories.contains(&dir) {
-                        true => Found::Dir(dir),
                         false => Found::Outside,
+                        true if matches!(r, Replaced::Pinned(_)) => Found::Copies(vec![dir]),
+                        true => Found::Dir(dir),
                     };
                 }
-                Some(None) => return Found::Outside,
-                None if m.requires.contains(prefix) => break,
+                Some(Replaced::Outside) => return Found::Outside,
+                None if m.requires.contains_key(prefix) => break,
                 None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
             }
         }

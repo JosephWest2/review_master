@@ -3915,4 +3915,20 @@ mod tests {
                 .any(|(_, a)| a.contains("Matches") && a.contains("lib/lib.go"))
         );
     }
+
+    #[test]
+    fn an_unread_go_mod_still_keeps_its_directory_out_of_the_parent_module() {
+        let (root, _objects, reader) = go_tree();
+        fs::write(root.path().join("mod.txt"), "module ex.org/c/e2e\n").unwrap();
+        std::os::unix::fs::symlink("../mod.txt", root.path().join("e2e/go.mod")).unwrap();
+        let text = "package app\n\nimport \"ex.org/c/e2e/lib\"\n\nfunc run() { lib.Find() }\n";
+        fs::create_dir_all(root.path().join("app")).unwrap();
+        fs::write(root.path().join("app/app.go"), text).unwrap();
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        let index = RwLock::new(Index::default());
+        (blobs().build(&reader, &shot, &HashSet::new(), &index, || false)).unwrap();
+        let index = index.into_inner().unwrap();
+        let answer = index.lookup("app/app.go", 5, 18);
+        assert!(matches!(answer, Answer::Outside { .. }), "{answer:?}");
+    }
 }
