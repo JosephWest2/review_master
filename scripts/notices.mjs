@@ -34,7 +34,8 @@ function notice(dir, name, version, license, source) {
     }
   }
   // Some grammar archives omit LICENSE. Copies come from the repositories
-  // and commits in Cargo.toml and .cargo_vcs_info.json of those exact crates.
+  // and commits in Cargo.toml and .cargo_vcs_info.json of those exact crates,
+  // except tree-sitter-less, whose repository added it later, in 929704772c.
   if (!files.length && name.startsWith("tree-sitter-")) {
     files.push(`scripts/licenses/${name}-${version}`);
   }
@@ -84,13 +85,25 @@ function crate(pkg) {
     : `https://crates.io/crates/${name}/${version}`;
   if (name.startsWith("tree-sitter-") && name !== "tree-sitter-language") {
     const sha1 = commit || JSON.parse(read(join(dir, ".cargo_vcs_info.json"))).git.sha1;
-    const queries = [
-      name === "tree-sitter-md"
-        ? "tree-sitter-markdown/queries/highlights.scm"
-        : "queries/highlights.scm",
-    ];
+    const own = ["tree-sitter-hcl", "tree-sitter-graphql"].includes(name);
+    const queries = own
+      ? []
+      : [
+          {
+            "tree-sitter-md": "tree-sitter-markdown/queries/highlights.scm",
+            "tree-sitter-xml": "queries/xml/highlights.scm",
+          }[name] ?? "queries/highlights.scm",
+        ];
     if (name === "tree-sitter-javascript") queries.push("queries/highlights-jsx.scm");
-    source += `\nGrammar and highlight queries: ${repository}/tree/${sha1}\n${queries.join("\n")}`;
+    source += own
+      ? `\nGrammar: ${repository}/tree/${sha1}\nReview Master writes its own highlight query for it.`
+      : `\nGrammar and highlight queries: ${repository}/tree/${sha1}\n${queries.join("\n")}`;
+    if (["tree-sitter-make", "tree-sitter-proto"].includes(name)) {
+      source += "\nReview Master renames some captures in this query.";
+    }
+    if (name === "tree-sitter-less") {
+      source += "\nReview Master combines this query with the CSS query.";
+    }
     if (name === "tree-sitter-go") {
       source += "\nReview Master adds type captures for the operand of new and make and a lone type argument.";
     }

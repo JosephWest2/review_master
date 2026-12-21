@@ -32,6 +32,10 @@ milliseconds unless a row says otherwise.
 
 - The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
   or misses recorded.
+- Resolve on C#, Orleans d7ac6283 and EF Core 9.0.0, first pass after a fresh index / repeated
+  passes, median: `BuiltInCodecTests.cs` (5,055 lines) 20.90 / 15.00, `Orleans.Core.cs`
+  (7,027) 14.40 / 13.70, `PropertyEntryTest.cs` (4,890) 26.25 / 24.60, a miss. 2026-12-21,
+  30ad2261.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no

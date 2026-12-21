@@ -11,18 +11,98 @@ impl Index {
         self.go_directories.contains(module).then_some(module)
     }
 
+    /// Whether the import binds `name` in `f`. A Go import with no name binds
+    /// the name in the `package` clause of its directory, or of its copy under
+    /// `vendor/`. A directory outside the snapshot keeps the last segment of
+    /// its path, and also takes the name the go command assumes for a major
+    /// version suffix or a gopkg.in path, unless another import of the file
+    /// or a declaration of the package already has that name.
+    /// `renamed` is `self.go_renamed.get(name)`, which the caller looks up once
+    /// for all the imports of a file. The directory is looked up only where it
+    /// can change the answer.
+    pub(super) fn binds(
+        &self,
+        f: &File,
+        i: &Import,
+        name: &str,
+        renamed: Option<&Vec<String>>,
+    ) -> bool {
+        if !i.implicit {
+            return i.alias == name;
+        }
+        if i.alias == name {
+            if !self.go_moved.contains(name) && self.go_module.as_deref() != Some(&i.module) {
+                return true;
+            }
+        // Only an assumed name ends a path with a digit.
+        } else if !i.module.ends_with(|c: char| c.is_ascii_digit())
+            && !renamed.is_some_and(|keys| {
+                keys.iter()
+                    .any(|k| *k == self.go_path(&i.module).unwrap_or(&i.module))
+            })
+        {
+            return false;
+        }
+        match self.go_package(&i.module) {
+            Some(Some(declared)) => declared == name,
+            // No single package in the directory, as on `main`.
+            Some(None) => i.alias == name,
+            None => {
+                i.alias == name
+                    || go_assumed(&i.module) == Some(name)
+                        && !f.symbols.imports.iter().any(|o| {
+                            !std::ptr::eq(o, i)
+                                && (o.alias == name
+                                    || o.implicit && self.go_package(&o.module) == Some(Some(name)))
+                        })
+                        && !self
+                            .candidates(f, name)
+                            .any(|(o, d)| d.owner.is_none() && package(f, o))
+            }
+        }
+    }
+
+    /// The package an imported Go directory in the snapshot declares, if it
+    /// declares one. `package main` names no importable package, so it counts
+    /// only alone.
+    fn go_package(&self, module: &str) -> Option<Option<&str>> {
+        let names = match self.go_path(module) {
+            Some(dir) => self.go_packages.get(dir),
+            None => self.go_vendored.get(module),
+        }?;
+        let mut names = names.iter().filter(|p| *p != "main" || names.len() == 1);
+        Some(
+            names
+                .next()
+                .filter(|_| names.next().is_none())
+                .map(String::as_str),
+        )
+    }
+
     pub(super) fn imported<'a>(
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
         receiver: Option<&str>,
     ) -> Option<Answer<'a>> {
+        // A JSX attribute or a destructuring key names a property, never
+        // an imported binding of the same spelling.
+        if receiver.is_none()
+            && n.role == Role::Member
+            && family(f.symbols.grammar) == Grammar::Typescript
+        {
+            return None;
+        }
+        let name = receiver.unwrap_or(&n.name);
+        let renamed = (f.symbols.grammar == Grammar::Go)
+            .then(|| self.go_renamed.get(name))
+            .flatten();
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
                 && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
-                && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
+                && (i.alias == "*" || self.binds(f, i, name, renamed))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())
     }
@@ -221,10 +301,11 @@ impl Index {
                     && compatible(f, &self.files[id])
                 {
                     let other = &self.files[id];
-                    for d in other
-                        .named(wanted)
-                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
-                    {
+                    for d in other.named(wanted).filter(|d| {
+                        !d.local
+                            && (d.owner.is_none() || c_enum_constant(other, d))
+                            && accepts_use(g, n, d.kind)
+                    }) {
                         if hits.len() > LIMIT {
                             return Some(answer(hits, Badge::BestMatches));
                         }
@@ -234,7 +315,45 @@ impl Index {
                 continue;
             }
             let mut found = false;
-            for (other, d) in self.candidates(f, wanted) {
+            if family(g) == Grammar::Typescript {
+                // A default import takes the module's `default`, under any
+                // local name.
+                let wanted = if receiver.is_none() && i.name == "default" {
+                    "default"
+                } else {
+                    wanted
+                };
+                let exported = self.js_imported(origin, &i.module, wanted);
+                unresolved |= exported.uncertain;
+                for hit in exported
+                    .decls
+                    .iter()
+                    .filter_map(|&d| self.js_declaration(d))
+                {
+                    if accepts_use(g, n, hit.1.kind)
+                        && !hits.iter().any(|&(file, def)| {
+                            std::ptr::eq(file, hit.0) && std::ptr::eq(def, hit.1)
+                        })
+                    {
+                        found = true;
+                        hits.push(hit);
+                    }
+                }
+                for &module in &exported.modules {
+                    let module = &self.files[module as usize];
+                    found = true;
+                    if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
+                        modules.push(module);
+                    }
+                }
+                if hits.len() > LIMIT {
+                    return Some(answer(hits, Badge::BestMatches));
+                }
+            }
+            for (other, d) in self
+                .candidates(f, wanted)
+                .filter(|_| family(g) != Grammar::Typescript)
+            {
                 // An imported macro is named only by `name!` or in a `use`
                 // (only Rust macros are found here), and a Rust type is never
                 // a module: `&str` with a module `str` imported is the primitive.
@@ -389,7 +508,7 @@ fn rust_binds(file: &File, name: &str) -> bool {
         .any(|j| j.alias == name && top(j))
 }
 
-fn relative(dir: &str, path: &str) -> Option<String> {
+pub(super) fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }
@@ -434,15 +553,6 @@ fn module_matches(
             }
         }
 
-        Typescript if m.starts_with('.') && d.exported && i.name != "default" => {
-            let Some(target) = relative(dir, m) else {
-                return false;
-            };
-            path == target
-                || stem == target
-                || stem.strip_suffix("/index") == Some(&target)
-                || target.strip_suffix(".js") == Some(stem)
-        }
         Python => {
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
             python_stems(dir, m).iter().any(|s| s == stem)
@@ -562,4 +672,24 @@ fn python_stems(dir: &str, m: &str) -> Vec<String> {
     } else {
         vec![module.clone(), format!("src/{module}")]
     }
+}
+
+/// The package name the go command assumes for an import path it cannot
+/// read: `x` for `.../x/vN` (N at least 2) and for `gopkg.in/.../x.vN`. A
+/// name that is no identifier never matches a use.
+fn go_assumed(module: &str) -> Option<&str> {
+    let major = |v: &str| {
+        v.strip_prefix('v')
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 2) && !n.starts_with('0'))
+    };
+    let (parent, last) = module.rsplit_once('/')?;
+    let name = if major(last) {
+        parent.rsplit('/').next()?
+    } else if module.starts_with("gopkg.in/") {
+        let (name, version) = last.rsplit_once('.')?;
+        (version.strip_prefix('v')?.parse::<u32>().is_ok()).then_some(name)?
+    } else {
+        return None;
+    };
+    Some(name)
 }
