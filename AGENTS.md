@@ -112,7 +112,8 @@ in `.gitattributes` and enable LFS in any CI checkout that uses those files.
 Run these commands at the repository root on Linux or macOS. Use Git 2.36+, GNU Make,
 a C/C++ toolchain, rustup and Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0
 with rustfmt and Clippy. Make installs the locked client dependencies and rebuilds changed
-assets before Cargo embeds them.
+assets before Cargo embeds them. Cargo fetches the Go grammar from github.com at its pinned
+commit, and the other crates from crates.io.
 Run `make client` before using Cargo or rust-analyzer directly, including after client edits.
 
 | Command | Result |

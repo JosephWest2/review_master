@@ -115,3 +115,25 @@ no language server and no request on pointer movement.
 **What would change it.** None recorded.
 
 **Alternatives.** None recorded.
+
+## D36: Go is parsed with a maintained fork of its grammar
+
+**Decision.** Parse Go with `stefanvanburen/tree-sitter-go`, pinned by commit, instead of the
+last upstream release, tree-sitter-go 0.25.0. The fork reads Go 1.26's `new(expr)` and Go 1.27's
+generic methods. The pinned commit, `a3b3fb2`, is the fork's v0.25.2 tag (`cdcf601f`) plus three
+commits that change only its CI workflow and test corpus, so the compiled grammar is v0.25.2's.
+
+**Status.** Accepted 2026-12-20. Built ([#483](https://github.com/JosephWest2/review_master/issues/483)).
+
+**Reason.** Upstream has had no release since 0.25.0, and the fixes for both forms sit in open
+pull requests there. With 0.25.0, a file using either form had a parse error, and navigation
+after it went wrong or was lost; in large Go projects that was a few hundred files. The fork is
+the one editors such as nvim-treesitter switched to, has no external scanner, changes upstream's
+Rust binding only in its metadata, and its committed parser is what its grammar generates.
+
+**What would change it.** An upstream release that reads both forms, or the fork falling behind
+the language as upstream did.
+
+**Alternatives.** Waiting for upstream: the misreading stays. Vendoring a patched grammar: the
+same result, but the repository carries a generated parser and its upkeep. Working around the
+misreading in navigation: each new syntax needs its own repair, and highlighting stays wrong.

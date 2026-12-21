@@ -59,13 +59,14 @@ func second() {
     //      ^ jump second-name
 }
 
-// Error recovery around Go 1.26's `new("…")` can end a function's scope
-// early, as in gitea's `modules/web/router_test.go`. The key still follows
-// the function's own alias.
+// Error recovery can end a function's scope early, as Go 1.26's `new("…")`
+// did in gitea's `modules/web/router_test.go` before the grammar read it. The
+// `[...]byte(…)` line, which does not compile, is there to make the grammar
+// misread this file. The key still follows the function's own alias.
 func routes(run func(func())) {
     type route = terminalState
     check := func(r route) {}
-    run(func() { _ = new("/{a}/{b|c}") })
+    run(func() { _ = [...]byte("/{a}/{b|c}") })
     run(func() {
         for _, mode := range []int{1} {
             check(route{mode: mode})

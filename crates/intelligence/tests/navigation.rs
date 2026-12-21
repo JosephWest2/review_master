@@ -5015,3 +5015,24 @@ fn a_trait_associated_type_alone_does_not_make_a_qualified_name_a_link() {
         .unwrap();
     assert!(matches!(link.answer, Answer::None), "{:?}", link.answer);
 }
+
+// Go 1.26 `new(expr)` and Go 1.27 generic methods parse without an error, so
+// the navigation fixtures that use them check the ordinary path, not recovery.
+#[test]
+fn go_new_expression_and_generic_methods_parse_cleanly() {
+    for (path, source) in [
+        (
+            "new-expression.go",
+            include_str!("../../server/tests/navigation/go/new-expression.go"),
+        ),
+        (
+            "generic-methods.go",
+            include_str!("../../server/tests/navigation/go/generic-methods.go"),
+        ),
+    ] {
+        let tree = Grammar::Go
+            .parse(source, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(!tree.root_node().has_error(), "{path} has a parse error");
+    }
+}
