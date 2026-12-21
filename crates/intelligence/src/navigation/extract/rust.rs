@@ -14,7 +14,8 @@ pub(super) fn scope(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
 /// The namespaces, as bits (types 1, values 2, macros 4), in which a
 /// module-level macro call or attribute can add items that are not in the
 /// source: any macro, or an attribute other than the built-in ones that mark
-/// or check an item, or derive a standard trait.
+/// or check an item, or derive a standard trait. Bit 8 marks a macro call,
+/// which can also declare a module.
 pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
     const MARKS: &str = "allow cfg cold deny deprecated doc expect forbid ignore inline \
         macro_export macro_use must_use no_mangle non_exhaustive path repr should_panic test \
@@ -35,7 +36,7 @@ pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
             || p.kind() == "declaration_list" && up.next().is_some_and(|m| m.kind() == "mod_item")
     });
     if !module || kind == "macro_invocation" {
-        return if module { 7 } else { 0 };
+        return if module { 15 } else { 0 };
     }
     let text = &source[node.byte_range()];
     let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));

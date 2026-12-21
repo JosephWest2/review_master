@@ -46,3 +46,5 @@ mod opened;
 mod patterns;
 mod badge;
 mod badges;
+mod gate;
+mod gated;

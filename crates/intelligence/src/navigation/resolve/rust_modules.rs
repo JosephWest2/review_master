@@ -165,14 +165,17 @@ impl Index {
         }
     }
 
-    /// Whether a module's file declares `mod name;`, with no `#[path]`.
+    /// Whether a module's file declares `mod name;`, with no `#[path]`, or
+    /// can in a macro, as in `cfg_fs! { pub mod fs; }`.
     fn rust_declares(&self, module: &File, name: &str) -> bool {
-        !module.symbols.rust_module_paths
-            && module.named(name).any(|d| {
+        let s = &module.symbols;
+        !s.rust_module_paths
+            && (module.named(name).any(|d| {
                 d.kind == Kind::Module
                     && d.signature.trim_end().ends_with(';')
                     && self.rust_top(module, d)
-            })
+            }) || (s.rust_open.iter())
+                .any(|&(b, open)| open & 8 != 0 && Self::rust_outside(module, b)))
     }
 
     /// The file of `mod name;` in a module's file.
@@ -326,7 +329,7 @@ impl Index {
         own.open |= if s.uncertain_bindings { ALL } else { 0 };
         for &(b, open) in &s.rust_open {
             if Self::rust_outside(m, b) {
-                own.open |= open;
+                own.open |= open & ALL;
             }
         }
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
