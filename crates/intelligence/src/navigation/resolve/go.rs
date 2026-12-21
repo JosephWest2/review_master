@@ -113,13 +113,18 @@ impl Index {
     }
 
     /// Every field or type named `name`, nearest first.
-    pub(super) fn go_fields<'a>(&'a self, f: &'a File, name: &str, expand: bool) -> Answer<'a> {
+    pub(super) fn go_fields<'a>(
+        &'a self,
+        f: &'a File,
+        name: &str,
+        expand: Expansion<'a, '_>,
+    ) -> Answer<'a> {
         let named = |d: &Definition| matches!(d.kind, Kind::Field | Kind::Type);
         let mut hits: Vec<_> = self.candidates(f, name).filter(|(_, d)| named(d)).collect();
         if hits.is_empty() {
             return Answer::None;
         }
-        if !expand {
+        if matches!(expand, Expansion::Names) {
             return Answer::NameOnly;
         }
         let near = |o: &File| {

@@ -169,7 +169,7 @@ pub(super) fn primary_use(i: &Index, f: &File, d: &Definition, o: &File, n: &Occ
             at.namespace == own.namespace
                 && at.owner == own.owner
                 && (o.named(ty)).any(|t| t.kind == Kind::Type && t.signature.contains("partial "))
-                && !matches!(i.resolve(o, n, false), Answer::Jump { .. })
+                && !matches!(i.resolve(o, n, Expansion::Names), Answer::Jump { .. })
         } else {
             false
         }
@@ -200,7 +200,7 @@ impl Index {
         let is = |t: &Location| {
             t.path == f.path && t.span.line == at.line && t.span.columns == at.columns
         };
-        match self.resolve(f, n, false) {
+        match self.resolve(f, n, Expansion::Names) {
             Answer::Jump { target, .. } => is(&target),
             Answer::Matches { targets, .. } => targets.iter().any(is),
             _ => false,

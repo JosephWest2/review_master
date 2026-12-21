@@ -67,6 +67,7 @@ impl File {
             },
             kind: None,
             signature: None,
+            excerpt: None,
             documentation: None,
             documentation_lines: None,
             container: None,
@@ -1058,7 +1059,7 @@ impl Index {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
                 if bound.binary_search(&(alias, id)).is_ok()
-                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], false),
+                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names),
                         Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
                 {
                     sites.push((id, pos));
