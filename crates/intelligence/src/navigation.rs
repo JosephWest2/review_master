@@ -571,6 +571,11 @@ pub struct Index {
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
     pub incomplete: bool,
+    /// A C# file may be unread and unknown: the index is being built, files
+    /// were omitted, or a skipped C# file could not be read.
+    pub cs_unread: bool,
+    /// The words of the C# files that were read but skipped.
+    pub cs_unread_words: HashSet<Box<str>>,
 }
 
 impl Index {

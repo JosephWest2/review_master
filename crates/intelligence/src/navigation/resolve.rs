@@ -324,6 +324,11 @@ impl Index {
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
+            if g == CSharp
+                && let Some(answer) = self.csharp_type_member(f, n)
+            {
+                return answer;
+            }
             if family(g) == Typescript && receiver == "this" {
                 if let Some(identity) = f.symbols.js_this.get(&n.byte)
                     && let Some(class) = identity.class
@@ -952,6 +957,15 @@ impl Index {
         // A local binding can only be used in its own lexical region.
         // Keep unknown receivers syntactic rather than treating them as locals.
         let target = match self.resolve(file, at, Expansion::Names) {
+            // From a member reached through its type's name, list what its
+            // declaration lists.
+            Answer::Jump { target, .. }
+                if file.symbols.grammar == Grammar::CSharp
+                    && self.csharp_type_member(file, at).is_some() =>
+            {
+                let (line, column) = (target.span.line, target.span.columns[0]);
+                return self.references_in(target.path, line, column, offset, keep);
+            }
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };

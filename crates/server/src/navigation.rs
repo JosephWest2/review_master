@@ -982,7 +982,11 @@ impl Blobs {
         cancel: impl Fn() -> bool + Sync,
     ) -> anyhow::Result<Stats> {
         self.parsed.retain(|_, s| s.strong_count() > 0);
-        index.write().unwrap().incomplete = true;
+        {
+            let mut index = index.write().unwrap();
+            index.incomplete = true;
+            index.cs_unread = true;
+        }
         if snapshot
             .files()
             .get("go.mod")
@@ -1158,6 +1162,12 @@ impl Blobs {
             stats.limited = true;
             return Ok(stats);
         }
+        // A skipped C# file can bear on a member reached through its type's
+        // name only by naming the type. One that cannot be read is unknown.
+        let cs_skipped = (stats.skipped_paths.iter().map(|(path, _)| path.as_str()))
+            .filter(|path| Grammar::detect(path, "") == Some(Grammar::CSharp))
+            .map(|path| reader.contents(snapshot, &[path]).ok()?.pop()?)
+            .collect::<Vec<_>>();
         let unseen_package = cargo.has_unseen_package();
         let mut index = index.write().unwrap();
         if unseen_package {
@@ -1171,6 +1181,14 @@ impl Blobs {
             includes,
         );
         index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        index.cs_unread = snapshot.omitted_count() > 0 || cs_skipped.iter().any(Option::is_none);
+        index.cs_unread_words = (cs_skipped.iter().flatten())
+            .flat_map(|text| {
+                let text = String::from_utf8_lossy(text);
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                text.split(|c| !word(c)).map(Box::from).collect::<Vec<_>>()
+            })
+            .collect();
         Ok(stats)
     }
 }
@@ -3718,6 +3736,126 @@ mod tests {
             }
             previous = Some(index);
         }
+    }
+
+    // A skipped C# file may hold another part of a type, with more members
+    // of the name, unless it names neither. A skipped file in another
+    // language cannot.
+    #[test]
+    fn a_skipped_cs_file_keeps_a_member_through_its_type_a_list() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        let call = "namespace N; class Use { void Run(){ Widget.Print(3); } }";
+        let column = call.find("Print").unwrap() as u32 + 1;
+        fs::write(root.path().join("Run.cs"), call).unwrap();
+        let widget = "namespace N; partial class Widget { public static void Print(double x) {} }";
+        let other = "namespace N; class Other { public static void Print(int x) {} }";
+        fs::write(root.path().join("Widget.cs"), widget).unwrap();
+        fs::write(root.path().join("Other.cs"), other).unwrap();
+        // Too long a line: skipped, but read.
+        let long = format!("\n//{}\n", "x".repeat(17 * 1024));
+        fs::write(root.path().join("app.min.js"), &long).unwrap();
+        let more = "namespace N; partial class Widget { public static void Print(int x) {} }";
+        let far = "namespace N; class Far { void Q() {} }";
+        for (text, file_bytes, jump) in [
+            (None, 1 << 20, true),
+            (Some(more), 1 << 20, false),
+            (Some(far), 1 << 20, true),
+            (Some(far), 128, false),
+        ] {
+            let _ = fs::remove_file(root.path().join("More.cs"));
+            if let Some(text) = text {
+                fs::write(root.path().join("More.cs"), format!("{text}{long}")).unwrap();
+            }
+            let reader = reader.clone().with_budgets(Budgets {
+                file_bytes,
+                ..Default::default()
+            });
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs()
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            assert!(index.incomplete);
+            let answer = index.lookup("Run.cs", 1, column);
+            assert_eq!(
+                matches!(answer, Answer::Jump { .. }),
+                jump,
+                "{text:?} {answer:?}"
+            );
+        }
+    }
+
+    // A file whose name the snapshot cannot carry is omitted unread.
+    #[test]
+    fn an_omitted_file_keeps_a_member_through_its_type_a_list() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let git_os = |args: &[&std::ffi::OsStr]| {
+            let result = std::process::Command::new("git")
+                .current_dir(dir)
+                .env_clear()
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            String::from_utf8(result.stdout).unwrap()
+        };
+        let git = |args: &[&str]| git_os(&args.iter().map(|a| a.as_ref()).collect::<Vec<_>>());
+        git(&["init", "-q"]);
+        let call = "namespace N; class Use { void Run(){ Widget.Print(3); } }";
+        let column = call.find("Print").unwrap() as u32 + 1;
+        fs::write(dir.join("Run.cs"), call).unwrap();
+        let widget = "namespace N; class Widget { public static void Print(double x) {} }";
+        fs::write(dir.join("Widget.cs"), widget).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(dir, Arc::new(DirectoryStore::new(objects.path()).unwrap()));
+        let reader = reader.unwrap();
+        let jumps = || {
+            let shot = reader.snapshot("HEAD").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs()
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            matches!(index.lookup("Run.cs", 1, column), Answer::Jump { .. })
+        };
+        assert!(jumps());
+        let more = "namespace N; partial class Widget { public static void Print(int x) {} }";
+        fs::write(dir.join("more"), more).unwrap();
+        let blob = git(&["hash-object", "-w", "more"]);
+        let entry = format!("100644,{},", blob.trim());
+        let entry = [entry.as_bytes(), b"\xff.cs"].concat();
+        let entry = std::ffi::OsStr::from_bytes(&entry);
+        git_os(&[
+            "update-index".as_ref(),
+            "--add".as_ref(),
+            "--cacheinfo".as_ref(),
+            entry,
+        ]);
+        git(&["commit", "-qm", "two"]);
+        assert!(!jumps());
     }
 
     #[test]

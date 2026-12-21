@@ -178,6 +178,76 @@ impl Index {
     }
 }
 
+impl Index {
+    // `Widget.Make()`, `Color.Red`: a member reached through its type's name
+    // answers with that type's own members, where the qualifier is surely the
+    // type and every declaration involved was read without a parse error.
+    // Anything less keeps the ranked list.
+    pub(super) fn csharp_type_member<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+    ) -> Option<Answer<'a>> {
+        let path = n.receiver.as_deref()?;
+        if f.symbols.parse_error {
+            return None;
+        }
+        // A skipped C# file that names the type could hold more of it, or
+        // another type of the name.
+        let unread = |word: &str| self.cs_unread_words.contains(word);
+        if self.cs_unread || path.split('.').any(unread) {
+            return None;
+        }
+        let head = path.split('.').next()?;
+        // A local, parameter, member or type parameter in scope hides the type.
+        let hides = |d: &Definition| d.kind != Kind::Type || d.local;
+        if f.named(head).any(|d| hides(d) && d.scope.contains(&n.byte)) {
+            return None;
+        }
+        let site = Site {
+            file: f,
+            byte: n.byte,
+            in_using: false,
+            definition: false,
+        };
+        let mut lookup = Lookup {
+            index: self,
+            remaining: 1024,
+            uncertain: false,
+        };
+        let types = match lookup.simple(site, head, 0, Role::Read, false)? {
+            Binding::Definitions(h) if h.iter().any(|(_, d)| d.kind != Kind::Type) => return None,
+            // One name: no need to look it up again.
+            Binding::Definitions(h) if head == path => h,
+            _ => match lookup.path(site, path)? {
+                Binding::Definitions(types) => types,
+                _ => return None,
+            },
+        };
+        // A part read past a parse error may hold members the parser missed.
+        if types.iter().any(|(o, _)| o.symbols.parse_error) {
+            return None;
+        }
+        let scope = Binding::Definitions(types).container()?;
+        let count = f.symbols.csharp.arity(n.byte);
+        let Some(Binding::Definitions(mut hits)) =
+            lookup.member(site, &scope, &n.name, count, n.role)
+        else {
+            return None;
+        };
+        // Doubt about the qualifier or the member leaves other candidates.
+        if lookup.uncertain {
+            return None;
+        }
+        hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
+        let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
+        Some(answer(
+            hits,
+            if here { Badge::Scoped } else { Badge::Resolved },
+        ))
+    }
+}
+
 // It comes before its scope, which starts after its parameter list.
 pub(super) fn primary(f: &File, d: &Definition) -> bool {
     f.symbols.grammar == Grammar::CSharp
@@ -879,5 +949,40 @@ mod tests {
             }
         }
         assert!(stale.is_empty(), "{stale:#?}");
+    }
+
+    // Where used from `Keys.Tag` lists what its declaration lists.
+    #[test]
+    fn where_used_through_a_type_name_matches_the_declaration() {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let app = "namespace A.Tag { class Tag : System.Attribute {} }\nclass Keys { public const string Tag = \"t\"; }\n[A.Tag.Tag] class U { string M() => Keys.Tag; }\n";
+        let mut index = Index::default();
+        index.insert(
+            "App.cs".into(),
+            Arc::new(Grammar::CSharp.symbols(app, deadline).unwrap()),
+            false,
+        );
+        // A skipped file of another language: the declaration's own
+        // where-used is every use spelled `Tag`.
+        index.incomplete = true;
+        let column = |line: usize, needle: &str| {
+            app.lines().nth(line).unwrap().find(needle).unwrap() as u32 + 1
+        };
+        let uses = |line: u32, column: u32| match index.references("App.cs", line, column, 0) {
+            Answer::Matches { targets, .. } => targets
+                .iter()
+                .map(|t| (t.span.line, t.span.columns[0]))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let from_use = column(2, "Tag;");
+        assert!(matches!(
+            index.lookup("App.cs", 3, from_use),
+            Answer::Jump { .. }
+        ));
+        let from_declaration = uses(2, column(1, "Tag"));
+        assert_eq!(uses(3, from_use), from_declaration);
+        assert_eq!(from_declaration.len(), 4, "{from_declaration:?}");
+        assert_eq!(from_declaration[3], (3, from_use));
     }
 }
