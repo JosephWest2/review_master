@@ -222,7 +222,8 @@ struct Import {
     scope: std::ops::Range<u32>,
     // The module path a Python import names, as bytes in the file.
     path: std::ops::Range<u32>,
-    // The name a Python `from` import takes from the module.
+    // The name a Python `from` import takes from the module, or the name a
+    // Rust `use` binds.
     imported: std::ops::Range<u32>,
 }
 

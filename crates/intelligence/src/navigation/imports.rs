@@ -267,6 +267,8 @@ impl Symbols {
                             .join("::");
                         // `as _` binds no name.
                         let alias = alias.rsplit("::").next().unwrap_or(alias);
+                        let at = (alias.as_ptr() as usize - src.as_ptr() as usize) as u32;
+                        imported.set(at..at + alias.len() as u32);
                         if alias != "_" {
                             add(&module, name, alias);
                         }
