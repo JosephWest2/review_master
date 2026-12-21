@@ -236,6 +236,11 @@ impl Import {
                 .class
                 .is_none_or(|class| n.python_class == class.depth && self.byte <= n.byte)
     }
+
+    /// Whether the statement, as far as its text is kept, holds `n`.
+    fn statement_has(&self, n: &Occurrence) -> bool {
+        (self.byte..self.byte + self.statement.len() as u32).contains(&n.byte)
+    }
 }
 
 /// A top-level JavaScript or TypeScript export that no export keyword on a

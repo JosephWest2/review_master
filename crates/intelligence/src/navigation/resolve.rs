@@ -3,6 +3,7 @@ mod cs;
 mod exports;
 mod go;
 mod modules;
+mod typescript;
 use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
@@ -138,6 +139,25 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
     {
         hits.retain(|(f, d)| !c_enum_constant(f, d));
     }
+    // A TypeScript namespace merged with another declaration of its name
+    // only adds members to it.
+    let merged = |&(f, d): &Hit<'_>| {
+        fn name<'f>(o: &'f File, e: &Definition) -> &'f Name {
+            &o.symbols.names[e.pos as usize].name
+        }
+        d.kind == Kind::Module
+            && family(f.symbols.grammar) == Grammar::Typescript
+            && hits.iter().any(|&(o, e)| {
+                std::ptr::eq(o, f)
+                    && e.kind != Kind::Module
+                    && name(o, e) == name(f, d)
+            })
+    };
+    if hits.iter().any(merged) {
+        let keep = hits.iter().map(|h| !merged(h)).collect::<Vec<_>>();
+        let mut keep = keep.into_iter();
+        hits.retain(|_| keep.next().unwrap_or(true));
+    }
     if let [(f, d)] = hits.as_slice()
         && badge != Badge::BestMatches
     {
@@ -161,7 +181,8 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
 fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
     use Kind::*;
     match role {
-        Role::Type => matches!(kind, Type | Module),
+        // A TypeScript namespace is never a type by itself.
+        Role::Type => kind == Type || kind == Module && family(g) != Grammar::Typescript,
         Role::Qualifier => matches!(kind, Type | Parameter | Variable | Field | Constant),
         // Java and PHP look a called name up among methods and functions
         // only: a variable is never called by its bare name. A PHP call
@@ -357,6 +378,12 @@ impl Index {
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
+            if family(g) == Typescript
+                && receiver != "this"
+                && let Some(result) = self.ts_member(f, n)
+            {
+                return result;
+            }
             if family(g) == Typescript && receiver == "this" {
                 if let Some(identity) = f.symbols.js_this.get(&n.byte)
                     && let Some(class) = identity.class
@@ -475,7 +502,22 @@ impl Index {
                 }
             }
         } else {
-            if let Some(result) = self.lexical(f, n, known) {
+            // A name an import statement spells is its module's.
+            let spelled = (family(g) == Typescript)
+                .then(|| {
+                    (f.symbols.imports.iter()).find(|i| {
+                        i.name == *name && !i.commonjs && i.statement_has(n)
+                    })
+                })
+                .flatten();
+            if let Some(i) = spelled
+                && let Some(result) = self.resolve_imports(f, n, None, [(f, i)].into_iter(), vec![])
+            {
+                return result;
+            }
+            if spelled.is_none()
+                && let Some(result) = self.lexical(f, n, known)
+            {
                 return result;
             }
         }
@@ -564,6 +606,17 @@ impl Index {
                 }
                 continue;
             }
+            // A namespace merged with a declaration of its name adds to it.
+            if family(g) == Typescript
+                && d.kind == Kind::Module
+                && f.named(name).any(|e| {
+                    e.kind != Kind::Module
+                        && e.owner == d.owner
+                        && e.scope.contains(&n.byte)
+                })
+            {
+                continue;
+            }
             // A TypeScript type alias or interface cannot supply a runtime constructor.
             if family(g) == Typescript
                 && n.role == Role::Call
@@ -591,11 +644,10 @@ impl Index {
                 && d.owner.is_some()
                 && d.class.is_none()
                 && !c_enum_constant(f, d)
-                && (d.owner.as_deref() != f.owner(n)
-                    || matches!(
-                        g,
-                        Rust | Go | Python | Php | Typescript | Tsx | Javascript | Jsx
-                    ))
+                // A JavaScript or TypeScript block names bare what it declares,
+                // such as a namespace's members or a class's type parameters.
+                && family(g) != Typescript
+                && (d.owner.as_deref() != f.owner(n) || matches!(g, Rust | Go | Python | Php))
             {
                 continue;
             }
@@ -921,11 +973,16 @@ impl Index {
         let mut replacements = js
             .chain(c.filter(|d| d.local && c_enum_constant(f, d)))
             .peekable();
+        // An enum member is named only through its enum.
+        let bare_enum = |d: &Definition| typescript::enum_member(d) && n.receiver.is_none();
         let known = known
             && (g != Grammar::Rust
                 || self
                     .candidates(f, name)
-                    .any(|(o, d)| !trait_type_hidden(f, n, o, d)));
+                    .any(|(o, d)| !trait_type_hidden(f, n, o, d)))
+            && (family(g) != Grammar::Typescript
+                || n.receiver.is_some()
+                || self.candidates(f, name).any(|(_, d)| !bare_enum(d)));
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
                 && !self.incomplete
@@ -978,6 +1035,7 @@ impl Index {
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts_use(g, n, d.kind)
+                    && !bare_enum(d)
                     && !go_bare_field(f, n, d)
                     && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
@@ -1065,6 +1123,7 @@ impl Index {
         let local = target.as_ref().and_then(|t| {
             file.named(&at.name).find(|d| {
                 d.local
+                    && !typescript::namespace_export(file, d)
                     && t.path == file.path
                     && file.symbols.names[d.pos as usize].span.line == t.span.line
                     && file.symbols.names[d.pos as usize].span.columns == t.span.columns

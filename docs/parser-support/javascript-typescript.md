@@ -3,13 +3,13 @@
 JavaScript, JSX, TypeScript and TSX are one family: a `.ts` file can import from a `.js` file.
 Variables, functions, classes, parameters, catch parameters and destructuring patterns are
 recognised with their real scopes, and a use jumps to the visible declaration. TypeScript
-interfaces, type aliases and type parameters are recognised too. Abstract classes and enum
-members are not.
+interfaces, type aliases, type parameters, abstract classes, enums and namespaces are recognised
+too.
 
 `this.m()` inside a `class` declaration jumps to the member, unless something writes `this.m`
 or the member is inherited, which gives a list. Any other method call is a list. A TypeScript
 type annotation (`s: Searcher`, `s?: Searcher`) puts that class's methods first. A variable set
-by `new Searcher()` does not. A member of a TypeScript namespace (`N.x`) gets no answer. Named,
+by `new Searcher()` does not. `N.x` and `Color.Red` jump to the namespace or enum member. Named,
 default and namespace imports from relative paths jump, through export lists and chains of
 re-exports. Package imports give an outside answer, or a list when the repository declares the
 name. `tsconfig` path aliases give a list, the name only or nothing, and several CommonJS export
@@ -36,9 +36,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Members added by assignment | `X.prototype.m = fn`, `obj.m = () => …`, `exports.m = …`, object-literal methods | Yes, as members of the object on the left. They appear in lists. | Works | `js.mem.prototype-and-object-member-declarations` |
 | A plain object-literal property | `const cfg = { port: 1 }; cfg.port;` | No. `cfg.port` gets nothing. | Gap, to fix | `js.mem.object-literal-properties` [#360](https://github.com/JosephWest2/review_master/issues/360) |
 | TypeScript interfaces, type aliases, type parameters and signatures | `interface Box<T> { get(): T }` | Yes. A use in a type position jumps. Signature members appear only in lists. | Works | `ts.def.type-level-declarations` |
-| TypeScript abstract class | `abstract class Base {}` then `extends Base` | No. Nothing, or a list of other `Base`s. `this.size()` inside it is a list. | Gap, to fix | `ts.def.abstract-class-not-a-definition` [#328](https://github.com/JosephWest2/review_master/issues/328) |
-| TypeScript enum member | `enum Color { Red }` then `Color.Red` | No. Nothing, or a list of unrelated `Red`s. † | Gap, to fix | `ts.def.enum-members-not-definitions` [#328](https://github.com/JosephWest2/review_master/issues/328) |
-| Declarations sharing a name | `interface Box {} class Box {}` then `let b: Box` | Not merged. A list in a type position, a jump to the class or function in a call. A namespace is never offered. † | List | `ts.def.declaration-merging` |
+| TypeScript abstract class | `abstract class Base {}` then `extends Base` | Yes. `this.size()` inside it behaves as in any class. | Works | `ts.def.abstract-class-not-a-definition` |
+| TypeScript enum member | `enum Color { Red }` then `Color.Red`, also as a type | Yes, through imports too. A member named by a string (`'a-b' = 1`) is not. † | Works | `ts.def.enum-members-not-definitions` |
+| Declarations sharing a name | `interface Box {} class Box {}` then `let b: Box` | Not merged. A list in a type position, a jump to the class or function in a call. A namespace merged with a class, function or enum adds its members (`Box.x`), and `Box` goes to the other declaration. † | List | `ts.def.declaration-merging` |
 
 ## Uses
 
@@ -47,7 +47,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A JSX attribute name | `function f(title) { return <Card title={title} />; }` | A list of fields and methods named `title`, such as a props interface's, or nothing. Never the parameter: the component's prop is not looked up. | Gap, to fix | `js.def.jsx-attribute-name` [#425](https://github.com/JosephWest2/review_master/issues/425) |
 | The key of a renamed destructuring property | `const { name: label } = opts; const name = 1;` | A list of fields and methods named `name`, or nothing. Never the local. | List | `js.def.destructuring-key` |
 | `this.m()` inside a class declaration | `class A { m() {} run() { this.m(); } }` | Jump to the member, instance or static. A list when there are several. Arrow functions and computed keys see the outer `this`. | Works | `js.mem.this-in-class-declaration` |
-| `this` anywhere else | `const C = class { m() { this.n(); } }`, object methods, abstract classes | A list, same file first. | List | `js.mem.this-outside-class-declaration` |
+| `this` anywhere else | `const C = class { m() { this.n(); } }`, object methods | A list, same file first. | List | `js.mem.this-outside-class-declaration` |
 | A field assigned in the class | `constructor() { this.size = 1 }` then `this.size` | A list instead of a jump, for every read of `this.size` in the class. | List | `js.mem.this-field-assignment-lists` |
 | A method that something replaces | `this.m = …`, `X.prototype.m = …` for a class `X` | A list with the original and the replacement. | List | `js.mem.this-method-replacement` |
 | A class with a computed key | `[key] = …` in the class body | Every public `this.x` on that class gives a list. | List | `js.mem.computed-class-key` |
@@ -56,7 +56,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A method call on a variable with a type annotation | `function run(s: Searcher) { s.reset(); }`, `s?: Searcher` | A list of every `reset`, with `Searcher`'s first. Never a jump. | List | `ts.mem.type-annotation-orders-list` |
 | A method call on a variable set by `new` | `const t = new Searcher(); t.reset();` | A list of every `reset`, in no particular order of class. | List | `all.mem.member-access-lists` |
 | A static method of an imported class, and a getter | `Searcher.create()`, `s.size` | A list. | List | `all.mem.member-access-lists` |
-| A member of a TypeScript namespace | `export namespace N { export const x = 1; }` imported, then `N.x` | Nothing. | Gap, to fix | `ts.mem.namespace-members` [#328](https://github.com/JosephWest2/review_master/issues/328) |
+| A member of a TypeScript namespace | `export namespace N { export const x = 1; }` imported, then `N.x` | Jump, also through `import * as ns`, nested namespaces and in a type. A file with a parse error, or an import through `export *` from a package, gives a list. | Works | `ts.mem.namespace-members` |
 | A member of a `require`d module that is written to | `api.read = patch; api.read()` | A list with the local replacement. Other members still jump. | List | `js.mem.require-member-writes` |
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
 | Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | A list with the export and the replacement, for a `const`, `let` or `var` alias declared earlier in the same statement list or an enclosing one, not under `export`. A bound helper's list holds the replacement when the keys are passed at the call; keys bound in the initializer (`Object.assign.bind(null, lib, { run })`) give a list of the export alone. An inner name that shadows the alias, or a reassigned alias, gives a list where the jump was right. | Works | `js.mem.untracked-writes` |

@@ -2005,6 +2005,7 @@ fn ty(k: &str) -> bool {
     matches!(
         k,
         "class_declaration"
+            | "abstract_class_declaration"
             | "class_definition"
             | "class_specifier"
             | "struct_specifier"
@@ -2138,6 +2139,10 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     }
     if k == "impl_item" {
         return field_text(node, "type", src).map(simple);
+    }
+    // A TypeScript namespace or ambient module owns its members.
+    if matches!(k, "internal_module" | "module") && resolve::family(g) == Grammar::Typescript {
+        return field_text(node, "name", src);
     }
     if g == Grammar::Go && k == "method_declaration" {
         return field_text(node, "receiver", src).map(simple);
@@ -2274,6 +2279,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "method_definition"
                 | "field_definition"
                 | "public_field_definition"
+                | "abstract_method_signature"
                 | "class_static_block" => {
                     if self
                         .ancestors
@@ -2289,10 +2295,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         return None;
                     }
                     let class = match class.node.kind() {
-                        "class_declaration" => {
+                        "class_declaration" | "abstract_class_declaration" => {
                             Some(class.node.child_by_field_name("name")?.start_byte() as u32)
                         }
-                        "class" | "abstract_class_declaration" => None,
+                        "class" => None,
                         _ => return None,
                     };
                     return Some(JsThis {
@@ -2845,6 +2851,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("scoped_call_expression" | "scoped_property_access_expression", "name")
             | ("qualified_identifier", "name") => Some("scope"),
             ("qualified_type", "name") => Some("package"),
+            // `ns.Type` and `Color.Red` in a TypeScript type.
+            ("nested_type_identifier", "name") => Some("module"),
             ("selector_expression", "field") => Some("operand"),
             ("field_expression", "field") => Some(if self.grammar == Grammar::Rust {
                 "value"

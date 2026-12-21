@@ -382,13 +382,25 @@ impl<'t, 's> Site<'_, 't, 's> {
             // Also of an anonymous interface, which has no owner.
             ("method_elem", "name") => Method,
             ("function_definition", "declarator")
-            | ("function_signature" | "method_signature", "name") => Function,
+            | ("function_signature" | "method_signature" | "abstract_method_signature", "name") => {
+                Function
+            }
             (k, "name") if function(k) => Function,
             (
                 "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
                 "name",
             ) if p.child_by_field_name("body").is_none() => return None,
             ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
+            ("internal_module" | "module", "name")
+                if resolve::family(g) == Grammar::Typescript =>
+            {
+                Module
+            }
+            ("enum_body" | "enum_assignment", "name")
+                if resolve::family(g) == Grammar::Typescript =>
+            {
+                Constant
+            }
             (k, "name") if ty(k) => Type,
             (
                 "type_alias_declaration"
@@ -607,7 +619,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 if matches!(
                     g,
                     Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx
-                ) && self.ancestors[i].field == "left" =>
+                ) && self.ancestors[i].field == "left"
+                    // `this.m && this.m()` reads `this.m`.
+                    && self.ancestors[i - 1].node.kind() != "binary_expression" =>
             {
                 let obj = n.receiver.as_deref()?;
                 if !matches!(obj, "exports" | "module.exports" | "this")
@@ -682,6 +696,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
             })
             .or_else(|| container(g, p, self.source).filter(|_| kind == Function));
+        // A namespace member stays a function or variable, named bare inside.
+        let namespaced = js
+            && (outer.iter().rev())
+                .find(|e| container(g, e.node, self.source).is_some())
+                .is_some_and(|e| matches!(e.node.kind(), "internal_module" | "module"));
         let mut scope = 0..u32::MAX;
         let mut local = false;
         let mut inside_fn = false;
@@ -696,7 +715,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         if js_member {
             if matches!(
                 k,
-                "method_definition" | "field_definition" | "public_field_definition"
+                "method_definition"
+                    | "field_definition"
+                    | "public_field_definition"
+                    | "abstract_method_signature"
             ) && let Some(receiver) = self.javascript_this()
             {
                 out.js_this.insert(n.byte, receiver);
@@ -752,7 +774,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && matches!(block, "class" | "object")
                 && matches!(
                     k,
-                    "method_definition" | "field_definition" | "public_field_definition" | "pair"
+                    "method_definition"
+                        | "field_definition"
+                        | "public_field_definition"
+                        | "pair"
                 )
             {
                 owner = field_text(e.node, "name", self.source);
@@ -1045,7 +1070,13 @@ impl<'t, 's> Site<'_, 't, 's> {
         if pattern_scope.is_some() || handler.is_some() {
             class = None;
             local = true;
-        } else if owner.is_some() && !inside_fn && !js_variable && !private_name && !primary {
+        } else if owner.is_some()
+            && !inside_fn
+            && !js_variable
+            && !private_name
+            && !primary
+            && !namespaced
+        {
             if kind == Function {
                 kind = Method
             }
@@ -1116,7 +1147,19 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             scope = range(body)
         }
-        let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
+        // A TypeScript namespace member is exported by an `export` inside the
+        // namespace, or by an ambient namespace that exports all it declares.
+        let namespace = js
+            .then(|| {
+                (outer.iter()).rposition(|e| matches!(e.node.kind(), "internal_module" | "module"))
+            })
+            .flatten();
+        let inner = &outer[namespace.map_or(0, |i| i + 1)..];
+        let implicit = namespace
+            .and_then(|i| outer[i].node.child_by_field_name("body"))
+            .is_some_and(|b| namespaces.implicit.contains(&b.start_byte()));
+        let exported = !js_member
+            && (inner.iter().any(|e| e.node.kind() == "export_statement") || implicit)
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"))
             // Only a plain `pub` item can be named from another crate.
             || g == Grammar::Rust

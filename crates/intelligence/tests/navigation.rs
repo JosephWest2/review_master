@@ -687,6 +687,100 @@ fn c_references_of_an_enum_constant() {
     }
 }
 
+// Where used for a TypeScript namespace member or enum member lists the same
+// uses from its declaration and from a use, in whichever order the files
+// arrive and the questions come.
+#[test]
+fn typescript_references_of_namespace_and_enum_members() {
+    let n = "export namespace N { export const x = 1; }\nexport enum Color { Red }\n";
+    let main = "import { N, Color } from \"./n\";\nN.x;\nColor.Red;\nlet r = Color.Red;\n";
+    for order in [["n.ts", "main.ts"], ["main.ts", "n.ts"]] {
+        let mut index = Index::default();
+        for path in order {
+            add(
+                &mut index,
+                path,
+                if path == "n.ts" { n } else { main },
+                false,
+            );
+        }
+        for round in 0..2 {
+            let places = |path, line, column| match index.references(path, line, column, 0) {
+                Answer::Matches { targets, .. } => {
+                    let mut places = (targets.iter())
+                        .map(|t| (t.path.to_string(), t.span.line, t.span.columns[0]))
+                        .collect::<Vec<_>>();
+                    places.sort();
+                    places
+                }
+                _ => panic!("{path}:{line}:{column}"),
+            };
+            let x = [("main.ts".to_string(), 2, 3)];
+            let red = [
+                ("main.ts".to_string(), 3, 7),
+                ("main.ts".to_string(), 4, 15),
+            ];
+            let mut asked = [
+                ("n.ts", 1, 35, &x[..]),
+                ("main.ts", 2, 3, &x[..]),
+                ("n.ts", 2, 21, &red[..]),
+                ("main.ts", 3, 7, &red[..]),
+                ("main.ts", 4, 15, &red[..]),
+            ];
+            if round == 1 {
+                asked.reverse();
+            }
+            for (path, line, column, uses) in asked {
+                let at = format!("{order:?} {round} {path}:{line}:{column}");
+                assert_eq!(places(path, line, column), uses, "{at}");
+                assert!(
+                    path == "n.ts"
+                        || matches!(index.lookup(path, line, column), Answer::Jump { target, .. } if target.path == "n.ts"),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+// Where used for what a namespace keeps to itself stays in its block.
+#[test]
+fn typescript_references_of_namespace_locals() {
+    let n = "export namespace N {\n  const h = 1;\n  export function f() { const v = h; return v; }\n}\n";
+    let other = "const h = 2;\nconst v = h;\nexport { v };\n";
+    let mut index = Index::default();
+    add(&mut index, "n.ts", n, false);
+    add(&mut index, "other.ts", other, false);
+    for (line, column, uses) in [(2, 9, (3, 35)), (3, 31, (3, 45))] {
+        let Answer::Matches { targets, .. } = index.references("n.ts", line, column, 0) else {
+            panic!("{line}:{column}");
+        };
+        let places = (targets.iter())
+            .map(|t| (t.path, t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>();
+        assert_eq!(places, [("n.ts", uses.0, uses.1)], "{line}:{column}");
+    }
+}
+
+// An enum member is named only through its enum, so a bare name's list
+// leaves it out.
+#[test]
+fn typescript_bare_name_lists_leave_out_enum_members() {
+    let mut index = Index::default();
+    add(&mut index, "a.ts", "export const CONTEXT = 1;\n", false);
+    add(&mut index, "b.ts", "export const CONTEXT = 2;\nexport enum P { CONTEXT }\n", false);
+    let main = "use(CONTEXT);\n";
+    add(&mut index, "main.ts", main, false);
+    let Answer::Matches { targets, .. } = lookup(&index, "main.ts", main, "CONTEXT") else {
+        panic!("{:?}", lookup(&index, "main.ts", main, "CONTEXT"));
+    };
+    let mut places = (targets.iter())
+        .map(|t| (t.path, t.span.line))
+        .collect::<Vec<_>>();
+    places.sort();
+    assert_eq!(places, [("a.ts", 1), ("b.ts", 1)]);
+}
+
 #[test]
 fn conditional_definitions_are_never_tiebroken_by_position() {
     let src = "#ifdef A\nvoid work(){}\n#else\nvoid work(){}\n#endif\nvoid run(){work();}";
