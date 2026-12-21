@@ -266,6 +266,24 @@ impl Index {
             .definitions
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
+        // A namespace in a PHP name declares nothing. The first one can be
+        // a `use` alias.
+        if g == Php && n.qualified && n.receiver.as_deref().is_none_or(|r| !r.ends_with('\\')) {
+            let mut alias = (f.symbols.imports.iter())
+                .filter(|i| {
+                    n.receiver.is_none()
+                        && !i.function
+                        && i.scope.contains(&n.byte)
+                        && i.alias.eq_ignore_ascii_case(name)
+                })
+                .map(|i| (f, i))
+                .peekable();
+            return match alias.peek() {
+                Some(_) => self.resolve_imports(f, n, None, alias, Vec::new()),
+                None => None,
+            }
+            .unwrap_or(Answer::None);
+        }
         let mut hint = None;
         if n.role == Role::Key
             && let Some(ty) = n.receiver.as_deref()
@@ -358,6 +376,10 @@ impl Index {
                     }
                 }
                 return self.ranked(f, n, known, expand, None);
+            }
+            if g == Php && receiver.ends_with('\\') {
+                return (self.php_qualified(f, n, receiver))
+                    .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
             }
             if matches!(
                 (g, receiver),
@@ -788,6 +810,54 @@ impl Index {
         } else {
             self.imported(f, n, None)
         }
+    }
+
+    /// PHP's `\\App\\User`, `Models\\User` after `use App\\Models` and
+    /// `namespace\\User` name a declaration in that namespace. With none in
+    /// the repository the name keeps the list.
+    fn php_qualified<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        prefix: &str,
+    ) -> Option<Answer<'a>> {
+        let path = prefix.trim_end_matches('\\');
+        let here = &*f.symbols.package;
+        let namespace = if let Some(path) = path.strip_prefix('\\') {
+            path.to_owned()
+        } else if here == "?" {
+            // A file with several namespaces has none of its own.
+            return None;
+        } else {
+            let (first, rest) = path
+                .split_once('\\')
+                .map_or((path, None), |(a, b)| (a, Some(b)));
+            let base = if first.eq_ignore_ascii_case("namespace") {
+                here.to_owned()
+            } else if let Some(i) = f.symbols.imports.iter().find(|i| {
+                !i.function && i.scope.contains(&n.byte) && i.alias.eq_ignore_ascii_case(first)
+            }) {
+                [&*i.module, &*i.name].join("\\")
+            } else {
+                [here, first].join("\\")
+            };
+            let base = base.trim_start_matches('\\');
+            rest.map_or(base.to_owned(), |rest| format!("{base}\\{rest}"))
+        };
+        let hits = (self.candidates(f, &n.name))
+            .filter(|(other, d)| {
+                other.symbols.package == namespace
+                    && d.owner.is_none()
+                    && !matches!(d.kind, Kind::Variable | Kind::Parameter)
+                    && accepts_definition(f, n, d)
+            })
+            .collect::<Vec<_>>();
+        let badge = match hits.iter().all(|(other, _)| std::ptr::eq(*other, f)) {
+            _ if self.incomplete => Badge::BestMatches,
+            true => Badge::Scoped,
+            false => Badge::Resolved,
+        };
+        (!hits.is_empty()).then(|| answer(hits, badge))
     }
 
     fn ranked<'a>(
