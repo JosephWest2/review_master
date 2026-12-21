@@ -106,6 +106,8 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 - Search the open file, or every file of the snapshot, checked out or not, optionally only changed
   files or one directory. Both ignore case by default and offer whole word and regular expressions.
+- `f` on a name (or a one-line selection) searches the open file for it, whole word and with its
+  case, starting from that occurrence, without moving the code.
 - Find a file by fuzzy name, changed files first, or go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.

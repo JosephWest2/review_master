@@ -264,7 +264,49 @@ struct Lookup<'a> {
     uncertain: bool,
 }
 
+// `X X`: not qualified, generic or nullable, so the same type as `X` names.
+fn bare(d: &Definition, name: &str) -> bool {
+    let line = &d.signature;
+    let word = |c: char| c.is_alphanumeric() || "_.:@<?".contains(c);
+    (line.match_indices(&format!("{name} {name}")))
+        .any(|(i, s)| !line[..i].ends_with(word) && !line[i + s.len()..].starts_with(word))
+}
+
 impl<'a> Lookup<'a> {
+    // `X.M` written where no value X is in scope reaches M through the type.
+    fn through_type(&mut self, n: &Occurrence, member: &Occurrence) -> bool {
+        let index = self.index;
+        let uses = index.references.get(&member.name).into_iter().flatten();
+        uses.map(|&(id, pos)| (&index.files[id as usize], pos as usize))
+            .any(|(f, pos)| {
+                let (m, x) = (&f.symbols.names[pos], &f.symbols.names[pos.max(1) - 1]);
+                // An initializer's member names its type, not a qualifier.
+                if pos == 0 || m.role == Role::Member || m.receiver.as_deref() != Some(&*n.name) {
+                    return false;
+                }
+                // `nameof` reaches instance members through the type too.
+                let nameof = pos
+                    .checked_sub(2)
+                    .is_some_and(|p| &*f.symbols.names[p].name == "nameof");
+                if x.name != n.name || nameof || f.named(&x.name).any(|d| d.local) {
+                    return false;
+                }
+                let site = Site {
+                    file: f,
+                    byte: x.byte,
+                    in_using: false,
+                    definition: false,
+                };
+                self.uncertain = false;
+                let found = self.simple(site, &x.name, 0, Role::Read, false);
+                let value = |(_, d): &Hit| d.kind != Kind::Type;
+                // Code outside any type is most often past a parse error.
+                !self.uncertain
+                    && !site.scope().owner.is_empty()
+                    && !matches!(found, Some(Binding::Definitions(h)) if h.iter().any(value))
+            })
+    }
+
     // A value named like its type is the type before a static member, nested
     // type or enum member, and the value before an instance member. Where the
     // tree shows neither, it may be either. None keeps the value.
@@ -272,7 +314,11 @@ impl<'a> Lookup<'a> {
         let next = type_named(site.file, n, value.1)?;
         let types = match self.path(site, &n.name) {
             Some(Binding::Definitions(types)) => types,
-            // Elsewhere a type the tree lacks is rarely in scope at all.
+            // A type the tree lacks is read where the declaration spells it as
+            // the value's name and the same access is written with no value.
+            _ if bare(value.1, &n.name) && self.through_type(n, next) => {
+                return Some(Answer::None);
+            }
             _ if !primary(value.0, value.1) => return None,
             _ => Vec::new(),
         };

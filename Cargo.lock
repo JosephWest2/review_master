@@ -1920,6 +1920,7 @@ dependencies = [
  "prost",
  "pulldown-cmark",
  "regex",
+ "regex-syntax",
  "rusqlite",
  "rvw-core",
  "rvw-git",
