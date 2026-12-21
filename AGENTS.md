@@ -128,7 +128,8 @@ Run `make client` before using Cargo or rust-analyzer directly, including after 
 | --- | --- |
 | `make build` | Builds the release workspace. `target/release/rvw` includes the browser client. |
 | `make test` | Runs the client and Rust workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
-| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints, TypeScript types and the counts in `docs/parser-support.md`. Warnings fail the checks. |
+| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints, TypeScript types and the statuses on the parser support pages. Warnings fail the checks. |
+| `make parser-counts` | Prints how many parser support entries have each status, per page and in total. |
 | `make notices` | Generates `THIRD-PARTY-NOTICES.txt` with Rust, native library, grammar, query, JavaScript and runtime notices. |
 | `make desktop-install` | Installs the packaged Electron app and a relative command link under `PREFIX`. Use a temporary prefix during development. |
 | `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. |
