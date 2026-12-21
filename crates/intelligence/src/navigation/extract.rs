@@ -2298,7 +2298,8 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
             }
         }
         // The qualifiers of an out-of-line definition such as
-        // `int detail::Reader::run()` apply inside its body.
+        // `int detail::Reader::run()` apply from the name to the end of its
+        // body, parameters included.
         "function_definition" => {
             let Some(body) = node.child_by_field_name("body") else {
                 return;
@@ -2312,9 +2313,11 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
                         .filter(|_| d.kind() == "reference_declarator")
                 });
             }
+            let from = declarator.map_or(body.start_byte(), |d| d.start_byte()) as u32;
             while let Some(q) = declarator {
                 if let Some(scope) = field_text(q, "scope", src) {
-                    cpp.bodies.push((range(body), intern(pool, simple(scope))));
+                    let scope = intern(pool, simple(scope));
+                    cpp.bodies.push((from..body.end_byte() as u32, scope));
                 }
                 declarator = q
                     .child_by_field_name("name")

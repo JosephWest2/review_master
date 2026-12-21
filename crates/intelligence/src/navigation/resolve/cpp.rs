@@ -73,7 +73,14 @@ impl Index {
             // `friend class S;` looks for it only there.
             (None, Some(namespace)) => *namespace && f.cpp_owners(n).next() == Some(owner),
             (None, None) => {
-                f.cpp_owners(n).any(|o| o == owner)
+                // An out-of-line body looks in its class first. A class not
+                // read as one, as `class EXPORT Name {`, has unknown members.
+                let unread = |o: &str| {
+                    let class = o.rsplit("::").next().unwrap_or(o);
+                    !cpp.namespaces.iter().any(|(_, s, _)| &**s == o)
+                        && !self.candidates(f, class).any(|(_, d)| d.kind == Kind::Type)
+                };
+                f.cpp_owners(n).find(|o| *o == owner || unread(o)) == Some(owner)
                     || usings
                         .clone()
                         .any(|(_, s, directive)| *directive && &**s == owner)
