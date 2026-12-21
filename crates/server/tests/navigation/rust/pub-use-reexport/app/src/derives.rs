@@ -21,3 +21,11 @@ enum Mode {
 fn mode() -> Mode {
     default()
 }
+
+// As `alloc` derives `core::fmt::Debug`: the module, not followed, binds the
+// name with its own `use`, which keeps the list.
+use attrs::fmt::{self, Debug};
+
+#[derive(Clone, Debug)]
+//              ^ jump fmt-debug-macro or list fmt-debug-macro; known failure: gets list fmt-debug-trait
+struct Shown;

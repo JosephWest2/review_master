@@ -342,7 +342,7 @@ impl Index {
                 }
                 continue;
             }
-            let mut found = false;
+            let (mut found, mut unfollowed) = (false, false);
             for (other, d) in self.candidates(f, wanted) {
                 if !takes(d) {
                     continue;
@@ -356,10 +356,22 @@ impl Index {
                     continue;
                 }
                 found = true;
-                crossed |= g == Grammar::Rust
-                    && crates
-                    && (self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default()))
-                        .is_some();
+                let lib = (g == Grammar::Rust && crates)
+                    .then(|| {
+                        self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
+                    })
+                    .flatten();
+                if let Some(lib) = lib {
+                    // Where the module cannot be followed, its own `use` of
+                    // the name, to an item in another namespace, keeps the list.
+                    let module = match d.kind {
+                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
+                        _ => Some(other),
+                    };
+                    unfollowed |=
+                        n.role == Role::Read && module.is_some_and(|m| rust_binds(m, wanted));
+                    crossed = true;
+                }
                 if !hits
                     .iter()
                     .any(|&(file, def)| std::ptr::eq(file, other) && std::ptr::eq(def, d))
@@ -372,10 +384,11 @@ impl Index {
             }
             // The module the path names also binds names through its own
             // `use` declarations and globs, which can be followed, or not.
-            if g == Grammar::Rust
-                && crates
-                && let Some(module) = self.rust_module(origin, &i.module)
-            {
+            let module = (g == Grammar::Rust && crates)
+                .then(|| self.rust_module(origin, &i.module))
+                .flatten();
+            reexported |= unfollowed && module.is_none();
+            if let Some(module) = module {
                 // Where the module binds the name through a `use`, following
                 // it settles the answer, or keeps the list when it cannot. An
                 // attribute names a macro. A name that may not be a path at
@@ -542,6 +555,20 @@ impl Index {
             ))
         }
     }
+}
+
+/// Whether a Rust file binds `name` with a `use` outside any function or
+/// inline module.
+fn rust_binds(file: &File, name: &str) -> bool {
+    let uses = &file.symbols.rust_uses;
+    let top = |j: &Import| {
+        let k = uses.binary_search_by_key(&j.byte, |u| u.0.start);
+        !j.local && k.is_ok_and(|k| uses[k].1 == (0..u32::MAX))
+    };
+    file.symbols
+        .imports
+        .iter()
+        .any(|j| j.alias == name && top(j))
 }
 
 fn relative(dir: &str, path: &str) -> Option<String> {
