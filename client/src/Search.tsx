@@ -252,13 +252,16 @@ function LocationPanel(props: {
   );
 }
 
-// The identifier around a UTF-16 offset, if the offset touches one.
-// A caret between characters also touches the word that ends there.
+// The name around a UTF-16 offset, if the offset touches one. A name is
+// what Whole word treats as one: word characters (as the server's regex
+// \w) and `$`. A caret between characters also touches the name that
+// ends there.
 function wordAt(text: string, offset: number, caret = false) {
-  for (const match of text.matchAll(/[\p{ID_Continue}$]+/gu)) {
+  const name = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}$]+/gu;
+  for (const match of text.matchAll(name)) {
     const end = match.index + match[0].length;
     if (match.index <= offset && (offset < end || (caret && offset === end)))
-      return match[0];
+      return { word: match[0], index: match.index };
     if (match.index > offset) return;
   }
 }
@@ -296,15 +299,30 @@ export function searchTools(
   };
   addEventListener("pointermove", track, { passive: true });
   onCleanup(() => removeEventListener("pointermove", track));
-  // Peek shows a plain excerpt. Read the word under the pointer there.
+  // Peek shows a plain excerpt. Read the name under the pointer there, and
+  // its place when Peek shows the open file.
   function peekWord() {
     const caret =
       pointer &&
       document.querySelector(".peek .excerpt code:hover") &&
       document.caretPositionFromPoint(...pointer);
-    const text = caret?.offsetNode.textContent;
-    if (!caret || !text) return;
-    return wordAt(text, caret.offset, true);
+    const code = caret?.offsetNode.parentElement?.closest("code");
+    if (!caret || !code) return;
+    const range = document.createRange();
+    range.setStart(code, 0);
+    range.setEnd(caret.offsetNode, caret.offset);
+    const before = range.toString().length;
+    const found = wordAt(code.textContent ?? "", before, true);
+    if (!found) return;
+    const peek = code.closest<HTMLElement>(".peek");
+    const line = Number(code.closest<HTMLElement>("[data-line]")?.dataset.line);
+    const column =
+      [...(code.textContent ?? "").slice(0, found.index)].length + 1;
+    const at =
+      peek?.dataset.path === path() && peek?.dataset.side && line
+        ? { side: peek.dataset.side, line, column }
+        : undefined;
+    return { word: found.word, at };
   }
   function pick() {
     const at = current;
@@ -322,9 +340,10 @@ export function searchTools(
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
-    let name = peekWord();
-    let at: typeof current;
-    const target = name ? undefined : viewer()?.target();
+    const peeked = peekWord();
+    let name = peeked?.word;
+    let at: typeof current = peeked?.at;
+    const target = peeked ? undefined : viewer()?.target();
     if (target) {
       const { cell, side, selection } = target;
       const [first, last] = selection ? ordered(selection) : [];
@@ -345,7 +364,7 @@ export function searchTools(
           cell.text,
           chars.slice(0, target.column - 1).join("").length,
         );
-        name = found;
+        name = found?.word;
         at = found
           ? { side, line: cell.line, column: target.column }
           : undefined;

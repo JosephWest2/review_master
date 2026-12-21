@@ -287,7 +287,12 @@ export function followCode(
       </Show>
       <Show when={peek()} keyed>
         {({ location, origin, side, cells }) => (
-          <section class="peek" aria-label="Peek definition">
+          <section
+            class="peek"
+            aria-label="Peek definition"
+            data-path={location.target.path}
+            data-side={side}
+          >
             <div class="locationHeader">
               <span class="provenance">{location.badge}</span>
               <strong class="cut" title={location.target.path}>
@@ -320,7 +325,7 @@ export function followCode(
             <div class="excerpt">
               <For each={cells}>
                 {(cell) => (
-                  <div>
+                  <div data-line={cell.line}>
                     <span>{cell.line}</span>
                     <code
                       ref={(node) => highlight(node, cell.text, cell.tokens)}

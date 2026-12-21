@@ -1881,6 +1881,7 @@ dependencies = [
  "mime_guess",
  "pulldown-cmark",
  "regex",
+ "regex-syntax",
  "rvw-core",
  "rvw-git",
  "rvw-intelligence",

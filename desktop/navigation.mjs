@@ -210,6 +210,7 @@ foreign = "1"
         "function twice(x: number) { return x * 2; }",
         "twice(local);",
         "}",
+        "const $el = $; $el.on(a.b(c) && a.b(c), a.b(c) && a.b(c), $el$);",
         "",
       ].join("\n"),
     );
@@ -451,6 +452,85 @@ export async function followNames(page) {
     assert.ok(Math.abs((await still()).top - before.top) < 1);
     await press("Escape");
     await bar.waitFor({ state: "detached" });
+    // f on a name or selection that starts or ends with punctuation or $:
+    // the occurrence it was pressed on is current, of all its occurrences.
+    const query = bar.getByLabel("Search in the file");
+    const findFrom = async (text, count) => {
+      await press("f");
+      await page.waitForFunction(
+        ({ text, count }) => {
+          const match = CSS.highlights.get("current-match")?.values().next().value;
+          const status = document.querySelector(".findBar")?.textContent ?? "";
+          return match?.toString() === text && status.includes(`1 / ${count}`);
+        },
+        { text, count },
+      );
+      assert.equal(await query.inputValue(), text);
+      await press("Escape");
+      await bar.waitFor({ state: "detached" });
+    };
+    // The box of the nth occurrence of text in an element's text.
+    const textBox = (scope, text, nth = 0) =>
+      scope.evaluate(
+        (node, { text, nth }) => {
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          const nodes = [];
+          for (let t = walker.nextNode(); t; t = walker.nextNode()) nodes.push(t);
+          const whole = nodes.map((t) => t.data).join("");
+          let at = -1;
+          for (let i = 0; i <= nth; i++) at = whole.indexOf(text, at + 1);
+          const place = (offset) => {
+            for (const t of nodes) {
+              if (offset <= t.data.length) return [t, offset];
+              offset -= t.data.length;
+            }
+          };
+          const range = document.createRange();
+          range.setStart(...place(at));
+          range.setEnd(...place(at + text.length));
+          const box = range.getBoundingClientRect();
+          return { left: box.left, right: box.right, y: (box.top + box.bottom) / 2 };
+        },
+        { text, nth },
+      );
+    const line = page
+      .locator("[data-side=head] .source")
+      .filter({ hasText: "const $el = $;" })
+      .first();
+    const hover = async (box) => page.mouse.move((box.left + box.right) / 2, box.y);
+    await hover(await textBox(line, "$el"));
+    await findFrom("$el", 2);
+    await hover(await textBox(line, "$", 1));
+    await findFrom("$", 1);
+    const twin = "a.b(c) && a.b(c)";
+    const pair = await textBox(line, twin);
+    const y = pair.y;
+    await page.mouse.move(pair.left + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(pair.right - 2, y, { steps: 4 });
+    await page.mouse.up();
+    await findFrom(twin, 2);
+    // In Peek of the open file, the name under the pointer is current too.
+    await point(page, "twice(local)", "twice");
+    await press("v");
+    const peeked = page.locator(".peek .excerpt code").filter({ hasText: "function twice" });
+    await peeked.waitFor();
+    await hover(await textBox(peeked, "twice"));
+    await press("f");
+    await page.waitForFunction(() => {
+      const match = CSS.highlights.get("current-match")?.values().next().value;
+      const row = match?.startContainer.parentElement?.closest(".row");
+      const status = document.querySelector(".findBar")?.textContent ?? "";
+      return (
+        match?.toString() === "twice" &&
+        row?.textContent.includes("function twice") &&
+        status.includes("1 / 2")
+      );
+    });
+    await press("Escape");
+    await bar.waitFor({ state: "detached" });
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "detached" });
     await point(page, "twice(local)", "twice");
     const geometry = () =>
       card.evaluate((element) => {
