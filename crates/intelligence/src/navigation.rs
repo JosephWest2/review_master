@@ -254,6 +254,11 @@ pub struct Symbols {
     imports: Vec<Import>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
+    // Python `from M import *`, which binds the names M exports.
+    python_stars: Vec<Import>,
+    python_all: Option<Box<python::All>>,
+    // Names a module-level `del` statement removes.
+    python_deleted: Vec<Box<str>>,
     // Python parameter defaults of a function with type parameters, and the
     // function's start: they are evaluated outside its type parameters.
     python_defaults: Vec<(std::ops::Range<u32>, u32)>,
@@ -321,7 +326,17 @@ impl Symbols {
             + self
                 .imports
                 .iter()
+                .chain(&self.python_stars)
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self
+                .python_all
+                .as_ref()
+                .map_or(0, |all| all.estimated_bytes())
+            + self
+                .python_deleted
+                .iter()
+                .map(|d| 16 + d.len())
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_methods.as_ref().map_or(0, |m| {
@@ -542,6 +557,8 @@ pub struct Index {
     rust_module_paths: bool,
     rust_unseen_root: bool,
     rust_packages: HashSet<String>,
+    // What Python modules bind through imports, filled in by lookups.
+    python_exports: std::sync::Mutex<resolve::PythonExports>,
     pub incomplete: bool,
 }
 
@@ -665,6 +682,10 @@ impl Index {
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        *self
+            .python_exports
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = Default::default();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path

@@ -28,13 +28,13 @@ print(shadow.run())
 #            ^ jump package-run; known failure: gets list package-run, module-run
 
 # A package that imports the name rebinds it, so the module file is not the
-# answer. Following the import is a re-export (#322).
+# answer: the import is followed to the declaration it re-exports.
 from rebind import tool
-#                  ^ jump rebind-tool; known failure: gets list rebind-tool
+#                  ^ jump rebind-tool
 
 # So can a star import in the package.
 from star import helper
-#                ^ jump star-helper; known failure: gets list star-helper
+#                ^ jump star-helper
 
 # Two submodules bound to one name give a list of both files.
 try:

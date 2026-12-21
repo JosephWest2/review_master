@@ -1,4 +1,5 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
+use super::reexports::Export;
 use super::*;
 impl Index {
     pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
@@ -49,6 +50,7 @@ impl Index {
                 .is_some_and(|&id| {
                     let package = &self.files[id];
                     package.symbols.uncertain_bindings
+                        || !package.symbols.python_stars.is_empty()
                         || package.symbols.imports.iter().any(|p| {
                             python::binding(&p.alias) == i.name
                                 && !(p.name == i.name
@@ -162,14 +164,22 @@ impl Index {
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 // `from pkg import sub` then `sub.run()`: a member of the module.
                 if !wild && let Some(module) = self.python_submodule(origin, i) {
-                    let found = module
+                    let mut found = module
                         .named(name)
                         .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
+                        .map(|d| (module, d))
                         .collect::<Vec<_>>();
-                    // The module may re-export the member (#322).
+                    // The module may re-export the member.
+                    if found.is_empty()
+                        && let Export::Found(more, certain) = self.python_namespace(module, name)
+                    {
+                        found = more;
+                        found.retain(|(_, d)| accepts_use(g, n, d.kind));
+                        unresolved |= !certain;
+                    }
                     reexported |= found.is_empty();
                     // Two statements can import the same module.
-                    for d in found {
+                    for (module, d) in found {
                         if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
                             hits.push((module, d));
                         }
@@ -242,6 +252,25 @@ impl Index {
                 }
             }
             if !found && !wild {
+                // `from pkg import Model` where `pkg/__init__.py` imports it.
+                if g == Grammar::Python
+                    && let Export::Found(more, certain) =
+                        self.python_export(origin, &i.module, wanted)
+                {
+                    let mut more = more.into_iter().filter(|(_, d)| accepts_use(g, n, d.kind));
+                    if let Some(first) = more.next() {
+                        unresolved |= !certain;
+                        for hit in std::iter::once(first).chain(more) {
+                            if !hits.iter().any(|&(_, h)| std::ptr::eq(h, hit.1)) {
+                                hits.push(hit);
+                            }
+                        }
+                        if hits.len() > LIMIT {
+                            return Some(answer(hits, Badge::BestMatches));
+                        }
+                        continue;
+                    }
+                }
                 if receiver.is_none()
                     && let Some(module) = self.python_submodule(origin, i)
                 {
@@ -467,7 +496,7 @@ fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
 
 /// The path stems, without an extension, that a Python module name can
 /// denote from a file in `dir`.
-fn python_stems(dir: &str, m: &str) -> Vec<String> {
+pub(super) fn python_stems(dir: &str, m: &str) -> Vec<String> {
     let dots = m.len() - m.trim_start_matches('.').len();
     let module = m[dots..].replace('.', "/");
     if dots > 0 {

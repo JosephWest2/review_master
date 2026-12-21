@@ -21,9 +21,9 @@ def own():
 from .helpers import *
 
 early()
-# ^ jump helpers-early; known failure: gets jump own-early
+# ^ jump helpers-early
 
 
 def use():
     return early()
-    #      ^ jump helpers-early; known failure: gets jump own-early
+    #      ^ jump helpers-early

@@ -2,8 +2,10 @@ mod builtins;
 mod cs;
 mod go;
 mod modules;
+mod reexports;
 use super::*;
 use builtins::builtin;
+pub(super) use reexports::PythonExports;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
@@ -711,6 +713,12 @@ impl Index {
                 }
             }
         }
+        if g == Python
+            && n.kind != OccurrenceKind::Definition
+            && let Some(star) = self.python_star_answer(f, n, &scoped)
+        {
+            return Some(star);
+        }
         if !scoped.is_empty()
             && (!shared
                 || scoped
@@ -830,7 +838,9 @@ impl Index {
                     reference: Some(key),
                 };
             }
-            return if !self.incomplete
+            // A star import can supply the name instead.
+            return if !(self.incomplete
+                || g == Grammar::Python && self.python_star_may_supply(f, n))
                 && let Some(key) = builtin(f, n)
             {
                 Answer::Outside {

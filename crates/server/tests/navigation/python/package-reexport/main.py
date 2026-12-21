@@ -5,27 +5,27 @@
 # follows that import to the declaration, and `other/models.py` declares a
 # namesake that must not compete.
 from shop import Model
-#                ^ jump model; known failure: gets list model, other-model
+#                ^ jump model
 from shop import Model as Renamed
-#                ^ jump model; known failure: gets list model, other-model
+#                ^ jump model
 
 Model()
-# ^ jump model; known failure: gets list model, other-model
+# ^ jump model
 Renamed()
-# ^ jump model; known failure: gets outside
+# ^ jump model
 
 import shop
 
 shop.Model()
-#    ^ jump model; known failure: gets outside
+#    ^ jump model
 
 # Through two packages, and through a relative import in a subpackage.
 from shop import Order
-#                ^ jump order; known failure: gets list order, other-order
+#                ^ jump order
 from shop import api
 
 api.Model()
-#   ^ jump model; known failure: gets list model, other-model
+#   ^ jump model
 
 # Two imports under try and except give a list of both, and so does an
 # import only a type checker runs.

@@ -12,13 +12,13 @@ from .tools import *
 #      ^ jump app/tools.py; known failure: gets list tools-function
 
 helper()
-# ^ jump helper; known failure: gets list helper, listed-helper
+# ^ jump helper
 shown()
-# ^ jump shown; known failure: gets list shown
+# ^ jump shown
 added()
-# ^ jump added; known failure: gets list added
+# ^ jump added
 appended()
-# ^ jump appended; known failure: gets list appended
+# ^ jump appended
 
 # Without `__all__`, a name that starts with `_` is not imported.
 _private()
@@ -27,9 +27,9 @@ _private()
 # `fields/__init__.py` builds `__all__` from `base.py`'s, as
 # `django/db/models/__init__.py` does.
 CharField()
-# ^ jump char-field; known failure: gets list char-field
+# ^ jump char-field
 Extra()
-# ^ jump extra; known failure: gets list extra
+# ^ jump extra
 
 # A name `__all__` may drop under a condition: a list.
 maybe()
@@ -37,7 +37,7 @@ maybe()
 
 # Neither module binds `len`, so it keeps its built-in card.
 len([])
-# ^ outside; known failure: gets nothing
+# ^ outside
 
 
 # A declaration after the star imports replaces their binding where it has run.

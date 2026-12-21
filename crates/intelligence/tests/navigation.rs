@@ -419,6 +419,93 @@ fn references_rank_changed_files_and_filter_languages() {
     );
 }
 
+// A use through a package's re-export, even under another name, is a use
+// of the declaration, as go to definition says.
+#[test]
+fn python_where_used_follows_a_package_reexport() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "shop/models.py",
+        "class Model:\n    pass",
+        false,
+    );
+    add(
+        &mut index,
+        "shop/__init__.py",
+        "from .models import Model",
+        false,
+    );
+    let main = "from shop import Model as Renamed\nRenamed()";
+    add(&mut index, "main.py", main, false);
+    let Answer::Jump { target, .. } = lookup(&index, "main.py", main, "Renamed()") else {
+        panic!()
+    };
+    assert_eq!((target.path, target.span.line), ("shop/models.py", 1));
+    let Answer::Matches { targets, .. } = index.references("shop/models.py", 1, 7, 0) else {
+        panic!()
+    };
+    let mut uses = (targets.iter())
+        .map(|t| (t.path, t.span.line, t.span.columns[0]))
+        .collect::<Vec<_>>();
+    uses.sort();
+    assert_eq!(
+        uses,
+        [
+            ("main.py", 1, 18),
+            ("main.py", 1, 27),
+            ("main.py", 2, 1),
+            ("shop/__init__.py", 1, 21),
+        ]
+    );
+}
+
+// A module that binds a name twice, as a class and again under a condition,
+// gives both as best matches: which one runs is not known.
+#[test]
+fn python_reexport_bound_twice_is_a_best_matches_list() {
+    let mut index = Index::default();
+    let backends = "class run:\n    pass\nif FLAG:\n    def run():\n        pass";
+    add(&mut index, "pkg/backends.py", backends, false);
+    add(
+        &mut index,
+        "pkg/__init__.py",
+        "from .backends import *",
+        false,
+    );
+    let main = "from pkg import run\nrun()";
+    add(&mut index, "main.py", main, false);
+    let Answer::Matches { badge, targets, .. } = lookup(&index, "main.py", main, "run()") else {
+        panic!()
+    };
+    assert_eq!((badge, targets.len()), (Badge::BestMatches, 2));
+}
+
+// A chain too long to follow from one module is still followed from a
+// module nearer its end: an answer cut short is not kept for later lookups.
+#[test]
+fn python_reexport_chain_cut_by_depth_is_not_kept() {
+    let mut index = Index::default();
+    for i in 0..13 {
+        let next = format!("from .m{} import X", i + 1);
+        add(&mut index, &format!("pkg/m{i}.py"), &next, false);
+    }
+    add(&mut index, "pkg/m13.py", "class X:\n    pass", false);
+    add(&mut index, "other.py", "class X:\n    pass", false);
+    let far = "from pkg.m0 import X\nX()";
+    let near = "from pkg.m5 import X\nX()";
+    add(&mut index, "far.py", far, false);
+    add(&mut index, "near.py", near, false);
+    assert!(matches!(
+        lookup(&index, "far.py", far, "X()"),
+        Answer::Matches { .. }
+    ));
+    let Answer::Jump { target, .. } = lookup(&index, "near.py", near, "X()") else {
+        panic!()
+    };
+    assert_eq!(target.path, "pkg/m13.py");
+}
+
 // A field named in a struct pattern is not a use of the local it is spelled like.
 #[test]
 fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
