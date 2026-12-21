@@ -2019,6 +2019,42 @@ fn ty(k: &str) -> bool {
             | "enum_declaration"
     )
 }
+
+/// Go 1.26 lets `new` take a value, and `F[T](x)` can index a value, so the
+/// grammar reads the operand of `new(string)`, `make(int)` and `F[string](x)`
+/// as a value. A predeclared type's name there still answers as a type, as it
+/// does in any other type position.
+fn go_predeclared_type_operand(name: Node<'_>, src: &str) -> bool {
+    const TYPES: &str = "any bool byte comparable complex64 complex128 error float32 float64 \
+        int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr";
+    let text = &src[name.byte_range()];
+    if name.kind() != "identifier" || !TYPES.split_whitespace().any(|t| t == text) {
+        return false;
+    }
+    let mut operand = name;
+    while let Some(p) = operand
+        .parent()
+        .filter(|p| p.kind() == "unary_expression" && p.child(0).is_some_and(|o| o.kind() == "*"))
+    {
+        operand = p;
+    }
+    let Some(p) = operand.parent() else {
+        return false;
+    };
+    let function = p
+        .parent()
+        .filter(|c| c.kind() == "call_expression")
+        .and_then(|c| c.child_by_field_name("function"));
+    match p.kind() {
+        "argument_list" => {
+            p.named_child(0) == Some(operand)
+                && function.is_some_and(|f| matches!(&src[f.byte_range()], "new" | "make"))
+        }
+        "index_expression" => p.child_by_field_name("index") == Some(name) && function == Some(p),
+        _ => false,
+    }
+}
+
 // The type written for the Go literal a key sits in, following an element
 // literal whose type is left out to the outer literal's element type. The
 // count is the element steps still to take into a named type.
@@ -2894,6 +2930,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             // The constructor is a value and may be a local or parameter.
             Role::Call
         } else if self.node.kind() == "type_identifier"
+            || self.grammar == Grammar::Go && go_predeclared_type_operand(self.node, self.source)
             || self.grammar == Grammar::Php
                 && (matches!(
                     k,

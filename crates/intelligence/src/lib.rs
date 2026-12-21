@@ -132,6 +132,19 @@ impl Grammar {
                 "[pattern: (identifier) name: (identifier)] @variable.parameter",
             )
         };
+        // The Go grammar reads the operand of `new(T)` and `make(T)`, and the
+        // `T` of a one-argument `F[T](x)`, as values, since Go 1.26 lets `new`
+        // take one. They keep the type colour the previous grammar gave them.
+        // `new` itself keeps @variable, as every called name does here.
+        const GO: &str = r#"
+(call_expression
+  function: (identifier) @variable
+  arguments: (argument_list . [(identifier) @type (unary_expression operand: (identifier) @type)])
+  (#match? @variable "^(new|make)$"))
+(call_expression
+  function: (index_expression index: [(identifier) @type (unary_expression operand: (identifier) @type)])
+  arguments: (argument_list . (_) .))
+"#;
         macro_rules! query {
             ($($part:expr),+) => {{
                 static QUERY: OnceLock<Query> = OnceLock::new();
@@ -144,7 +157,7 @@ impl Grammar {
             Tsx => query!(JS, JSX, &typescript()),
             Javascript | Jsx => query!(JS, JSX),
             Python => query!(tree_sitter_python::HIGHLIGHTS_QUERY),
-            Go => query!(tree_sitter_go::HIGHLIGHTS_QUERY),
+            Go => query!(tree_sitter_go::HIGHLIGHTS_QUERY, GO),
             C => query!(tree_sitter_c::HIGHLIGHT_QUERY),
             Cpp => query!(
                 tree_sitter_c::HIGHLIGHT_QUERY,
