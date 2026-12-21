@@ -1404,9 +1404,11 @@ fn c_function_read_whole(ancestors: &[Edge]) -> bool {
     let mut outer = (ancestors.iter().rev())
         .skip_while(|e| !matches!(e.node.kind(), "declaration" | "function_definition"));
     let Some(d) = outer.next() else { return true };
-    !(d.node.child_by_field_name("type")).is_some_and(|t| t.kind() == "macro_type_specifier")
-        && !(d.node.kind() == "function_definition"
-            && outer.any(|e| e.node.kind() == "compound_statement"))
+    let macro_type =
+        (d.node.child_by_field_name("type")).is_some_and(|t| t.kind() == "macro_type_specifier");
+    let in_block = d.node.kind() == "function_definition"
+        && outer.any(|e| e.node.kind() == "compound_statement");
+    !macro_type && !in_block
 }
 
 /// The parameter types of the C function `name` declares, without the
