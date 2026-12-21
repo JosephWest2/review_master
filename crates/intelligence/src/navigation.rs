@@ -172,6 +172,9 @@ struct Definition {
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
+    // A Java record component, and whether its call names an implicit accessor.
+    java_component: bool,
+    java_accessor: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
     type_parameter: bool,
@@ -538,8 +541,13 @@ pub struct Index {
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
-    // The Java packages and PHP namespaces that files declare.
+    // The Java packages and PHP namespaces that files declare, with each
+    // Java package also as its path alone, without comments or spaces.
     packages: HashSet<String>,
+    // Packages that Kotlin, Groovy or Scala files declare, and whether such
+    // a file went unread. A Java import into one is never outside.
+    jvm_packages: HashSet<String>,
+    jvm_unread: bool,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
     cs_namespaces: HashSet<String>,
@@ -576,6 +584,25 @@ impl Index {
     pub fn add_rust_package(&mut self, manifest: &str) {
         self.rust_packages
             .insert(resolve::directory(manifest).to_owned());
+    }
+
+    /// Records the packages that the `package` lines of a Kotlin, Groovy
+    /// or Scala source declare, so that a Java import of one of their
+    /// classes is never answered as outside. Without `text`, the file went
+    /// unread and could declare any package.
+    pub fn add_jvm_packages(&mut self, text: Option<&str>) {
+        let Some(text) = text else {
+            self.jvm_unread = true;
+            return;
+        };
+        for line in text.lines() {
+            if let Some(rest) = line.trim_start().strip_prefix("package")
+                && rest.starts_with(|c: char| c.is_whitespace() || c == '/')
+                && let Some(path) = jvm_path(rest)
+            {
+                self.jvm_packages.insert(path);
+            }
+        }
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
@@ -685,6 +712,9 @@ impl Index {
         }
         if matches!(symbols.grammar, Grammar::Php | Grammar::Java) {
             self.packages.insert(symbols.package.clone());
+        }
+        if symbols.grammar == Grammar::Java {
+            self.packages.extend(jvm_path(&symbols.package));
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's
@@ -800,4 +830,15 @@ impl Index {
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
         self.identifiers(path, offset).map(Identifier::basic)
     }
+}
+
+/// The dotted path at the start of `text`. One cut short by a comment or a
+/// line break is still a prefix of the package, which is enough.
+fn jvm_path(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        .unwrap_or(text.len());
+    let path = text[..end].trim_matches('.');
+    (!path.is_empty() && path.len() <= 512).then(|| path.to_owned())
 }
