@@ -302,6 +302,14 @@ struct CppScopes {
     // Qualified names whose qualifier is not one plain name, as in
     // `a::b::f` or `::f`.
     nested: HashSet<u32>,
+    // The qualifier of each inner name of a qualified name, `a` for `b` in
+    // `a::b::f`.
+    inner: HashMap<u32, Name>,
+    // `#include <path>`, in C too. Quoted ones are imports.
+    angled: Vec<Box<str>>,
+    // In a file with a parse error, the names in the items the parser
+    // misread, with the namespace around them.
+    misread: HashSet<(Name, Name)>,
     // The names of forward and friend class declarations, such as
     // `struct S;`, and whether each declares its name in the namespace
     // around it rather than in a class.
@@ -381,6 +389,9 @@ impl Symbols {
             + self.cpp.friends.capacity() * 8
             + self.cpp.calls.capacity() * 8
             + self.cpp.usings.capacity() * 48
+            + self.cpp.angled.iter().map(|p| 16 + p.len()).sum::<usize>()
+            + self.cpp.misread.capacity() * 40
+            + self.cpp.inner.capacity() * 24
             + (self.cpp.nested.capacity() + self.cpp.forward.capacity()) * 8
     }
 }
@@ -524,6 +535,9 @@ struct File {
     changed: bool,
     rust: RustScope,
     rust_blocks: Vec<(u32, RustScope)>,
+    // The C and C++ files this one includes, directly or not, as far as
+    // the include paths resolve in the snapshot.
+    included: std::sync::OnceLock<HashSet<usize>>,
 }
 
 // These bindings depend on the file's place in a snapshot. A literal
@@ -576,6 +590,8 @@ pub struct Index {
     rust_packages: HashSet<String>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    // The files by name, for an include path no directory above resolves.
+    by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
     pub incomplete: bool,
 }
 
@@ -819,6 +835,7 @@ impl Index {
             changed,
             rust: RustScope::default(),
             rust_blocks: Vec::new(),
+            included: Default::default(),
         });
     }
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {

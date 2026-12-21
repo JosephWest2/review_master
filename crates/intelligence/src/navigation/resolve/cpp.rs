@@ -17,12 +17,13 @@ impl Index {
     ) -> Option<Answer<'a>> {
         let g = f.symbols.grammar;
         let cpp = &f.symbols.cpp;
-        let receiver = n.receiver.as_deref();
+        let inner = cpp.inner.get(&n.byte).map(|r| &**r);
+        let receiver = inner.or(n.receiver.as_deref());
         if g != Grammar::Cpp
             || f.symbols.parse_error
             || self.incomplete
             || n.kind != OccurrenceKind::Reference
-            || n.qualified != receiver.is_some_and(|r| !r.is_empty())
+            || inner.is_none() && n.qualified != receiver.is_some_and(|r| !r.is_empty())
             || cpp.nested.contains(&n.byte)
         {
             return None;
@@ -48,6 +49,16 @@ impl Index {
         }
         let owner = d.owner.as_deref()?;
         let site = &other.symbols.names[d.pos as usize];
+        // A class name has one declaration in a namespace. Any other name
+        // can have a second one in an item the parser misread.
+        let misread = (other.symbols.cpp.misread).contains(&(owner.into(), n.name.clone()));
+        if misread && d.kind != Kind::Type {
+            return None;
+        }
+        // Another file's declaration is visible only through an include.
+        if !std::ptr::eq(f, other) && !self.included(f).contains(&self.paths[&other.path]) {
+            return None;
+        }
         // The standard library is not read, so what a project adds to `std`
         // is never all of it.
         if owner == "std"
@@ -74,5 +85,48 @@ impl Index {
             Badge::Resolved
         };
         reached.then(|| answer(vec![(other, d)], badge))
+    }
+
+    /// The files `f` includes, directly or through other files, as far as
+    /// each path resolves: from the including file's directory, then from
+    /// each directory above it, as an include root would.
+    fn included<'a>(&'a self, f: &'a File) -> &'a HashSet<usize> {
+        f.included.get_or_init(|| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![f];
+            while let Some(file) = stack.pop() {
+                let quoted = file.symbols.imports.iter().map(|i| i.module.as_str());
+                for path in quoted.chain(file.symbols.cpp.angled.iter().map(|p| &**p)) {
+                    let dir = directory(&file.path);
+                    let mut dirs =
+                        std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)));
+                    let found = dirs.find_map(|d| self.paths.get(&modules::relative(d, path)?));
+                    if let Some(&id) = found.or_else(|| self.only_file_ending(path))
+                        && compatible(f, &self.files[id])
+                        && seen.insert(id)
+                    {
+                        stack.push(&self.files[id]);
+                    }
+                }
+            }
+            seen
+        })
+    }
+
+    /// The one file whose path ends with `path`, as from an include root
+    /// such as `include/`.
+    fn only_file_ending(&self, path: &str) -> Option<&usize> {
+        let by_name = self.by_file_name.get_or_init(|| {
+            let mut by_name = HashMap::<_, Vec<_>>::new();
+            for (path, &id) in &self.paths {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                by_name.entry(name.to_owned()).or_default().push(id);
+            }
+            by_name
+        });
+        let suffix = format!("/{path}");
+        let mut hits = (by_name.get(path.rsplit('/').next()?)?.iter())
+            .filter(|&&id| self.files[id].path.ends_with(&suffix));
+        hits.next().filter(|_| hits.next().is_none())
     }
 }

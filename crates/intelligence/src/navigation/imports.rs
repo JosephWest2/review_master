@@ -63,6 +63,7 @@ impl Symbols {
         deadline: Instant,
     ) -> Result<HashSet<&'s str>, Limit> {
         let mut receivers = HashSet::new();
+        let mut angled = Vec::new();
         let mut cursor = QueryCursor::new();
         let mut check = |_: &crate::tree_sitter::QueryCursorState| crate::progress(deadline);
         let mut statements = cursor.captures_with_options(
@@ -350,8 +351,13 @@ impl Symbols {
                     }
                 }
                 C | Cpp => {
-                    if let Some(path) = field("path").and_then(unquote) {
+                    let path = field("path");
+                    if let Some(path) = path.and_then(unquote) {
                         add(path, "*", "*")
+                    } else if let Some(path) =
+                        path.and_then(|p| p.strip_prefix('<')?.strip_suffix('>'))
+                    {
+                        angled.push(path.into());
                     }
                 }
                 Java => {
@@ -432,6 +438,7 @@ impl Symbols {
             }
         }
         drop(statements);
+        self.cpp.angled = angled;
         if Instant::now() >= deadline {
             return Err(Limit::Timeout);
         }

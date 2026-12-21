@@ -461,7 +461,7 @@ fn rust_binds(file: &File, name: &str) -> bool {
         .any(|j| j.alias == name && top(j))
 }
 
-fn relative(dir: &str, path: &str) -> Option<String> {
+pub(super) fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }

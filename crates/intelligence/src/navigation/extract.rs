@@ -496,6 +496,9 @@ impl Grammar {
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
+            if self == Grammar::Cpp && node.has_error() {
+                cpp_misread(&mut out.cpp, node, source, &mut pool);
+            }
             // Error recovery can drop a namespace or invent a qualifier.
             if self == Grammar::Cpp && !tree.root_node().has_error() {
                 cpp_scopes(&mut out.cpp, node, source, &mut pool);
@@ -2142,6 +2145,45 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     }
     None
 }
+/// The names in each item of a namespace body that the parser misread,
+/// where a dropped declaration can be: outside function bodies that close.
+fn cpp_misread<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
+    let (Some(body), Some(namespace)) = (
+        node.child_by_field_name("body")
+            .filter(|_| node.kind() == "namespace_definition"),
+        field_text(node, "name", src),
+    ) else {
+        return;
+    };
+    let namespace = intern(pool, namespace);
+    let mut items = body.walk();
+    for item in body.children(&mut items) {
+        if !item.has_error() || item.kind() == "namespace_definition" {
+            continue;
+        }
+        let mut walk = item.walk();
+        loop {
+            let n = walk.node();
+            if is_name(n.kind()) && n.byte_range().len() <= 512 {
+                (cpp.misread).insert((namespace.clone(), intern(pool, &src[n.byte_range()])));
+            }
+            let closed = n.kind() == "compound_statement"
+                && (n.child(n.child_count().saturating_sub(1) as u32))
+                    .is_some_and(|c| c.kind() == "}" && !c.is_missing());
+            if !closed && walk.goto_first_child() {
+                continue;
+            }
+            while !walk.goto_next_sibling() {
+                if !walk.goto_parent() {
+                    break;
+                }
+            }
+            if walk.node() == item {
+                break;
+            }
+        }
+    }
+}
 fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
     let namespace = node.kind() == "namespace_definition";
     // A specialisation such as `W<int>` or `A<int>::B` counts as a second
@@ -2233,6 +2275,16 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
             let mut nested = node.child_by_field_name("scope").is_none();
             let mut name = node.child_by_field_name("name");
             while let Some(q) = name.filter(|q| q.kind() == "qualified_identifier") {
+                // `b` in `a::b::f` is qualified by `a`, and `c` in `a::b::c::f`
+                // by more than one name.
+                if let Some(inner) = q.child_by_field_name("scope") {
+                    let at = inner.start_byte() as u32;
+                    if let Some(a) = node.child_by_field_name("scope").filter(|_| !nested) {
+                        cpp.inner.insert(at, intern(pool, &src[a.byte_range()]));
+                    } else {
+                        cpp.nested.insert(at);
+                    }
+                }
                 nested = true;
                 name = q.child_by_field_name("name");
             }
