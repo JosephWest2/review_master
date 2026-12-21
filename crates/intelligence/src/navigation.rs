@@ -180,7 +180,8 @@ struct Definition {
     class_global: Option<u8>,
     rust_string: Option<RustString>,
     // In C, the start of the innermost `#if` arm around the declaration whose
-    // conditional has another arm, or 0.
+    // conditional has another arm, or 0; `u32::MAX` for a function the grammar
+    // did not read as written.
     c_branch: u32,
 }
 

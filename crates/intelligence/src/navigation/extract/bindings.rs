@@ -1277,10 +1277,14 @@ impl<'t, 's> Site<'_, 't, 's> {
             js_member,
             type_parameter: generic.is_some() || template_value,
             class_global: None,
-            c_branch: if g == Grammar::C {
+            c_branch: if g != Grammar::C {
+                0
+            } else if !matches!(kind, Function | Declaration)
+                || !self.c_cpp && c_function_read_whole(self.ancestors)
+            {
                 c_branch(self.ancestors)
             } else {
-                0
+                u32::MAX
             },
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
@@ -1368,6 +1372,17 @@ fn c_tag(p: Node, node: Node, name: &str, source: &str) -> Option<Name> {
     }
     (node.parent() == Some(p) && field_text(tag, "name", source) == Some(name))
         .then(|| format!("{keyword} {name}").into())
+}
+
+/// Whether a C function's return type is written as a type: error recovery
+/// reads a run of macro invocations at file scope as functions returning the
+/// invocation before them.
+fn c_function_read_whole(ancestors: &[Edge]) -> bool {
+    let declaration = (ancestors.iter().rev())
+        .find(|e| matches!(e.node.kind(), "declaration" | "function_definition"));
+    !declaration.is_some_and(|d| {
+        (d.node.child_by_field_name("type")).is_some_and(|t| t.kind() == "macro_type_specifier")
+    })
 }
 
 /// The start of the innermost `#if` arm among `ancestors` whose conditional
