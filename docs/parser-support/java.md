@@ -1,15 +1,25 @@
 # Java
 
-Classes, interfaces, enums, methods, fields, locals, parameters, lambda parameters, catch
-parameters, try resources and pattern variables are recognised. A bare name or `this.x` inside a
-class jumps to its member, and overloads give a list. A class in the same package, or one that a
+Classes, interfaces, enums, records and their components, methods, fields, locals, parameters,
+lambda parameters, catch parameters, try resources and pattern variables are recognised. A bare
+name or `this.x` inside a class jumps to its member, and overloads give a list. A class in the same package, or one that a
 single-type or wildcard import names, jumps from any file.
 
 A method call on any other receiver is a list. When the variable has a declared type
 (`View v`, `View w = new View()`), that class's methods come first. With `var`, they do not.
-Inherited members and nested types also give a list. A static import is never followed: an
-outside answer, or a list when a Java file declares the name. A record's accessor (`p.x()`) gets
-no answer.
+Inherited members also give a list. A record's accessor (`p.x()`) gets no answer.
+
+A nested type is named through the types around it, and a type through its package:
+`import a.b.Outer.Inner;`, `Outer.Inner` and `a.b.Outer.Inner` jump. A static import jumps to the
+member it names. A member around the use, or one a supertype in the snapshot declares, can hide
+the import, and then the reader gets a list of both; a supertype outside the snapshot is taken to
+declare none. Only a name from a package that no Java, Kotlin, Groovy or Scala file declares,
+such as `java.util`, gets an outside answer, and only where nothing in the snapshot can take the
+name first: an inherited member, or an enum constant in a `case` label, gives a list instead. A
+name in a declared package that the index does not know gets nothing.
+
+In a project that mixes Java with Kotlin, Groovy or Scala, a name a Java class inherits from a
+superclass in one of those languages can be answered as outside this project.
 
 Annotation types are not recognised.
 
@@ -55,8 +65,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | --- | --- | --- | --- | --- |
 | Single-type import | `import prices.Bill; void print(Bill b)` | Jump, ahead of a `Bill` in the same package. A missing target gives an outside answer or a list. | Works | `java.imp.single-type-import-precedence` |
 | Same package and wildcard imports | `package report; import prices.*; Bill b;` | Jump: the same package first, then the wildcard. Several give a list. | Works | `java.imp.same-package-and-wildcards` |
-| Static import | `import static java.lang.Math.abs; abs(5)` | Never followed: an outside answer, or a list if any Java file declares `abs`. | Gap, to fix | `java.imp.static-import` [#317](https://github.com/JosephWest2/review_master/issues/317) |
-| Nested and qualified types | `import java.util.Map.Entry;` | A list, never a jump. | Gap, to fix | `java.imp.nested-and-qualified-types` [#317](https://github.com/JosephWest2/review_master/issues/317) |
+| Static import | `import static a.b.C.abs;` or `import static a.b.C.*;` then `abs(5)` | Jump to `C.abs`. Overloads give a list. A method of a class around the call, or one a supertype in the snapshot declares, gives a list of it and the import. `java.lang.Math.abs` is outside. | Works | `java.imp.static-import` |
+| Nested and qualified types | `import a.b.Outer.Inner;`, `Outer.Inner x`, `a.b.Outer.Inner x` | Jump to `Inner`. Each part names its type. `Map.Entry` after `import java.util.Map;` is outside. | Works | `java.imp.nested-and-qualified-types` |
 
 ## Documentation on hover
 
