@@ -43,14 +43,14 @@ pub(super) fn spaces(f: &File, n: &Occurrence, statement: bool) -> u8 {
 
 /// The declarations a module supplies for one name. In namespaces in `sure`
 /// they are the whole answer. In those in `absent` nothing visible supplies
-/// the name, which proves it absent only if the module is not `open`: a
-/// macro, attribute or include in it can add items. In any other namespace a
-/// `use` that is not followed may supply it.
+/// the name, which proves it absent only outside `open`: the namespaces a
+/// macro or attribute in it can add items in. In any other namespace a `use`
+/// that is not followed may supply it.
 pub(super) struct Export<'a> {
     pub(super) hits: Vec<Hit<'a>>,
     pub(super) sure: u8,
     pub(super) absent: u8,
-    pub(super) open: bool,
+    pub(super) open: u8,
 }
 
 fn spaces_of(hits: &[Hit<'_>]) -> u8 {
@@ -62,17 +62,23 @@ impl<'a> Export<'a> {
         hits: Vec::new(),
         sure: 0,
         absent: 0,
-        open: true,
+        open: ALL,
     };
 
     /// Whether these declarations answer a name in the namespaces `wanted`.
+    /// A name in a `use` names every namespace it has: what was found, where
+    /// nothing unseen can add the name in another.
     pub(super) fn settles(&self, wanted: u8) -> bool {
-        wanted & !(self.sure | self.absent) == 0
+        let found = spaces_of(&self.hits);
+        match wanted {
+            ALL => found != 0 && found & !self.sure == 0 && self.open & !found == 0,
+            _ => wanted & !(self.sure | self.absent) == 0,
+        }
     }
 
     /// Whether nothing can supply the name in the namespaces `wanted`.
     pub(super) fn lacks(&self, wanted: u8) -> bool {
-        !self.open && wanted & !self.absent == 0
+        wanted & (self.open | !self.absent) == 0
     }
 
     /// Adds what a module's globs supply to what it binds by name. A name
@@ -87,7 +93,7 @@ impl<'a> Export<'a> {
             unsure |= found & !glob.sure;
             once |= found;
             maybe |= ALL & !glob.absent & !all;
-            unseen |= if glob.open { ALL & !all } else { 0 };
+            unseen |= glob.open & !all;
             self.open |= glob.open;
             for hit in glob.hits.into_iter().filter(|(_, d)| space(d) & found != 0) {
                 if !self.hits.iter().any(|(_, h)| std::ptr::eq(*h, hit.1)) {
@@ -262,7 +268,7 @@ impl Index {
             hits: Vec::new(),
             sure: 0,
             absent: ALL,
-            open: false,
+            open: 0,
         };
         for d in m.named(name) {
             if d.kind != Kind::Macro && d.reach >= reach && self.rust_top(m, d) {
@@ -289,7 +295,7 @@ impl Index {
                     hits,
                     sure: MACROS,
                     absent: 0,
-                    open: false,
+                    open: 0,
                 },
                 _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
                     self.rust_supply(t, &j.name, m, reach, hops - 1, visits)
@@ -307,7 +313,12 @@ impl Index {
         if unread.into_iter().any(|(_, w)| &**w == name || &**w == "*") {
             own.absent = 0;
         }
-        own.open |= s.uncertain_bindings || s.rust_open.iter().any(|&b| Self::rust_outside(m, b));
+        own.open |= if s.uncertain_bindings { ALL } else { 0 };
+        for &(b, open) in &s.rust_open {
+            if Self::rust_outside(m, b) {
+                own.open |= open;
+            }
+        }
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
         let globs = globs.map(|j| {
             (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
@@ -345,7 +356,7 @@ impl Index {
             hits: Vec::new(),
             sure: 0,
             absent: ALL,
-            open: false,
+            open: 0,
         };
         Some(none.globs(globs))
     }

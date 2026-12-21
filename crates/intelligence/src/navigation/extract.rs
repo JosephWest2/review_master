@@ -434,8 +434,9 @@ impl Grammar {
                 {
                     methods.includes.push((rust::scope(&stack), path));
                 }
-                if rust::opens(node, &stack, source) {
-                    out.rust_open.push(node.start_byte() as u32);
+                let open = rust::opens(node, &stack, source);
+                if open != 0 {
+                    out.rust_open.push((node.start_byte() as u32, open));
                 }
                 rust::record_root(&mut out, node, &stack, source);
             }

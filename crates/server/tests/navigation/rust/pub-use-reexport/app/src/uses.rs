@@ -61,4 +61,7 @@ fn tokens() {
 //               ^ list pair-thing
     keep!(Thing::default());
 //        ^ jump thing
+    // A name before `::` is a type, here the struct and not the function.
+    keep!(Maker::new());
+//        ^ jump maker-struct
 }

@@ -6,10 +6,16 @@ use super::*;
 fn check(_: Hidden) {}
 //          ^ jump hidden
 
-// An attribute is a macro, never the module `test`.
+// An attribute is a macro, never the module `test` or the function `inline`.
 #[test]
 //^ nothing; known failure: gets list test-mod
+#[inline]
+//^ nothing; known failure: gets list inline-fn
 fn runs() {
+    for (_, price) in [(1, 2)] {
+//          ^ nothing; known failure: gets list price
+        let _ = price;
+    }
     // A binding in a pattern is new, not the module `time`.
     for (_, time) in [(1, 2)] {
 //          ^ nothing; known failure: gets list time-mod

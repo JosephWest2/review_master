@@ -17,6 +17,10 @@ macro_rules! audit {
 pub(crate) use audit;
 
 // Modules and an alias named like an attribute, a binding and a parameter.
+pub fn inline() {}
+//     ^ def inline-fn
+pub fn convert<T>() {}
+//     ^ def convert
 pub mod test {}
 //      ^ def test-mod
 pub mod time {}

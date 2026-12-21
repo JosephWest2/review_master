@@ -14,14 +14,16 @@ pub(super) fn scope(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
 /// Whether a module-level macro call or attribute can add items that are not
 /// in the source: any macro, or an attribute other than the built-in ones that
 /// mark or check an item, or derive a standard trait.
-pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
+/// The namespaces, as bits (types 1, values 2, macros 4), in which a
+/// module-level macro or attribute can add items.
+pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
     const MARKS: &str = "allow cfg cold deny deprecated doc expect forbid ignore inline \
         macro_export macro_use must_use no_mangle non_exhaustive path proc_macro \
-        proc_macro_attribute proc_macro_derive repr should_panic test track_caller warn";
+        proc_macro_attribute repr should_panic test track_caller warn";
     const DERIVES: &str = "Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd";
     let kind = node.kind();
     if kind != "macro_invocation" && kind != "attribute_item" {
-        return false;
+        return 0;
     }
     // `name!();` at module level is an expression statement.
     let mut up = stack.iter().rev().map(|e| e.node);
@@ -34,7 +36,7 @@ pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
             || p.kind() == "declaration_list" && up.next().is_some_and(|m| m.kind() == "mod_item")
     });
     if !module || kind == "macro_invocation" {
-        return module;
+        return if module { 7 } else { 0 };
     }
     let text = &source[node.byte_range()];
     let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));
@@ -43,11 +45,15 @@ pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
         .map(|w| w.rsplit("::").next().unwrap_or(w));
     let has = |list: &str, w: &str| list.split_whitespace().any(|m| m == w);
     match words.collect::<Vec<_>>()[..] {
-        ["derive", ref traits @ ..] => traits.iter().any(|t| !has(DERIVES, t)),
-        [head, ..] => {
-            !has(MARKS, head) && !text.contains("clippy::") && !text.contains("rustfmt::")
+        ["derive", ref traits @ ..] => 7 * traits.iter().any(|t| !has(DERIVES, t)) as u8,
+        // A derive macro is declared by its attribute.
+        ["proc_macro_derive", ..] => 4,
+        [head, ..]
+            if !has(MARKS, head) && !text.contains("clippy::") && !text.contains("rustfmt::") =>
+        {
+            7
         }
-        [] => false,
+        _ => 0,
     }
 }
 

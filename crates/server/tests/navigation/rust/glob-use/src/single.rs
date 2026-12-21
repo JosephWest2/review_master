@@ -39,4 +39,7 @@ fn show() {
     // A name in a macro's tokens that is not a use.
     println!("{price}", price = 1);
 //                      ^ list price
+    // A turbofish in a macro's tokens is a call.
+    let _ = vec![convert::<u8>()];
+//               ^ jump convert
 }
