@@ -86,16 +86,17 @@ fn word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'#' | b'@') || b >= 0x80
 }
 
-/// `[x]` is a SQL Server name. Right after a word, `)` or `]`, or after
-/// `ARRAY`, it is a PostgreSQL subscript or array, whose strings and numbers
-/// keep their colour. A name holds no quote, `[` or line break.
+/// `[x]` is a SQL Server or SQLite name, up to the first `]` on its line,
+/// quotes included (`[test it doesn't fail]`), but no `[`. Right after a
+/// word, `)`, `[` or `]`, or after `ARRAY`, it is a PostgreSQL array or
+/// subscript, whose strings and numbers keep their colour.
 fn name_bracket(s: &[u8], i: usize) -> bool {
     let before = s[..i].trim_ascii_end();
     let array = before.len() >= 5 && before[before.len() - 5..].eq_ignore_ascii_case(b"array");
-    let adjacent = i > 0 && (word_byte(s[i - 1]) || matches!(s[i - 1], b')' | b']'));
+    let adjacent = i > 0 && (word_byte(s[i - 1]) || matches!(s[i - 1], b')' | b'[' | b']'));
     let end = s[i + 1..]
         .iter()
-        .position(|&c| matches!(c, b']' | b'[' | b'\n' | b'\''));
+        .position(|&c| matches!(c, b']' | b'[' | b'\n'));
     !array && !adjacent && end.is_some_and(|p| s[i + 1 + p] == b']')
 }
 
@@ -360,6 +361,34 @@ mod tests {
                 ("'c'", "string"),
                 ("[Order Details]", ""),
                 ("[select]", ""),
+            ],
+        );
+        // A name keeps its apostrophe, so the strings after it stay strings:
+        // tSQLt names its tests this way, and SQLite reads `[...]` too.
+        check(
+            "CREATE PROCEDURE T.[test it doesn't fail]\nAS\nEXEC tSQLt.FakeTable 'dbo.T';\nSELECT 1;",
+            &[
+                ("EXEC", "keyword"),
+                ("'dbo.T'", "string"),
+                ("SELECT", "keyword"),
+                ("[test it doesn't fail]", ""),
+            ],
+        );
+        check(
+            "CREATE TABLE [Bob's Orders] ([Id] INTEGER);\nINSERT INTO [Bob's Orders] VALUES (1, 'x');",
+            &[
+                ("INSERT", "keyword"),
+                ("'x'", "string"),
+                ("[Bob's Orders]", ""),
+            ],
+        );
+        check(
+            "SELECT ARRAY[['a', 'b']], x[1], y [2] FROM t",
+            &[
+                ("'a'", "string"),
+                ("'b'", "string"),
+                ("1", "number"),
+                ("FROM", "keyword"),
             ],
         );
     }
