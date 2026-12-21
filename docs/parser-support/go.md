@@ -9,8 +9,9 @@ A method call or field access is a list. When the variable has a declared type
 (`var s Server`, `s *Server`), that type's methods come first. When it is set with `:=`, they do
 not. Imports under the module named in the root `go.mod` jump, and so does an import naming a
 directory of the repository when there is no root `go.mod`. Other imports get an outside answer,
-also for other modules in the same repository. A package whose name is not its last path
-segment, and a dot import, give a list or nothing.
+also for other modules in the same repository. An import with no name is used under the name in
+its directory's `package` clause, or for a major version suffix and gopkg.in under the name the go
+command assumes. A dot import gives a list or nothing.
 
 Wrong today: a key of a map or slice type declared inside a function can jump to its element
 struct's field. Predeclared names such as `len` and `error` have reference cards.
@@ -67,7 +68,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | An import under the root module | `import "example.org/project/lib"; lib.Find()` | Jump to `Find` in `lib/`. Several give a list. | Works | `go.imp.module-path-from-root-go-mod` |
 | An import with no root `go.mod` | `import d "dep"` | Jump when the path names a directory of `.go` files, otherwise an outside answer. | Works | `go.imp.no-go-mod-directory-match` |
 | Any other import | `fmt.Println`, another module in the same repository, `vendor/` | An outside answer, also for modules that are in the repository. † | Gap, to fix | `go.imp.outside-module` [#334](https://github.com/JosephWest2/review_master/issues/334) |
-| A package whose name is not its last path segment | `import "gopkg.in/yaml.v3"; yaml.Unmarshal(b, &v)` | A list or nothing, instead of an outside answer or a jump. † | Gap, to fix | `go.imp.package-name-from-path` [#319](https://github.com/JosephWest2/review_master/issues/319) |
+| A package whose name is not its last path segment | `import "gopkg.in/yaml.v3"; yaml.Unmarshal(b, &v)` | The name in the `package` clause of the imported directory, or of its copy under the root `vendor/`, then a jump or an outside answer as for any import. A `package main` file beside the package and `_test.go` files do not count; a directory with two other package names keeps the last segment. For a directory not in the repository, also the name the go command assumes from `.../x/v2` and `gopkg.in/x.v3`, unless another import of the file or a declaration of the package has it. Other paths, such as `go-isatty`, keep the last segment, so a list or nothing. | Works | `go.imp.package-name-from-path` |
 | Dot and blank imports | `import . "gomega"` `Expect(x)` | Not followed: a jump to a same-package name if there is one, otherwise a list or nothing. † | Not supported | `go.imp.dot-and-blank-imports` |
 
 ## Reference cards
