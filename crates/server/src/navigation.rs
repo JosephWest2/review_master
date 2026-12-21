@@ -1137,6 +1137,8 @@ impl Blobs {
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
                 if stats.estimated_bytes > MAX_COST {
                     stats.limited = true;
+                    // The partial index still answers, so resolve its imports once.
+                    index.write().unwrap().finish_go_modules();
                     return Ok(stats);
                 }
                 self.parsed.insert(
@@ -1164,6 +1166,7 @@ impl Blobs {
         stats.estimated_bytes += includes.estimated_bytes();
         if cancel() || stats.estimated_bytes > MAX_COST {
             stats.limited = true;
+            index.write().unwrap().finish_go_modules();
             return Ok(stats);
         }
         let unseen_package = cargo.has_unseen_package();

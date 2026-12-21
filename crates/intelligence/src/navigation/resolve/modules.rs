@@ -59,7 +59,14 @@ impl Index {
                 break;
             }
             match m.replaces.get(prefix) {
-                Some(Some(to)) => return Found::Dir(join(to, rest)),
+                // A replacement with no Go files here cannot be built from here.
+                Some(Some(to)) => {
+                    let dir = join(to, rest);
+                    return match self.go_directories.contains(&dir) {
+                        true => Found::Dir(dir),
+                        false => Found::Outside,
+                    };
+                }
                 Some(None) => return Found::Outside,
                 None if m.requires.contains(prefix) => break,
                 None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
@@ -114,6 +121,10 @@ impl Index {
             return i.alias == name;
         }
         if i.alias == name {
+            // Two imports cannot bind one name: an explicit alias decides.
+            if (f.symbols.imports.iter()).any(|o| !o.implicit && o.alias == name) {
+                return false;
+            }
             if !self.go_moved.contains(name) && self.go_module.as_deref() != Some(&i.module) {
                 return true;
             }
