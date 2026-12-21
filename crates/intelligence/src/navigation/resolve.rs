@@ -4,6 +4,7 @@ mod go;
 mod modules;
 use super::*;
 use builtins::builtin;
+pub(super) use cs::CsCache;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;

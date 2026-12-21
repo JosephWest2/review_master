@@ -2,6 +2,8 @@
 //! belongs to one namespace body, even when another body has the same name.
 use super::*;
 use crate::navigation::csharp::Scope;
+use std::hash::Hash;
+use std::sync::PoisonError;
 
 #[derive(Clone, Copy)]
 struct Site<'a> {
@@ -17,22 +19,50 @@ impl<'a> Site<'a> {
         index: &'a Index,
         namespace: &str,
     ) -> impl Iterator<Item = (&'a File, &'a Import)> + Clone {
+        let facts = &self.file.symbols.csharp;
+        let globals = index.globals.get(namespace).into_iter().flatten();
         self.file
             .symbols
             .imports
             .iter()
             .filter(move |i| i.scope.contains(&self.byte))
+            .filter(move |i| facts.scope(i.byte).namespace == namespace)
             .map(move |i| (self.file, i))
-            .chain(index.globals.iter().filter_map(move |&(id, j)| {
+            .chain(globals.filter_map(move |&(id, j)| {
                 let other = &index.files[id];
                 (!std::ptr::eq(self.file, other)).then(|| (other, &other.symbols.imports[j]))
             }))
-            .filter(move |(f, i)| f.symbols.csharp.scope(i.byte).namespace == namespace)
     }
 
     fn scope(self) -> &'a Scope {
         self.file.symbols.csharp.scope(self.byte)
     }
+}
+
+// A result of a lookup step that depends only on its key, with the work it
+// took and whether it raised doubt, so that replaying it changes no answer.
+struct Kept<T> {
+    value: T,
+    work: usize,
+    uncertain: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ImportedKey {
+    file: usize,
+    namespace: String,
+    // The file's own directives in scope at the site.
+    own: Vec<usize>,
+    name: Box<str>,
+    count: u32,
+    role: Role,
+}
+
+// Kept for an unchanged index. Hits are files and places in their lists.
+#[derive(Default)]
+pub(crate) struct CsCache {
+    targets: HashMap<usize, Kept<Option<Scope>>>,
+    imported: HashMap<ImportedKey, Kept<Option<Vec<(usize, usize)>>>>,
 }
 
 enum Binding<'a> {
@@ -318,9 +348,14 @@ impl<'a> Lookup<'a> {
                 return Some(Binding::Namespace(ns));
             }
         }
-        let hits: Vec<_> = self
-            .index
-            .candidates(from, name)
+        let index = self.index;
+        let declared = (index.cs_declared.get(name)).and_then(|s| s.get(&Index::cs_key(scope)));
+        let hits: Vec<_> = (declared.into_iter().flatten())
+            .filter_map(|&(id, j)| {
+                let other = &index.files[id as usize];
+                Some((other, other.named(name).nth(j as usize)?))
+            })
+            .filter(|(other, d)| other.cs_visible_from(d, from))
             .filter(|(other, d)| {
                 let found = other.cs_scope(d);
                 found.namespace == scope.namespace
@@ -496,7 +531,8 @@ impl<'a> Lookup<'a> {
                         return self.target(origin, i).or(Some(Binding::Outside(origin, i)));
                     }
                 }
-                if !alias_only && let Some(found) = self.imported(site, imports, name, count, role)
+                if !alias_only
+                    && let Some(found) = self.imported(site, &scope.namespace, name, count, role)
                 {
                     return Some(found);
                 }
@@ -510,27 +546,71 @@ impl<'a> Lookup<'a> {
         }
     }
 
+    // Names repeat through a file, and each is looked up through every
+    // directive in scope.
     fn imported(
+        &mut self,
+        site: Site<'a>,
+        namespace: &str,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> Option<Binding<'a>> {
+        let index = self.index;
+        let own = (site.file.symbols.imports.iter().enumerate())
+            .filter(|(_, i)| i.scope.contains(&site.byte))
+            .map(|(k, _)| k);
+        let key = ImportedKey {
+            file: std::ptr::from_ref(site.file) as usize,
+            namespace: namespace.to_owned(),
+            own: own.collect(),
+            name: name.into(),
+            count,
+            role,
+        };
+        let place = |(f, d): Hit| {
+            let id = index.paths[&f.path];
+            (id, f.named(name).position(|o| std::ptr::eq(o, d)).unwrap_or_default())
+        };
+        let hits = self.kept(|c| &mut c.imported, key, |lookup| {
+            let imports = site.imports(index, namespace);
+            let found = lookup.imported_live(site, imports, name, count, role);
+            found.map(|hits| hits.into_iter().map(place).collect::<Vec<_>>())
+        })?;
+        let hits = hits.into_iter().filter_map(|(id, j)| {
+            let f = &index.files[id];
+            Some((f, f.named(name).nth(j)?))
+        });
+        Some(Binding::Definitions(hits.collect()))
+    }
+
+    fn imported_live(
         &mut self,
         site: Site<'a>,
         imports: impl Iterator<Item = (&'a File, &'a Import)>,
         name: &'a str,
         count: u32,
         role: Role,
-    ) -> Option<Binding<'a>> {
+    ) -> Option<Vec<Hit<'a>>> {
         // A namespace import exposes types, never child namespaces. Static
         // imports expose members and nested types of their exact owner.
         let mut hits: Vec<Hit> = Vec::new();
+        // Global usings repeat across projects. A target already searched
+        // can only find the same hits again.
+        let mut searched = HashSet::new();
         for (origin, i) in imports.filter(|(_, i)| i.alias == "*") {
-            let Some(target) = self.target(origin, i).and_then(Binding::container) else {
+            let Some(target) = self.import_scope(origin, i) else {
                 continue;
             };
             if (i.name == "static") == target.owner.is_empty() {
                 continue;
             }
-            let Some(Binding::Definitions(found)) =
-                self.direct(site.file, &target, name, count, role)
-            else {
+            if searched.contains(&target) {
+                continue;
+            }
+            let found = self.direct(site.file, &target, name, count, role);
+            searched.insert(target);
+            let Some(Binding::Definitions(found)) = found else {
                 continue;
             };
             for hit in found {
@@ -547,11 +627,53 @@ impl<'a> Lookup<'a> {
                     hits.push(hit);
                 }
                 if hits.len() > LIMIT {
-                    return Some(Binding::Definitions(hits));
+                    return Some(hits);
                 }
             }
         }
-        (!hits.is_empty()).then_some(Binding::Definitions(hits))
+        (!hits.is_empty()).then_some(hits)
+    }
+
+    // A directive's target is the same for every name looked up through it.
+    fn import_scope(&mut self, file: &'a File, i: &'a Import) -> Option<Scope> {
+        let key = std::ptr::from_ref(i) as usize;
+        self.kept(|c| &mut c.targets, key, |lookup| {
+            lookup.target(file, i).and_then(Binding::container)
+        })
+    }
+
+    // A result reached without doubt and without running out of work is the
+    // same from any start that can afford its work, so it is kept for the
+    // index and replayed with that work.
+    fn kept<K: Hash + Eq, T: Clone>(
+        &mut self,
+        map: fn(&mut CsCache) -> &mut HashMap<K, Kept<T>>,
+        key: K,
+        compute: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let cache = &self.index.cs_cache;
+        let lock = || cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.uncertain
+            && let Some(known) = map(&mut lock()).get(&key)
+            && self.remaining >= known.work
+        {
+            self.remaining -= known.work;
+            self.uncertain = known.uncertain;
+            return known.value.clone();
+        }
+        let (before, doubt) = (self.remaining, self.uncertain);
+        let value = compute(self);
+        if !doubt && self.remaining != 0 {
+            let work = before - self.remaining;
+            let uncertain = self.uncertain;
+            let mut cache = lock();
+            let map = map(&mut cache);
+            if map.len() >= 1 << 16 {
+                map.clear();
+            }
+            map.insert(key, Kept { value: value.clone(), work, uncertain });
+        }
+        value
     }
 
     fn target(&mut self, file: &'a File, i: &'a Import) -> Option<Binding<'a>> {

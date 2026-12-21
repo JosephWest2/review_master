@@ -11,7 +11,7 @@ pub use includes::{RustIncludes, RustModulePath};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 type Name = Arc<str>;
@@ -531,9 +531,14 @@ pub struct Index {
     go_directories: HashSet<String>,
     php_namespaces: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
-    globals: Vec<(usize, usize)>,
+    // Global usings by the namespace they are written in.
+    globals: HashMap<String, Vec<(usize, usize)>>,
     cs_namespaces: HashSet<String>,
     cs_derived: HashSet<csharp::Scope>,
+    cs_cache: Mutex<resolve::CsCache>,
+    // C# declarations by name and a hash of their namespace and owner: the
+    // file and the place in its list for that name, in candidate order.
+    cs_declared: HashMap<Name, HashMap<u64, Vec<(u32, u32)>>>,
     // An own property installed by a base constructor can hide a derived
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
@@ -680,6 +685,7 @@ impl Index {
         // Only a crate with out-of-line modules can supply another file's
         // prelude. A #[path] in any descendant can change its directory.
         self.rust_root(&path, symbols.rust_exports);
+        *self.cs_cache.get_mut().unwrap_or_else(PoisonError::into_inner) = Default::default();
         // A.B.C also declares A and A.B, even if neither contains a type.
         for mut ns in symbols.csharp.namespaces() {
             while !ns.is_empty() && !self.cs_namespaces.contains(ns) {
@@ -697,6 +703,14 @@ impl Index {
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
         for (name, defs) in &symbols.definitions {
+            if symbols.grammar == Grammar::CSharp {
+                for (j, d) in defs.iter().enumerate().filter(|(_, d)| !d.local) {
+                    let scope = symbols.csharp.scope(symbols.names[d.pos as usize].byte);
+                    let scopes = self.cs_declared.entry(name.clone()).or_default();
+                    let place = (id as u32, j as u32);
+                    scopes.entry(Self::cs_key(scope)).or_default().push(place);
+                }
+            }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {
                     d.kind == Kind::Field
@@ -730,7 +744,9 @@ impl Index {
         }
         for (i, import) in symbols.imports.iter().enumerate() {
             if import.global {
-                self.globals.push((id, i));
+                let namespace = &symbols.csharp.scope(import.byte).namespace;
+                let file = self.globals.entry(namespace.clone()).or_default();
+                file.push((id, i));
             }
         }
         self.files.push(File {
@@ -740,6 +756,11 @@ impl Index {
             rust: RustScope::default(),
             rust_blocks: Vec::new(),
         });
+    }
+    fn cs_key(scope: &csharp::Scope) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let hasher = BuildHasherDefault::<DefaultHasher>::default();
+        hasher.hash_one((&scope.namespace, &scope.owner))
     }
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {
         Some(&self.files[*self.paths.get(path)?].symbols)
