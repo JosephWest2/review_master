@@ -21,7 +21,8 @@ impl Index {
         let mut segments = n.receiver.as_deref()?.split('.');
         let root = segments.next()?;
         // The root is declared around the use, or imported. An import whose
-        // chain is unsure may name something else.
+        // chain is unsure, or that an incomplete index may not have followed,
+        // may name something else.
         let mut unsure = false;
         let bound = (f.named(root))
             .filter(|d| d.visible_at(n))
@@ -36,7 +37,7 @@ impl Index {
                     name => name,
                 };
                 let exported = self.js_imported(f, &i.module, name);
-                unsure = exported.uncertain;
+                unsure = exported.uncertain || self.incomplete;
                 (exported.decls.iter())
                     .filter_map(|&d| self.js_declaration(d))
                     .collect()
@@ -48,9 +49,10 @@ impl Index {
         let hits = self.ts_members(&decls, &n.name)?;
         // A file the parser misread may hold another member of that name.
         unsure |= hits.iter().any(|(o, _)| o.symbols.parse_error);
-        let badge = match self.incomplete || unsure {
-            true => Badge::BestMatches,
-            false => Badge::Resolved,
+        let badge = if unsure {
+            Badge::BestMatches
+        } else {
+            Badge::Resolved
         };
         Some(answer(hits, badge))
     }

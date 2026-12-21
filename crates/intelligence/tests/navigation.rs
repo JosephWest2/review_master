@@ -817,6 +817,23 @@ fn typescript_bare_name_lists_leave_out_enum_members() {
     assert_eq!(places, [("a.ts", 1), ("b.ts", 1)]);
 }
 
+// An incomplete index leaves a namespace's members in the same file certain,
+// and an imported one's a list.
+#[test]
+fn typescript_namespace_members_in_an_incomplete_index() {
+    let mut index = Index::default();
+    let n = "export namespace N { export const x = 1; }\nN.x;\n";
+    add(&mut index, "n.ts", n, false);
+    let main = "import { N } from \"./n\";\nN.x;\n";
+    add(&mut index, "main.ts", main, false);
+    index.incomplete = true;
+    assert!(matches!(index.lookup("n.ts", 2, 3), Answer::Jump { .. }));
+    assert!(matches!(
+        index.lookup("main.ts", 2, 3),
+        Answer::Matches { .. }
+    ));
+}
+
 #[test]
 fn conditional_definitions_are_never_tiebroken_by_position() {
     let src = "#ifdef A\nvoid work(){}\n#else\nvoid work(){}\n#endif\nvoid run(){work();}";
