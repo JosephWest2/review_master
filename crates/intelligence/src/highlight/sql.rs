@@ -86,6 +86,19 @@ fn word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'#' | b'@') || b >= 0x80
 }
 
+/// `[x]` is a SQL Server name. Right after a word, `)` or `]`, or after
+/// `ARRAY`, it is a PostgreSQL subscript or array, whose strings and numbers
+/// keep their colour. A name holds no quote, `[` or line break.
+fn name_bracket(s: &[u8], i: usize) -> bool {
+    let before = s[..i].trim_ascii_end();
+    let array = before.len() >= 5 && before[before.len() - 5..].eq_ignore_ascii_case(b"array");
+    let adjacent = i > 0 && (word_byte(s[i - 1]) || matches!(s[i - 1], b')' | b']'));
+    let end = s[i + 1..]
+        .iter()
+        .position(|&c| matches!(c, b']' | b'[' | b'\n' | b'\''));
+    !array && !adjacent && end.is_some_and(|p| s[i + 1 + p] == b']')
+}
+
 pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit> {
     Grammar::check_size(source)?;
     let s = source.as_bytes();
@@ -115,7 +128,8 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
         }
         line_end(from)
     };
-    let (mut i, mut steps) = (0, 0u32);
+    // A byte-order mark is not part of the first word.
+    let (mut i, mut steps) = (if source.starts_with('\u{feff}') { 3 } else { 0 }, 0u32);
     // Whether the next name is an object: 1 after `FROM` and its kin, 2 after
     // `ON`, where only `t(` is (`CREATE INDEX i ON t(c)`).
     let mut object = 0;
@@ -166,7 +180,7 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
         } else if b == b'"' || b == b'`' {
             // Quoted names are names, and stay plain.
             (quoted(i + 1, b, false), 0)
-        } else if b == b'[' && s[i + 1..line_end(i)].contains(&b']') {
+        } else if b == b'[' && name_bracket(s, i) {
             (find(i, b"]"), 0)
         } else if b == b'$' {
             // Dollar-quote delimiters are marked and the body is read as SQL,
@@ -329,6 +343,23 @@ mod tests {
                 ("UPDATE", "keyword"),
                 ("'NOW'", "string"),
                 ("END", "keyword"),
+            ],
+        );
+    }
+
+    #[test]
+    fn brackets_and_byte_order_mark() {
+        // PostgreSQL arrays and subscripts are code, SQL Server brackets are names.
+        check(
+            "\u{feff}SELECT ARRAY['a', 'b]'], x[1:2], '{1}'::int[] FROM [dbo].[Order Details] WHERE [select] = 'c'",
+            &[
+                ("SELECT", "keyword"),
+                ("'a'", "string"),
+                ("'b]'", "string"),
+                ("1", "number"),
+                ("'c'", "string"),
+                ("[Order Details]", ""),
+                ("[select]", ""),
             ],
         );
     }
