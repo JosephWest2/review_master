@@ -2,6 +2,8 @@
 //! belongs to one namespace body, even when another body has the same name.
 use super::*;
 use crate::navigation::csharp::Scope;
+use std::hash::Hash;
+use std::sync::PoisonError;
 
 #[derive(Clone, Copy)]
 struct Site<'a> {
@@ -17,22 +19,65 @@ impl<'a> Site<'a> {
         index: &'a Index,
         namespace: &str,
     ) -> impl Iterator<Item = (&'a File, &'a Import)> + Clone {
+        let facts = &self.file.symbols.csharp;
+        let globals = index.globals.get(namespace).into_iter().flatten();
         self.file
             .symbols
             .imports
             .iter()
             .filter(move |i| i.scope.contains(&self.byte))
+            .filter(move |i| facts.scope(i.byte).namespace == namespace)
             .map(move |i| (self.file, i))
-            .chain(index.globals.iter().filter_map(move |&(id, j)| {
+            .chain(globals.filter_map(move |&(id, j)| {
                 let other = &index.files[id];
                 (!std::ptr::eq(self.file, other)).then(|| (other, &other.symbols.imports[j]))
             }))
-            .filter(move |(f, i)| f.symbols.csharp.scope(i.byte).namespace == namespace)
     }
 
     fn scope(self) -> &'a Scope {
         self.file.symbols.csharp.scope(self.byte)
     }
+}
+
+// Directives and declarations examined, for the test of repeated work.
+#[cfg(test)]
+thread_local!(static WORK: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) });
+fn tally(_kind: usize) {
+    #[cfg(test)]
+    WORK.with(|w| {
+        let mut work = w.get();
+        work[_kind] += 1;
+        w.set(work);
+    });
+}
+
+// A result of a lookup step that depends only on its key, with the work it
+// took and whether it raised doubt, so that replaying it changes no answer.
+struct Kept<T> {
+    value: T,
+    work: usize,
+    uncertain: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ImportedKey {
+    file: usize,
+    namespace: String,
+    // The file's own directives in scope at the site.
+    own: Vec<usize>,
+    name: Box<str>,
+    count: u32,
+    role: Role,
+}
+
+// Hits through directives, as files and places in their lists for the name.
+type Places = Option<Vec<(usize, usize)>>;
+
+// Kept for an unchanged index.
+#[derive(Default)]
+pub(crate) struct CsCache {
+    targets: HashMap<usize, Kept<Option<Scope>>>,
+    imported: HashMap<ImportedKey, Kept<Places>>,
 }
 
 enum Binding<'a> {
@@ -364,9 +409,15 @@ impl<'a> Lookup<'a> {
                 return Some(Binding::Namespace(ns));
             }
         }
-        let hits: Vec<_> = self
-            .index
-            .candidates(from, name)
+        let index = self.index;
+        let declared = (index.cs_declared.get(name)).and_then(|s| s.get(&Index::cs_key(scope)));
+        let hits: Vec<_> = (declared.into_iter().flatten())
+            .filter_map(|&(id, j)| {
+                tally(1);
+                let other = &index.files[id as usize];
+                Some((other, other.named(name).nth(j as usize)?))
+            })
+            .filter(|(other, d)| other.cs_visible_from(d, from))
             .filter(|(other, d)| {
                 let found = other.cs_scope(d);
                 found.namespace == scope.namespace
@@ -542,7 +593,8 @@ impl<'a> Lookup<'a> {
                         return self.target(origin, i).or(Some(Binding::Outside(origin, i)));
                     }
                 }
-                if !alias_only && let Some(found) = self.imported(site, imports, name, count, role)
+                if !alias_only
+                    && let Some(found) = self.imported(site, &scope.namespace, name, count, role)
                 {
                     return Some(found);
                 }
@@ -556,27 +608,74 @@ impl<'a> Lookup<'a> {
         }
     }
 
+    // Names repeat through a file, and each is looked up through every
+    // directive in scope.
     fn imported(
+        &mut self,
+        site: Site<'a>,
+        namespace: &str,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> Option<Binding<'a>> {
+        let index = self.index;
+        let own = (site.file.symbols.imports.iter().enumerate())
+            .filter(|(_, i)| i.scope.contains(&site.byte))
+            .map(|(k, _)| k);
+        let key = ImportedKey {
+            file: std::ptr::from_ref(site.file) as usize,
+            namespace: namespace.to_owned(),
+            own: own.collect(),
+            name: name.into(),
+            count,
+            role,
+        };
+        // Every hit is a declaration of the name in some file's list.
+        let place = |(f, d): Hit| {
+            let j = f.named(name).position(|o| std::ptr::eq(o, d));
+            (index.paths[&f.path], j.unwrap_or_default())
+        };
+        let compute = |lookup: &mut Self| {
+            let imports = site.imports(index, namespace);
+            let hits = lookup.imported_live(site, imports, name, count, role)?;
+            Some(hits.into_iter().map(place).collect::<Vec<_>>())
+        };
+        let hits = self.kept(|c| &mut c.imported, key, compute)?;
+        let hits = hits.into_iter().filter_map(|(id, j)| {
+            let f = &index.files[id];
+            Some((f, f.named(name).nth(j)?))
+        });
+        Some(Binding::Definitions(hits.collect()))
+    }
+
+    fn imported_live(
         &mut self,
         site: Site<'a>,
         imports: impl Iterator<Item = (&'a File, &'a Import)>,
         name: &'a str,
         count: u32,
         role: Role,
-    ) -> Option<Binding<'a>> {
+    ) -> Option<Vec<Hit<'a>>> {
         // A namespace import exposes types, never child namespaces. Static
         // imports expose members and nested types of their exact owner.
         let mut hits: Vec<Hit> = Vec::new();
+        // Global usings repeat across projects. A target already searched
+        // can only find the same hits again.
+        let mut searched = HashSet::new();
         for (origin, i) in imports.filter(|(_, i)| i.alias == "*") {
-            let Some(target) = self.target(origin, i).and_then(Binding::container) else {
+            tally(0);
+            let Some(target) = self.import_scope(origin, i) else {
                 continue;
             };
             if (i.name == "static") == target.owner.is_empty() {
                 continue;
             }
-            let Some(Binding::Definitions(found)) =
-                self.direct(site.file, &target, name, count, role)
-            else {
+            if searched.contains(&target) {
+                continue;
+            }
+            let found = self.direct(site.file, &target, name, count, role);
+            searched.insert(target);
+            let Some(Binding::Definitions(found)) = found else {
                 continue;
             };
             for hit in found {
@@ -593,11 +692,60 @@ impl<'a> Lookup<'a> {
                     hits.push(hit);
                 }
                 if hits.len() > LIMIT {
-                    return Some(Binding::Definitions(hits));
+                    return Some(hits);
                 }
             }
         }
-        (!hits.is_empty()).then_some(Binding::Definitions(hits))
+        (!hits.is_empty()).then_some(hits)
+    }
+
+    // A directive's target is the same for every name looked up through it.
+    fn import_scope(&mut self, file: &'a File, i: &'a Import) -> Option<Scope> {
+        let key = std::ptr::from_ref(i) as usize;
+        let compute = |lookup: &mut Self| lookup.target(file, i).and_then(Binding::container);
+        self.kept(|c| &mut c.targets, key, compute)
+    }
+
+    // A result reached without doubt and without running out of work is the
+    // same from any start that can afford its work, so it is kept for the
+    // index and replayed with that work.
+    fn kept<K: Hash + Eq, T: Clone>(
+        &mut self,
+        map: fn(&mut CsCache) -> &mut HashMap<K, Kept<T>>,
+        key: K,
+        compute: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let cache = &self.index.cs_cache;
+        let lock = || cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.uncertain
+            && let Some(known) = map(&mut lock()).get(&key)
+            && self.remaining >= known.work
+        {
+            self.remaining -= known.work;
+            self.uncertain = known.uncertain;
+            return known.value.clone();
+        }
+        let (before, doubt) = (self.remaining, self.uncertain);
+        let value = compute(self);
+        if !doubt && self.remaining != 0 {
+            let work = before - self.remaining;
+            let uncertain = self.uncertain;
+            let mut cache = lock();
+            let map = map(&mut cache);
+            if map.len() >= 1 << 16 {
+                map.clear();
+            }
+            let value = value.clone();
+            map.insert(
+                key,
+                Kept {
+                    value,
+                    work,
+                    uncertain,
+                },
+            );
+        }
+        value
     }
 
     fn target(&mut self, file: &'a File, i: &'a Import) -> Option<Binding<'a>> {
@@ -611,5 +759,125 @@ impl<'a> Lookup<'a> {
             },
             &i.module,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    // Every use of a name is looked up through each enclosing level and each
+    // directive in scope. A 5,000-line C# file took over ten times the resolve
+    // budget while that work was repeated for each use.
+    #[test]
+    fn repeated_names_do_not_repeat_lookup_work() {
+        let mut index = Index::default();
+        let symbols = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            Arc::new(Grammar::CSharp.symbols(text, deadline).unwrap())
+        };
+        let mut app = String::new();
+        for k in 0..30 {
+            let lib =
+                format!("namespace N{k} {{ public class T{k} {{ public void Run() {{}} }} }}");
+            index.insert(format!("Lib{k}.cs"), symbols(&lib), false);
+            app += &format!("using N{k};\n");
+        }
+        app += "namespace App { class C { void M() {\n";
+        app += &"T29 a = null; Run();\n".repeat(300);
+        app += "} } }\n";
+        index.insert("App.cs".into(), symbols(&app), false);
+        WORK.with(|w| w.set([0; 2]));
+        let jumps = index.links("App.cs").filter(
+            |l| matches!(&l.answer, Answer::Jump { target, .. } if target.path == "Lib29.cs"),
+        );
+        assert_eq!(jumps.count(), 300);
+        // Repeated for each use, these were about 18,000 and 29,000.
+        let [directives, declarations] = WORK.with(|w| w.get());
+        assert!(directives <= 200, "{directives} directives examined");
+        assert!(declarations <= 200, "{declarations} declarations examined");
+    }
+
+    // While the index is built, the viewer reads answers from the files indexed
+    // so far. A lookup kept from then must not outlive the next insert.
+    #[test]
+    fn an_insert_replaces_kept_lookups() {
+        let symbols = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            Arc::new(Grammar::CSharp.symbols(text, deadline).unwrap())
+        };
+        let answer = |index: &Index, text: &str, needle: &str| {
+            let (row, line) = (text.lines().enumerate())
+                .find(|(_, l)| l.contains(needle))
+                .unwrap();
+            let column = line[..line.find(needle).unwrap()].chars().count() as u32 + 1;
+            match index.lookup("App.cs", row as u32 + 1, column) {
+                Answer::Jump { target, .. } => format!("jump {}", target.path),
+                Answer::Matches { targets, .. } => format!("{} matches", targets.len()),
+                other => format!("{other:?}"),
+            }
+        };
+        // (case, first files, the name asked first, the file inserted next,
+        // the name asked after, its answer before and after the insert)
+        let cases = [
+            (
+                "a search through a directive finds a type added to its namespace",
+                vec![("U.cs", "namespace N { class U {} }")],
+                "T t",
+                ("T.cs", "namespace N { class T {} }"),
+                "T t",
+                "jump T.cs",
+            ),
+            (
+                "a directive reaches a namespace added later",
+                vec![],
+                "X x",
+                ("T.cs", "namespace A.B { class T {} }"),
+                "T t",
+                "jump T.cs",
+            ),
+            (
+                "a second declaration of an imported type makes a list",
+                vec![("T.cs", "namespace N { class T {} }")],
+                "T t",
+                ("Other.cs", "namespace N { class T {} }"),
+                "T t",
+                "2 matches",
+            ),
+            (
+                "a global using added later reaches the type",
+                vec![("T.cs", "namespace N { class T {} }")],
+                "T t",
+                ("Global.cs", "global using N;"),
+                "T t",
+                "jump T.cs",
+            ),
+        ];
+        let mut stale = Vec::new();
+        for (case, files, first, (path, added), then, after) in cases {
+            let app = match case {
+                "a directive reaches a namespace added later" => {
+                    "using A.B;\nnamespace App { class C {\nX x;\nT t;\n} }\n"
+                }
+                "a global using added later reaches the type" => {
+                    "namespace App { class C {\nT t;\n} }\n"
+                }
+                _ => "using N;\nnamespace App { class C {\nT t;\n} }\n",
+            };
+            let mut index = Index::default();
+            for (path, text) in files {
+                index.insert(path.into(), symbols(text), false);
+            }
+            index.insert("App.cs".into(), symbols(app), false);
+            let before = answer(&index, app, first);
+            assert_ne!(before, after, "{case}: already answered before the insert");
+            index.insert(path.into(), symbols(added), false);
+            let now = answer(&index, app, then);
+            if now != after {
+                stale.push(format!("{case}: {now}, not {after}"));
+            }
+        }
+        assert!(stale.is_empty(), "{stale:#?}");
     }
 }

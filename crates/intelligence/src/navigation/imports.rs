@@ -185,6 +185,7 @@ impl Symbols {
                         })
                 });
             let function = std::cell::Cell::new(false);
+            let implicit = std::cell::Cell::new(false);
             // The bytes of the module path a Python import names.
             let path = std::cell::Cell::new(0..0);
             let imported = std::cell::Cell::new(0..0);
@@ -206,6 +207,7 @@ impl Symbols {
                         commonjs: k == "variable_declarator",
                         local,
                         function: function.get(),
+                        implicit: implicit.get(),
                         class,
                         scope: scope.clone(),
                         path: path.take(),
@@ -373,6 +375,7 @@ impl Symbols {
                 }
                 Go => {
                     if let Some(path) = field("path").and_then(unquote) {
+                        implicit.set(field("name").is_none());
                         add(
                             path,
                             "*",
