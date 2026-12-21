@@ -39,6 +39,18 @@ impl<'a> Site<'a> {
     }
 }
 
+// Directives and declarations examined, for the test of repeated work.
+#[cfg(test)]
+thread_local!(static WORK: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) });
+fn tally(_kind: usize) {
+    #[cfg(test)]
+    WORK.with(|w| {
+        let mut work = w.get();
+        work[_kind] += 1;
+        w.set(work);
+    });
+}
+
 // A result of a lookup step that depends only on its key, with the work it
 // took and whether it raised doubt, so that replaying it changes no answer.
 struct Kept<T> {
@@ -58,11 +70,14 @@ struct ImportedKey {
     role: Role,
 }
 
-// Kept for an unchanged index. Hits are files and places in their lists.
+// Hits through directives, as files and places in their lists for the name.
+type Places = Option<Vec<(usize, usize)>>;
+
+// Kept for an unchanged index.
 #[derive(Default)]
 pub(crate) struct CsCache {
     targets: HashMap<usize, Kept<Option<Scope>>>,
-    imported: HashMap<ImportedKey, Kept<Option<Vec<(usize, usize)>>>>,
+    imported: HashMap<ImportedKey, Kept<Places>>,
 }
 
 enum Binding<'a> {
@@ -398,6 +413,7 @@ impl<'a> Lookup<'a> {
         let declared = (index.cs_declared.get(name)).and_then(|s| s.get(&Index::cs_key(scope)));
         let hits: Vec<_> = (declared.into_iter().flatten())
             .filter_map(|&(id, j)| {
+                tally(1);
                 let other = &index.files[id as usize];
                 Some((other, other.named(name).nth(j as usize)?))
             })
@@ -614,15 +630,17 @@ impl<'a> Lookup<'a> {
             count,
             role,
         };
+        // Every hit is a declaration of the name in some file's list.
         let place = |(f, d): Hit| {
-            let id = index.paths[&f.path];
-            (id, f.named(name).position(|o| std::ptr::eq(o, d)).unwrap_or_default())
+            let j = f.named(name).position(|o| std::ptr::eq(o, d));
+            (index.paths[&f.path], j.unwrap_or_default())
         };
-        let hits = self.kept(|c| &mut c.imported, key, |lookup| {
+        let compute = |lookup: &mut Self| {
             let imports = site.imports(index, namespace);
-            let found = lookup.imported_live(site, imports, name, count, role);
-            found.map(|hits| hits.into_iter().map(place).collect::<Vec<_>>())
-        })?;
+            let hits = lookup.imported_live(site, imports, name, count, role)?;
+            Some(hits.into_iter().map(place).collect::<Vec<_>>())
+        };
+        let hits = self.kept(|c| &mut c.imported, key, compute)?;
         let hits = hits.into_iter().filter_map(|(id, j)| {
             let f = &index.files[id];
             Some((f, f.named(name).nth(j)?))
@@ -645,6 +663,7 @@ impl<'a> Lookup<'a> {
         // can only find the same hits again.
         let mut searched = HashSet::new();
         for (origin, i) in imports.filter(|(_, i)| i.alias == "*") {
+            tally(0);
             let Some(target) = self.import_scope(origin, i) else {
                 continue;
             };
@@ -683,9 +702,8 @@ impl<'a> Lookup<'a> {
     // A directive's target is the same for every name looked up through it.
     fn import_scope(&mut self, file: &'a File, i: &'a Import) -> Option<Scope> {
         let key = std::ptr::from_ref(i) as usize;
-        self.kept(|c| &mut c.targets, key, |lookup| {
-            lookup.target(file, i).and_then(Binding::container)
-        })
+        let compute = |lookup: &mut Self| lookup.target(file, i).and_then(Binding::container);
+        self.kept(|c| &mut c.targets, key, compute)
     }
 
     // A result reached without doubt and without running out of work is the
@@ -717,7 +735,15 @@ impl<'a> Lookup<'a> {
             if map.len() >= 1 << 16 {
                 map.clear();
             }
-            map.insert(key, Kept { value: value.clone(), work, uncertain });
+            let value = value.clone();
+            map.insert(
+                key,
+                Kept {
+                    value,
+                    work,
+                    uncertain,
+                },
+            );
         }
         value
     }
@@ -733,5 +759,43 @@ impl<'a> Lookup<'a> {
             },
             &i.module,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    // Every use of a name is looked up through each enclosing level and each
+    // directive in scope. A 5,000-line C# file took over ten times the resolve
+    // budget while that work was repeated for each use.
+    #[test]
+    fn repeated_names_do_not_repeat_lookup_work() {
+        let mut index = Index::default();
+        let symbols = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            Arc::new(Grammar::CSharp.symbols(text, deadline).unwrap())
+        };
+        let mut app = String::new();
+        for k in 0..30 {
+            let lib =
+                format!("namespace N{k} {{ public class T{k} {{ public void Run() {{}} }} }}");
+            index.insert(format!("Lib{k}.cs"), symbols(&lib), false);
+            app += &format!("using N{k};\n");
+        }
+        app += "namespace App { class C { void M() {\n";
+        app += &"T29 a = null; Run();\n".repeat(300);
+        app += "} } }\n";
+        index.insert("App.cs".into(), symbols(&app), false);
+        WORK.with(|w| w.set([0; 2]));
+        let jumps = index.links("App.cs").filter(
+            |l| matches!(&l.answer, Answer::Jump { target, .. } if target.path == "Lib29.cs"),
+        );
+        assert_eq!(jumps.count(), 300);
+        // Repeated for each use, these were about 18,000 and 29,000.
+        let [directives, declarations] = WORK.with(|w| w.get());
+        assert!(directives <= 200, "{directives} directives examined");
+        assert!(declarations <= 200, "{declarations} declarations examined");
     }
 }

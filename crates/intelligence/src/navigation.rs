@@ -535,6 +535,7 @@ pub struct Index {
     globals: HashMap<String, Vec<(usize, usize)>>,
     cs_namespaces: HashSet<String>,
     cs_derived: HashSet<csharp::Scope>,
+    // C# lookup results, kept until the next insert.
     cs_cache: Mutex<resolve::CsCache>,
     // C# declarations by name and a hash of their namespace and owner: the
     // file and the place in its list for that name, in candidate order.
@@ -685,7 +686,10 @@ impl Index {
         // Only a crate with out-of-line modules can supply another file's
         // prelude. A #[path] in any descendant can change its directory.
         self.rust_root(&path, symbols.rust_exports);
-        *self.cs_cache.get_mut().unwrap_or_else(PoisonError::into_inner) = Default::default();
+        *self
+            .cs_cache
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = Default::default();
         // A.B.C also declares A and A.B, even if neither contains a type.
         for mut ns in symbols.csharp.namespaces() {
             while !ns.is_empty() && !self.cs_namespaces.contains(ns) {
@@ -745,8 +749,10 @@ impl Index {
         for (i, import) in symbols.imports.iter().enumerate() {
             if import.global {
                 let namespace = &symbols.csharp.scope(import.byte).namespace;
-                let file = self.globals.entry(namespace.clone()).or_default();
-                file.push((id, i));
+                self.globals
+                    .entry(namespace.clone())
+                    .or_default()
+                    .push((id, i));
             }
         }
         self.files.push(File {
