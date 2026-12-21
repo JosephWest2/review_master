@@ -5,8 +5,8 @@ mod modules;
 mod reexports;
 use super::*;
 use builtins::builtin;
-pub(super) use reexports::PythonExports;
 pub(super) use cs::CsCache;
+pub(super) use reexports::PythonExports;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
