@@ -224,8 +224,11 @@ impl Index {
                 _ => return None,
             },
         };
-        // A part read past a parse error may hold members the parser missed.
-        if types.iter().any(|(o, _)| o.symbols.parse_error) {
+        // A part read past a parse error may hold members the parser missed,
+        // and a skipped file that names the type, however it was reached,
+        // may hold another part.
+        let skipped = |(o, d): &Hit| unread(&o.symbols.names[d.pos as usize].name);
+        if types.iter().any(|h| h.0.symbols.parse_error || skipped(h)) {
             return None;
         }
         let scope = Binding::Definitions(types).container()?;

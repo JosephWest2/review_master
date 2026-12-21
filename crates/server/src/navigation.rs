@@ -3753,6 +3753,9 @@ mod tests {
         let call = "namespace N; class Use { void Run(){ Widget.Print(3); } }";
         let column = call.find("Print").unwrap() as u32 + 1;
         fs::write(root.path().join("Run.cs"), call).unwrap();
+        // Through an alias, the qualifier does not spell the type's name.
+        let alias = "using W = N.Widget;\nclass Aliased { void Run(){ W.Print(3); } }";
+        fs::write(root.path().join("Alias.cs"), alias).unwrap();
         let widget = "namespace N; partial class Widget { public static void Print(double x) {} }";
         let other = "namespace N; class Other { public static void Print(int x) {} }";
         fs::write(root.path().join("Widget.cs"), widget).unwrap();
@@ -3783,12 +3786,14 @@ mod tests {
                 .unwrap();
             let index = index.into_inner().unwrap();
             assert!(index.incomplete);
-            let answer = index.lookup("Run.cs", 1, column);
-            assert_eq!(
-                matches!(answer, Answer::Jump { .. }),
-                jump,
-                "{text:?} {answer:?}"
-            );
+            for (path, line, column) in [("Run.cs", 1, column), ("Alias.cs", 2, 31)] {
+                let answer = index.lookup(path, line, column);
+                assert_eq!(
+                    matches!(answer, Answer::Jump { .. }),
+                    jump,
+                    "{path} {text:?} {answer:?}"
+                );
+            }
         }
     }
 
