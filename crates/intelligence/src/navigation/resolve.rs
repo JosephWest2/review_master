@@ -178,10 +178,10 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
 }
-/// A C enum constant keeps its enum as owner, for display, but is named
-/// without it.
+/// A C enum constant named outside its enum, from the end of its enumerator,
+/// keeps its enum as owner, for display, but is named without it.
 pub(super) fn c_enum_constant(f: &File, d: &Definition) -> bool {
-    f.symbols.grammar == Grammar::C && d.kind == Kind::Constant
+    f.symbols.grammar == Grammar::C && d.kind == Kind::Constant && d.hidden.end > 0
 }
 /// The declaration whose own name `n` is, other than a parameter.
 fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
@@ -510,6 +510,13 @@ impl Index {
         if let Some(d) = own_declaration.filter(|d| c_enum_constant(f, d)) {
             return Some(answer(vec![(f, d)], Badge::Scoped));
         }
+        // A macro replaces an enum constant of its name from where it is
+        // defined, which neither scope says.
+        let defined = |d: &Definition| f.symbols.names[d.pos as usize].byte <= n.byte;
+        let macro_named = g == C && f.named(name).any(|d| d.kind == Kind::Macro && defined(d));
+        let enum_named = g == C
+            && (f.named(name))
+                .any(|d| c_enum_constant(f, d) && d.scope.contains(&n.byte) && !d.hidden_at(n));
         let own_function = own_declaration.is_some_and(|d| {
             matches!(g, Go | Rust | C | CSharp) && matches!(d.kind, Kind::Function | Kind::Method)
         });
@@ -519,7 +526,10 @@ impl Index {
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
-            if own_function && d.kind == Kind::Parameter {
+            if own_function && d.kind == Kind::Parameter
+                || macro_named && c_enum_constant(f, d)
+                || enum_named && d.kind == Kind::Macro && !defined(d)
+            {
                 continue;
             }
             // A Go case variable is declared before its scope begins.
@@ -819,7 +829,7 @@ impl Index {
         let name = &*n.name;
         // Local method replacements aren't in the snapshot name index.
         // Offer them alongside the module's exports only in their scope.
-        let mut replacements = (family(g) == Grammar::Typescript && n.receiver.is_some())
+        let js = (family(g) == Grammar::Typescript && n.receiver.is_some())
             .then(|| f.named(name))
             .into_iter()
             .flatten()
@@ -828,7 +838,15 @@ impl Index {
                     && d.js_member
                     && d.scope.contains(&n.byte)
                     && f.symbols.names[d.pos as usize].receiver == n.receiver
-            })
+            });
+        // So is a C enum constant in a block of the file, which an `#if` or a
+        // misread can leave a use outside of.
+        let c = (g == Grammar::C)
+            .then(|| f.named(name))
+            .into_iter()
+            .flatten();
+        let mut replacements = js
+            .chain(c.filter(|d| d.local && c_enum_constant(f, d)))
             .peekable();
         let known = known
             && (g != Grammar::Rust
