@@ -658,6 +658,35 @@ fn explicit_type_imports_do_not_guess_when_missing_or_ambiguous() {
     ));
 }
 
+// Where used for a C enum constant, from its declaration or from a use in a
+// file that includes it, lists the same uses, a case label among them.
+#[test]
+fn c_references_of_an_enum_constant() {
+    let header = "enum Color { RED, GREEN };\n";
+    let source = "#include \"a.h\"\nint f(enum Color c) {\n    switch (c) {\n    case RED: return 1;\n    }\n    return RED;\n}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.h", header, false);
+    add(&mut index, "a.c", source, false);
+    let places = |path, line, column| match index.references(path, line, column, 0) {
+        Answer::Matches { targets, .. } => {
+            let mut places = (targets.iter())
+                .map(|t| (t.path.to_string(), t.span.line, t.span.columns[0]))
+                .collect::<Vec<_>>();
+            places.sort();
+            places
+        }
+        _ => panic!("{path}:{line}:{column}"),
+    };
+    let red = [("a.c".to_string(), 4, 10), ("a.c".to_string(), 6, 12)];
+    for (path, line, column) in [("a.h", 1, 14), ("a.c", 4, 10), ("a.c", 6, 12)] {
+        assert_eq!(places(path, line, column), red, "{path}:{line}:{column}");
+        assert!(
+            matches!(index.lookup(path, line, column), Answer::Jump { target, .. } if target.path == "a.h"),
+            "{path}:{line}:{column}"
+        );
+    }
+}
+
 #[test]
 fn conditional_definitions_are_never_tiebroken_by_position() {
     let src = "#ifdef A\nvoid work(){}\n#else\nvoid work(){}\n#endif\nvoid run(){work();}";
