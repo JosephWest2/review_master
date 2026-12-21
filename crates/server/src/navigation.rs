@@ -1030,6 +1030,9 @@ impl Blobs {
                     let name = path.rsplit('/').next().unwrap();
                     // A module directory is named by a Rust identifier.
                     linked_paths |= linked && !name.contains('.');
+                    if name == "go.mod" {
+                        index.write().unwrap().add_go_mod(path, b"");
+                    }
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
                         if name == "Cargo.toml" {
@@ -1081,6 +1084,11 @@ impl Blobs {
                         .write()
                         .unwrap()
                         .add_rust_package(path, bytes.as_deref());
+                }
+                if path.rsplit('/').next() == Some("go.mod") {
+                    // An unread go.mod still starts a module.
+                    let text = bytes.as_deref().unwrap_or_default();
+                    index.write().unwrap().add_go_mod(path, text);
                 }
             }
             let cache = &self.parsed;
@@ -1170,6 +1178,7 @@ impl Blobs {
             |dir| modern_rust_paths(&cargo.editions, dir),
             includes,
         );
+        index.finish_go_modules();
         index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
         Ok(stats)
     }
@@ -3815,6 +3824,92 @@ mod tests {
         assert!(
             matches!(&answer, Answer::Jump { target, .. } if target.path == "T.cs"),
             "{answer:?}"
+        );
+    }
+
+    fn go_tree() -> (tempfile::TempDir, tempfile::TempDir, Reader) {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        for (path, text) in [
+            ("go.mod", "module ex.org/c\n"),
+            ("lib/lib.go", "package lib\n\nfunc Find() {}\n"),
+            ("e2e/lib/lib.go", "package lib\n\nfunc Find() {}\n"),
+            (
+                "e2e/app/app.go",
+                "package app\n\nimport \"ex.org/c/lib\"\n\nfunc run() { lib.Find(); lib.Find() }\n",
+            ),
+        ] {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        (root, objects, reader)
+    }
+
+    #[test]
+    fn a_go_mod_on_one_side_of_a_comparison_moves_only_that_side() {
+        let (root, _objects, reader) = go_tree();
+        let nested = "module ex.org/c/e2e\nreplace ex.org/c/lib => ./lib\n";
+        let mut blobs = blobs();
+        let mut sides = vec![];
+        for go_mod in [Some(nested), None, Some(nested)] {
+            match go_mod {
+                Some(text) => fs::write(root.path().join("e2e/go.mod"), text).unwrap(),
+                None => fs::remove_file(root.path().join("e2e/go.mod")).unwrap(),
+            }
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            (blobs.build(&reader, &shot, &HashSet::new(), &index, || false)).unwrap();
+            sides.push(index.into_inner().unwrap());
+        }
+        let target = |index: &Index| match index.lookup("e2e/app/app.go", 5, 18) {
+            Answer::Jump { target, .. } => target.path.to_owned(),
+            other => panic!("{other:?}"),
+        };
+        let targets = sides.iter().map(target).collect::<Vec<_>>();
+        assert_eq!(targets, ["e2e/lib/lib.go", "lib/lib.go", "e2e/lib/lib.go"]);
+    }
+
+    #[test]
+    fn go_import_answers_do_not_depend_on_lookup_order() {
+        let (root, _objects, reader) = go_tree();
+        fs::write(root.path().join("e2e/go.mod"), "module ex.org/c/e2e\n").unwrap();
+        let text = fs::read_to_string(root.path().join("e2e/app/app.go")).unwrap();
+        let positions = (text.lines().enumerate())
+            .flat_map(|(n, line)| (1..=line.len() as u32).map(move |c| (n as u32 + 1, c)))
+            .collect::<Vec<_>>();
+        let mut answers = vec![];
+        for reverse in [false, true] {
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            (blobs().build(&reader, &shot, &HashSet::new(), &index, || false)).unwrap();
+            let index = index.into_inner().unwrap();
+            let mut order = positions.clone();
+            if reverse {
+                order.reverse();
+            }
+            let mut got = (order.iter())
+                .map(|&(l, c)| {
+                    (
+                        (l, c),
+                        format!("{:?}", index.lookup("e2e/app/app.go", l, c)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            got.sort();
+            answers.push(got);
+        }
+        assert_eq!(answers[0], answers[1]);
+        // Required but not replaced, the root's copy is one candidate.
+        assert!(
+            answers[0]
+                .iter()
+                .any(|(_, a)| a.contains("Matches") && a.contains("lib/lib.go"))
         );
     }
 }

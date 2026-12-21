@@ -3,6 +3,7 @@
 mod cargo;
 mod csharp;
 mod extract;
+mod gomod;
 mod imports;
 mod includes;
 mod python;
@@ -539,6 +540,11 @@ pub struct Index {
     paths: HashMap<String, usize>,
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
+    // Every go.mod by directory, None when it declares no module.
+    go_mods: HashMap<String, Option<gomod::Module>>,
+    // Where each import of a Go file leads, by the file's directory and the
+    // import path. Built once, after every file of the snapshot is in.
+    go_found: HashMap<String, HashMap<String, gomod::Found>>,
     go_directories: HashSet<String>,
     // The package names declared in each directory, outside `_test.go` files,
     // with those under the root `vendor/` by import path. Then each name that
@@ -589,6 +595,33 @@ impl Index {
                 .or_default()
                 .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
         }
+    }
+
+    /// A `go.mod` in the snapshot, with its text.
+    pub fn add_go_mod(&mut self, path: &str, text: &[u8]) {
+        let module = std::str::from_utf8(text)
+            .ok()
+            .and_then(|t| gomod::module(path, t));
+        self.go_mods
+            .insert(resolve::directory(path).to_owned(), module);
+    }
+
+    /// Resolve each Go file's imports once every `go.mod` and Go file is in.
+    pub fn finish_go_modules(&mut self) {
+        let mut found: HashMap<String, HashMap<String, gomod::Found>> = HashMap::new();
+        for f in (self.files.iter()).filter(|f| f.symbols.grammar == Grammar::Go) {
+            let dir = resolve::directory(&f.path);
+            for i in &f.symbols.imports {
+                if !found.get(dir).is_some_and(|m| m.contains_key(&i.module)) {
+                    let at = self.go_find(dir, &i.module);
+                    found
+                        .entry(dir.to_owned())
+                        .or_default()
+                        .insert(i.module.clone(), at);
+                }
+            }
+        }
+        self.go_found = found;
     }
 
     /// A `Cargo.toml` in the snapshot, with its text when it was read.
