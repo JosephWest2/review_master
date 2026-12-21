@@ -41,5 +41,5 @@ recounts both tables.
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 31 | 10 | 1 | 14 | 5 | 2 | 0 |
 | [PHP](parser-support/php.md) | 11 | 1 | 0 | 10 | 1 | 0 | 1 |
 | [Python](parser-support/python.md) | 24 | 4 | 0 | 8 | 5 | 1 | 0 |
-| [Rust](parser-support/rust.md) | 32 | 4 | 2 | 11 | 2 | 11 | 2 |
+| [Rust](parser-support/rust.md) | 33 | 4 | 2 | 10 | 2 | 11 | 2 |
 | [Highlight-only formats](parser-support/highlight-only.md) | 7 | 0 | 0 | 0 | 1 | 0 | 0 |
