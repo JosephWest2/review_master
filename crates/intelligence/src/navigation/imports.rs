@@ -270,7 +270,7 @@ impl Symbols {
                             }
                             _ => scope.clone(),
                         };
-                        let flat = path.split_whitespace().collect::<String>();
+                        let flat = path.split_whitespace().collect::<Vec<_>>().join(" ");
                         let word = |c: char| c.is_alphanumeric() || c == '_';
                         let mut rest = &flat[..];
                         while let Some(start) = rest.find(word) {
@@ -278,7 +278,11 @@ impl Symbols {
                                 .find(|c| !word(c))
                                 .map_or(rest.len(), |e| start + e);
                             let (w, after) = (&rest[start..end], &rest[end..]);
-                            if flat.contains("self") || !after.starts_with("::") {
+                            // `a as b` binds only `b`.
+                            if (flat.contains("self") || !after.starts_with("::"))
+                                && !after.starts_with(" as ")
+                                && w != "as"
+                            {
                                 self.rust_unread.push((scope.clone(), w.into()));
                             }
                             rest = after;

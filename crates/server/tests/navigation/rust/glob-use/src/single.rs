@@ -34,3 +34,9 @@ fn books() {
     let _ = Seat;
 //          ^ jump seat
 }
+
+fn show() {
+    // A name in a macro's tokens that is not a use.
+    println!("{price}", price = 1);
+//                      ^ list price
+}

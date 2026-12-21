@@ -18,7 +18,7 @@ pub(super) const MACROS: u8 = 4;
 const ALL: u8 = TYPES | VALUES | MACROS;
 
 /// A tuple or unit struct is also a value.
-fn space(d: &Definition) -> u8 {
+pub(super) fn space(d: &Definition) -> u8 {
     match d.kind {
         Kind::Type if d.signature.contains("struct ") && !d.signature.contains('{') => {
             TYPES | VALUES
@@ -84,11 +84,11 @@ impl<'a> Export<'a> {
     /// globs can supply is not settled.
     fn globs(mut self, globs: Vec<Export<'a>>) -> Self {
         let bound = spaces_of(&self.hits) | !self.absent & !self.sure & ALL;
-        let (mut once, mut twice, mut maybe, mut unseen) = (0, 0, 0, 0);
+        let (mut once, mut unsure, mut maybe, mut unseen) = (0, 0, 0, 0);
         for glob in globs {
             let all = spaces_of(&glob.hits);
             let found = all & !bound;
-            twice |= once & found | found & !glob.sure;
+            unsure |= found & !glob.sure;
             once |= found;
             maybe |= ALL & !glob.absent & !all;
             unseen |= if glob.open { ALL & !all } else { 0 };
@@ -100,7 +100,7 @@ impl<'a> Export<'a> {
             }
         }
         let free = ALL & !bound;
-        self.sure |= free & once & !twice & !maybe & !unseen;
+        self.sure |= free & once & !unsure & !maybe & !unseen;
         self.absent &= !once & !maybe;
         self
     }
@@ -160,13 +160,9 @@ impl Index {
         }
     }
 
-    /// The file of `mod name;` in a module's file, which it must declare.
+    /// The file of `mod name;` in a module's file.
     fn rust_child<'a>(&'a self, module: &File, name: &str) -> Option<&'a File> {
-        if module.symbols.rust_module_paths
-            || !module
-                .named(name)
-                .any(|d| d.kind == Kind::Module && self.rust_top(module, d))
-        {
+        if module.symbols.rust_module_paths {
             return None;
         }
         let dir = Self::rust_children(module);
@@ -279,11 +275,9 @@ impl Index {
                     absent: 0,
                     open: false,
                 },
-                _ => (self.rust_module(m, &j.module))
-                    .filter(|_| !matches!(&*j.name, "self" | "super" | "crate"))
-                    .map_or(Export::UNKNOWN, |t| {
-                        self.rust_supply(t, &j.name, m, hops - 1, visits)
-                    }),
+                _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
+                    self.rust_supply(t, &j.name, m, hops - 1, visits)
+                }),
             };
             own.absent &= found.absent;
             own.open |= found.open;
@@ -312,7 +306,7 @@ impl Index {
     }
 
     /// What the globs of `f` supply for `name` at `n`, or None where a glob
-    /// visible there is inside a function or an inline module.
+    /// visible there is inside an inline module.
     pub(super) fn rust_globs<'a>(
         &'a self,
         f: &'a File,
@@ -326,7 +320,7 @@ impl Index {
             .iter()
             .filter(|j| j.alias == "*" && j.visible_at(n))
         {
-            if j.local || !Self::rust_outside(f, j.byte) {
+            if !Self::rust_outside(f, j.byte) {
                 return None;
             }
             globs.push(

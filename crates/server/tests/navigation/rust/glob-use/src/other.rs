@@ -6,4 +6,5 @@ pub struct Ticket;
 // Not visible to the modules that glob this one.
 #[allow(dead_code)]
 fn price() {}
+// ^ def other-price
 pub fn refund() {}

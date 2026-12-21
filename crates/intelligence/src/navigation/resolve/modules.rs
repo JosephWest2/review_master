@@ -304,8 +304,10 @@ impl Index {
                 && let Some(module) = self.rust_module(origin, &i.module)
             {
                 let export = self.rust_export(module, wanted, origin);
-                reexported |= !export.settles(rust_modules::spaces(f, n));
-                for (other, d) in export.hits.into_iter().filter(|(_, d)| takes(d)) {
+                let spaces = rust_modules::spaces(f, n);
+                reexported |= !export.settles(spaces);
+                let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
+                for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
                     found = true;
                     if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
                         hits.push((other, d));
@@ -374,10 +376,11 @@ impl Index {
             && let Some(export) = self.rust_globs(f, n, name)
             && export.settles(rust_modules::spaces(f, n))
         {
+            let spaces = rust_modules::spaces(f, n);
             let found = export
                 .hits
                 .into_iter()
-                .filter(|(_, d)| takes(d))
+                .filter(|(_, d)| takes(d) && rust_modules::space(d) & spaces != 0)
                 .collect::<Vec<_>>();
             if !found.is_empty() {
                 let one = found.len() == 1 && !self.incomplete;
