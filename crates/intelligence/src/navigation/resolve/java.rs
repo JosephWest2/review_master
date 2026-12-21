@@ -1,0 +1,316 @@
+//! Java names a type by its package and the types around it, and a static
+//! import names a member by the same path.
+use super::*;
+
+/// The package and the types around `d`, as in `a.b.Outer` for a member or
+/// a nested type of `Outer`. None where the file's own record of the types
+/// around it disagrees with the declaration.
+fn owner_path(file: &File, d: &Definition) -> Option<String> {
+    let symbols = &file.symbols;
+    if symbols.package == "?" {
+        return None;
+    }
+    let at = symbols.names[d.pos as usize].byte;
+    let mut types = (symbols.containers.iter())
+        .filter(|(r, _)| r.contains(&at))
+        .map(|(_, name)| &**name)
+        .collect::<Vec<_>>();
+    // A type's own declaration contains its name.
+    if d.kind == Kind::Type && !d.type_parameter && types.pop() != Some(d_name(file, d)) {
+        return None;
+    }
+    if types.last().copied() != d.owner.as_deref() {
+        return None;
+    }
+    let mut path = symbols.package.clone();
+    for name in types {
+        if !path.is_empty() {
+            path.push('.');
+        }
+        path.push_str(name);
+    }
+    Some(path)
+}
+
+fn d_name<'a>(file: &'a File, d: &Definition) -> &'a str {
+    &file.symbols.names[d.pos as usize].name
+}
+
+/// The full name of `d`, as in `a.b.Outer.Inner`.
+fn full_name(file: &File, d: &Definition) -> Option<String> {
+    let mut path = owner_path(file, d)?;
+    if !path.is_empty() {
+        path.push('.');
+    }
+    path.push_str(d_name(file, d));
+    Some(path)
+}
+
+/// Whether `d` has the full name `path`, as in `a.b.Outer.Inner`.
+fn named(file: &File, d: &Definition, path: &str) -> bool {
+    path.strip_suffix(d_name(file, d))
+        .and_then(|p| p.strip_suffix('.'))
+        .is_some_and(|owner| owner_path(file, d).as_deref() == Some(owner))
+}
+
+/// Whether import `i` names `d`: a type or member of a package or type
+/// (`import a.b.C;`, `import a.b.Outer.Inner;`, `import a.b.*;`), or a
+/// member of a type (`import static a.b.C.m;`, `import static a.b.C.*;`).
+pub(super) fn imports(file: &File, d: &Definition, i: &Import) -> bool {
+    let member = i.name == "static";
+    (if member {
+        d.owner.is_some()
+    } else {
+        d.owner.is_none() || d.kind == Kind::Type
+    }) && owner_path(file, d).is_some_and(|p| p == i.module)
+}
+
+/// Whether `path` is a plain dotted name, unlike one with type arguments
+/// or a comment inside it.
+fn plain(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('.').all(|s| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        })
+}
+
+/// What a type's name denotes where it is written.
+enum TypeRef<'a> {
+    Found(&'a File, &'a Definition),
+    /// Imported from outside the snapshot, by this statement if it is one.
+    Outside(Option<&'a Import>),
+    /// Nothing, or more than one type.
+    Unknown,
+}
+
+impl Index {
+    /// Whether `path` can name something in the snapshot: it is a package
+    /// a file declares, or lies in one. A type in it may be one the index
+    /// does not record, such as an annotation type.
+    pub(super) fn java_known(&self, path: &str) -> bool {
+        path.match_indices('.')
+            .map(|(i, _)| &path[..i])
+            .chain([path])
+            .any(|prefix| self.packages.contains(prefix))
+    }
+
+    /// The part `n` of a qualified name `receiver.n`: `a.b.Outer.Inner` with
+    /// a package, or `Outer.Inner` with a type found by its simple name. The
+    /// declarations with that full name, or the list any qualified name gets.
+    pub(super) fn java_qualified<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        receiver: &'a str,
+        known: bool,
+        expand: Expansion<'a, '_>,
+    ) -> Answer<'a> {
+        if plain(receiver) {
+            let mut hits = self.java_named(f, n, &format!("{receiver}.{}", n.name));
+            let (head, rest) = receiver.split_once('.').unwrap_or((receiver, ""));
+            if hits.is_empty() {
+                match self.java_simple_type(f, n.byte, head) {
+                    TypeRef::Found(o, d) => {
+                        if let Some(path) = full_name(o, d) {
+                            let path = [path.as_str(), rest, &n.name]
+                                .into_iter()
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(".");
+                            hits = self.java_named(f, n, &path);
+                        }
+                    }
+                    // Answer with the import that took the head outside.
+                    TypeRef::Outside(Some(i)) => {
+                        return Answer::Outside {
+                            path: Some(&f.path),
+                            line: Some(i.line),
+                            statement: &i.statement,
+                            reference: None,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            if !hits.is_empty() {
+                let badge = if self.incomplete {
+                    Badge::BestMatches
+                } else if hits.iter().all(|(o, _)| std::ptr::eq(*o, f)) {
+                    Badge::Scoped
+                } else {
+                    Badge::Resolved
+                };
+                return answer(hits, badge);
+            }
+        }
+        self.ranked(f, n, known, expand, None)
+    }
+
+    fn java_named<'a>(&'a self, f: &'a File, n: &Occurrence, path: &str) -> Vec<Hit<'a>> {
+        self.candidates(f, &n.name)
+            .filter(|(other, d)| {
+                (n.role != Role::Type || d.kind == Kind::Type) && named(other, d, path)
+            })
+            .collect()
+    }
+
+    /// The type that the simple name `head` denotes at byte `at` of `f`.
+    fn java_simple_type<'a>(&'a self, f: &'a File, at: u32, head: &str) -> TypeRef<'a> {
+        let first = Occurrence {
+            name: head.into(),
+            span: Span {
+                line: 0,
+                columns: [0, 0],
+            },
+            byte: at,
+            python_class: 0,
+            body_start: 0,
+            role: Role::Type,
+            receiver: None,
+            kind: OccurrenceKind::Reference,
+            qualified: false,
+        };
+        let (path, span) = match self.resolve(f, &first, Expansion::Names) {
+            Answer::Jump { target, .. } => (target.path.to_owned(), target.span),
+            Answer::Outside { .. } => {
+                return TypeRef::Outside(
+                    (f.symbols.imports.iter())
+                        .find(|i| i.alias == head && i.name != "static" && i.scope.contains(&at)),
+                );
+            }
+            _ => return TypeRef::Unknown,
+        };
+        let Some(&id) = self.paths.get(&path) else {
+            return TypeRef::Unknown;
+        };
+        let other = &self.files[id];
+        match other
+            .named(head)
+            .find(|d| d.kind == Kind::Type && other.symbols.names[d.pos as usize].span == span)
+        {
+            Some(d) => TypeRef::Found(other, d),
+            None => TypeRef::Unknown,
+        }
+    }
+
+    /// The type that `text`, as in `Outer.Inner`, denotes at byte `at` of `f`.
+    fn java_type<'a>(&'a self, f: &'a File, at: u32, text: &str) -> TypeRef<'a> {
+        if !plain(text) {
+            return TypeRef::Unknown;
+        }
+        let Some((qualifier, name)) = text.rsplit_once('.') else {
+            return self.java_simple_type(f, at, text);
+        };
+        let types = |path: &str| {
+            self.candidates(f, name)
+                .filter(|(o, d)| d.kind == Kind::Type && named(o, d, path))
+                .collect::<Vec<_>>()
+        };
+        let mut found = types(text);
+        if found.is_empty() {
+            let (head, rest) = qualifier.split_once('.').unwrap_or((qualifier, ""));
+            match self.java_simple_type(f, at, head) {
+                TypeRef::Found(o, d) => {
+                    let Some(path) = full_name(o, d) else {
+                        return TypeRef::Unknown;
+                    };
+                    let path = [path.as_str(), rest, name]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    found = types(&path);
+                }
+                outside @ TypeRef::Outside(_) => return outside,
+                TypeRef::Unknown => {}
+            }
+        }
+        match found[..] {
+            [(o, d)] => TypeRef::Found(o, d),
+            _ => TypeRef::Unknown,
+        }
+    }
+
+    /// Members that can hide a statically imported one at `n`: one of the
+    /// same kind that a type around `n` declares or inherits from a type in
+    /// the snapshot. A type outside it is taken to declare none. Where a
+    /// supertype cannot be found, any member of that name can.
+    pub(super) fn java_hidden<'a>(&'a self, f: &'a File, n: &Occurrence) -> Vec<Hit<'a>> {
+        // Finding a supertype by its name can pass through a static import
+        // again. That inner lookup takes the import as it is.
+        thread_local!(static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if ACTIVE.replace(true) {
+            return Vec::new();
+        }
+        let hidden = self.java_hidden_walk(f, n);
+        ACTIVE.set(false);
+        hidden
+    }
+
+    fn java_hidden_walk<'a>(&'a self, f: &'a File, n: &Occurrence) -> Vec<Hit<'a>> {
+        let kind = |d: &Definition| match n.role {
+            Role::Call => d.kind == Kind::Method,
+            Role::Type => d.kind == Kind::Type,
+            _ => matches!(d.kind, Kind::Field | Kind::Constant),
+        };
+        // The types around the use, an anonymous class among them, each
+        // with the range of its declaration.
+        let mut pending = Vec::new();
+        for (r, _) in f
+            .symbols
+            .containers
+            .iter()
+            .filter(|(r, _)| r.contains(&n.byte))
+        {
+            pending.push((f, r));
+        }
+        for (r, _) in f.symbols.java_derived.iter() {
+            if r.contains(&n.byte) && !f.symbols.containers.iter().any(|(c, _)| c == r) {
+                pending.push((f, r));
+            }
+        }
+        let mut hidden = Vec::new();
+        let mut seen = HashSet::new();
+        while let Some((o, range)) = pending.pop() {
+            // Declared in this type itself.
+            hidden.extend(
+                o.named(&n.name)
+                    .filter(|d| {
+                        let at = o.symbols.names[d.pos as usize].byte;
+                        !d.local && kind(d) && d.owner.is_some() && innermost(o, at) == Some(range)
+                    })
+                    .map(|d| (o, d)),
+            );
+            let supertypes = o.symbols.java_derived.iter().find(|(r, _)| r == range);
+            for s in supertypes.into_iter().flat_map(|(_, s)| s) {
+                match self.java_type(o, range.start, s) {
+                    TypeRef::Found(t, d) => {
+                        let at = t.symbols.names[d.pos as usize].byte;
+                        if let Some(range) = innermost(t, at)
+                            && seen.len() < 64
+                            && seen.insert((t.path.as_str(), range.start))
+                        {
+                            pending.push((t, range));
+                        }
+                    }
+                    TypeRef::Outside(_) => {}
+                    TypeRef::Unknown => {
+                        return (self.candidates(f, &n.name))
+                            .filter(|(_, d)| kind(d) && d.owner.is_some())
+                            .collect();
+                    }
+                }
+            }
+        }
+        hidden
+    }
+}
+
+/// The declaration of the innermost type around byte `at` of `file`.
+fn innermost(file: &File, at: u32) -> Option<&std::ops::Range<u32>> {
+    (file.symbols.containers.iter())
+        .map(|(r, _)| r)
+        .rfind(|r| r.contains(&at))
+}

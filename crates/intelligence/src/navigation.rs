@@ -268,6 +268,10 @@ pub struct Symbols {
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
     js_derived: HashSet<u32>,
+    // Java classes, including anonymous ones, with the supertypes they name
+    // (`Outer.Inner` without type arguments): an inherited member can hide
+    // a static import there.
+    java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -346,6 +350,11 @@ impl Symbols {
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8
+            + self
+                .java_derived
+                .iter()
+                .map(|(_, s)| 32 + s.capacity() * 16)
+                .sum::<usize>()
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -529,7 +538,8 @@ pub struct Index {
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
-    php_namespaces: HashSet<String>,
+    // The Java packages and PHP namespaces that files declare.
+    packages: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
     cs_namespaces: HashSet<String>,
@@ -673,8 +683,8 @@ impl Index {
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
         }
-        if symbols.grammar == Grammar::Php {
-            self.php_namespaces.insert(symbols.package.clone());
+        if matches!(symbols.grammar, Grammar::Php | Grammar::Java) {
+            self.packages.insert(symbols.package.clone());
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's

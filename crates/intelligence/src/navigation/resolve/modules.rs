@@ -156,6 +156,7 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        let mut statics = false;
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
@@ -231,6 +232,7 @@ impl Index {
                     continue;
                 }
                 found = true;
+                statics |= g == Grammar::Java && i.name == "static";
                 if !hits
                     .iter()
                     .any(|&(file, def)| std::ptr::eq(file, other) && std::ptr::eq(def, d))
@@ -264,9 +266,7 @@ impl Index {
                     // A function the repository's own namespace declares can
                     // sit behind a `function_exists` guard, which is not read.
                     Grammar::Php => {
-                        !(i.function
-                            && !i.module.is_empty()
-                            && self.php_namespaces.contains(&i.module))
+                        !(i.function && !i.module.is_empty() && self.packages.contains(&i.module))
                     }
                     Grammar::Java => true,
                     _ => false,
@@ -279,7 +279,9 @@ impl Index {
                         .is_some_and(|map| map.contains_key(wanted))
                         || family(g) == Grammar::Typescript && i.name.is_empty()
                         || i.module.starts_with("node:")
-                        || i.name != i.alias && !wild)
+                        || i.name != i.alias && !wild && i.name != "static"
+                        // Nothing in the snapshot is named by the path.
+                        || g == Grammar::Java && !self.java_known(&i.module))
                 {
                     outside = Some(Answer::Outside {
                         path: Some(&origin.path),
@@ -287,6 +289,15 @@ impl Index {
                         statement: &i.statement,
                         reference: self.statistics(origin, n, i),
                     });
+                }
+            }
+        }
+        // A member around the use, or an inherited one, hides a static import.
+        if statics {
+            for hit in self.java_hidden(f, n) {
+                if !hits.iter().any(|&(_, d)| std::ptr::eq(d, hit.1)) {
+                    hits.push(hit);
+                    unresolved = true;
                 }
             }
         }
@@ -355,20 +366,17 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
     let path = &*other.path;
     let dir = directory(&f.path);
     let stem = path.rsplit_once('.').map_or(path, |(s, _)| s);
-    if d.owner.is_some() && i.name != "static" {
+    // A Java import names a nested type, or a static member, by the path of
+    // the types around it.
+    if f.symbols.grammar == Java {
+        return java::imports(other, d, i);
+    }
+    if d.owner.is_some() {
         return false;
     }
     match family(f.symbols.grammar) {
         C | Php if i.alias == "*" => relative(dir, m).as_deref() == Some(path),
-        Java | Php => {
-            let namespace = &other.symbols.package;
-            if i.name == "static" {
-                m.rsplit_once('.')
-                    .is_some_and(|(ns, t)| namespace == ns && d.owner.as_deref() == Some(t))
-            } else {
-                namespace == m
-            }
-        }
+        Php => other.symbols.package == m,
 
         Typescript if m.starts_with('.') && d.exported && i.name != "default" => {
             let Some(target) = relative(dir, m) else {

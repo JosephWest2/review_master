@@ -1,6 +1,7 @@
 mod builtins;
 mod cs;
 mod go;
+mod java;
 mod modules;
 use super::*;
 use builtins::builtin;
@@ -317,6 +318,9 @@ impl Index {
                 if !hits.is_empty() {
                     return answer(hits, Badge::Scoped);
                 }
+            }
+            if g == Java && n.qualified {
+                return self.java_qualified(f, n, receiver, known, expand);
             }
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
