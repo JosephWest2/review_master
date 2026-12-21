@@ -67,10 +67,12 @@ impl Index {
             text = &joined;
             unread.non_ascii = true;
         }
-        // A module can be named by its file or directory rather than its text.
+        // A module can be named by its file or directory rather than its
+        // text, and file systems can ignore case. So can PHP names.
         let segments = path
             .split('/')
-            .flat_map(|s| [s, s.split('.').next().unwrap()]);
+            .flat_map(|s| [s, s.split('.').next().unwrap()])
+            .map(|s| (s, true));
         let words = text
             .split(|&c| c == b'\n')
             .filter(|line| keep(line))
@@ -78,19 +80,25 @@ impl Index {
             // Keep the ASCII parts too: a replaced byte splits a name.
             .flat_map(|t| std::iter::once(t).chain(t.split(|&c| c >= 0x80)))
             .filter(|t| !t.is_empty() && t.len() <= 1024)
-            .filter_map(|t| std::str::from_utf8(t).ok());
+            .filter_map(|t| std::str::from_utf8(t).ok())
+            .map(|t| (t, family == Grammar::Php));
         let mut package = HashSet::new();
-        for word in segments.chain(words) {
-            let word = word.strip_prefix('$').unwrap_or(word);
-            let mut forms = vec![word.to_owned(), word.to_lowercase()];
-            if !word.is_ascii() {
-                forms.push(word.nfc().collect());
+        let mut add = |form: &str| {
+            if family == Grammar::Go && !package.contains(form) {
+                package.insert(form.into());
             }
-            for form in forms {
-                if family == Grammar::Go {
-                    package.insert(form.clone().into());
-                }
+            if !unread.names.contains(form) {
                 unread.names.insert(form.into());
+            }
+        };
+        for (word, fold) in segments.chain(words) {
+            let word = word.strip_prefix('$').unwrap_or(word);
+            add(word);
+            if fold && word.chars().any(char::is_uppercase) {
+                add(&word.to_lowercase());
+            }
+            if !word.is_ascii() {
+                add(&word.nfc().collect::<String>());
             }
         }
         if family == Grammar::Go {
