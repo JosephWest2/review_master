@@ -367,10 +367,15 @@ impl Index {
                     | (Java | Cpp, "this")
             ) && let Some(owner) = f.owner(n)
             {
+                // PHP names a method only in a call, so `self::$count` and
+                // `$this->count` are the property beside a method `count()`.
                 let hits = f
                     .named(name)
                     .filter(|d| {
-                        !d.local && d.owner.as_deref() == Some(owner) && accepts_use(g, n, d.kind)
+                        !d.local
+                            && d.owner.as_deref() == Some(owner)
+                            && accepts_use(g, n, d.kind)
+                            && !(g == Php && n.role != Role::Call && d.kind == Kind::Method)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
