@@ -798,4 +798,86 @@ mod tests {
         assert!(directives <= 200, "{directives} directives examined");
         assert!(declarations <= 200, "{declarations} declarations examined");
     }
+
+    // While the index is built, the viewer reads answers from the files indexed
+    // so far. A lookup kept from then must not outlive the next insert.
+    #[test]
+    fn an_insert_replaces_kept_lookups() {
+        let symbols = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            Arc::new(Grammar::CSharp.symbols(text, deadline).unwrap())
+        };
+        let answer = |index: &Index, text: &str, needle: &str| {
+            let (row, line) = (text.lines().enumerate())
+                .find(|(_, l)| l.contains(needle))
+                .unwrap();
+            let column = line[..line.find(needle).unwrap()].chars().count() as u32 + 1;
+            match index.lookup("App.cs", row as u32 + 1, column) {
+                Answer::Jump { target, .. } => format!("jump {}", target.path),
+                Answer::Matches { targets, .. } => format!("{} matches", targets.len()),
+                other => format!("{other:?}"),
+            }
+        };
+        // (case, first files, the name asked first, the file inserted next,
+        // the name asked after, its answer before and after the insert)
+        let cases = [
+            (
+                "a search through a directive finds a type added to its namespace",
+                vec![("U.cs", "namespace N { class U {} }")],
+                "T t",
+                ("T.cs", "namespace N { class T {} }"),
+                "T t",
+                "jump T.cs",
+            ),
+            (
+                "a directive reaches a namespace added later",
+                vec![],
+                "X x",
+                ("T.cs", "namespace A.B { class T {} }"),
+                "T t",
+                "jump T.cs",
+            ),
+            (
+                "a second declaration of an imported type makes a list",
+                vec![("T.cs", "namespace N { class T {} }")],
+                "T t",
+                ("Other.cs", "namespace N { class T {} }"),
+                "T t",
+                "2 matches",
+            ),
+            (
+                "a global using added later reaches the type",
+                vec![("T.cs", "namespace N { class T {} }")],
+                "T t",
+                ("Global.cs", "global using N;"),
+                "T t",
+                "jump T.cs",
+            ),
+        ];
+        let mut stale = Vec::new();
+        for (case, files, first, (path, added), then, after) in cases {
+            let app = match case {
+                "a directive reaches a namespace added later" => {
+                    "using A.B;\nnamespace App { class C {\nX x;\nT t;\n} }\n"
+                }
+                "a global using added later reaches the type" => {
+                    "namespace App { class C {\nT t;\n} }\n"
+                }
+                _ => "using N;\nnamespace App { class C {\nT t;\n} }\n",
+            };
+            let mut index = Index::default();
+            for (path, text) in files {
+                index.insert(path.into(), symbols(text), false);
+            }
+            index.insert("App.cs".into(), symbols(app), false);
+            let before = answer(&index, app, first);
+            assert_ne!(before, after, "{case}: already answered before the insert");
+            index.insert(path.into(), symbols(added), false);
+            let now = answer(&index, app, then);
+            if now != after {
+                stale.push(format!("{case}: {now}, not {after}"));
+            }
+        }
+        assert!(stale.is_empty(), "{stale:#?}");
+    }
 }
