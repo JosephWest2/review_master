@@ -120,7 +120,8 @@ no language server and no request on pointer movement.
 
 **Decision.** Parse Go with `stefanvanburen/tree-sitter-go`, pinned by commit, instead of the
 last upstream release, tree-sitter-go 0.25.0. The fork reads Go 1.26's `new(expr)` and Go 1.27's
-generic methods.
+generic methods. The pinned commit, `a3b3fb2`, is the fork's v0.25.2 tag (`cdcf601f`) plus three
+commits that change only its CI workflow and test corpus, so the compiled grammar is v0.25.2's.
 
 **Status.** Accepted 2026-12-20. Built ([#483](https://github.com/JosephWest2/review_master/issues/483)).
 
