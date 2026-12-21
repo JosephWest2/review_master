@@ -10,9 +10,8 @@ Decided ([planned.md](planned.md) has the detail):
   selectors, connections.
 - [Voice dictation](planned.md#voice).
 - Reviewing a pull request: [#20](https://github.com/JosephWest2/review_master/issues/20).
-- [Precise navigation](planned.md#precise-navigation): a supplied SCIP index
-  ([#260](https://github.com/JosephWest2/review_master/issues/260)), found indexes, an offer to
-  build one, a live language server.
+- [Precise navigation](planned.md#precise-navigation): found indexes, building one
+  ([#491](https://github.com/JosephWest2/review_master/issues/491)), a live language server.
 - [Go to implementation](planned.md#precise-navigation).
 - The [symbols list](planned.md#reading-and-commenting).
 - Comments and questions on [rendered Markdown](planned.md#reading-and-commenting).

@@ -137,6 +137,10 @@ macro_rules! operations {
 }
 
 operations! {
+    AttachIndex, "attach_index", "index attach", "Attach a prebuilt SCIP file to a Git snapshot for precise definitions, references and documentation. Supply the commit used to generate it and an absolute local file path.",
+        &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
+    DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
+        &["repo","commit"], &[], &["commit","tree","removed"];
     Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
         &[], &["query","keys","repo","modified"], &["settings"];
     Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
@@ -275,6 +279,8 @@ impl Operation {
         matches!(
             self.action,
             Action::Amend
+                | Action::AttachIndex
+                | Action::DetachIndex
                 | Action::Decide
                 | Action::Gate
                 | Action::Reply
@@ -375,14 +381,14 @@ impl Operation {
                 ("locations" | "notes", _) => json!("array"),
                 ("files" | "snapshot", _) => json!("object"),
                 ("compare", Action::Context) => json!(["string", "integer"]),
-                ("id", _) => json!("integer"),
+                ("id" | "documents" | "occurrences" | "skipped", _) => json!("integer"),
                 ("settings" | "changes", _) => json!("array"),
                 ("tools" | "guidelines", _) => json!("object"),
                 ("base" | "stats", _) => json!(["object", "null"]),
                 ("cursor", _) => json!(["string", "null"]),
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),
                 ("revision" | "suggested_note_words", _) => json!("integer"),
-                ("removed", Action::RemoveList)
+                ("removed", Action::RemoveList | Action::DetachIndex)
                 | ("allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out", _) => {
                     json!("boolean")
                 }
@@ -397,6 +403,10 @@ impl Operation {
                 _ => json!("string"),
             };
             schema["properties"][key] = json!({"type":ty});
+        }
+        if self.action == Action::AttachIndex {
+            schema["properties"]["skipped_files"] =
+                json!({"type":"array","items":{"type":"string"}});
         }
         let properties = if self.action == Action::Status {
             schema["properties"]["review"] = json!({
@@ -437,9 +447,64 @@ impl Operation {
         schema
     }
 
+    /// Where a result breaks the declared format. Clients that validate
+    /// structured results reject the whole reply, so debug builds check
+    /// every result they return.
+    pub fn mismatch(&self, result: &Value) -> Option<String> {
+        mismatch(&self.output(), result, "")
+    }
+
     pub fn tool(&self) -> Value {
         json!({"name":self.name,"description":self.description,"inputSchema":self.input(),"outputSchema":self.output(),"_meta":{"rvw/errors":ERRORS}})
     }
+}
+
+// The subset of JSON Schema that output() uses.
+fn mismatch(schema: &Value, value: &Value, at: &str) -> Option<String> {
+    if let Some(types) = schema.get("type") {
+        let fits = |t: &Value| match t.as_str() {
+            Some("object") => value.is_object(),
+            Some("array") => value.is_array(),
+            Some("string") => value.is_string(),
+            Some("integer") => value.is_i64() || value.is_u64(),
+            Some("boolean") => value.is_boolean(),
+            Some("null") => value.is_null(),
+            _ => true,
+        };
+        let ok = match types {
+            Value::Array(list) => list.iter().any(fits),
+            t => fits(t),
+        };
+        if !ok {
+            return Some(format!("{at:/<1} is {value}, declared {types}"));
+        }
+    }
+    if let Some(expected) = schema.get("const").filter(|c| *c != value) {
+        return Some(format!("{at:/<1} is {value}, declared {expected}"));
+    }
+    if let Some(object) = value.as_object() {
+        for key in schema["required"].as_array().into_iter().flatten() {
+            let key = key.as_str().unwrap_or_default();
+            if !object.contains_key(key) {
+                return Some(format!("{at}/{key} is missing"));
+            }
+        }
+        for (key, inner) in schema["properties"].as_object().into_iter().flatten() {
+            if let Some(found) = object.get(key) {
+                let found = mismatch(inner, found, &format!("{at}/{key}"));
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+    }
+    if let (Some(items), Some(list)) = (schema.get("items"), value.as_array()) {
+        return list
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| mismatch(items, item, &format!("{at}/{i}")));
+    }
+    None
 }
 
 #[cfg(test)]

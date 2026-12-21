@@ -1,0 +1,62 @@
+.usageResults {
+  overflow-anchor: none;
+}
+.usageGroup {
+  position: absolute;
+  inset-inline: 0;
+}
+.usageFile {
+  height: var(--usage-height);
+  line-height: var(--usage-height);
+  padding-inline: 0.75rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  color: var(--blue);
+  font-size: 0.96rem;
+  font-weight: 550;
+  direction: rtl;
+  text-align: left;
+}
+.stickyPaths {
+  scroll-padding-top: var(--usage-height);
+}
+.stickyPaths .usageFile {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+.usagePanel .results.usageResults button {
+  grid-template-columns: auto minmax(0, 1fr) fit-content(max(5.5rem, 32%));
+  column-gap: 0;
+  height: var(--usage-height);
+}
+.usageResults button.chosen {
+  box-shadow: inset 2px 0 var(--blue);
+}
+.usagePanel .usageResults button small {
+  font-family: var(--mono);
+  width: var(--usage-line);
+  padding: 0;
+  margin-right: 0.8rem;
+}
+.usageResults button span {
+  margin-left: 0.7rem;
+}
+.usageResults code:has(mark) {
+  display: flex;
+}
+.usageResults code bdi {
+  white-space: pre;
+}
+.usageResults .usagePrefix {
+  flex: 0 1 auto;
+  text-align: left;
+}
+.usageResults .usagePrefix + bdi {
+  flex: 1 1 0;
+}
+.usageResults mark {
+  background: color-mix(in srgb, var(--blue) 15%, transparent);
+  color: var(--strong);
+  border-radius: 0.2rem;
+}

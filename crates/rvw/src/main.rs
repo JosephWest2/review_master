@@ -63,6 +63,16 @@ fn operation(
         .arg(flag("schema").help("Print this operation's contract offline"));
     let schema = op.input();
     for field in op.fields() {
+        if matches!(op.action, Action::AttachIndex | Action::DetachIndex)
+            && matches!(field, "commit" | "file")
+        {
+            cmd = cmd.arg(Arg::new(field).help(if field == "commit" {
+                "Git revision used to build the index, or WORKTREE"
+            } else {
+                "Path to a prebuilt index.scip"
+            }));
+            continue;
+        }
         let long = match field {
             "session" if op.action == Action::Wait => "watch-session".into(),
             "session" => "session-label".into(),
@@ -225,6 +235,9 @@ fn cli() -> Command {
     let mut list = Command::new("reading-list")
         .subcommand_required(true)
         .about("Manage the repository reading list");
+    let mut index = Command::new("index")
+        .subcommand_required(true)
+        .about("Attach or remove prebuilt SCIP navigation data");
     let mut config = Command::new("config")
         .subcommand_required(true)
         .about("Find and change settings");
@@ -233,7 +246,9 @@ fn cli() -> Command {
         .subcommand_required(true)
         .about("Start a discussion");
     for op in OPERATIONS {
-        if let Some(name) = op.command.strip_prefix("reading-list ") {
+        if let Some(name) = op.command.strip_prefix("index ") {
+            index = index.subcommand(operation(op, name, &settings));
+        } else if let Some(name) = op.command.strip_prefix("reading-list ") {
             list = list.subcommand(operation(op, name, &settings));
         } else if let Some(name) = op.command.strip_prefix("config ") {
             config = config.subcommand(operation(op, name, &settings));
@@ -247,6 +262,7 @@ fn cli() -> Command {
     }
     with_session(
         app.subcommand(list)
+            .subcommand(index)
             .subcommand(config)
             .subcommand(guidance)
             .subcommand(thread),
@@ -297,7 +313,8 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         if matches!(
             op.action,
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
-        ) || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
+        ) || matches!(op.action, Action::AttachIndex | Action::DetachIndex)
+            || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
             || (op.action == Action::Amend
                 && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
         {
@@ -445,6 +462,12 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
         ensure!(!path.is_empty(), "Give a repository path");
         *repo = json!(env::current_dir()?.join(path));
     }
+    if op.action == Action::AttachIndex
+        && let Some(path) = fields.get_mut("file")
+        && let Some(file) = path.as_str()
+    {
+        *path = json!(env::current_dir()?.join(file));
+    }
     Ok(args)
 }
 
@@ -563,7 +586,10 @@ async fn run() -> Result<ExitCode> {
             install::open(review, m.get_flag("browser")).await?;
         }
         Some((name, m)) => {
-            let (name, m) = if matches!(name, "reading-list" | "config" | "guidance" | "thread") {
+            let (name, m) = if matches!(
+                name,
+                "reading-list" | "config" | "guidance" | "thread" | "index"
+            ) {
                 let (sub, m) = m.subcommand().unwrap();
                 (format!("{name} {sub}"), m)
             } else {

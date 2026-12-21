@@ -6,8 +6,8 @@
 an optional live language server. When the parser is unsure, it shows a ranked list instead of
 jumping.
 
-**Status.** Accepted 2026-12-19. The parser tier is built. The index and language-server tiers
-are not (see [planned.md](../planned.md#precise-navigation)).
+**Status.** Accepted 2026-12-19. The parser tier and an attached SCIP index are built. Building
+an index and the language-server tier are not (see [planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
 one snapshot, and may run code from the change under review. The parser alone has no types, so
