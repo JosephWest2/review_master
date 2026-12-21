@@ -32,6 +32,8 @@ pub enum Grammar {
     Html,
     Css,
     Shell,
+    /// Coloured by a lexer, with no tree-sitter grammar.
+    Sql,
 }
 
 impl Grammar {
@@ -89,6 +91,8 @@ impl Grammar {
             "html" | "htm" => Html,
             "css" => Css,
             "shell" | "bash" | "sh" | "zsh" | "dash" | "ksh" => Shell,
+            "sql" | "ddl" | "pgsql" | "plpgsql" | "postgres" | "postgresql" | "mysql"
+            | "mariadb" | "tsql" | "mssql" | "plsql" => Sql,
             _ => return None,
         })
     }
@@ -114,6 +118,7 @@ impl Grammar {
             Html => tree_sitter_html::LANGUAGE,
             Css => tree_sitter_css::LANGUAGE,
             Shell => tree_sitter_bash::LANGUAGE,
+            Sql => unreachable!("SQL has no grammar"),
         }
         .into()
     }
@@ -173,13 +178,19 @@ impl Grammar {
             Html => query!(tree_sitter_html::HIGHLIGHTS_QUERY),
             Css => query!(tree_sitter_css::HIGHLIGHTS_QUERY),
             Shell => query!(tree_sitter_bash::HIGHLIGHT_QUERY),
+            Sql => unreachable!("SQL has no grammar"),
         }
     }
 
-    pub fn parse(self, source: &str, deadline: Instant) -> Result<Tree, Limit> {
+    fn check_size(source: &str) -> Result<(), Limit> {
         if source.len() > 1 << 20 || source.lines().any(|l| l.len() > 16 * 1024) {
             return Err(Limit::Size);
         }
+        Ok(())
+    }
+
+    pub fn parse(self, source: &str, deadline: Instant) -> Result<Tree, Limit> {
+        Self::check_size(source)?;
         let mut parser = Parser::new();
         parser
             .set_language(&self.language())

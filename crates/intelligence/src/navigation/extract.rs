@@ -357,6 +357,8 @@ impl Grammar {
             imports: vec![],
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
+            rust_uses: Vec::new(),
+            rust_unread: Vec::new(),
             rust_module_paths: false,
             rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),
@@ -2974,7 +2976,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             Role::Member
         } else if named.is_some() {
             Role::Key
-        } else if k == "macro_invocation" {
+        } else if k == "macro_invocation"
+            // Macro arguments with a closure can be reparsed as a call.
+            || self.grammar == Grammar::Rust
+                && field == "function"
+                && self.source[self.node.end_byte()..].starts_with('!')
+        {
             Role::Macro
         } else if self.grammar == Grammar::Java
             && k == "method_reference"

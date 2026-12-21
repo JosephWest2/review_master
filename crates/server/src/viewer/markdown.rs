@@ -247,6 +247,10 @@ mod tests {
             serde_json::from_slice(&render("```rust\nfn pear() {}\n```").unwrap()).unwrap();
         assert_eq!(doc["events"][0]["tokens"][0][0], json!([1, 2, "keyword"]));
         assert_eq!(doc["events"][1]["text"], "fn pear() {}\n");
+        // SQL is coloured by a lexer, through the same call.
+        let doc: Value =
+            serde_json::from_slice(&render("```postgresql\nSELECT 1\n```").unwrap()).unwrap();
+        assert_eq!(doc["events"][0]["tokens"][0][0], json!([1, 6, "keyword"]));
     }
 
     #[test]
