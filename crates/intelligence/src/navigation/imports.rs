@@ -77,7 +77,12 @@ impl Symbols {
             let line = node.start_position().row as u32 + 1;
             let k = node.kind();
             if k == "use_declaration" {
-                (self.rust_uses).push(node.start_byte() as u32..node.end_byte() as u32);
+                // The names a `use` in an inline module binds stay inside it.
+                let module = std::iter::successors(node.parent(), |p| p.parent())
+                    .find(|p| p.parent().is_some_and(|m| m.kind() == "mod_item"))
+                    .map_or(0..u32::MAX, |m| m.start_byte() as u32..m.end_byte() as u32);
+                let statement = node.start_byte() as u32..node.end_byte() as u32;
+                self.rust_uses.push((statement, module));
             }
             if k == "class_declaration" {
                 if let Some(name) = field("name").filter(|name| name.len() <= 512) {
@@ -246,6 +251,10 @@ impl Symbols {
                         .split_once("::{")
                         .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));
                     if items.contains(['{', '}']) {
+                        // Not read, so a name it may bind is not looked up in
+                        // other crates.
+                        let words = path.split(|c: char| !c.is_alphanumeric() && c != '_');
+                        (self.rust_unread).extend(words.map(|w| (scope.clone(), w.into())));
                         continue;
                     }
                     for item in items.split(',') {
@@ -256,7 +265,11 @@ impl Symbols {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                             .join("::");
-                        add(&module, name, alias.rsplit("::").next().unwrap_or(alias));
+                        // `as _` binds no name.
+                        let alias = alias.rsplit("::").next().unwrap_or(alias);
+                        if alias != "_" {
+                            add(&module, name, alias);
+                        }
                     }
                 }
                 Typescript | Tsx | Javascript | Jsx => {
