@@ -43,7 +43,7 @@ class B extends Base {
     }
 }
 
-class C extends Missing {
+class Unrooted extends Missing {
     Entry e;
     // ^ outside
 }

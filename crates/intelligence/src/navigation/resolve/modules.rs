@@ -453,7 +453,7 @@ impl Index {
         }
         // A member around the use, or an inherited one, hides a static import.
         if statics {
-            for hit in self.java_hidden(f, n, true) {
+            for hit in self.java_hidden(f, n, true).into_iter().flatten() {
                 if !hits.iter().any(|&(_, d)| std::ptr::eq(d, hit.1)) {
                     hits.push(hit);
                     unresolved = true;

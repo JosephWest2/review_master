@@ -104,7 +104,8 @@ impl Index {
     /// does: a member that a type around `n` declares or inherits from a type
     /// it finds, or the enum constant a `case` label names.
     pub(super) fn java_binds_first(&self, f: &File, n: &Occurrence) -> bool {
-        !self.java_hidden(f, n, false).is_empty()
+        self.java_hidden(f, n, false)
+            .is_none_or(|hidden| !hidden.is_empty())
             || f.symbols.java_cases.contains(&n.byte)
                 && (self.candidates(f, &n.name)).any(|(_, d)| d.kind == Kind::Constant)
     }
@@ -249,25 +250,32 @@ impl Index {
     /// Members that can hide a statically imported one at `n`: one of the
     /// same kind that a type around `n` declares or inherits from a type in
     /// the snapshot. A type outside it is taken to declare none. Where a
-    /// supertype cannot be found, any member of that name can if `unknown`.
+    /// supertype cannot be found, any member of that name can if `unknown`;
+    /// otherwise each type it can be is searched, and None means one of them
+    /// cannot be.
     pub(super) fn java_hidden<'a>(
         &'a self,
         f: &'a File,
         n: &Occurrence,
         unknown: bool,
-    ) -> Vec<Hit<'a>> {
+    ) -> Option<Vec<Hit<'a>>> {
         // Finding a supertype by its name can pass through a static import
         // again. That inner lookup takes the import as it is.
         thread_local!(static ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
         if ACTIVE.replace(true) {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let hidden = self.java_hidden_walk(f, n, unknown);
         ACTIVE.set(false);
         hidden
     }
 
-    fn java_hidden_walk<'a>(&'a self, f: &'a File, n: &Occurrence, unknown: bool) -> Vec<Hit<'a>> {
+    fn java_hidden_walk<'a>(
+        &'a self,
+        f: &'a File,
+        n: &Occurrence,
+        unknown: bool,
+    ) -> Option<Vec<Hit<'a>>> {
         let kind = |d: &Definition| match n.role {
             Role::Call => d.kind == Kind::Method,
             Role::Type => d.kind == Kind::Type,
@@ -311,27 +319,43 @@ impl Index {
             );
             let supertypes = o.symbols.java_derived.iter().find(|(r, _)| r == range);
             for s in supertypes.into_iter().flat_map(|(_, s)| s) {
-                match self.java_type(o, range.start, s) {
-                    TypeRef::Found(t, d) => {
-                        let at = t.symbols.names[d.pos as usize].byte;
-                        if let Some(range) = innermost(t, at)
-                            && seen.len() < 64
-                            && seen.insert((t.path.as_str(), range.start))
-                        {
-                            pending.push((t, range));
-                        }
-                    }
-                    TypeRef::Outside(_) => {}
-                    TypeRef::Unknown if !unknown => {}
+                let types = match self.java_type(o, range.start, s) {
+                    TypeRef::Found(t, d) => vec![(t, d)],
+                    TypeRef::Outside(_) => vec![],
+                    TypeRef::Unknown if !unknown => self.java_unfound(o, s)?,
                     TypeRef::Unknown => {
-                        return (self.candidates(f, &n.name))
-                            .filter(|(_, d)| kind(d) && d.owner.is_some())
-                            .collect();
+                        return Some(
+                            (self.candidates(f, &n.name))
+                                .filter(|(_, d)| kind(d) && d.owner.is_some())
+                                .collect(),
+                        );
+                    }
+                };
+                for (t, d) in types {
+                    let at = t.symbols.names[d.pos as usize].byte;
+                    if let Some(range) = innermost(t, at)
+                        && seen.len() < 64
+                        && seen.insert((t.path.as_str(), range.start))
+                    {
+                        pending.push((t, range));
                     }
                 }
             }
         }
-        hidden
+        Some(hidden)
+    }
+
+    /// The types that a supertype `s` of a type in `f`, which no single type
+    /// answers, can be: each Java type of its simple name. None would mean one
+    /// of them cannot be searched, so that the import cannot be taken as
+    /// outside; a Kotlin, Groovy or Scala supertype is not searched (#503).
+    fn java_unfound<'a>(&'a self, f: &'a File, s: &str) -> Option<Vec<Hit<'a>>> {
+        let name = s.rsplit('.').next().unwrap_or(s);
+        Some(
+            (self.candidates(f, name))
+                .filter(|(_, d)| d.kind == Kind::Type)
+                .collect(),
+        )
     }
 }
 
