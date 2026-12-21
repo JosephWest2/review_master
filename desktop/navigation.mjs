@@ -1929,7 +1929,7 @@ export async function atTheName(page, panel) {
 
 // g and v over a row act on that row: v shows it in Peek, in place of any
 // earlier Peek, and g opens it in the reader.
-export async function rowKeys(page, panel, row, peek, opened) {
+export async function rowKeys(page, row, peek, opened) {
   await row.hover();
   await page.keyboard.press("v");
   await page.locator(".peek").filter({ hasText: peek }).waitFor();
@@ -1972,11 +1972,38 @@ export async function listsAtTheName(page, review, window) {
     await results.locator("button").nth(3).waitFor();
     assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
     await atTheName(page, panel);
+    // Back over the same name: no second card.
+    await moveToName(page, "tally(5)", "tally", "head");
+    await page.waitForTimeout(400);
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    // With its name scrolled away the list stays in the window, without an
+    // arrow, and its rows still work.
+    const scrolled = await file.evaluate((code) => {
+      const from = code.scrollTop;
+      code.scrollTop += 2000;
+      return code.scrollTop - from;
+    });
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    const away = await panel.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const code = document.querySelector(".code").getBoundingClientRect();
+      const row = document.querySelector('.code .row[data-row="5"]')?.getBoundingClientRect();
+      return {
+        gone: !row || row.bottom < code.top,
+        inside: box.top >= 0 && box.bottom <= innerHeight && box.height > 80,
+        arrow: el.dataset.arrow,
+      };
+    });
+    assert.deepEqual(away, { gone: true, inside: true, arrow: "" });
+    await file.evaluate((code, by) => {
+      code.scrollTop -= by;
+    }, scrolled);
     const row = results.locator("button").nth(3);
     const number = await row.locator("small").textContent();
     await rowKeys(
       page,
-      panel,
       row,
       new RegExp(`head · line ${number}(?!\\d)`),
       file.locator(`.row.active[data-row="${Number(number) - 1}"]`),

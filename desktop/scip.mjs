@@ -408,7 +408,6 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await atTheName(page, panel);
     await rowKeys(
       page,
-      panel,
       results.locator("button").first(),
       /more\.ts/,
       page.locator('.code[aria-label="more.ts"] .row.active'),

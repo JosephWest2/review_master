@@ -52,19 +52,29 @@ export function paneOf(code: HTMLElement, side: string): Pane {
 }
 
 // The right edge of the source text on painted rows between two heights.
+// Rows are measured once, on the first call.
 export function inkEdge(code: HTMLElement, side: string) {
   const selector = code.classList.contains("split")
     ? `.row [data-side=${side}] .source`
     : ".row .source";
-  const measure = document.createRange();
-  return (top: number, bottom: number, from: number) => {
-    let edge = from;
-    for (const node of code.querySelectorAll(selector)) {
+  let rows: [number, number, number][] | undefined;
+  const measure = () => {
+    const range = document.createRange();
+    return Array.from(code.querySelectorAll(selector), (node) => {
       const row = node.getBoundingClientRect();
-      if (row.bottom <= top || row.top >= bottom) continue;
-      measure.selectNodeContents(node);
-      edge = Math.max(edge, measure.getBoundingClientRect().right);
-    }
+      range.selectNodeContents(node);
+      return [row.top, row.bottom, range.getBoundingClientRect().right] as [
+        number,
+        number,
+        number,
+      ];
+    });
+  };
+  return (top: number, bottom: number, from: number) => {
+    rows ??= measure();
+    let edge = from;
+    for (const [low, high, right] of rows)
+      if (high > top && low < bottom) edge = Math.max(edge, right);
     return edge;
   };
 }
