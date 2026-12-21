@@ -109,25 +109,27 @@ impl Index {
             if family == Grammar::Go && !package.contains(form) {
                 package.insert(form.into());
             }
-            if !unread.names.contains(form) {
-                unread.names.insert(form.into());
-            }
+            !unread.names.contains(form) && unread.names.insert(form.into())
         };
+        let mut added = 0;
         for (word, fold) in segments.chain(words) {
+            if total + added > MAX_NAMES {
+                break;
+            }
             let word = word.strip_prefix('$').unwrap_or(word);
-            add(word);
+            added += usize::from(add(word));
             if fold && word.chars().any(char::is_uppercase) {
-                add(&word.to_lowercase());
+                added += usize::from(add(&word.to_lowercase()));
             }
             if !word.is_ascii() {
-                add(&word.nfc().collect::<String>());
+                added += usize::from(add(&word.nfc().collect::<String>()));
             }
         }
         if family == Grammar::Go {
             let dir = resolve::directory(path).into();
             unread.packages.entry(dir).or_default().extend(package);
         }
-        unread.whole |= unread.names.len() + total > MAX_NAMES;
+        unread.whole |= total + added > MAX_NAMES;
     }
 
     /// Whether files of this family that the index could not read might
