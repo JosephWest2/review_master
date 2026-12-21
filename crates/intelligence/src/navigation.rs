@@ -540,6 +540,7 @@ struct File {
     changed: bool,
     rust: RustScope,
     rust_blocks: Vec<(u32, RustScope)>,
+    scopes: resolve::Scopes,
 }
 
 // These bindings depend on the file's place in a snapshot. A literal
@@ -566,6 +567,8 @@ pub struct Index {
     files: Vec<File>,
     paths: HashMap<String, usize>,
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
+    // Go, Java and PHP files by their package name.
+    packages: HashMap<Grammar, HashMap<String, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
     // The package names declared in each directory, outside `_test.go` files,
@@ -805,6 +808,13 @@ impl Index {
         }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
+        if matches!(symbols.grammar, Grammar::Go | Grammar::Java | Grammar::Php) {
+            let packages = self.packages.entry(symbols.grammar).or_default();
+            packages
+                .entry(symbols.package.clone())
+                .or_default()
+                .push(id);
+        }
         for (name, defs) in &symbols.definitions {
             if symbols.grammar == Grammar::CSharp {
                 for (j, d) in defs.iter().enumerate().filter(|(_, d)| !d.local) {
@@ -854,12 +864,14 @@ impl Index {
                     .push((id, i));
             }
         }
+        let scopes = resolve::Scopes::new(&symbols);
         self.files.push(File {
             path,
             symbols,
             changed,
             rust: RustScope::default(),
             rust_blocks: Vec::new(),
+            scopes,
         });
     }
     fn cs_key(scope: &csharp::Scope) -> u64 {
