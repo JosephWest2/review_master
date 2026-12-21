@@ -1,4 +1,5 @@
 mod builtins;
+mod cpp;
 mod cs;
 mod go;
 mod modules;
@@ -440,6 +441,9 @@ impl Index {
             if let Some(result) = self.lexical(f, n, known) {
                 return result;
             }
+        }
+        if let Some(result) = self.cpp_namespace_member(f, n) {
+            return result;
         }
         self.ranked(f, n, known, expand, hint)
     }

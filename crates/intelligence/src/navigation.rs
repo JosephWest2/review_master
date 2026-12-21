@@ -294,6 +294,16 @@ struct CppScopes {
     friends: Vec<std::ops::Range<u32>>,
     // The names of calls with arguments.
     calls: HashSet<u32>,
+    // Each `using` from its start to the end of the scope around it: the
+    // namespace a directive names, or the last part of a declared name.
+    usings: Vec<(std::ops::Range<u32>, Name, bool)>,
+    // Qualified names whose qualifier is not one plain name, as in
+    // `a::b::f` or `::f`.
+    nested: HashSet<u32>,
+    // The names of forward and friend class declarations, such as
+    // `struct S;`, and whether each declares its name in the namespace
+    // around it rather than in a class.
+    forward: HashMap<u32, bool>,
 }
 
 impl Symbols {
@@ -368,6 +378,8 @@ impl Symbols {
             + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
             + self.cpp.friends.capacity() * 8
             + self.cpp.calls.capacity() * 8
+            + self.cpp.usings.capacity() * 48
+            + (self.cpp.nested.capacity() + self.cpp.forward.capacity()) * 8
     }
 }
 

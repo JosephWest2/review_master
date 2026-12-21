@@ -761,6 +761,24 @@ fn incomplete_indices_list_a_go_key_field() {
 }
 
 #[test]
+fn incomplete_indices_list_a_cpp_namespace_member() {
+    // A skipped file can declare the name a second time.
+    let src = "namespace n { int f() { return helper(); } }";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.cpp", src, false);
+        add(&mut index, "b.hpp", "namespace n { int helper(); }", false);
+        let answer = lookup(&index, "a.cpp", src, "helper");
+        assert_eq!(
+            matches!(answer, Answer::Jump { .. }),
+            !incomplete,
+            "{answer:?}"
+        );
+    }
+}
+
+#[test]
 fn incomplete_indices_list_a_csharp_member_over_a_primary_constructor_parameter() {
     // The other part's member is looked up through the type, the parameter
     // is file-local.

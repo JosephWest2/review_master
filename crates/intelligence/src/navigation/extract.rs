@@ -2174,7 +2174,15 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
             .or_insert(Some((range(node), namespace)));
     }
     match node.kind() {
-        "friend_declaration" => cpp.friends.push(range(node)),
+        "friend_declaration" => {
+            cpp.friends.push(range(node));
+            // `friend class S;` looks only in the namespace around it.
+            let mut cursor = node.walk();
+            let named = node.named_children(&mut cursor).last();
+            if let Some(name) = named.filter(|n| n.kind() == "type_identifier") {
+                cpp.forward.insert(name.start_byte() as u32, true);
+            }
+        }
         "call_expression" => {
             let function = node.child_by_field_name("function");
             let name = function.and_then(|f| match f.kind() {
@@ -2186,6 +2194,53 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
                 && let Some(name) = name
             {
                 cpp.calls.insert(name.start_byte() as u32);
+            }
+        }
+        "using_declaration" => {
+            let mut cursor = node.walk();
+            let directive = node.children(&mut cursor).any(|c| c.kind() == "namespace");
+            let mut named = node.named_children(&mut cursor).last();
+            while !directive && let Some(q) = named.filter(|q| q.kind() == "qualified_identifier") {
+                named = q.child_by_field_name("name");
+            }
+            if let Some(named) = named {
+                let end = node.parent().map_or(u32::MAX, |p| p.end_byte() as u32);
+                let name = intern(pool, &src[named.byte_range()]);
+                cpp.usings
+                    .push((node.start_byte() as u32..end, name, directive));
+            }
+        }
+        "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
+            if node.child_by_field_name("body").is_none()
+                && node.next_sibling().is_some_and(|s| s.kind() == ";") =>
+        {
+            let mut parent = node.parent();
+            while let Some(p) = parent.filter(|p| p.kind() == "template_declaration") {
+                parent = p.parent();
+            }
+            let namespace =
+                parent.is_some_and(|p| matches!(p.kind(), "translation_unit" | "declaration_list"));
+            if let Some(name) = node.child_by_field_name("name") {
+                cpp.forward.insert(name.start_byte() as u32, namespace);
+            }
+        }
+        // Only the outermost of `a::b::f` is recorded, for its last name.
+        "qualified_identifier"
+            if !node.parent().is_some_and(|p| {
+                p.kind() == "qualified_identifier" && p.child_by_field_name("name") == Some(node)
+            }) =>
+        {
+            let mut nested = node.child_by_field_name("scope").is_none();
+            let mut name = node.child_by_field_name("name");
+            while let Some(q) = name.filter(|q| q.kind() == "qualified_identifier") {
+                nested = true;
+                name = q.child_by_field_name("name");
+            }
+            if let Some(t) = name.filter(|t| t.kind() == "template_function") {
+                name = t.child_by_field_name("name");
+            }
+            if nested && let Some(name) = name {
+                cpp.nested.insert(name.start_byte() as u32);
             }
         }
         // The qualifiers of an out-of-line definition such as
