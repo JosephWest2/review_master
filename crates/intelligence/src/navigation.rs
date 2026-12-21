@@ -580,6 +580,8 @@ pub struct Index {
     go_renamed: HashMap<String, Vec<String>>,
     go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
+    // Every name a PHP `define` declares, kept after its file goes.
+    php_defined: HashSet<Name>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     // Global usings by the namespace they are written in.
     globals: HashMap<String, Vec<(usize, usize)>>,
@@ -782,6 +784,11 @@ impl Index {
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());
+            for (byte, _) in &symbols.php_defines {
+                if let Ok(i) = symbols.names.binary_search_by_key(byte, |n| n.byte) {
+                    self.php_defined.insert(symbols.names[i].name.clone());
+                }
+            }
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's

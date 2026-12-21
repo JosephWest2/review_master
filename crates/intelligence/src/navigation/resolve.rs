@@ -548,7 +548,7 @@ impl Index {
     /// the use's own file has the only one that reaches it: one before the
     /// use, in a block the use is in too, or the `define` itself.
     fn php_defined<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
-        if !accepts_use(Grammar::Php, n, Kind::Constant) {
+        if !self.php_defined.contains(&n.name) || !accepts_use(Grammar::Php, n, Kind::Constant) {
             return None;
         }
         let block = |o: &File, d: &Definition| {
