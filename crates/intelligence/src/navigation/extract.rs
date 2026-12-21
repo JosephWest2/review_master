@@ -2843,7 +2843,6 @@ impl<'t, 's> Site<'_, 't, 's> {
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
         // `$count` in `Counter::$count` is a static property, not a variable.
-        // Through `static::` it is read as through `self::`.
         if self.grammar == Grammar::Php
             && k == "variable_name"
             && parent.field == "name"
@@ -2851,7 +2850,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             && access.kind() == "scoped_property_access_expression"
         {
             let scope = field_text(access, "scope", self.source).unwrap_or("");
-            n.receiver = Some(intern(pool, if scope == "static" { "self" } else { scope }));
+            n.receiver = Some(intern(pool, scope));
         }
         // `ns::N<1>`, `ns::N<1>::type` and `ns::template N<1>` are qualified
         // names too, while `N<1>::type` is not.
