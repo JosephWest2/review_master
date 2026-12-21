@@ -1,10 +1,11 @@
 mod builtins;
 mod cs;
+mod exports;
 mod go;
 mod modules;
 use super::*;
 use builtins::builtin;
-pub(super) use modules::ExportMap;
+pub(super) use exports::ExportMap;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;

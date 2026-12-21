@@ -44,7 +44,7 @@ impl Index {
         }
         if self
             .candidates(f, &i.name)
-            .any(|(other, d)| module_matches(self, f, other, d, i))
+            .any(|(other, d)| module_matches(self, f, other, d, i, true))
         {
             return None;
         }
@@ -164,7 +164,23 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        let mut crossed = false;
+        // Other crates are reached only through an import that binds the
+        // name here: not another `use` statement's, nor a path segment inside
+        // a `use`, nor one in an inline module the name is outside, nor where
+        // an unread nested group can bind it.
+        let uses = &f.symbols.rust_uses;
+        let statement = uses
+            .get(uses.partition_point(|u| u.0.end <= n.byte))
+            .filter(|u| u.0.contains(&n.byte));
+        let unread =
+            (f.symbols.rust_unread.iter()).any(|(s, w)| s.contains(&n.byte) && &**w == name);
         for (origin, i) in imports {
+            let uses = &origin.symbols.rust_uses;
+            let own = uses.binary_search_by_key(&i.byte, |u| u.0.start).ok();
+            let crates = !unread
+                && statement.is_none_or(|u| u.0.start == i.byte && i.imported.contains(&n.byte))
+                && own.is_none_or(|k| uses[k].1.contains(&n.byte));
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
@@ -265,7 +281,14 @@ impl Index {
                 .candidates(f, wanted)
                 .filter(|_| family(g) != Grammar::Typescript)
             {
-                if !accepts_use(g, n, d.kind) {
+                // An imported macro is named only by `name!` or in a `use`
+                // (only Rust macros are found here), and a Rust type is never
+                // a module: `&str` with a module `str` imported is the primitive.
+                let bare = n.role != Role::Macro && statement.is_none();
+                if !accepts_use(g, n, d.kind)
+                    || bare && d.kind == Kind::Macro
+                    || g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module
+                {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -273,10 +296,26 @@ impl Index {
                     {
                         continue;
                     }
-                } else if !module_matches(self, f, other, d, i) {
+                } else if !module_matches(self, f, other, d, i, crates) {
                     continue;
                 }
                 found = true;
+                // The module the path names can also bind the name through a
+                // `use`, which is not followed, to an item in another
+                // namespace. A call, type or `name!` takes only one namespace.
+                if g == Grammar::Rust
+                    && crates
+                    && let Some(lib) =
+                        self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
+                {
+                    let module = match d.kind {
+                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
+                        _ => Some(other),
+                    };
+                    reexported |=
+                        n.role == Role::Read && module.is_some_and(|m| rust_binds(m, wanted));
+                    crossed = true;
+                }
                 if !hits
                     .iter()
                     .any(|&(file, def)| std::ptr::eq(file, other) && std::ptr::eq(def, d))
@@ -336,6 +375,10 @@ impl Index {
                 }
             }
         }
+        // A `use` of another crate's macro can also bring in an item of that
+        // name that a `pub use` re-exports, which is not followed.
+        reexported |=
+            crossed && statement.is_some() && hits.iter().all(|(_, d)| d.kind == Kind::Macro);
         if !modules.is_empty() {
             if let [module] = modules[..]
                 && hits.is_empty()
@@ -378,270 +421,21 @@ impl Index {
     }
 }
 
-/// What a JavaScript or TypeScript module exports under one name: the
-/// declarations as (file, name position), the modules that are the answer
-/// themselves (an anonymous default, `export * as ns`), and whether a part
-/// of the answer may be missing.
-#[derive(Clone, Default)]
-pub(crate) struct Exported {
-    pub(super) decls: Vec<(u32, u32)>,
-    modules: Vec<u32>,
-    uncertain: bool,
-    // Gathered through `export *` rather than named by the module.
-    star: bool,
+/// Whether a Rust file binds `name` with a `use` outside any function or
+/// inline module.
+fn rust_binds(file: &File, name: &str) -> bool {
+    let uses = &file.symbols.rust_uses;
+    let top = |j: &Import| {
+        let k = uses.binary_search_by_key(&j.byte, |u| u.0.start);
+        !j.local && k.is_ok_and(|k| uses[k].1 == (0..u32::MAX))
+    };
+    file.symbols
+        .imports
+        .iter()
+        .any(|j| j.alias == name && top(j))
 }
 
-impl Exported {
-    fn merge(&mut self, other: &Exported) {
-        for d in &other.decls {
-            if !self.decls.contains(d) {
-                self.decls.push(*d);
-            }
-        }
-        for m in &other.modules {
-            if !self.modules.contains(m) {
-                self.modules.push(*m);
-            }
-        }
-        self.uncertain |= other.uncertain;
-    }
-}
-
-/// Everything one module exports, built once per index and kept.
-#[derive(Default)]
-pub(crate) struct ExportMap {
-    names: HashMap<Box<str>, Exported>,
-    // Names may be missing: the module's exports were cut short when read,
-    // or the map met a limit.
-    cut: bool,
-    // The map met a module still being built: itself, in a cycle, or the
-    // depth limit. It is kept only for lookups that start at this module.
-    cyclic: bool,
-}
-
-impl ExportMap {
-    /// What the module exports as `name`. Nothing is certain about a map
-    /// that was cut short, so it answers nothing for any name.
-    fn get(&self, name: &str) -> Exported {
-        if self.cut {
-            return Exported {
-                uncertain: true,
-                ..Default::default()
-            };
-        }
-        self.names.get(name).cloned().unwrap_or_default()
-    }
-}
-
-// The extensions a module path can leave out, in the files the index reads.
-const JS_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
-// A chain of modules longer than this gives a list.
-const JS_DEPTH: usize = 32;
-// Names an `export *` may collect into one map before it gives lists.
-const JS_STAR_NAMES: usize = 20_000;
-
-impl Index {
-    /// The files that relative module path `module` names from `f`: the path
-    /// itself, with an extension, or its `index` file. `./x.js` also names
-    /// `x.ts`, which compiles to it.
-    fn js_modules(&self, f: &File, module: &str) -> Vec<usize> {
-        let Some(target) = relative(directory(&f.path), module) else {
-            return Vec::new();
-        };
-        let mut files = Vec::new();
-        let mut path = String::with_capacity(target.len() + 12);
-        let mut add = |path: &str| {
-            if let Some(&id) = self.paths.get(path)
-                && !files.contains(&id)
-            {
-                files.push(id);
-            }
-        };
-        add(&target);
-        for stem in [Some(&*target), target.strip_suffix(".js")]
-            .into_iter()
-            .flatten()
-        {
-            for e in JS_EXTENSIONS {
-                path.clear();
-                path.extend([stem, ".", e]);
-                add(&path);
-            }
-        }
-        for e in JS_EXTENSIONS {
-            path.clear();
-            path.extend([&*target, "/index.", e]);
-            add(&path);
-        }
-        files
-    }
-
-    /// What the modules `module` names from `f` export as `name`.
-    pub(super) fn js_imported(&self, f: &File, module: &str, name: &str) -> Exported {
-        let mut found = Exported::default();
-        if module.starts_with('.') {
-            for id in self.js_modules(f, module) {
-                found.merge(&self.export_map(id, &mut Vec::new()).0.get(name));
-            }
-        }
-        found
-    }
-
-    /// The exports of file `m`, from the cache or built now. `building` holds
-    /// the maps being built around this one. A map that met one of them (a
-    /// cycle) or the depth limit is incomplete, so it is not kept; the
-    /// position of the earliest such map is returned with it. A map at the
-    /// start of a cycle is kept only for lookups that start there, so that
-    /// no answer depends on which module was looked up first.
-    fn export_map(&self, m: usize, building: &mut Vec<usize>) -> (Arc<ExportMap>, usize) {
-        if let Some(map) = self.js_exports.lock().unwrap().get(&m)
-            && (building.is_empty() || !map.cyclic)
-        {
-            return (map.clone(), usize::MAX);
-        }
-        if let Some(at) = building.iter().position(|&b| b == m) {
-            return (Arc::default(), at);
-        }
-        if building.len() >= JS_DEPTH {
-            let cut = ExportMap {
-                names: HashMap::new(),
-                cut: true,
-                cyclic: true,
-            };
-            return (Arc::new(cut), 0);
-        }
-        let k = building.len();
-        building.push(m);
-        let mut low = usize::MAX;
-        let f = &self.files[m];
-        let symbols = &f.symbols;
-        let id = m as u32;
-        let top = |d: &&Definition| !d.local && d.owner.is_none();
-        let byte = |d: &Definition| symbols.names[d.pos as usize].byte;
-        let mut names = HashMap::<Box<str>, Exported>::new();
-        // `export function`, and `exports.name =` in CommonJS, but not
-        // `export default function name`.
-        let defaults = (symbols.js_exports.iter())
-            .filter_map(|e| e.declaration)
-            .collect::<Vec<_>>();
-        for (name, defs) in &symbols.definitions {
-            for d in defs.iter().filter(top) {
-                if d.exported && !defaults.contains(&byte(d)) {
-                    let entry = names.entry((**name).into()).or_default();
-                    entry.decls.push((id, d.pos));
-                }
-            }
-        }
-        for e in symbols.js_exports.iter().filter(|e| &*e.name != "*") {
-            let mut found = Exported::default();
-            match (&e.module, &*e.local) {
-                (None, "") => found.modules.push(id),
-                (None, local) => {
-                    // A declaration of the module, not an object's member.
-                    let declared = f.named(local).filter(top).filter(|d| !d.js_member);
-                    found.decls.extend(declared.map(|d| (id, d.pos)));
-                    // `import { a } from "./a"; export { a };`
-                    if found.decls.is_empty() {
-                        for i in symbols.imports.iter().filter(|i| *i.alias == *local) {
-                            self.js_follow(f, &i.module, &i.name, building, &mut low, &mut found);
-                        }
-                    }
-                }
-                (Some(module), local) => {
-                    self.js_follow(f, module, local, building, &mut low, &mut found)
-                }
-            }
-            names.entry(e.name.clone()).or_default().merge(&found);
-        }
-        // `export *` adds what the module does not export itself, and never
-        // a default.
-        let mut cut = symbols.js_exports_cut;
-        let mut star = HashMap::<Box<str>, Exported>::new();
-        let mut uncertain = false;
-        for e in symbols.js_exports.iter().filter(|e| &*e.name == "*") {
-            let Some(module) = e.module.as_deref().filter(|m| m.starts_with('.')) else {
-                uncertain = true;
-                continue;
-            };
-            let targets = self.js_modules(f, module);
-            uncertain |= targets.is_empty();
-            for t in targets {
-                let (child, l) = self.export_map(t, building);
-                low = low.min(l);
-                cut |= child.cut;
-                for (name, x) in &child.names {
-                    if &**name != "default" && !names.contains_key(name) {
-                        star.entry(name.clone()).or_default().merge(x);
-                    }
-                }
-                if star.len() > JS_STAR_NAMES {
-                    cut = true;
-                    break;
-                }
-            }
-        }
-        for (name, mut x) in star {
-            x.uncertain |= uncertain;
-            x.star = true;
-            names.insert(name, x);
-        }
-        building.pop();
-        let map = Arc::new(ExportMap {
-            names,
-            cut,
-            cyclic: low <= k,
-        });
-        if low < k {
-            return (map, low);
-        }
-        self.js_exports.lock().unwrap().insert(m, map.clone());
-        (map, usize::MAX)
-    }
-
-    /// Add what `module`, as `f` names it, exports as `name`, or the module
-    /// itself when `name` is `*`.
-    fn js_follow(
-        &self,
-        f: &File,
-        module: &str,
-        name: &str,
-        building: &mut Vec<usize>,
-        low: &mut usize,
-        out: &mut Exported,
-    ) {
-        let targets = if module.starts_with('.') {
-            self.js_modules(f, module)
-        } else {
-            Vec::new()
-        };
-        out.uncertain |= targets.is_empty();
-        for t in targets {
-            if name == "*" {
-                out.merge(&Exported {
-                    modules: vec![t as u32],
-                    ..Default::default()
-                });
-            } else {
-                let (map, l) = self.export_map(t, building);
-                *low = (*low).min(l);
-                // A map built around a module still being built may lack
-                // what that module supplies; only its named entries hold.
-                let mut x = map.get(name);
-                x.uncertain |= l != usize::MAX && map.names.get(name).is_none_or(|e| e.star);
-                out.merge(&x);
-            }
-        }
-    }
-
-    /// The declaration an export names, by its file and name position.
-    pub(super) fn js_declaration(&self, (file, pos): (u32, u32)) -> Option<Hit<'_>> {
-        let f = &self.files[file as usize];
-        let name = &f.symbols.names.get(pos as usize)?.name;
-        Some((f, f.named(name).find(|d| d.pos == pos)?))
-    }
-}
-
-fn relative(dir: &str, path: &str) -> Option<String> {
+pub(super) fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }
@@ -658,7 +452,14 @@ fn relative(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Import) -> bool {
+fn module_matches(
+    index: &Index,
+    f: &File,
+    other: &File,
+    d: &Definition,
+    i: &Import,
+    crates: bool,
+) -> bool {
     use Grammar::*;
     let m = &*i.module;
     let path = &*other.path;
@@ -685,7 +486,7 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
         }
         Rust => {
             let mut root = dir.to_owned();
-            let (mut main, mut other) = (false, None);
+            let (mut main, mut other, mut library) = (false, None, None);
             let mut parts = m.split("::").peekable();
             match parts.peek() {
                 Some(&"crate") => {
@@ -710,9 +511,30 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
                         parts.next();
                     }
                 }
-                _ => return false,
+                // Another crate: a dependency of this file's package, or its
+                // own library.
+                Some(&name) => {
+                    let Some(lib) = index.rust_crate(&f.path, name).filter(|_| crates) else {
+                        return false;
+                    };
+                    (root, library) = (directory(lib).into(), Some(lib));
+                    parts.next();
+                }
+                None => return false,
             }
             let module = parts.collect::<Vec<_>>().join("/");
+            if let Some(lib) =
+                library.filter(|_| module.is_empty() || !d.exported || d.kind == Kind::Macro)
+            {
+                // A `#[macro_export]` macro is at its crate's root, from any file.
+                let at_root = match d.kind {
+                    Kind::Macro => {
+                        module.is_empty() && index.rust_package(path) == index.rust_package(lib)
+                    }
+                    _ => lib == path,
+                };
+                return d.exported && at_root;
+            }
             [Some(root), other].into_iter().flatten().any(|root| {
                 let Some(base) = relative(&root, &module) else {
                     return false;
