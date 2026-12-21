@@ -179,6 +179,12 @@ struct Definition {
     // The depth of a class whose own scope declares this type parameter global.
     class_global: Option<u8>,
     rust_string: Option<RustString>,
+    // In C, two declarations with equal keys are one: the start of the
+    // innermost `#if` arm around the declaration whose conditional has another
+    // arm, or 0, mixed for a function with its parameter types. `u32::MAX`
+    // marks a function the grammar did not read as written, or whose
+    // parameters cannot be compared.
+    c_key: u32,
 }
 
 impl Definition {
