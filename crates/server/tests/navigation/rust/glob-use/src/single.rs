@@ -22,3 +22,15 @@ fn seat() -> Seat {
     Seat(1)
 //  ^ jump seat
 }
+
+use crate::hub::{balance, ledger};
+
+fn books() {
+    ledger();
+//  ^ jump ledger
+    balance();
+//  ^ jump balance
+    // A plain read of a name in no known namespace.
+    let _ = Seat;
+//          ^ jump seat
+}

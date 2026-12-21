@@ -635,8 +635,8 @@ impl Grammar {
                     };
                     site.usage(&mut n, &mut pool);
                     // In a macro's tokens, a name before `::` is a path, and
-                    // one before `!` or `(` a macro or call. Any other could
-                    // be a field or a binding.
+                    // one before `!`, `(` or `::<` a macro or call. Any other
+                    // could be a field or a binding.
                     let parent = stack.last().map(|e| e.node.kind());
                     let tokens = parent == Some("token_tree");
                     let next = source[node.end_byte()..].trim_start();
@@ -646,10 +646,14 @@ impl Grammar {
                                 parent,
                                 Some("scoped_identifier" | "scoped_type_identifier")
                             )
-                            || tokens && next.starts_with("::"))
+                            || tokens && next.starts_with("::") && !next.starts_with("::<"))
                     {
                         out.rust_paths.push(n.byte);
-                    } else if self == Grammar::Rust && tokens && !next.starts_with(['!', '(']) {
+                    } else if self == Grammar::Rust
+                        && tokens
+                        && !next.starts_with(['!', '('])
+                        && !next.starts_with("::")
+                    {
                         out.rust_vague.push(n.byte);
                     }
                     if let Some(methods) = &mut out.rust_methods {
