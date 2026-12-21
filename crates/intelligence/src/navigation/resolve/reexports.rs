@@ -191,9 +191,7 @@ impl Index {
         };
         if !declared
             && imports.peek().is_some()
-            && imports.all(|i| {
-                i.name == name && python_stems(package, &i.module).iter().any(|s| *s == sub)
-            })
+            && imports.all(|i| i.name == name && python_stems(package, &i.module).contains(&sub))
             && !m.symbols.imports.iter().any(takes)
         {
             return true;
