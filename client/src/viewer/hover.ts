@@ -18,6 +18,8 @@ function place(hint: HTMLElement, range: Range) {
   const side = cell?.dataset.side ?? "head";
   if (!cell || !host) return;
   const candidate = hint.classList.contains("candidateCard");
+  // Choices are narrower than a signature's minimum width.
+  if (candidate) hint.style.minWidth = `${Math.min(260, innerWidth - 16)}px`;
   // A card above or below the source has its own layout. Measure it so.
   const at = () =>
     placeCard(

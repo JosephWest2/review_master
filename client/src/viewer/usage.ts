@@ -101,14 +101,18 @@ export function placeNavigation(
           1
       );
     };
-    // While the code scrolls, a list above or below the name stays on
-    // that side instead of flipping as the room on each side changes.
-    const vertical = scrolled ? side : undefined;
-    scrolled = false;
+    // Once the code scrolls, a list above or below the name stays on that
+    // side instead of flipping as the room on each side changes. It moves
+    // only when its first result no longer fits there and does on the
+    // other side. A resize places it afresh, inside the smaller window.
+    if (resized) kept = undefined;
+    const vertical = scrolled && !resized ? side : undefined;
+    resized = false;
     let float = false;
-    kept = at(false, kept ?? vertical);
+    const box = kept ?? vertical;
+    kept = at(false, box);
     // Uses can need more room than the card had above or below the name.
-    if (kept && kept !== vertical && kept.arrow !== "left" && !definition) {
+    if (!scrolled && kept && kept.arrow !== "left" && !definition) {
       const before = shown();
       if (before < 3) {
         const box = kept;
@@ -116,7 +120,10 @@ export function placeNavigation(
         if (shown() <= before) kept = at(false, box);
       }
     }
-    if (clipped()) kept = at(false);
+    if (clipped()) {
+      kept = at(false);
+      if (vertical && clipped()) kept = at(false, box);
+    }
     if (!kept && clipped()) {
       float = true;
       kept = at(true);
@@ -136,6 +143,7 @@ export function placeNavigation(
   };
   let side: Kept | undefined;
   let scrolled = false;
+  let resized = false;
   const schedule = () => {
     if (!frame) frame = requestAnimationFrame(place);
   };
@@ -222,8 +230,58 @@ export function placeNavigation(
       if (!closed) reveal();
     });
   }
+  // Other cursor moves leave the list following its name, unless that puts
+  // it over the destination. A list already held still stays so.
+  function moved() {
+    queueMicrotask(() => {
+      if (closed) return;
+      if (!jumped) {
+        cancelAnimationFrame(frame);
+        place();
+        const ink = viewer()?.destinationRect();
+        const box = panel.getBoundingClientRect();
+        if (
+          !ink ||
+          ink.right <= box.left ||
+          ink.left >= box.right ||
+          ink.bottom <= box.top ||
+          ink.top >= box.bottom
+        )
+          return;
+      }
+      jump();
+    });
+  }
+  // A list held still after a jump stays inside the window as it shrinks.
+  const contain = () => {
+    if (!jumped || !panel.classList.contains("popover")) return;
+    const box = panel.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
+    const width = Math.min(box.width, clientWidth - 2 * 6);
+    const height = Math.min(box.height, clientHeight - 2 * 6);
+    const left = Math.max(6, Math.min(box.left, clientWidth - 6 - width));
+    const top = Math.max(6, Math.min(box.top, clientHeight - 6 - height));
+    if (left === box.left && top === box.top && width === box.width) return;
+    if (height < box.height) panel.style.maxHeight = `${height}px`;
+    Object.assign(panel.style, {
+      left: `${left}px`,
+      top: `${top}px`,
+      bottom: "",
+      width: `${width}px`,
+      maxWidth: "",
+    });
+    reveal();
+  };
   place();
-  const observer = new ResizeObserver(schedule);
+  let size = `${surface.clientWidth} ${surface.clientHeight}`;
+  const observer = new ResizeObserver(() => {
+    schedule();
+    const now = `${surface.clientWidth} ${surface.clientHeight}`;
+    if (now === size) return;
+    size = now;
+    resized = true;
+    contain();
+  });
   observer.observe(surface);
   // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
@@ -236,6 +294,7 @@ export function placeNavigation(
   code.addEventListener("scroll", scroll, true);
   return {
     jump,
+    moved,
     destroy() {
       closed = true;
       cancelAnimationFrame(frame);

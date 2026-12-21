@@ -1879,6 +1879,9 @@ export async function visibleDestinations(page, review, window) {
   }
 }
 
+const frames = (page) =>
+  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
 // A list opened from a name sits beside it with one arrow at the name,
 // leaves the name readable and moves with it as the code scrolls.
 export async function atTheName(page, panel) {
@@ -1972,6 +1975,17 @@ export async function listsAtTheName(page, review, window) {
     await results.locator("button").nth(3).waitFor();
     assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
     await atTheName(page, panel);
+    // Paging with the keyboard moves the cursor. The list still follows.
+    const offset = async () => {
+      const name = await nameBox(file, "tally(5)", "tally", "head");
+      const box = await panel.evaluate((el) => [el.getBoundingClientRect().top, el.dataset.arrow]);
+      return [Math.round(box[0] - name.top), box[1]];
+    };
+    const before = await offset();
+    await press("PageDown");
+    await press("PageUp");
+    await frames(page);
+    assert.deepEqual(await offset(), before);
     // Back over the same name: no second card.
     await moveToName(page, "tally(5)", "tally", "head");
     await page.waitForTimeout(400);
@@ -2008,6 +2022,49 @@ export async function listsAtTheName(page, review, window) {
       new RegExp(`head · line ${number}(?!\\d)`),
       file.locator(`.row.active[data-row="${Number(number) - 1}"]`),
     );
+    // Opening a result holds the list still, but a smaller window keeps it.
+    await resize(700, 600);
+    await page.waitForFunction(() => innerWidth === 700);
+    await frames(page);
+    assert.ok(
+      await panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+      }),
+    );
+    await press("Escape");
+    // A list that took a card's place above or below the name keeps that
+    // side through small scrolls while its first result still shows there.
+    await resize(1100, 800);
+    await page.waitForFunction(() => innerWidth === 1100);
+    const long = file.locator("[data-side=head] .source").filter({ hasText: "tally(17)" });
+    await long.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await point(page, "tally(17)", "tally");
+    await page.locator(".signature").waitFor();
+    await press("w");
+    await results.locator("button").nth(3).waitFor();
+    await frames(page);
+    const side = () =>
+      panel.evaluate((el) => {
+        const list = el.querySelector(".results");
+        const first = list.querySelector("button").getBoundingClientRect();
+        const end = list.getBoundingClientRect().top + list.clientTop + list.clientHeight;
+        return { arrow: el.dataset.arrow, slack: end - first.bottom };
+      });
+    const opened = await side();
+    assert.match(opened.arrow, /^(up|down)$/);
+    const step = (opened.arrow === "down" ? 1 : -1) * Math.floor((opened.slack - 4) / 4);
+    let moved = 0;
+    for (let i = 0; i < 4; i++) {
+      moved += await file.evaluate((code, by) => {
+        const from = code.scrollTop;
+        code.scrollTop += by;
+        return Math.abs(code.scrollTop - from);
+      }, step);
+      await frames(page);
+      assert.equal((await side()).arrow, opened.arrow, `after ${moved}px`);
+    }
+    assert.ok(moved >= opened.slack / 2, JSON.stringify({ moved, ...opened }));
     await press("Escape");
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
