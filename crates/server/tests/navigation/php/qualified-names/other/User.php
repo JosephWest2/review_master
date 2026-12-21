@@ -11,6 +11,10 @@ function helper() {}
 class Other {}
 //    ^ def other-class
 
+// A class named like this file's namespace.
+class Lib {}
+//    ^ def lib-class
+
 class Thing {}
 //    ^ def other-thing
 

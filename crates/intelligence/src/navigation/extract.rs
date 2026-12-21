@@ -2712,13 +2712,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                 .last()
                 .map_or(0, |node| node.start_byte() as u32);
         }
-        // A namespace in a PHP name, `App` in `App\User`, has an empty
-        // receiver. The first one of a name without a leading `\` has none,
-        // since it can be a `use` alias.
+        // A namespace in a PHP name, `App` in `App\User` or in
+        // `namespace App\Models;`, has an empty receiver. The first one of a
+        // name without a leading `\` has none, since it can be a `use` alias.
         if self.grammar == Grammar::Php
             && let [.., path, names] = self.ancestors
             && names.node.kind() == "namespace_name"
-            && matches!(path.node.kind(), "qualified_name" | "relative_name")
+            && matches!(
+                path.node.kind(),
+                "qualified_name" | "relative_name" | "namespace_definition"
+            )
         {
             n.qualified = true;
             if path.node.start_byte() != self.node.start_byte() {

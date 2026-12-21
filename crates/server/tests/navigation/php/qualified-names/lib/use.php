@@ -1,6 +1,7 @@
 <?php
 // entry: php.imp.qualified-names
 namespace Lib;
+//        ^ nothing
 
 use App\Models;
 use Other\Thing;
