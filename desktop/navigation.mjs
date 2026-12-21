@@ -32,7 +32,10 @@ export function codeFixture(root, env, rvw) {
       "",
     ].join("\n"),
   );
-  file("ledger_use.py", "from ledger import marked_total, clean_total\n\nmarked_total()\nclean_total()\n");
+  file(
+    "ledger_use.py",
+    "from ledger import marked_total, clean_total\n\nmarked_total()\nclean_total()\n",
+  );
   for (let n = 1; n <= 7; n++)
     file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
