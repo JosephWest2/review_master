@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Index, RustIncludes},
+    navigation::{Answer, Badge, Candidates, Index, RustIncludes},
 };
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,50 @@ fn lookup<'a>(index: &'a Index, path: &str, source: &str, name: &str) -> Answer<
     let line = before.matches('\n').count() as u32 + 1;
     let column = before.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
     index.lookup(path, line, column)
+}
+
+#[test]
+fn preloaded_choices_keep_lookup_order_and_share_repeat_calls() {
+    let mut index = Index::default();
+    let path = "src/caller.ts";
+    add(
+        &mut index,
+        path,
+        "obj.get();\nobj.set();\nobj.get();\nobj.unknown();",
+        false,
+    );
+    for n in 0..80 {
+        add(
+            &mut index,
+            &format!("src/type{n}.ts"),
+            "export class Owner { get() {} set() {} }",
+            n == 79,
+        );
+    }
+    let mut page = Candidates::default();
+    let mut ids = Vec::new();
+    for name in index.identifiers(path, 0) {
+        let link = name.preload(&mut page);
+        if link.span.columns[0] != 5 {
+            continue;
+        }
+        let at = index.lookup(path, link.span.line, link.span.columns[0]);
+        if link.span.line == 4 {
+            assert!(matches!(link.answer, Answer::None));
+            continue;
+        }
+        let Answer::Candidates { id } = link.answer else {
+            panic!("{link:?}")
+        };
+        ids.push(id);
+        let answer = &page.answers()[id];
+        assert!(
+            matches!(answer, Answer::Matches { truncated:true, targets, .. } if targets.len() == 64 && targets[0].changed)
+        );
+        assert_eq!(format!("{answer:?}"), format!("{at:?}"));
+    }
+    assert_eq!(ids, [0, 1, 0]);
+    assert_eq!(page.answers().len(), 2);
 }
 
 // The tempting same-file function named get must not win for x.get().
@@ -876,6 +920,24 @@ void g(T t) {}";
         .map(|t| (t.span.line, t.span.columns[0]))
         .collect();
     assert_eq!(sites, [(3, 23), (3, 30)]);
+}
+
+#[test]
+fn cpp_namespace_member_references_keep_misread_uses() {
+    // Where used from a namespace member's own name still lists the uses the
+    // parser misreads after an unexpanded macro, as `const Options&` in leveldb.
+    let mut index = Index::default();
+    let src = "#define EXPORT
+namespace n { struct EXPORT Opt {}; void use(const Opt&); Opt make(); }";
+    add(&mut index, "a.cpp", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.cpp", 2, 29, 0) else {
+        panic!("no references");
+    };
+    let sites: Vec<_> = targets
+        .iter()
+        .map(|t| (t.span.line, t.span.columns[0]))
+        .collect();
+    assert_eq!(sites, [(2, 52), (2, 59)]);
 }
 
 #[test]
@@ -4996,4 +5058,25 @@ fn a_trait_associated_type_alone_does_not_make_a_qualified_name_a_link() {
         .find(|l| l.span.line == 4 && l.span.columns[0] == 24)
         .unwrap();
     assert!(matches!(link.answer, Answer::None), "{:?}", link.answer);
+}
+
+// Go 1.26 `new(expr)` and Go 1.27 generic methods parse without an error, so
+// the navigation fixtures that use them check the ordinary path, not recovery.
+#[test]
+fn go_new_expression_and_generic_methods_parse_cleanly() {
+    for (path, source) in [
+        (
+            "new-expression.go",
+            include_str!("../../server/tests/navigation/go/new-expression.go"),
+        ),
+        (
+            "generic-methods.go",
+            include_str!("../../server/tests/navigation/go/generic-methods.go"),
+        ),
+    ] {
+        let tree = Grammar::Go
+            .parse(source, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(!tree.root_node().has_error(), "{path} has a parse error");
+    }
 }

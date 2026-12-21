@@ -27,7 +27,7 @@ import {
   transient,
   type View,
 } from "./api";
-import { Code, markdown, openRows } from "./Code";
+import { Code, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { Explorer, type ExplorerActions } from "./Explorer";
@@ -808,7 +808,7 @@ export function App() {
   createEffect(
     on(snapshot, (at) => {
       const list = locations.list();
-      if (list?.badge && JSON.stringify(list.snapshot) !== JSON.stringify(at))
+      if (list?.origin && JSON.stringify(list.snapshot) !== JSON.stringify(at))
         locations.show();
     }),
   );
@@ -1109,7 +1109,9 @@ export function App() {
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     const controller = new AbortController();
-    stream(controller.signal, refresh, setting, setOffline, session);
+    stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
+      refreshIndexes(viewer(), !repo || repo === scope());
+    });
     open(history.state ?? link(), "startup");
     onCleanup(() => {
       navigation++;

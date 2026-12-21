@@ -4,6 +4,7 @@ mod api;
 mod desktop;
 mod dispatch;
 pub mod operations;
+mod scip;
 pub mod settings;
 mod viewer;
 mod write_deadline;

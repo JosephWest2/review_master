@@ -6,8 +6,8 @@
 an optional live language server. When the parser is unsure, it shows a ranked list instead of
 jumping.
 
-**Status.** Accepted 2026-12-19. The parser tier is built. The index and language-server tiers
-are not (see [planned.md](../planned.md#precise-navigation)).
+**Status.** Accepted 2026-12-19. The parser tier and an attached SCIP index are built. Building
+an index and the language-server tier are not (see [planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
 one snapshot, and may run code from the change under review. The parser alone has no types, so
@@ -116,7 +116,29 @@ no language server and no request on pointer movement.
 
 **Alternatives.** None recorded.
 
-## D36: Navigation reads `Cargo.toml`
+## D36: Go is parsed with a maintained fork of its grammar
+
+**Decision.** Parse Go with `stefanvanburen/tree-sitter-go`, pinned by commit, instead of the
+last upstream release, tree-sitter-go 0.25.0. The fork reads Go 1.26's `new(expr)` and Go 1.27's
+generic methods. The pinned commit, `a3b3fb2`, is the fork's v0.25.2 tag (`cdcf601f`) plus three
+commits that change only its CI workflow and test corpus, so the compiled grammar is v0.25.2's.
+
+**Status.** Accepted 2026-12-20. Built ([#483](https://github.com/JosephWest2/review_master/issues/483)).
+
+**Reason.** Upstream has had no release since 0.25.0, and the fixes for both forms sit in open
+pull requests there. With 0.25.0, a file using either form had a parse error, and navigation
+after it went wrong or was lost; in large Go projects that was a few hundred files. The fork is
+the one editors such as nvim-treesitter switched to, has no external scanner, changes upstream's
+Rust binding only in its metadata, and its committed parser is what its grammar generates.
+
+**What would change it.** An upstream release that reads both forms, or the fork falling behind
+the language as upstream did.
+
+**Alternatives.** Waiting for upstream: the misreading stays. Vendoring a patched grammar: the
+same result, but the repository carries a generated parser and its upkeep. Working around the
+misreading in navigation: each new syntax needs its own repair, and highlighting stays wrong.
+
+## D37: Navigation reads `Cargo.toml`
 
 **Decision.** Rust navigation reads each package's library name and root, and the dependency
 tables of the importing file's package, so that `use other_crate::Thing` jumps to the crate in
@@ -126,9 +148,10 @@ was without it.
 **Status.** Accepted 2026-12-20 (option C on [#333](https://github.com/JosephWest2/review_master/issues/333)). Built.
 
 **Reason.** The crate name in a `use` line is set by Cargo, not by directory names: a dependency
-can be renamed, take its path from the workspace or have a library name of its own. On eight
-workspaces most cross-crate imports gave a list before this, and every new jump agreed with
-`cargo metadata`. Reading only these fields keeps it small and needs no toolchain.
+can be renamed, take its path from the workspace or have a library name of its own. On ten
+workspaces most cross-crate imports gave a list before this. Each new answer was checked: its
+crate against `cargo metadata`, its item against the `use` path from that crate's library root,
+and by hand where that check could not place it. Reading only these fields keeps it small and needs no toolchain.
 
 **What would change it.** An attached index or language server (D3) answering these imports.
 

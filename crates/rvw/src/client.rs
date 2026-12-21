@@ -23,6 +23,9 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
                 .flatten()
         })
         .or_else(|| (op.action == Action::Gate).then_some("gate"))
+        .or_else(|| {
+            matches!(op.action, Action::AttachIndex | Action::DetachIndex).then_some("index")
+        })
         .context("Supply RVW_SESSION, --session or caller to identify this session")?;
     ensure!(
         !caller.trim().is_empty()

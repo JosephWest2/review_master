@@ -579,6 +579,9 @@ fn describe(fixture: &Fixture, answer: Option<&Answer>) -> String {
             text
         }
         Answer::Outside { statement, .. } => format!("outside ({statement})"),
+        // Only an attached index or a paged candidate list gives these.
+        Answer::External { origin, .. } => format!("external ({origin})"),
+        Answer::Candidates { id } => format!("candidates {id}"),
         Answer::NameOnly => "name only".to_owned(),
         Answer::None => "nothing".to_owned(),
     }

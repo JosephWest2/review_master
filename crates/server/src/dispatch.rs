@@ -288,7 +288,10 @@ impl Api {
         })
         .await
         .map_err(|_| Error::Panic)??;
-        if action != Action::Gate {
+        if !matches!(
+            action,
+            Action::Gate | Action::AttachIndex | Action::DetachIndex
+        ) {
             self.store.register_scope(name.clone()).await?;
         }
         Ok(name)
@@ -336,6 +339,15 @@ impl Api {
         }
         let kind = "code".to_owned();
         Ok(match op.action {
+            AttachIndex | DetachIndex => {
+                let file = if op.action == AttachIndex {
+                    Some(decode(v["file"].take())?)
+                } else {
+                    None
+                };
+                self.change_index(scope, decode(v["commit"].take())?, file)
+                    .await?
+            }
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
             | Schema | Guidance | Context | Show | Annotate => unreachable!(),
             Submit | Revise => {

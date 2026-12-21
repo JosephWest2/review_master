@@ -46,6 +46,7 @@ impl File {
             span: self.symbols.names[d.pos as usize].span,
             kind: Some(d.kind),
             signature: Some(&d.signature),
+            excerpt: None,
             documentation: d.documentation.as_ref().map(|doc| &*doc.plain),
             documentation_lines: d
                 .documentation
@@ -66,6 +67,7 @@ impl File {
             },
             kind: None,
             signature: None,
+            excerpt: None,
             documentation: None,
             documentation_lines: None,
             container: None,
@@ -188,9 +190,24 @@ fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
     let g = f.symbols.grammar;
     (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
-        // A qualified name, as in `ns::N<1>`, is never a template parameter.
-        && !(g == Grammar::Cpp && d.type_parameter && n.qualified)
+        // A qualified name, as in `ns::N<1>`, is never a template parameter,
+        // nor a global where the file declares a type of that name in a
+        // namespace.
+        && !(g == Grammar::Cpp
+            && n.qualified
+            && (d.type_parameter || d.owner.is_none() && namespace_type(f, &n.name)))
         && !go_bare_field(f, n, d)
+}
+/// Whether the file declares a type of this name in a namespace, which can
+/// be opened more than once.
+fn namespace_type(f: &File, name: &str) -> bool {
+    let namespaces = &f.symbols.cpp.namespaces;
+    f.named(name).any(|o| {
+        o.kind == Kind::Type
+            && namespaces
+                .iter()
+                .any(|(_, s, _)| Some(s) == o.owner.as_ref())
+    })
 }
 /// A member of a Go anonymous struct or interface is named through a value
 /// or as a key, never by a bare name, such as the qualifier of a parameter's
@@ -237,7 +254,7 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
-        expand: bool,
+        expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         use Grammar::*;
         if blank(f, n) {
@@ -548,6 +565,15 @@ impl Index {
                 scoped.push((f, d))
             }
         }
+        // A C++ namespace's or class's declaration names itself, never an
+        // outer namesake that lookup reaches instead.
+        if let Some(d) = own_declaration.filter(|d| {
+            !d.local && (d.owner.as_ref()).is_some_and(|w| f.symbols.cpp.scopes.contains_key(w))
+        }) && !scoped.is_empty()
+            && !scoped.iter().any(|(_, s)| std::ptr::eq(*s, d))
+        {
+            return Some(answer(vec![(f, d)], Badge::Scoped));
+        }
         if !possible.is_empty() {
             possible.retain(|(_, d)| d.scope.len() <= depth);
             if !possible.is_empty() {
@@ -769,8 +795,8 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         known: bool,
-        expand: bool,
-        hint: Option<&str>,
+        expand: Expansion<'a, '_>,
+        hint: Option<&'a str>,
     ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -817,9 +843,28 @@ impl Index {
                 Answer::None
             };
         }
-        if !expand {
-            return Answer::NameOnly;
-        }
+        let page = match expand {
+            Expansion::Names => return Answer::NameOnly,
+            Expansion::Full => None,
+            Expansion::Page(lists) => {
+                // C# arity/namespace and visible JS writes are position-specific.
+                let scope =
+                    (g == Grammar::CSharp || replacements.peek().is_some()).then_some(n.byte);
+                let key = RankKey {
+                    path: &f.path,
+                    name,
+                    role: n.role,
+                    receiver: n.receiver.as_deref(),
+                    qualified: n.qualified,
+                    hint,
+                    scope,
+                };
+                if let Some(&id) = lists.ids.get(&key) {
+                    return Answer::Candidates { id };
+                }
+                Some((lists, key))
+            }
+        };
         let mut hits = self
             .candidates(f, name)
             .chain(replacements.map(|d| (f, d)))
@@ -875,16 +920,37 @@ impl Index {
                 d.pos,
             )
         });
-        answer(hits, Badge::BestMatches)
+        let choices = answer(hits, Badge::BestMatches);
+        if let Some((lists, key)) = page {
+            let id = lists.answers.len();
+            lists.ids.insert(key, id);
+            lists.answers.push(choices);
+            Answer::Candidates { id }
+        } else {
+            choices
+        }
     }
 
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
+        self.references_in(path, line, column, offset, |_| true)
+    }
+
+    /// The uses in the files `keep` accepts, such as those a partial
+    /// SCIP export does not cover.
+    pub fn references_in(
+        &self,
+        path: &str,
+        line: u32,
+        column: u32,
+        offset: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Answer<'_> {
         let Some((file, at)) = self.at(path, line, column).filter(|(f, n)| !blank(f, n)) else {
             return Answer::None;
         };
         // A local binding can only be used in its own lexical region.
         // Keep unknown receivers syntactic rather than treating them as locals.
-        let target = match self.resolve(file, at, false) {
+        let target = match self.resolve(file, at, Expansion::Names) {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };
@@ -922,7 +988,7 @@ impl Index {
             let declared = declared.into_iter().flatten().copied();
             for (id, pos) in spelled.chain(declared).chain(aliases) {
                 let f = &self.files[id as usize];
-                if f.changed != changed || !compatible(file, f) {
+                if f.changed != changed || !compatible(file, f) || !keep(&f.path) {
                     continue;
                 }
                 let site = &f.symbols.names[pos as usize];
@@ -964,6 +1030,7 @@ impl Index {
                     span: f.symbols.names[pos as usize].span,
                     kind: None,
                     signature: None,
+                    excerpt: None,
                     documentation: None,
                     documentation_lines: None,
                     container: None,
@@ -1005,7 +1072,7 @@ impl Index {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
                 if bound.binary_search(&(alias, id)).is_ok()
-                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], false),
+                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names),
                         Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
                 {
                     sites.push((id, pos));

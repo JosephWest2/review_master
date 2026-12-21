@@ -14,6 +14,14 @@ import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
+export function refreshIndexes(viewer: Viewer | undefined, affected: boolean) {
+  const files = new Set(cache.values());
+  if (viewer) {
+    if (affected) files.add(viewer.rows);
+    else files.delete(viewer.rows);
+  }
+  for (const file of files) file.links.invalidate();
+}
 export function openRows(input: Query) {
   const key = JSON.stringify(input);
   let rows = cache.get(key);
@@ -247,7 +255,9 @@ export function Code(props: {
         beginJump: props.beginJump,
         fail: props.fail,
         report: (line, side) =>
-          props.report(`${language} · ${side} line ${line}`),
+          props.report(
+            `${language}${file.links.attached(side) ? " · SCIP" : ""} · ${side} line ${line}`,
+          ),
       });
       props.viewer(viewer);
     }

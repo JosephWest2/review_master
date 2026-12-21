@@ -62,13 +62,18 @@ func Options() int {
     //         ^ jump opts-var
 }
 
-// The grammar reads Go 1.26's `new(func(err error) { … })` as a function
-// type followed by an error, so the literal's parameter still names its uses.
+// A half-typed `var (` group, ordinary in work in progress, makes the grammar
+// misread this function: the literal below it is read as a function type
+// beside an error. Its parameter still names its uses. Go 1.26's
+// `new(func(err error) { … })` did the same before the grammar read it.
 func (b *Batch) Close(old *func(error)) {
-    b.closeFunc.Store(new(func(err error) {
-        //                     ^ def store-err
-        b.closeFunc.Store(nil)
-        (*old)(err)
-        //     ^ jump store-err
-    }))
+    var (
+        pending = 1
+    b.closeFunc.Store(func(err error) {
+        //                 ^ def store-err
+        if err != nil {
+        // ^ jump store-err
+            (*old)(err)
+        }
+    })
 }

@@ -32,6 +32,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
 
@@ -620,6 +621,8 @@ async function installed(t, phase) {
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
   await followNames(page);
+  phase("desktop SCIP navigation");
+  await attachedNavigation(page, code, cli, root);
   phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
   phase("installed reference");
@@ -1129,6 +1132,8 @@ async function installed(t, phase) {
   // With the window closed the link and the CLI work in the browser alone.
   await tab.goto(code.review.items[0].url);
   await followNames(tab);
+  phase("browser SCIP navigation");
+  await attachedNavigation(tab, code, cli, root);
   phase("browser exploration navigation");
   await followExploration(tab, code);
   phase("browser reference");

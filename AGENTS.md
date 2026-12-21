@@ -69,6 +69,14 @@ own client, is in real use. So nothing from this project may touch the real envi
   Desktop entries, URL handlers and icons are written under a temporary prefix.
 - Stop every process you start, and do not launch real agent clients.
 - Leave a shared compiler cache server alone. For an isolated build, set `RUSTC_WRAPPER=` (empty).
+- The machine is usually in use by a person and by other agents. Run builds, comparisons over
+  whole source trees and compiler oracles under a memory and CPU cap that leaves it usable, a few
+  jobs at a time and one tree at a time. Whoever starts several agents puts them under one cap
+  together and limits how many do heavy work at once.
+- A comparison on real code writes tens of gigabytes of dumps and build directories. Remove each
+  as soon as nothing later needs it, and all of them at the end, along with `target/` and
+  `node_modules` in a checkout whose work has merged. Whoever starts agents checks the disk
+  afterwards instead of relying on their reports.
 - Before and after a round of work, check that the real agent client configuration files have no
   entry for this tool, that no `rvw` process is running, that nothing listens on 4810, and that
   the isolated runs had no access to the real keyring. Check isolation without querying it.
@@ -112,7 +120,8 @@ in `.gitattributes` and enable LFS in any CI checkout that uses those files.
 Run these commands at the repository root on Linux or macOS. Use Git 2.36+, GNU Make,
 a C/C++ toolchain, rustup and Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0
 with rustfmt and Clippy. Make installs the locked client dependencies and rebuilds changed
-assets before Cargo embeds them.
+assets before Cargo embeds them. Cargo fetches the Go grammar from github.com at its pinned
+commit, and the other crates from crates.io.
 Run `make client` before using Cargo or rust-analyzer directly, including after client edits.
 
 | Command | Result |

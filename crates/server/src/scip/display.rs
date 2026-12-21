@@ -1,0 +1,176 @@
+//! Readable names from the descriptor grammar in scip.proto. Lookup always
+//! uses the original symbol, including package version and disambiguators.
+use super::wire;
+
+#[derive(Default)]
+pub(super) struct Name {
+    pub origin: String,
+    pub owner: Option<String>,
+    pub terminal: String,
+    pub file: String,
+}
+
+// Spaces in a package component are doubled. Descriptor names use backticks.
+fn component<'a>(input: &mut &'a str) -> Option<&'a str> {
+    let mut skip = false;
+    let i = input.as_bytes().iter().enumerate().find_map(|(i, &b)| {
+        if skip {
+            skip = false;
+        } else if b == b' ' {
+            skip = input.as_bytes().get(i + 1) == Some(&b' ');
+            if !skip {
+                return Some(i);
+            }
+        }
+        None
+    })?;
+    let part = &input[..i];
+    *input = &input[i + 1..];
+    Some(part)
+}
+
+// Group packages by scheme and manager. The presentation in origin
+// cannot distinguish package versions or escaped components.
+pub(super) fn package(symbol: &str) -> Option<(&str, &str)> {
+    let mut rest = symbol;
+    component(&mut rest)?;
+    component(&mut rest)?;
+    let start = symbol.len() - rest.len();
+    component(&mut rest)?;
+    component(&mut rest)?;
+    Some((&symbol[..start], &symbol[start..symbol.len() - rest.len()]))
+}
+
+fn identifier(input: &mut &str) -> Option<String> {
+    if let Some(s) = input.strip_prefix('`') {
+        let mut result = String::new();
+        let mut rest = s;
+        loop {
+            let (name, tail) = rest.split_once('`')?;
+            result.push_str(name);
+            let Some(next) = tail.strip_prefix('`') else {
+                *input = tail;
+                return Some(result);
+            };
+            result.push('`');
+            rest = next;
+        }
+    }
+    let n = input
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"_$+-".contains(b))
+        .count();
+    if n == 0 {
+        return None;
+    }
+    let name = input[..n].to_owned();
+    *input = &input[n..];
+    Some(name)
+}
+
+pub(super) fn name(mut key: &str) -> Option<Name> {
+    let typescript = component(&mut key)? == "scip-typescript";
+    component(&mut key)?;
+    let package = component(&mut key)?.replace("  ", " ");
+    component(&mut key)?;
+    let mut origin = if package == "." {
+        String::new()
+    } else {
+        package
+    };
+    let mut owner = None;
+    let mut previous = None;
+    let mut terminal = String::new();
+    let mut file = String::new();
+    while !key.is_empty() {
+        let prefix = key.as_bytes()[0];
+        let parameter = matches!(prefix, b'[' | b'(');
+        if parameter {
+            key = &key[1..];
+        }
+        let mut part = identifier(&mut key)?;
+        let suffix = *key.as_bytes().first()?;
+        key = &key[1..];
+        match (prefix, suffix) {
+            (b'[', b']') | (b'(', b')') => {}
+            (_, b'(') => key = key.split_once(").")?.1,
+            (_, b'/' | b'#' | b'.' | b':' | b'!') => {}
+            _ => return None,
+        }
+        // rust-analyzer represents an impl as impl#[Type]method().
+        if part == "impl" && suffix == b'#' && key.starts_with('[') {
+            continue;
+        }
+        if part == "crate" && key.is_empty() && !origin.is_empty() {
+            terminal = origin.replace('-', "_");
+            break;
+        }
+        if typescript && key.is_empty() {
+            // Accessor descriptors carry a prefix, even on a field read.
+            let name = part
+                .strip_prefix("<get>")
+                .or_else(|| part.strip_prefix("<set>"))
+                .unwrap_or(&part);
+            let name = name.trim_matches(['\'', '"']);
+            if name.len() != part.len() {
+                part = name.to_owned();
+            }
+        }
+        if typescript && suffix == b'/' {
+            file.push_str(&part);
+            file.push('/');
+        }
+        if !origin.is_empty() {
+            origin.push_str("::");
+        }
+        origin.push_str(&part);
+        if suffix == b'!' {
+            origin.push('!');
+        }
+        owner = previous;
+        previous = matches!(suffix, b'#' | b']').then(|| part.clone());
+        terminal = part;
+    }
+    if origin.len() > 512 {
+        origin.truncate(origin.floor_char_boundary(512));
+    }
+    Some(Name {
+        origin,
+        owner: owner.filter(|s| s.len() <= 128),
+        terminal,
+        file,
+    })
+}
+
+// scip-typescript puts the type inferred by the checker in the first
+// documentation block. Keep subsequent prose and examples intact.
+pub(super) fn typescript_signature(info: &mut wire::Symbol) {
+    if info.signature.is_some() {
+        return;
+    }
+    let Some(first) = info.documentation.first_mut() else {
+        return;
+    };
+    let Some((fence, rest)) = first.split_once('\n') else {
+        return;
+    };
+    if !matches!(
+        fence.trim_end(),
+        "```ts" | "```typescript" | "```js" | "```javascript"
+    ) {
+        return;
+    }
+    let Some((text, tail)) = rest.split_once("\n```") else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    info.signature = Some(wire::Signature {
+        text: text.trim().to_owned(),
+    });
+    *first = tail.trim_start().to_owned();
+    if first.is_empty() {
+        info.documentation.remove(0);
+    }
+}

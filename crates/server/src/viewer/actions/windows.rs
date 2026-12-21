@@ -331,7 +331,10 @@ impl Api {
         };
         let windows = &self.viewer.actions;
         let mut wake = windows.wake.subscribe();
-        let ready = windows.pending(id, browser).is_some() || v["annotations"] != *wake.borrow();
+        let mut indexes = self.viewer.indexes.subscribe();
+        let ready = windows.pending(id, browser).is_some()
+            || v["annotations"] != *wake.borrow()
+            || v.get("indexes").is_some_and(|n| n != indexes.borrow().0);
         let mut data = if ready {
             self.store
                 .owner_events(version, after, Duration::ZERO)
@@ -340,6 +343,7 @@ impl Api {
             tokio::select! {
                 data=self.store.owner_events(version,after,hold.min(Duration::from_secs(2)))=>data?,
                 _=wake.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
+                _=indexes.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
             }
         };
         data["registered"] = json!(
@@ -349,6 +353,11 @@ impl Api {
                 .is_some_and(|w| w.browser == Some(browser))
         );
         data["annotations"] = json!(*wake.borrow());
+        let current = indexes.borrow();
+        data["indexes"] = json!(current.0);
+        if v["indexes"].as_u64().and_then(|n| n.checked_add(1)) == Some(current.0) {
+            data["index_repo"] = json!(current.1);
+        }
         data["show"] = json!(windows.pending(id, browser));
         Ok(data)
     }

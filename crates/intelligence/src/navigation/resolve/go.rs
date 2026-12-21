@@ -59,25 +59,24 @@ impl Index {
             // the type a local alias or defined type names, are all there
             // is to go by. The one in scope at the key comes first; another
             // is used only in a file whose parse error can cut a scope short.
-            let named = || {
-                let broken = f.symbols.parse_error;
-                let local = (f.named(t))
-                    .filter(|d| d.kind == Kind::Type && (broken || d.scope.contains(&at)));
-                let near = |d: &&Definition| (!d.scope.contains(&at), d.scope.len());
-                let hint = local.min_by_key(near)?.hint.as_deref()?;
-                let inner = hint.trim_start_matches("[]");
-                let depth = (hint.len() - inner.len()) / 2;
-                let head = inner.split(' ').next()?;
-                (depth <= steps && !matches!(head, "struct" | "") && hops < 8)
-                    .then(|| inner.to_owned() + &"[]".repeat(steps - depth))
-            };
+            let broken = f.symbols.parse_error;
+            let local =
+                (f.named(t)).filter(|d| d.kind == Kind::Type && (broken || d.scope.contains(&at)));
+            let near = |d: &&Definition| (!d.scope.contains(&at), d.scope.len());
+            let hint = local.min_by_key(near).and_then(|d| d.hint.as_deref());
+            let inner = hint.unwrap_or_default().trim_start_matches("[]");
+            let depth = (hint.unwrap_or_default().len() - inner.len()) / 2;
+            let head = inner.split(' ').next().unwrap_or_default();
             return match (dir, fields()) {
                 (Some(_), _) => unseen(),
-                (None, hits) if hits.is_empty() => match named() {
-                    Some(next) => self.go_key(f, at, &next, name, hops + 1),
-                    None => Key::Value,
-                },
-                (None, hits) => Key::Fields(hits),
+                // A key of a map, slice or array of the struct is a value.
+                (None, _) if head == "struct" && depth != steps => Key::Value,
+                (None, hits) if !hits.is_empty() => Key::Fields(hits),
+                _ if depth <= steps && !matches!(head, "struct" | "") && hops < 8 => {
+                    let next = inner.to_owned() + &"[]".repeat(steps - depth);
+                    self.go_key(f, at, &next, name, hops + 1)
+                }
+                _ => Key::Value,
             };
         }
         // A struct declared under one build tag comes before a type another
@@ -114,13 +113,18 @@ impl Index {
     }
 
     /// Every field or type named `name`, nearest first.
-    pub(super) fn go_fields<'a>(&'a self, f: &'a File, name: &str, expand: bool) -> Answer<'a> {
+    pub(super) fn go_fields<'a>(
+        &'a self,
+        f: &'a File,
+        name: &str,
+        expand: Expansion<'a, '_>,
+    ) -> Answer<'a> {
         let named = |d: &Definition| matches!(d.kind, Kind::Field | Kind::Type);
         let mut hits: Vec<_> = self.candidates(f, name).filter(|(_, d)| named(d)).collect();
         if hits.is_empty() {
             return Answer::None;
         }
-        if !expand {
+        if matches!(expand, Expansion::Names) {
             return Answer::NameOnly;
         }
         let near = |o: &File| {
