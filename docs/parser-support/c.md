@@ -26,7 +26,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | Forward declaration | `struct S;` | No. It is a use of `S`, not a declaration. | Works | `c.def.top-level-kinds` |
 | Typedef | `typedef int Count;` | Yes. `Count total;` jumps to it. | Works | `c.def.top-level-kinds` |
 | Typedef with the same name as its struct | `typedef struct Foo { int x; } Foo;`, `typedef struct Foo Foo;` | `Foo` and `struct Foo` jump to the struct, union or enum, in the same file or an included header. A typedef to a pointer (`typedef struct Foo *Foo;`) or to another tag gives a list. | Works | `c.def.typedef-struct-same-name` |
-| Typedef named like a struct it does not alias | `typedef struct Impl Shape; struct Shape {…};` | `Shape` and `struct Shape` give a list of both, although a bare `Shape` is the typedef and `struct Shape` the struct. | Gap, to fix | `c.def.typedef-other-tag-same-name` |
+| Typedef named like a struct it does not alias | `typedef struct Impl Shape; struct Shape {…};` | `Shape` and `struct Shape` give a list of both, although a bare `Shape` is the typedef and `struct Shape` the struct. | Gap, to fix | `c.def.typedef-other-tag-same-name` [#505](https://github.com/JosephWest2/review_master/issues/505) |
 | Enum constant | `enum Color { RED };` | Yes, but every use gives a list, even in the same file. | Gap, to fix | `c.def.enum-constants` [#354](https://github.com/JosephWest2/review_master/issues/354) |
 | Field | `struct P { int x; };` | Yes. Uses give a list (see uses below). | Works | `c.def.top-level-kinds` |
 | Nested struct field and bit-field | `struct Outer { struct Inner { int depth; } in; int bits : 3; };` | Yes. `o->in.depth` and `o->bits` give a list of one. | List | `c.mem.member-access-ranked` |
