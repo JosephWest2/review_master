@@ -47,3 +47,4 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D34 | [Project scope](principles.md#d34-project-scope) | Accepted 2026-12-12 | principles |
 | D35 | [Documentation beside the code](reading.md#d35-documentation-beside-the-code) | Accepted 2026-12-12; built | reading |
 | D36 | [Go is parsed with a maintained fork of its grammar](reading.md#d36-go-is-parsed-with-a-maintained-fork-of-its-grammar) | Accepted 2026-12-20; built | reading |
+| D37 | [Navigation reads `Cargo.toml`](reading.md#d37-navigation-reads-cargotoml) | Accepted 2026-12-20; built | reading |
