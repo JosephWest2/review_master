@@ -366,7 +366,7 @@ impl Symbols {
                     }
                 }
                 Php if k == "namespace_use_declaration" => {
-                    // `use const` is skipped: PHP constants are not declarations yet.
+                    // `use const` is not read yet.
                     let kind = |n: Node<'_>| n.child_by_field_name("type").map(|t| t.kind());
                     if kind(node) == Some("const") {
                         continue;

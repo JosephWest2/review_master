@@ -589,7 +589,8 @@ impl Grammar {
                     || is_name(kind)
                     || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
-                    || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
+                    || (self == Grammar::Rust && kind == "shorthand_field_identifier")
+                    || (self == Grammar::Php && php_defined_name(node, source)))
                 && node.end_byte() > node.start_byte();
             if symbol && node.end_byte() - node.start_byte() <= 512 {
                 let token = &source[node.byte_range()];
@@ -1953,6 +1954,30 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The quoted name in PHP's `define('NAME', …)`, which declares a global
+/// constant wherever the call is.
+fn php_defined_name(node: Node<'_>, source: &str) -> bool {
+    fn up<'t>(n: Node<'t>, kind: &str) -> Option<Node<'t>> {
+        n.parent().filter(|p| p.kind() == kind)
+    }
+    let text = &source[node.byte_range()];
+    node.kind() == "string_content"
+        && text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && node.parent().is_some_and(|s| {
+            matches!(s.kind(), "string" | "encapsed_string") && s.named_child_count() == 1
+        })
+        && (node.parent())
+            .and_then(|s| up(s, "argument"))
+            .filter(|a| a.prev_named_sibling().is_none())
+            .and_then(|a| up(a, "arguments"))
+            .and_then(|a| up(a, "function_call_expression"))
+            .and_then(|c| c.child_by_field_name("function"))
+            .is_some_and(|f| {
+                let f = &source[f.byte_range()];
+                f.trim_start_matches('\\').eq_ignore_ascii_case("define")
+            })
+}
 fn is_name(k: &str) -> bool {
     matches!(
         k,
@@ -2710,6 +2735,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                 .last()
                 .map_or(0, |node| node.start_byte() as u32);
         }
+        // A closure's `use ($x)` names the enclosing `$x`, even where the
+        // closure assigns `$x`. With `use (&$x)` it assigns that same `$x`.
+        if let [.., closure, clause, _] = self.ancestors
+            && self.grammar == Grammar::Php
+            && clause.node.kind() == "anonymous_function_use_clause"
+        {
+            n.body_start = closure.node.start_byte() as u32;
+        }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.
         let mut ancestors = self.ancestors;
@@ -2839,6 +2872,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                     | "qualified_type"
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
+            // The qualifier of PHP's `Tax::RATE` has no field label. The
+            // receiver keeps the `::` that marks a constant, unlike the
+            // receiver of `Tax::$count` or `Tax::make()`.
+            if self.grammar == Grammar::Php
+                && k == "class_constant_access_expression"
+                && let Some(scope) = p.named_child(0)
+                && scope.byte_range().len() <= 512
+            {
+                n.receiver = Some(format!("{}::", &self.source[scope.byte_range()]).into());
+            }
         }
         // `ns::N<1>`, `ns::N<1>::type` and `ns::template N<1>` are qualified
         // names too, while `N<1>::type` is not.

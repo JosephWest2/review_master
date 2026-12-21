@@ -15,10 +15,10 @@ run. Where a row has several entries, its statuses follow their order.
 
 | Status | Meaning | Entries |
 | --- | --- | ---: |
-| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 226 |
+| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 229 |
 | List | The reader gets a list, by design. Choosing from it needs type inference, which is left to the precise index. | 43 |
 | Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. | 10 |
-| Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. | 80 |
+| Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. | 77 |
 | Limit | The reader gets less than the code says, and no fix is planned. | 27 |
 | To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. | 30 |
 | Not supported | The language, file type or construct is not read. | 10 |
@@ -39,7 +39,7 @@ recounts both tables.
 | [Go](parser-support/go.md) | 23 | 3 | 4 | 6 | 0 | 0 | 1 |
 | [Java](parser-support/java.md) | 16 | 0 | 0 | 6 | 0 | 0 | 0 |
 | [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 31 | 10 | 1 | 14 | 5 | 2 | 0 |
-| [PHP](parser-support/php.md) | 11 | 1 | 0 | 10 | 1 | 0 | 1 |
+| [PHP](parser-support/php.md) | 14 | 1 | 0 | 7 | 1 | 0 | 1 |
 | [Python](parser-support/python.md) | 24 | 4 | 0 | 8 | 5 | 1 | 0 |
 | [Rust](parser-support/rust.md) | 32 | 4 | 2 | 11 | 2 | 11 | 2 |
 | [Highlight-only formats](parser-support/highlight-only.md) | 7 | 0 | 0 | 0 | 1 | 0 | 0 |

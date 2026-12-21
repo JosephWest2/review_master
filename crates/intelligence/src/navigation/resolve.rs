@@ -224,12 +224,16 @@ fn go_bare_field(f: &File, n: &Occurrence, d: &Definition) -> bool {
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
+/// A PHP constant is named bare or after `::`, never after `->`.
 fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
-    accepts(g, n.role, kind)
+    (accepts(g, n.role, kind)
         || g == Grammar::Java
             && n.role == Role::Call
             && kind == Kind::Field
-            && n.receiver.as_deref().is_some_and(|r| r != "this")
+            && n.receiver.as_deref().is_some_and(|r| r != "this"))
+        && !(g == Grammar::Php
+            && kind == Kind::Constant
+            && n.receiver.as_deref().is_some_and(|r| !r.ends_with("::")))
 }
 
 impl Index {
@@ -359,6 +363,12 @@ impl Index {
                 }
                 return self.ranked(f, n, known, expand, None);
             }
+            if g == Php
+                && let Some(scope) = receiver.strip_suffix("::")
+            {
+                return (self.php_class_constant(f, n, scope))
+                    .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
+            }
             if matches!(
                 (g, receiver),
                 (Rust, "self" | "Self")
@@ -444,6 +454,53 @@ impl Index {
         self.ranked(f, n, known, expand, hint)
     }
 
+    /// `self::RATE`, `Tax::RATE` and `Suit::Hearts` name a constant or enum
+    /// case of the enclosing class or of the class the qualifier jumps to,
+    /// and `Tax::class` the class's own name. A constant the class inherits,
+    /// `static::` and `parent::`, and a qualifier that gives a list keep the
+    /// list any other member gets. A class outside the repository has its
+    /// constants outside too. Two classes of that name in its file give a list.
+    fn php_class_constant<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        scope: &str,
+    ) -> Option<Answer<'a>> {
+        if &*n.name == "class" {
+            return Some(Answer::None);
+        }
+        let constants = |other: &'a File, class: &str| {
+            (other.named(&n.name))
+                .filter(|d| d.kind == Kind::Constant && d.owner.as_deref() == Some(class))
+                .map(|d| (other, d))
+                .collect::<Vec<_>>()
+        };
+        if scope == "self" {
+            let class = f.owner(n)?;
+            let hits = constants(f, class);
+            return (!hits.is_empty()).then(|| answer(hits, Badge::Scoped));
+        }
+        let names = &f.symbols.names;
+        let q = &names[names.partition_point(|o| o.byte < n.byte).checked_sub(1)?];
+        if q.role != Role::Type || !scope.ends_with(&*q.name) {
+            return None;
+        }
+        let target = match self.resolve(f, q, Expansion::Full) {
+            Answer::Jump { target, .. } => target,
+            outside @ (Answer::Outside { .. } | Answer::External { .. } | Answer::None) => {
+                return Some(outside);
+            }
+            _ => return None,
+        };
+        let other = &self.files[*self.paths.get(target.path)?];
+        let hits = constants(other, &q.name);
+        let badge = match std::ptr::eq(f, other) {
+            true => Badge::Scoped,
+            false => Badge::Resolved,
+        };
+        (hits.len() == 1).then(|| answer(hits, badge))
+    }
+
     fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
         use Grammar::*;
         let g = f.symbols.grammar;
@@ -526,6 +583,8 @@ impl Index {
             }
             if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
                 || (d.hidden_at(n) && !own)
+                // A closure's `use ($x)` does not see the closure's own `$x`.
+                || g == Php && n.body_start > 0 && d.scope.start >= n.body_start
                 || d.type_parameter
                     && (f.symbols.python_defaults.iter())
                         .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
