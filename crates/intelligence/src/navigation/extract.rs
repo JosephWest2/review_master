@@ -357,6 +357,7 @@ impl Grammar {
             imports: vec![],
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
+            rust_uses: Vec::new(),
             rust_module_paths: false,
             rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),

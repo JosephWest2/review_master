@@ -76,6 +76,9 @@ impl Symbols {
             let field = |key: &str| node.child_by_field_name(key).map(|v| &src[v.byte_range()]);
             let line = node.start_position().row as u32 + 1;
             let k = node.kind();
+            if k == "use_declaration" {
+                (self.rust_uses).push(node.start_byte() as u32..node.end_byte() as u32);
+            }
             if k == "class_declaration" {
                 if let Some(name) = field("name").filter(|name| name.len() <= 512) {
                     receivers.insert(name);

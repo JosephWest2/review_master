@@ -1,5 +1,6 @@
 //! Snapshot-independent syntax facts, and a side-specific, in-memory name index.
 //! A blob may appear at several paths. Never cache an import destination on the blob.
+mod cargo;
 mod csharp;
 mod extract;
 mod imports;
@@ -258,6 +259,8 @@ pub struct Symbols {
     // function's start: they are evaluated outside its type parameters.
     python_defaults: Vec<(std::ops::Range<u32>, u32)>,
     uncertain_bindings: bool,
+    // Every Rust `use` statement, in order, including those not read.
+    rust_uses: Vec<std::ops::Range<u32>>,
     rust_module_paths: bool,
     // An import-only file can contribute bindings to a caller, even when
     // it has no calls or includes of its own.
@@ -324,6 +327,7 @@ impl Symbols {
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
+            + self.rust_uses.capacity() * 8
             + self.rust_methods.as_ref().map_or(0, |m| {
                 size_of::<RustMethods>()
                     + m.calls.capacity() * 20
@@ -469,6 +473,8 @@ pub struct Index {
     rust_module_paths: bool,
     rust_unseen_root: bool,
     rust_packages: HashSet<String>,
+    cargo_manifests: HashMap<String, cargo::Manifest>,
+    rust_crates: HashMap<String, cargo::Package>,
     pub incomplete: bool,
 }
 
@@ -490,9 +496,33 @@ impl Index {
         }
     }
 
-    pub fn add_rust_package(&mut self, manifest: &str) {
-        self.rust_packages
-            .insert(resolve::directory(manifest).to_owned());
+    /// A `Cargo.toml` in the snapshot, with its text when it was read.
+    pub fn add_rust_package(&mut self, manifest: &str, text: Option<&[u8]>) {
+        let dir = resolve::directory(manifest).to_owned();
+        if let Some(read) = text
+            .and_then(|t| std::str::from_utf8(t).ok())
+            .and_then(|t| cargo::read(manifest, t))
+        {
+            self.cargo_manifests.insert(dir.clone(), read);
+        }
+        self.rust_packages.insert(dir);
+    }
+
+    /// The root file of the library that `name`, the first segment of a
+    /// path, names from `path`: a dependency of the file's package, or the
+    /// package's own library.
+    fn rust_crate(&self, path: &str, name: &str) -> Option<&str> {
+        let mut dirs = std::iter::successors(Some(resolve::directory(path)), |d| {
+            (!d.is_empty()).then(|| resolve::directory(d))
+        });
+        let package = self
+            .rust_crates
+            .get(dirs.find(|d| self.rust_packages.contains(*d))?)?;
+        let library = match package.crates.get(name) {
+            Some(dir) => self.rust_crates.get(dir.as_deref()?)?.library.as_ref(),
+            None => package.library.as_ref().filter(|(own, _)| own == name),
+        };
+        library.map(|(_, root)| root.as_str())
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
@@ -513,6 +543,7 @@ impl Index {
         // boundaries. Its saved directory no longer proves the edition or
         // rules out an override in a different part of this snapshot.
         self.rust_module_paths |= linked_paths;
+        self.rust_crates = cargo::resolve(&std::mem::take(&mut self.cargo_manifests));
         includes.share_items(self);
         self.finish_rust_preludes();
         if !linked_paths {

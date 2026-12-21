@@ -36,7 +36,7 @@ impl Index {
         }
         if self
             .candidates(f, &i.name)
-            .any(|(other, d)| module_matches(self, f, other, d, i))
+            .any(|(other, d)| module_matches(self, f, other, d, i, true))
         {
             return None;
         }
@@ -156,7 +156,14 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        // Inside a `use` statement, another statement's import of the same
+        // name can be a different item, so it does not reach other crates.
+        let uses = &f.symbols.rust_uses;
+        let statement = uses
+            .get(uses.partition_point(|u| u.end <= n.byte))
+            .filter(|u| u.contains(&n.byte));
         for (origin, i) in imports {
+            let crates = statement.is_none_or(|u| u.start == i.byte);
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
@@ -227,7 +234,7 @@ impl Index {
                     {
                         continue;
                     }
-                } else if !module_matches(self, f, other, d, i) {
+                } else if !module_matches(self, f, other, d, i, crates) {
                     continue;
                 }
                 found = true;
@@ -349,7 +356,14 @@ fn relative(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Import) -> bool {
+fn module_matches(
+    index: &Index,
+    f: &File,
+    other: &File,
+    d: &Definition,
+    i: &Import,
+    crates: bool,
+) -> bool {
     use Grammar::*;
     let m = &*i.module;
     let path = &*other.path;
@@ -385,7 +399,7 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
         }
         Rust => {
             let mut root = dir.to_owned();
-            let (mut main, mut other) = (false, None);
+            let (mut main, mut other, mut library) = (false, None, None);
             let mut parts = m.split("::").peekable();
             match parts.peek() {
                 Some(&"crate") => {
@@ -410,9 +424,21 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
                         parts.next();
                     }
                 }
-                _ => return false,
+                // Another crate: a dependency of this file's package, or its
+                // own library.
+                Some(&name) => {
+                    let Some(lib) = index.rust_crate(&f.path, name).filter(|_| crates) else {
+                        return false;
+                    };
+                    (root, library) = (directory(lib).into(), Some(lib));
+                    parts.next();
+                }
+                None => return false,
             }
             let module = parts.collect::<Vec<_>>().join("/");
+            if library.is_some() && (module.is_empty() || !d.exported) {
+                return d.exported && library == Some(path);
+            }
             [Some(root), other].into_iter().flatten().any(|root| {
                 let Some(base) = relative(&root, &module) else {
                     return false;

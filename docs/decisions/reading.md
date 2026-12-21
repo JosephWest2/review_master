@@ -115,3 +115,24 @@ no language server and no request on pointer movement.
 **What would change it.** None recorded.
 
 **Alternatives.** None recorded.
+
+## D36: Navigation reads `Cargo.toml`
+
+**Decision.** Rust navigation reads each package's library name and root, and the dependency
+tables of the importing file's package, so that `use other_crate::Thing` jumps to the crate in
+the same repository. Nothing is run, and a manifest that cannot be read leaves the answer as it
+was without it.
+
+**Status.** Accepted 2026-12-20 (option C on [#333](https://github.com/JosephWest2/review_master/issues/333)). Built.
+
+**Reason.** The crate name in a `use` line is set by Cargo, not by directory names: a dependency
+can be renamed, take its path from the workspace or have a library name of its own. On eight
+workspaces most cross-crate imports gave a list before this, and every new jump agreed with
+`cargo metadata`. Reading only these fields keeps it small and needs no toolchain.
+
+**What would change it.** An attached index or language server (D3) answering these imports.
+
+**Alternatives.** Matching crate names to directory names: wrong for renames and `[lib] name`.
+Reading the workspace's member list as well: dependencies already name the crates a file can
+see. Calling `cargo metadata`: needs a toolchain and can run build code.
+
