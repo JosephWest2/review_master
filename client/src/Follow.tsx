@@ -371,9 +371,15 @@ export function followCode(
                 ...list,
                 status: limited,
                 locations: list.locations.concat(
-                  next.targets.map((t) =>
-                    location(t, side, next.badge, name, cached),
-                  ),
+                  next.targets.map((t) => {
+                    const row = location(t, side, next.badge, name, cached);
+                    // The list has no badge, so mark the parser's rows.
+                    if (badge !== next.badge)
+                      row.reason = [row.badge, row.reason]
+                        .filter(Boolean)
+                        .join(" · ");
+                    return row;
+                  }),
                 ),
                 more: next.truncated ? more : undefined,
               };
