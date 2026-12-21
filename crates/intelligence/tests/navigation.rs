@@ -680,6 +680,37 @@ fn explicit_type_imports_do_not_guess_when_missing_or_ambiguous() {
     ));
 }
 
+// A struct and its typedef of the same name, and a prototype beside its
+// definition, are one declaration: Where used from any of them, or from a
+// use, lists the same uses.
+#[test]
+fn c_references_of_one_declaration_declared_twice() {
+    let header = "typedef struct Foo {\n    int x;\n} Foo;\nint work(void);\n";
+    let source = "#include \"a.h\"\nFoo f;\nstruct Foo *p;\nint work(void) { return f.x; }\nint run(void) { return work(); }\n";
+    let mut index = Index::default();
+    add(&mut index, "a.h", header, false);
+    add(&mut index, "a.c", source, false);
+    let places = |path, line, column| match index.references(path, line, column, 0) {
+        Answer::Matches { targets, .. } => {
+            let mut places = targets
+                .iter()
+                .map(|t| (t.path.to_string(), t.span.line, t.span.columns[0]))
+                .collect::<Vec<_>>();
+            places.sort();
+            places
+        }
+        _ => panic!("{path}:{line}:{column}"),
+    };
+    let foo = [("a.c", 2, 1), ("a.c", 3, 8)].map(|(p, l, c)| (p.to_string(), l, c));
+    for (path, line, column) in [("a.h", 1, 16), ("a.h", 3, 3), ("a.c", 2, 1), ("a.c", 3, 8)] {
+        assert_eq!(places(path, line, column), foo, "{path}:{line}:{column}");
+    }
+    let work = [("a.c".to_string(), 5, 24)];
+    for (path, line, column) in [("a.h", 4, 5), ("a.c", 4, 5), ("a.c", 5, 24)] {
+        assert_eq!(places(path, line, column), work, "{path}:{line}:{column}");
+    }
+}
+
 // Where used for a C enum constant, from its declaration or from a use in a
 // file that includes it, lists the same uses, a case label among them.
 #[test]
