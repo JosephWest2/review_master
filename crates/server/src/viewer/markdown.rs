@@ -251,6 +251,14 @@ mod tests {
         let doc: Value =
             serde_json::from_slice(&render("```postgresql\nSELECT 1\n```").unwrap()).unwrap();
         assert_eq!(doc["events"][0]["tokens"][0][0], json!([1, 6, "keyword"]));
+        for (fence, end) in [
+            ("Dockerfile\nFROM alpine", 4),
+            ("terraform\nresource {}", 8),
+        ] {
+            let doc: Value =
+                serde_json::from_slice(&render(&format!("```{fence}\n```")).unwrap()).unwrap();
+            assert_eq!(doc["events"][0]["tokens"][0][0], json!([1, end, "keyword"]));
+        }
     }
 
     #[test]

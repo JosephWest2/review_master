@@ -106,6 +106,11 @@ impl Symbols {
                 }
                 continue;
             }
+            // Read before the size limit: a long exported class is still
+            // the module's export.
+            if k == "export_statement" && node.parent().is_some_and(|p| p.kind() == "program") {
+                self.read_export(node, src);
+            }
             if node.byte_range().len() > 8192 {
                 self.uncertain_bindings = true;
                 continue;
@@ -421,9 +426,26 @@ impl Symbols {
                         add(ns, name, alias)
                     }
                 }
+                // `require 'x.php'`, `require('x.php')` and
+                // `require __DIR__ . '/x.php'` name a file beside this one.
                 Php => {
-                    if let Some((_, s)) = text.split_once(char::is_whitespace)
-                        && let Some(path) = unquote(s)
+                    let mut e = node.named_child(0);
+                    while let Some(p) = e.filter(|e| e.kind() == "parenthesized_expression") {
+                        e = p.named_child(0);
+                    }
+                    let mut dir = false;
+                    if let Some(b) = e.filter(|b| b.kind() == "binary_expression")
+                        && b.child_by_field_name("operator")
+                            .is_some_and(|o| o.kind() == ".")
+                        && let Some(left) = b.child_by_field_name("left")
+                        && src[left.byte_range()].eq_ignore_ascii_case("__DIR__")
+                    {
+                        e = b.child_by_field_name("right");
+                        dir = true;
+                    }
+                    let path = e.and_then(|e| unquote(&src[e.byte_range()]));
+                    if let Some(path) =
+                        path.and_then(|p| if dir { p.strip_prefix('/') } else { Some(p) })
                     {
                         add(path, "*", "*")
                     }
@@ -439,6 +461,82 @@ impl Symbols {
             return Err(Limit::Captures);
         }
         Ok(receivers)
+    }
+}
+
+impl Symbols {
+    /// Record what a top-level JavaScript or TypeScript export statement
+    /// exports, other than a declaration with its own export keyword.
+    fn read_export(&mut self, node: Node<'_>, src: &str) {
+        let text = |n: Node<'_>| {
+            let s = &src[n.byte_range()];
+            unquote(s).unwrap_or(s)
+        };
+        let module = node.child_by_field_name("source").map(text);
+        let default = node
+            .children(&mut node.walk())
+            .any(|c| c.kind() == "default");
+        // An entry a limit drops leaves the module's exports incomplete, and
+        // a lookup through it gives a list.
+        let mut add = |name: &str, local: &str, declaration: Option<u32>| {
+            if self.js_exports.len() >= 1024
+                || name.len() > 512
+                || local.len() > 512
+                || module.is_some_and(|m| m.len() > 512)
+            {
+                self.js_exports_cut = true;
+                return;
+            }
+            self.js_exports.push(JsExport {
+                name: name.into(),
+                local: local.into(),
+                module: module.map(Into::into),
+                declaration,
+            });
+        };
+        if let Some(declaration) = node.child_by_field_name("declaration") {
+            if default {
+                match declaration.child_by_field_name("name") {
+                    Some(name) => add("default", text(name), Some(name.start_byte() as u32)),
+                    None => add("default", "", None),
+                }
+            }
+            return;
+        }
+        if default {
+            match node.child_by_field_name("value") {
+                Some(value) if value.kind() == "identifier" => add("default", text(value), None),
+                _ => add("default", "", None),
+            }
+            return;
+        }
+        let mut walk = node.walk();
+        for child in node.named_children(&mut walk) {
+            match child.kind() {
+                "export_clause" => {
+                    let mut specifiers = child.walk();
+                    for spec in child.named_children(&mut specifiers) {
+                        if let Some(name) = spec.child_by_field_name("name") {
+                            let local = text(name);
+                            let alias = spec.child_by_field_name("alias").map_or(local, text);
+                            add(alias, local, None)
+                        }
+                    }
+                    return;
+                }
+                // `export * as ns from "./a"`
+                "namespace_export" => {
+                    if let Some(name) = child.named_children(&mut child.walk()).last() {
+                        add(text(name), "*", None)
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if module.is_some() && node.children(&mut node.walk()).any(|c| c.kind() == "*") {
+            add("*", "*", None)
+        }
     }
 }
 

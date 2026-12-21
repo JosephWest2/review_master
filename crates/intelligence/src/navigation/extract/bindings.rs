@@ -736,11 +736,20 @@ impl<'t, 's> Site<'_, 't, 's> {
             .then(|| self.type_parameter_item(i))
             .flatten();
         let mut template_value = false;
+        let c_enumerator =
+            g == Grammar::C && k == "enumerator" && c_enumerator_named_outside(outer);
         for (depth, e) in outer.iter().enumerate().rev() {
             if js_variable || private_name || generic.is_some() {
                 break;
             }
             let block = e.node.kind();
+            // A C enum constant, like a nested struct, belongs to the scope
+            // around its enum and any struct or union that holds it. An enum
+            // in a function's return type is outside the function; one in its
+            // body has already met the body's block.
+            if c_enumerator && (ty(block) || function(block)) {
+                continue;
+            }
             if function(block)
                 || g == Grammar::CSharp
                     && matches!(
@@ -1246,6 +1255,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         // The declaration's own name, as in `func Slice[Slice ~[]int]`,
         // is not a use of its parameter.
         let mut hidden = hidden;
+        // A C enum constant is named from the end of its enumerator to the
+        // end of its block, or of the `#if` arm around its enum.
+        if c_enumerator {
+            hidden = 0..p.end_byte() as u32;
+            if let Some(arm) = c_arm(outer) {
+                scope = scope.start.max(arm.start)..scope.end.min(arm.end);
+            }
+        }
         if let Some(name) = generic.and_then(|item| {
             item.child_by_field_name("name").or_else(|| {
                 let alias = item.child_by_field_name("left")?.named_child(0)?;
@@ -1374,4 +1391,32 @@ fn java_after_guard(
         _ => *uncertain_from = range(node).end,
     }
     scope.end = range(block).end;
+}
+
+/// Whether a C enumerator is named outside its enum: when the grammar read
+/// the enum body without error, which macro invocations and `#if` lines in
+/// it are not.
+fn c_enumerator_named_outside(ancestors: &[Edge]) -> bool {
+    let Some(list) = (ancestors.iter().rev().map(|e| e.node))
+        .find(|n| !n.kind().starts_with("preproc_"))
+        .filter(|n| n.kind() == "enumerator_list")
+    else {
+        return false;
+    };
+    !list.has_error() || !has_error_node(list)
+}
+
+fn has_error_node(node: Node) -> bool {
+    node.is_error() || (node.children(&mut node.walk())).any(|c| c.has_error() && has_error_node(c))
+}
+
+/// The innermost `#if` arm around a C enum, up to where another arm starts.
+fn c_arm(ancestors: &[Edge]) -> Option<std::ops::Range<u32>> {
+    let arm = (ancestors.iter().rev().map(|e| e.node))
+        .skip_while(|n| n.kind() != "enum_specifier")
+        .find(|n| n.kind().starts_with("preproc_if") || n.kind().starts_with("preproc_el"))?;
+    let end = arm
+        .child_by_field_name("alternative")
+        .map_or(arm.end_byte(), |a| a.start_byte());
+    Some(arm.start_byte() as u32..end as u32)
 }
