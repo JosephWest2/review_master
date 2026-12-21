@@ -30,6 +30,7 @@ interface Meta {
   language: string | null;
   lines: number;
   limit: string | null;
+  settling?: boolean;
 }
 export type FileStatus = "Added" | "Deleted" | "Modified" | "Renamed" | null;
 export interface FileInfo {

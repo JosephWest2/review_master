@@ -38,6 +38,8 @@ pub(super) struct Request {
     marks: bool,
     offset: Option<usize>,
     limit: Option<usize>,
+    #[serde(default)]
+    settle: bool,
 }
 
 #[derive(PartialEq)]
@@ -121,7 +123,7 @@ impl Cache {
     ) -> Result<Vec<u8>> {
         // Use the same unfiltered rows as Source, including rename aliases,
         // omissions on either side and the original line endings.
-        let file = self.file(reader, revision, &req.path)?;
+        let file = self.file(reader, revision, &req.path, false)?;
         let data = &file.data;
         let entry = match req.side {
             Which::Base => &data.before,
@@ -152,12 +154,20 @@ impl Cache {
         path: &str,
         f: impl FnOnce(&[Row]) -> Result<T>,
     ) -> Result<T> {
-        f(&self.file(reader, revision, path)?.data.rows)
+        f(&self.file(reader, revision, path, false)?.data.rows)
     }
 
-    fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
+    fn file(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+        settle: bool,
+    ) -> Result<Arc<File>> {
         let key = FileKey::new(reader, revision, path)?;
-        if let Some(file) = self.files.get(&key) {
+        if let Some(file) = self.files.get(&key)
+            && !(settle && (file.base.settling || file.head.settling))
+        {
             return Ok(file);
         }
         let file = with_view(reader, revision, |view| {
@@ -174,11 +184,15 @@ impl Cache {
             let previous = change.and_then(|c| c.previous.clone());
             let data = view.rows(path).map_err(read_error)?;
             let left = || {
-                self.side(previous.as_deref().unwrap_or(path), before, &data, |r| {
-                    r.base
-                })
+                self.side(
+                    previous.as_deref().unwrap_or(path),
+                    before,
+                    &data,
+                    settle,
+                    |r| r.base,
+                )
             };
-            let right = || self.side(path, after, &data, |r| r.head);
+            let right = || self.side(path, after, &data, settle, |r| r.head);
             // A large comparison needs two independent parses. Join before
             // publishing the page so the two viewer permits bound all work.
             let (base, head) = if data.rows.len() >= 2000
@@ -219,6 +233,7 @@ impl Cache {
         path: &str,
         entry: Option<&Entry>,
         file: &FileRows,
+        settle: bool,
         number: fn(&Row) -> Option<usize>,
     ) -> Side {
         let mut side = Side::default();
@@ -242,11 +257,17 @@ impl Cache {
         }
         let source = source(rows());
         let deadline = Instant::now() + Duration::from_millis(500);
-        match if Grammar::is_header(path) {
+        let header = Grammar::is_header(path);
+        // Deciding whether a header is C or C++ costs about three parses.
+        // Above this size that no longer fits the time to paint, so the
+        // header paints as C and the client asks for the decision next.
+        side.settling = header && !settle && source.len() > 64 << 10;
+        match if header && !side.settling {
             Grammar::highlight_header(&source, deadline)
         } else {
             grammar.highlight(&source, deadline)
         } {
+            Ok(styles) if side.settling => side.styles = Some(Arc::new(styles)),
             Ok(styles) => {
                 side.language = Some(styles.grammar());
                 let cost = styles.bytes();
@@ -267,7 +288,7 @@ impl Cache {
         if !(1..=512).contains(&limit) || req.lines.len() + req.base_lines.len() > 256 {
             return Err(invalid("Use 1 to 512 rows and at most 256 ranges"));
         }
-        let file = self.file(reader, revision, &req.path)?;
+        let file = self.file(reader, revision, &req.path, req.settle)?;
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
         let before = selection(base.lines, req.base_lines)?;
@@ -471,6 +492,8 @@ struct Side {
     language: Option<Grammar>,
     lines: usize,
     limit: Option<Limit>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    settling: bool,
     #[serde(skip)]
     styles: Option<Arc<Styles>>,
 }

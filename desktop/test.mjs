@@ -26,6 +26,7 @@ import {
   codeFixture,
   followExploration,
   followNames,
+  largeHeader,
   lateAnswers,
   point,
   startupDocumentation,
@@ -1136,6 +1137,8 @@ async function installed(t, phase) {
   await attachedNavigation(tab, code, cli, root);
   phase("browser exploration navigation");
   await followExploration(tab, code);
+  phase("browser large header");
+  await largeHeader(tab, code);
   phase("browser reference");
   await bundledReferences(tab, code);
   phase("browser startup documentation");

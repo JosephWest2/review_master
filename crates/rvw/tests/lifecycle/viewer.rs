@@ -248,6 +248,29 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
 }
 
 #[test]
+fn a_large_header_paints_as_c_until_its_grammar_is_decided() {
+    let h = Home::repo();
+    let line = "namespace a { template<class T> class B {}; }\n";
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("small.h"), line).unwrap();
+    fs::write(repo.join("large.h"), line.repeat(1500)).unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let rows = |path: &str, settle: bool| {
+        let page = h.owner(
+            "file_rows",
+            json!({"review_id":receipt["review_id"],"revision":1,"path":path,"settle":settle}),
+        );
+        let head = &page["head"];
+        let keyword = page["rows"][0]["head"]["tokens"][0] == json!([1, 9, "keyword"]);
+        (head["language"].clone(), head["settling"].clone(), keyword)
+    };
+    assert_eq!(rows("small.h", false), (json!("cpp"), Value::Null, true));
+    assert_eq!(rows("large.h", false), (json!("c"), json!(true), false));
+    assert_eq!(rows("large.h", true), (json!("cpp"), Value::Null, true));
+    assert_eq!(rows("large.h", false), (json!("cpp"), Value::Null, true));
+}
+
+#[test]
 fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

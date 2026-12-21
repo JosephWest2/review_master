@@ -102,7 +102,12 @@ export function Code(props: {
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
+  const [settled, setSettled] = createSignal(0);
+  let resume: Position | undefined;
   createEffect(() => {
+    settled();
+    const resumed = resume;
+    resume = undefined;
     const input = props.input,
       place = props.place,
       wrap = props.wrap,
@@ -194,7 +199,7 @@ export function Code(props: {
       let pos: Position | undefined =
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
-          : place.position;
+          : (resumed ?? place.position);
       // An explicit jump already names a line in the destination snapshot.
       // Only positions captured from a previous base need translation.
       if (
@@ -260,6 +265,26 @@ export function Code(props: {
           ),
       });
       props.viewer(viewer);
+      if (page.head.settling || page.base.settling) settle(page);
+    }
+    // A large header paints as C first. When the decision reads it as C++,
+    // open it again with the colours and label of that decision.
+    async function settle(page: Page) {
+      const settled = await request<Page>(
+        "file_rows",
+        { ...file.input, settle: true, limit: 1 },
+        abort.signal,
+      ).catch(() => undefined);
+      if (
+        settled &&
+        !abort.signal.aborted &&
+        (settled.head.language !== page.head.language ||
+          settled.base.language !== page.base.language)
+      ) {
+        cache.delete(JSON.stringify(file.input));
+        resume = viewer?.position();
+        setSettled((n) => n + 1);
+      }
     }
     file.ready
       .catch((error) => {

@@ -934,6 +934,22 @@ export async function followNames(page) {
 }
 
 // Keep the same file open while changing the snapshots behind it.
+// A large header paints as C first, then as C++ once the decision is in.
+export async function largeHeader(page, { repo }) {
+  const directory = join(repo, "..", "header");
+  mkdirSync(directory);
+  const path = join(directory, "large.h");
+  writeFileSync(path, "namespace a { template<class T> class B {}; }\n".repeat(1500));
+  const id = await page.evaluate(async (path) => {
+    const { owner } = await import("/session.js");
+    return (await (await owner("explore", { path })).json()).exploration_id;
+  }, path);
+  await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
+  await page.locator("footer").filter({ hasText: "cpp · head line" }).waitFor();
+  assert.equal(await page.locator("#row-0 .t-keyword").first().textContent(), "namespace");
+  rmSync(directory, { recursive: true });
+}
+
 export async function followExploration(page, { repo, review }) {
   const press = (key) => page.keyboard.press(key);
   const at = async (name, ref) => {
