@@ -178,6 +178,9 @@ struct Definition {
     // The depth of a class whose own scope declares this type parameter global.
     class_global: Option<u8>,
     rust_string: Option<RustString>,
+    // In C, the start of the innermost `#if` arm around the declaration whose
+    // conditional has another arm, or 0.
+    c_branch: u32,
 }
 
 impl Definition {

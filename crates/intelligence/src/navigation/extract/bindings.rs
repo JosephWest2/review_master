@@ -1113,6 +1113,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
             t.and_then(|t| go_composite(t, self.source)).map(Name::from)
+        } else if let Some(tag) = (g == Grammar::C && kind == Type)
+            .then(|| c_tag(p, self.node, &n.name, self.source))
+            .flatten()
+        {
+            Some(tag)
         } else {
             field_text(p, "type", self.source)
                 .or_else(|| {
@@ -1263,6 +1268,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             js_member,
             type_parameter: generic.is_some() || template_value,
             class_global: None,
+            c_branch: if g == Grammar::C {
+                c_branch(self.ancestors)
+            } else {
+                0
+            },
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {
@@ -1325,4 +1335,40 @@ fn java_after_guard(
         _ => *uncertain_from = range(node).end,
     }
     scope.end = range(block).end;
+}
+
+/// Marks the two declarations `typedef struct Foo {…} Foo` makes, which
+/// resolution reads as one: a C struct, union or enum with a body has its
+/// keyword, and a typedef whose declarator is the bare name of the tag it is
+/// declared with has `struct Foo`.
+fn c_tag(p: Node, node: Node, name: &str, source: &str) -> Option<Name> {
+    let alias = p.kind() == "type_definition";
+    let tag = if alias {
+        p.child_by_field_name("type")?
+    } else {
+        p
+    };
+    let keyword = match tag.kind() {
+        "struct_specifier" => "struct",
+        "union_specifier" => "union",
+        "enum_specifier" => "enum",
+        _ => return None,
+    };
+    if !alias {
+        return Some(keyword.into());
+    }
+    (node.parent() == Some(p) && field_text(tag, "name", source) == Some(name))
+        .then(|| format!("{keyword} {name}").into())
+}
+
+/// The start of the innermost `#if` arm among `ancestors` whose conditional
+/// has another arm, or 0. Declarations in two arms are never both compiled.
+fn c_branch(ancestors: &[Edge]) -> u32 {
+    (ancestors.iter().rev())
+        .find(|e| match e.node.kind() {
+            "preproc_else" | "preproc_elif" | "preproc_elifdef" => true,
+            "preproc_if" | "preproc_ifdef" => e.node.child_by_field_name("alternative").is_some(),
+            _ => false,
+        })
+        .map_or(0, |e| e.node.start_byte() as u32)
 }

@@ -126,7 +126,10 @@ impl File {
     }
 }
 
-fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
+fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
+    if badge != Badge::BestMatches {
+        c_one_declaration(&mut hits);
+    }
     if let [(f, d)] = hits.as_slice()
         && badge != Badge::BestMatches
     {
@@ -145,6 +148,51 @@ fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         badge,
         targets,
         truncated,
+    }
+}
+/// In C, `typedef struct Foo {…} Foo` declares one type twice, and
+/// prototypes beside a function's definition declare one function. When one
+/// file holds all the declarations found, a use means the struct, or the
+/// definition. Two definitions, or declarations in different `#if` arms,
+/// stay a list.
+fn c_one_declaration(hits: &mut Vec<Hit<'_>>) {
+    let [(file, first), ..] = hits[..] else {
+        return;
+    };
+    if file.symbols.grammar != Grammar::C
+        || hits.len() < 2
+        || hits
+            .iter()
+            .any(|(f, d)| !std::ptr::eq(*f, file) || d.c_branch != first.c_branch)
+    {
+        return;
+    }
+    let name = &*file.symbols.names[first.pos as usize].name;
+    let tag = |tag: &Definition, alias: &Definition| {
+        tag.kind == Kind::Type
+            && alias.kind == Kind::Type
+            && (tag.hint.as_deref().zip(alias.hint.as_deref()))
+                .is_some_and(|(keyword, full)| full == format!("{keyword} {name}"))
+    };
+    let one = match hits[..] {
+        [(_, a), (_, b)] if tag(a, b) => Some(0),
+        [(_, a), (_, b)] if tag(b, a) => Some(1),
+        _ if hits
+            .iter()
+            .all(|(_, d)| matches!(d.kind, Kind::Function | Kind::Declaration)) =>
+        {
+            let mut functions =
+                (hits.iter().enumerate()).filter(|(_, (_, d))| d.kind == Kind::Function);
+            match (functions.next(), functions.next()) {
+                (Some((i, _)), None) => Some(i),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(i) = one {
+        hits.swap(0, i);
+        hits.truncate(1);
     }
 }
 fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {

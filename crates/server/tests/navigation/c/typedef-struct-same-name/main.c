@@ -2,14 +2,14 @@
 #include "types.h"
 
 Point origin;
-// ^ jump point; known failure: gets list point, point-alias
+// ^ jump point
 struct Point corner;
-//     ^ jump point; known failure: gets list point, point-alias
+//     ^ jump point
 Value v;
-// ^ jump value; known failure: gets list value, value-alias
+// ^ jump value
 Shade s;
-// ^ jump shade; known failure: gets list shade, shade-alias
+// ^ jump shade
 Node *head;
-// ^ jump node; known failure: gets list node, node-alias
+// ^ jump node
 Location here;
 //  ^ jump location
