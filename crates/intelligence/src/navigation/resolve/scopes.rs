@@ -21,14 +21,14 @@ struct Spans {
 
 impl Scopes {
     pub(in crate::navigation) fn new(symbols: &Symbols) -> Self {
-        // Only names whose scopes mostly do not overlap, such as locals in
+        // Only names with few scopes over any one place, such as locals in
         // many functions. Where many share one scope, as overloads do, most
         // apply at every use and the scan is as fast.
         let separate = |defs: &[Definition]| {
             let start = defs.iter().map(|d| d.scope.start).min().unwrap_or(0);
             let end = defs.iter().map(|d| d.scope.end).max().unwrap_or(0);
             let total: u64 = defs.iter().map(|d| d.scope.len() as u64).sum();
-            total <= 2 * u64::from(end.saturating_sub(start))
+            total <= MANY as u64 / 2 * u64::from(end.saturating_sub(start))
         };
         let spans =
             (symbols.definitions.iter()).filter(|(_, defs)| defs.len() >= MANY && separate(defs));
@@ -114,5 +114,109 @@ impl File {
         places.sort_unstable();
         places.dedup();
         NamedAt::Listed(defs, places.into_iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn symbols(g: Grammar, text: &str) -> Arc<Symbols> {
+        Arc::new(
+            g.symbols(text, Instant::now() + Duration::from_secs(5))
+                .unwrap(),
+        )
+    }
+
+    // Test files declare the same locals in hundreds of functions. The
+    // index must give the declarations a scan gives at every byte, in the
+    // same order, including at a scope's first and last byte.
+    #[test]
+    fn named_at_gives_what_a_scan_gives() {
+        let cases = [
+            (
+                Grammar::Go,
+                "package p\nvar err error\n",
+                "func f{k}(err int) {{ err := 1; if err := 2; err > 0 {{ _ = err }}; _ = err }}\n",
+            ),
+            (
+                Grammar::Python,
+                "err = 0\n",
+                "def f{k}(err):\n    err = 1\n    [err for err in err]\n    return err\n",
+            ),
+            (
+                Grammar::CSharp,
+                "class C {\n",
+                "void F{k}(int err) {{ var x = err; {{ var err2 = x; }} foreach (var x2 in err) {{}} }}\n",
+            ),
+            (
+                Grammar::Rust,
+                "",
+                "fn f{k}(err: u8) {{ let err = err; {{ let err = err; }} let _ = err; }}\n",
+            ),
+            (
+                Grammar::Typescript,
+                "let err = 0;\n",
+                "function f{k}(err) {{ { let err = 1; err; } return err; }}\n",
+            ),
+        ];
+        for (g, head, body) in cases {
+            let mut text = head.to_owned();
+            for k in 0..40 {
+                text += &body
+                    .replace("{k}", &k.to_string())
+                    .replace("{{", "{")
+                    .replace("}}", "}");
+            }
+            if g == Grammar::CSharp {
+                text += "}\n";
+            }
+            let mut index = Index::default();
+            index.insert("a".into(), symbols(g, &text), false);
+            let f = &index.files[0];
+            assert!(!f.scopes.0.is_empty(), "{g:?} indexes nothing");
+            let bytes = (0..=text.len() as u32 + 1).collect::<Vec<_>>();
+            for name in f.symbols.definitions.keys() {
+                for &byte in &bytes {
+                    let scan = (f.named(name))
+                        .filter(|d| {
+                            d.scope.contains(&byte) || f.symbols.names[d.pos as usize].byte == byte
+                        })
+                        .map(|d| d as *const Definition);
+                    let listed = f.named_at(name, byte).map(|d| d as *const Definition);
+                    assert!(scan.eq(listed), "{g:?} {name} at {byte}");
+                }
+            }
+        }
+    }
+
+    // A Go name is looked up in its package's other files. Only files with
+    // the package's name can be among them, and their order is kept.
+    #[test]
+    fn package_candidates_are_the_package_hits_of_candidates() {
+        let mut index = Index::default();
+        for (path, text) in [
+            ("a/x.go", "package a\nfunc Run() {}\n"),
+            ("b/x.go", "package b\nfunc Run() {}\n"),
+            ("a/y.go", "package a\nvar Run = 1\n"),
+            ("c/x.go", "package a\nfunc Run() {}\n"),
+            ("b/y.go", "package b\nfunc Run() {}\nfunc Other() {}\n"),
+            ("a/z.go", "package a\nfunc Other() { Run() }\n"),
+        ] {
+            index.insert(path.into(), symbols(Grammar::Go, text), false);
+        }
+        for f in &index.files {
+            for name in ["Run", "Other", "Missing"] {
+                let hit = |(o, d): Hit| (o.path.clone(), d.pos);
+                let all = index
+                    .candidates(f, name)
+                    .filter(|(o, _)| o.symbols.package == f.symbols.package);
+                // Wider, it gives every candidate, which the caller checks.
+                let narrow = (index.package_candidates(f, name))
+                    .filter(|(o, _)| o.symbols.package == f.symbols.package);
+                assert!(all.map(hit).eq(narrow.map(hit)), "{} {name}", f.path);
+            }
+        }
     }
 }
