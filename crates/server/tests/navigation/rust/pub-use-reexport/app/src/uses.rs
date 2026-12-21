@@ -47,3 +47,18 @@ impl Holder for Thing {
 //              ^ jump thing
     type Thing = u8;
 }
+
+// In a macro's tokens a field named like an import is not the import.
+macro_rules! keep {
+    ($($t:tt)*) => {};
+}
+pub struct Pair {
+    pub Thing: u8,
+//      ^ def pair-thing
+}
+fn tokens() {
+    keep!(Pair { Thing: 1 });
+//               ^ list pair-thing
+    keep!(Thing::default());
+//        ^ jump thing
+}

@@ -362,6 +362,7 @@ impl Grammar {
             rust_open: Vec::new(),
             rust_inline: Vec::new(),
             rust_paths: Vec::new(),
+            rust_vague: Vec::new(),
             rust_module_paths: false,
             rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),
@@ -633,16 +634,23 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    // In a macro's tokens, a name before `::` is a path, and
+                    // one before `!` or `(` a macro or call. Any other could
+                    // be a field or a binding.
+                    let parent = stack.last().map(|e| e.node.kind());
+                    let tokens = parent == Some("token_tree");
+                    let next = source[node.end_byte()..].trim_start();
                     if self == Grammar::Rust
-                        && field == "path"
-                        && (stack.last()).is_some_and(|e| {
-                            matches!(
-                                e.node.kind(),
-                                "scoped_identifier" | "scoped_type_identifier"
+                        && (field == "path"
+                            && matches!(
+                                parent,
+                                Some("scoped_identifier" | "scoped_type_identifier")
                             )
-                        })
+                            || tokens && next.starts_with("::"))
                     {
                         out.rust_paths.push(n.byte);
+                    } else if self == Grammar::Rust && tokens && !next.starts_with(['!', '(']) {
+                        out.rust_vague.push(n.byte);
                     }
                     if let Some(methods) = &mut out.rust_methods {
                         if let Some(raw) = token.strip_prefix("r#") {

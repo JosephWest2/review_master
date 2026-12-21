@@ -286,6 +286,8 @@ pub struct Symbols {
     rust_inline: Vec<std::ops::Range<u32>>,
     // Rust names before `::`, which name a module or type, by position.
     rust_paths: Vec<u32>,
+    // Other Rust names in a macro's tokens, which may not be uses at all.
+    rust_vague: Vec<u32>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
@@ -366,7 +368,7 @@ impl Symbols {
             + self.rust_uses.capacity() * 16
             + self.rust_open.capacity() * 4
             + self.rust_inline.capacity() * size_of::<std::ops::Range<u32>>()
-            + self.rust_paths.capacity() * 4
+            + (self.rust_paths.capacity() + self.rust_vague.capacity()) * 4
             + self.rust_unread.capacity() * 48
             + self.rust_methods.as_ref().map_or(0, |m| {
                 size_of::<RustMethods>()

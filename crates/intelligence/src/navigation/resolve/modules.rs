@@ -179,6 +179,8 @@ impl Index {
         let mut reexported = false;
         let mut crossed = false;
         let (mut globs, mut named) = (false, false);
+        // What a name in a macro's tokens is, is unknown: keep the list.
+        let vague = (f.symbols.rust_vague).binary_search(&n.byte).is_ok();
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
         // a `use`, nor one in an inline module the name is outside, nor where
@@ -298,6 +300,7 @@ impl Index {
             // `use` declarations and globs, which can be followed, or not.
             if g == Grammar::Rust
                 && crates
+                && !vague
                 && let Some(module) = self.rust_module(origin, &i.module)
             {
                 let export = self.rust_export(module, wanted, origin);
@@ -364,6 +367,7 @@ impl Index {
             crossed && statement.is_some() && hits.iter().all(|(_, d)| d.kind == Kind::Macro);
         // Without an import of the name, the file's globs can supply it.
         if globs
+            && !vague
             && !named
             && hits.is_empty()
             && receiver.is_none()
