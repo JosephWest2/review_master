@@ -33,7 +33,7 @@ impl Default for Blobs {
 // Estimated retained bytes per side, including the reverse index.
 const MAX_COST: usize = 1024 << 20;
 /// The most bytes of files too large to index read for the names they spell.
-const SCAN_BYTES: usize = 32 << 20;
+const SCAN_BYTES: usize = 64 << 20;
 
 /// Large index allocations raise glibc's automatic trim threshold for every
 /// worker. Even malloc_trim can leave tens of MiB free at the ends of their
