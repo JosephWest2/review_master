@@ -9,21 +9,33 @@ pub type Token = (usize, usize, &'static str);
 /// A byte per source byte including line terminators. Only convert the
 /// requested lines to wire tokens. No trees or source strings in this cache.
 pub struct Styles {
+    grammar: Grammar,
     names: &'static [&'static str],
     classes: Vec<u8>,
     starts: Vec<u32>,
 }
 
 impl Styles {
-    fn new(names: &'static [&'static str], classes: Vec<u8>, source: &str) -> Self {
+    fn new(
+        grammar: Grammar,
+        names: &'static [&'static str],
+        classes: Vec<u8>,
+        source: &str,
+    ) -> Self {
         let starts = std::iter::once(0)
             .chain(source.match_indices('\n').map(|(i, _)| (i + 1) as u32))
             .collect();
         Self {
+            grammar,
             names,
             classes,
             starts,
         }
+    }
+    /// The grammar that coloured the file, which for a `.h` file is the
+    /// one navigation reads it with.
+    pub fn grammar(&self) -> Grammar {
+        self.grammar
     }
     pub fn bytes(&self) -> usize {
         self.classes.capacity() + self.starts.capacity() * size_of::<u32>()
@@ -67,6 +79,16 @@ impl Grammar {
             source
         };
         let tree = self.parse(source, deadline)?;
+        self.highlight_tree(source, &tree, deadline)
+    }
+
+    /// Highlights a `.h` file with the grammar navigation reads it with.
+    pub fn highlight_header(source: &str, deadline: Instant) -> Result<Styles, Limit> {
+        let (grammar, tree) = Self::header(source, deadline)?;
+        grammar.highlight_tree(source, &tree, deadline)
+    }
+
+    fn highlight_tree(self, source: &str, tree: &Tree, deadline: Instant) -> Result<Styles, Limit> {
         let query = self.highlights();
         let names = query.capture_names();
         let mut classes = vec![0; source.len()];
@@ -104,7 +126,7 @@ impl Grammar {
                 // lazily, after the query's text predicates have matched.
                 let bindings = match &locals {
                     Some(bindings) => bindings,
-                    None => locals.insert(locals::Locals::collect(&tree, source, deadline)?),
+                    None => locals.insert(locals::Locals::collect(tree, source, deadline)?),
                 };
                 if bindings.contains(&source[range.clone()], range.start) {
                     continue;
@@ -120,7 +142,7 @@ impl Grammar {
         if cursor.did_exceed_match_limit() {
             return Err(Limit::Captures);
         }
-        Ok(Styles::new(names, classes, source))
+        Ok(Styles::new(self, names, classes, source))
     }
 }
 
@@ -476,6 +498,33 @@ mod tests {
     }
 
     /// The last pair in each row is what a misconfigured query gets wrong.
+    // c.hl.header-uses-c-query: a `.h` file is coloured with the grammar
+    // navigation reads it with, and a C header exactly as before.
+    #[test]
+    fn headers_use_the_grammar_navigation_reads() {
+        let deadline = || Instant::now() + Duration::from_secs(3);
+        let cpp = "namespace a { template<class T> class B {}; }\n";
+        let styles = Grammar::highlight_header(cpp, deadline()).unwrap();
+        assert_eq!(styles.grammar(), Grammar::Cpp);
+        let classes = styles.tokens(1, cpp.lines().next().unwrap());
+        for word in ["namespace", "template", "class"] {
+            let start = cpp.find(word).unwrap() + 1;
+            assert!(
+                classes
+                    .iter()
+                    .any(|&(s, e, c)| s == start && e == start + word.len() - 1 && c == "keyword"),
+                "{word}: {classes:?}"
+            );
+        }
+        let c = "struct point { int x; };\nint area(const struct point *p);\n";
+        let styles = Grammar::highlight_header(c, deadline()).unwrap();
+        assert_eq!(styles.grammar(), Grammar::C);
+        assert_eq!(
+            styles.classes,
+            Grammar::C.highlight(c, deadline()).unwrap().classes
+        );
+    }
+
     #[test]
     fn configuration_and_markup_files() {
         type Words = &'static [(&'static str, &'static str)];

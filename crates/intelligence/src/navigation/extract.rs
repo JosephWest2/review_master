@@ -214,6 +214,12 @@ fn cpp_tokens<'a>(
     }
 }
 
+/// How a `.h` file is read, with the trees the decision parsed.
+enum Header {
+    C(Tree),
+    Cpp(Tree, Option<Tree>, conditions::Bindings),
+}
+
 impl Grammar {
     pub fn navigable(self) -> bool {
         use Grammar::*;
@@ -238,10 +244,29 @@ impl Grammar {
         self.extract(source, &tree, deadline)
     }
 
+    /// Reads a `.h` file as C or as C++, as [`Grammar::header`] decides.
+    pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+        match Self::read_header(source, deadline)? {
+            Header::C(tree) => Grammar::C.extract(source, &tree, deadline),
+            Header::Cpp(tree, recovered, bindings) => {
+                Grammar::Cpp.extract_tree(source, &tree, recovered, bindings, deadline)
+            }
+        }
+    }
+
+    /// The grammar a `.h` file is read with, C or C++, and its parse in that
+    /// grammar. Navigation and highlighting both use this decision.
+    pub fn header(source: &str, deadline: Instant) -> Result<(Grammar, Tree), Limit> {
+        Ok(match Self::read_header(source, deadline)? {
+            Header::C(tree) => (Grammar::C, tree),
+            Header::Cpp(tree, ..) => (Grammar::Cpp, tree),
+        })
+    }
+
     /// Try likely C++ declarations first to avoid parsing large templates
     /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
     /// Text alone never selects C++: confirm syntax after capture recovery.
-    pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+    fn read_header(source: &str, deadline: Instant) -> Result<Header, Limit> {
         let c = if source.contains("template")
             || source.contains("namespace")
             || source.contains("decltype")
@@ -252,7 +277,7 @@ impl Grammar {
             if !(tree.root_node().has_error()
                 || source.contains(['=', '*', '&']) && conditions::possible(&tree, deadline)?)
             {
-                return Grammar::C.extract(source, &tree, deadline);
+                return Ok(Header::C(tree));
             }
             Some(tree)
         };
@@ -267,7 +292,7 @@ impl Grammar {
             || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
         {
-            return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
+            return Ok(Header::Cpp(cpp, recovered, bindings));
         }
 
         // When macros or other errors break both parses, check the syntax
@@ -299,17 +324,19 @@ impl Grammar {
             }
         })?;
         if cpp_only {
-            return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
+            return Ok(Header::Cpp(cpp, recovered, bindings));
         }
         let c = match c {
             Some(c) => c,
             None => Grammar::C.parse(source, deadline)?,
         };
-        if c.root_node().has_error() && (clean_cpp || namespace_use) {
-            Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline)
-        } else {
-            Grammar::C.extract(source, &c, deadline)
-        }
+        Ok(
+            if c.root_node().has_error() && (clean_cpp || namespace_use) {
+                Header::Cpp(cpp, recovered, bindings)
+            } else {
+                Header::C(c)
+            },
+        )
     }
 
     /// The tree must be the parse of this exact source and grammar.

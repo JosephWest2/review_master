@@ -99,7 +99,7 @@ fn parse(
 }
 
 fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
-    (!path.ends_with(".h")).then_some(grammar)
+    (!Grammar::is_header(path)).then_some(grammar)
 }
 
 fn cargo_file(path: &str) -> bool {

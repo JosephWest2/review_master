@@ -236,12 +236,19 @@ impl Cache {
         }
         let key = (entry.id.clone(), grammar, QUERY_VERSION);
         if let Some(styles) = self.tokens.get(&key) {
+            side.language = Some(styles.grammar());
             side.styles = Some(styles);
             return side;
         }
         let source = source(rows());
-        match grammar.highlight(&source, Instant::now() + Duration::from_millis(500)) {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        match if Grammar::is_header(path) {
+            Grammar::highlight_header(&source, deadline)
+        } else {
+            grammar.highlight(&source, deadline)
+        } {
             Ok(styles) => {
+                side.language = Some(styles.grammar());
                 let cost = styles.bytes();
                 side.styles = Some(self.tokens.insert(key, styles, cost, 4 << 20));
             }
