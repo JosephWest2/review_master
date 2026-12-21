@@ -85,6 +85,14 @@ impl Index {
         n: &'a Occurrence,
         receiver: Option<&str>,
     ) -> Option<Answer<'a>> {
+        // A JSX attribute or a destructuring key names a property, never
+        // an imported binding of the same spelling.
+        if receiver.is_none()
+            && n.role == Role::Member
+            && family(f.symbols.grammar) == Grammar::Typescript
+        {
+            return None;
+        }
         let name = receiver.unwrap_or(&n.name);
         let renamed = (f.symbols.grammar == Grammar::Go)
             .then(|| self.go_renamed.get(name))
@@ -298,10 +306,11 @@ impl Index {
                     && compatible(f, &self.files[id])
                 {
                     let other = &self.files[id];
-                    for d in other
-                        .named(wanted)
-                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
-                    {
+                    for d in other.named(wanted).filter(|d| {
+                        !d.local
+                            && (d.owner.is_none() || c_enum_constant(other, d))
+                            && accepts_use(g, n, d.kind)
+                    }) {
                         if hits.len() > LIMIT {
                             return Some(answer(hits, Badge::BestMatches));
                         }
@@ -311,7 +320,45 @@ impl Index {
                 continue;
             }
             let mut found = false;
-            for (other, d) in self.candidates(f, wanted) {
+            if family(g) == Grammar::Typescript {
+                // A default import takes the module's `default`, under any
+                // local name.
+                let wanted = if receiver.is_none() && i.name == "default" {
+                    "default"
+                } else {
+                    wanted
+                };
+                let exported = self.js_imported(origin, &i.module, wanted);
+                unresolved |= exported.uncertain;
+                for hit in exported
+                    .decls
+                    .iter()
+                    .filter_map(|&d| self.js_declaration(d))
+                {
+                    if accepts_use(g, n, hit.1.kind)
+                        && !hits.iter().any(|&(file, def)| {
+                            std::ptr::eq(file, hit.0) && std::ptr::eq(def, hit.1)
+                        })
+                    {
+                        found = true;
+                        hits.push(hit);
+                    }
+                }
+                for &module in &exported.modules {
+                    let module = &self.files[module as usize];
+                    found = true;
+                    if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
+                        modules.push(module);
+                    }
+                }
+                if hits.len() > LIMIT {
+                    return Some(answer(hits, Badge::BestMatches));
+                }
+            }
+            for (other, d) in self
+                .candidates(f, wanted)
+                .filter(|_| family(g) != Grammar::Typescript)
+            {
                 // An imported macro is named only by `name!` or in a `use`
                 // (only Rust macros are found here), and a Rust type is never
                 // a module: `&str` with a module `str` imported is the primitive.
@@ -466,7 +513,7 @@ fn rust_binds(file: &File, name: &str) -> bool {
         .any(|j| j.alias == name && top(j))
 }
 
-fn relative(dir: &str, path: &str) -> Option<String> {
+pub(super) fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }
@@ -511,15 +558,6 @@ fn module_matches(
             }
         }
 
-        Typescript if m.starts_with('.') && d.exported && i.name != "default" => {
-            let Some(target) = relative(dir, m) else {
-                return false;
-            };
-            path == target
-                || stem == target
-                || stem.strip_suffix("/index") == Some(&target)
-                || target.strip_suffix(".js") == Some(stem)
-        }
         Python => {
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
             python_stems(dir, m).iter().any(|s| s == stem)
