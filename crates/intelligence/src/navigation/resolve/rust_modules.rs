@@ -60,7 +60,7 @@ fn spaces_of(hits: &[Hit<'_>]) -> u8 {
 }
 
 impl<'a> Export<'a> {
-    pub(super) const UNKNOWN: Self = Export {
+    const UNKNOWN: Self = Export {
         hits: Vec::new(),
         sure: 0,
         absent: 0,

@@ -387,21 +387,18 @@ impl Index {
             let module = (g == Grammar::Rust && crates)
                 .then(|| self.rust_module(origin, &i.module))
                 .flatten();
-            reexported |= unfollowed && module.is_none();
-            if let Some(module) = module {
+            // A name that may not be a path at all is not followed.
+            reexported |= unfollowed && (module.is_none() || vague);
+            if let Some(module) = module.filter(|_| !vague) {
                 // Where the module binds the name through a `use`, following
                 // it settles the answer, or keeps the list when it cannot. An
-                // attribute names a macro. A name that may not be a path at
-                // all is not followed.
+                // attribute names a macro.
                 let binds = |j: &Import| {
                     !j.local
                         && Self::rust_outside(module, j.byte)
-                        && (j.alias == wanted || j.alias == "*" && !vague)
+                        && (j.alias == wanted || j.alias == "*")
                 };
-                let export = match vague {
-                    true => rust_modules::Export::UNKNOWN,
-                    false => self.rust_export(module, wanted, origin),
-                };
+                let export = self.rust_export(module, wanted, origin);
                 let spaces = match attribute {
                     true => rust_modules::MACROS,
                     false => rust_modules::spaces(f, n, statement.is_some()),
