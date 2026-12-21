@@ -386,6 +386,18 @@ impl Grammar {
             // Actual globs below have a known scope at each include! site.
             out.rust_exports.prelude_overridden = true;
         }
+        // C++ read with the C grammar: only C++ writes `::` outside comments,
+        // strings and the operand lists of inline assembly.
+        let mut c_cpp = false;
+        if self == Grammar::C && tree.root_node().has_error() {
+            cpp_tokens(tree, deadline, |node, parents| {
+                c_cpp |= &source[node.byte_range()] == ":"
+                    && source[node.end_byte()..].starts_with(':')
+                    && !parents
+                        .last()
+                        .is_some_and(|p| p.kind().starts_with("gnu_asm"));
+            })?;
+        }
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
         let mut cursor = tree.walk();
@@ -532,6 +544,7 @@ impl Grammar {
                 typedefs: &conditions.typedefs,
                 aliases: &aliases,
                 receivers: &js_receivers,
+                c_cpp,
             };
             if js {
                 if kind == "class_heritage"
@@ -2237,6 +2250,7 @@ struct Site<'a, 't, 's> {
     typedefs: &'a HashMap<usize, usize>,
     aliases: &'a JavascriptAliases<'s, 't>,
     receivers: &'a HashSet<&'s str>,
+    c_cpp: bool,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.
@@ -2893,6 +2907,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                     | "qualified_type"
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
+        }
+        // `$count` in `Counter::$count` is a static property, not a variable.
+        if self.grammar == Grammar::Php
+            && k == "variable_name"
+            && parent.field == "name"
+            && let Some(access) = p.parent()
+            && access.kind() == "scoped_property_access_expression"
+        {
+            let scope = field_text(access, "scope", self.source).unwrap_or("");
+            n.receiver = Some(intern(pool, scope));
         }
         // The receiver is the namespace path with its final `\`.
         if let Some(prefix) = prefix {
