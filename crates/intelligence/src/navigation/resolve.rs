@@ -466,6 +466,7 @@ impl Index {
         if g == Python
             && n.kind == OccurrenceKind::Other
             && let Some(path) = (f.symbols.imports.iter())
+                .chain(&f.symbols.python_stars)
                 .find(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
         {
             let module = if path.imported.contains(&n.byte) {

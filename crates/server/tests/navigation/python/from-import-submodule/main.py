@@ -32,9 +32,10 @@ print(shadow.run())
 from rebind import tool
 #                  ^ jump rebind-tool
 
-# So can a star import in the package.
+# So can a star import in the package, but the package has a submodule
+# `helper` too, and whichever module loads it sets the name to the module.
 from star import helper
-#                ^ jump star-helper
+#                ^ list star-helper
 
 # Two submodules bound to one name give a list of both files.
 try:

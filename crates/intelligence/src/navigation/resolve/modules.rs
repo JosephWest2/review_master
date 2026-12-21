@@ -1,5 +1,5 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
-use super::reexports::Export;
+use super::reexports::{Export, python_on_path};
 use super::*;
 impl Index {
     pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
@@ -230,10 +230,7 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
-        // A segment of a module path names a module, never what a package
-        // re-exports under the same spelling.
-        let on_path =
-            g == Grammar::Python && (f.symbols.imports.iter()).any(|i| i.path.contains(&n.byte));
+        let on_path = g == Grammar::Python && python_on_path(f, n);
         let mut crossed = false;
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside

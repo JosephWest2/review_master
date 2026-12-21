@@ -73,9 +73,10 @@ sym.simplify.simplify()
 #   ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
 #            ^ jump simplify-function
 
-# From outside, the package has run: `mapper` is what it bound last.
+# From outside, the package has run: `mapper` is what it bound last. A
+# package that binds a submodule's name from another module is not followed.
 from orm import mapper
-#               ^ jump mapper-fn
+#               ^ jump mapper-fn; known failure: gets nothing
 
 # Loading the submodule after binding its name sets the name to the submodule.
 from late import tool

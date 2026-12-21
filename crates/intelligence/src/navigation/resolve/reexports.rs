@@ -6,6 +6,8 @@
 use super::modules::python_stems;
 use super::*;
 use python::All;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 // Re-export chains in real packages are a few steps long.
 const DEPTH: usize = 12;
@@ -59,6 +61,15 @@ enum Member {
     Public,
 }
 
+/// Whether `n` stands in the module path of an import statement of any form.
+/// There it names a module, never what a re-export or a star import binds
+/// under the same spelling.
+pub(super) fn python_on_path(f: &File, n: &Occurrence) -> bool {
+    (f.symbols.imports.iter())
+        .chain(&f.symbols.python_stars)
+        .any(|i| i.path.contains(&n.byte))
+}
+
 /// Whether the star import has run where `n` is, or will have before a
 /// function body runs. The module path on its own line is not a use of it.
 fn star_visible(s: &Import, n: &Occurrence) -> bool {
@@ -79,6 +90,7 @@ struct Seen<'a> {
 pub(in crate::navigation) struct PythonExports {
     namespaces: HashMap<usize, HashMap<Box<str>, Kept>>,
     modules: HashMap<Box<str>, HashMap<Box<str>, Vec<usize>>>,
+    loaded: HashMap<(usize, u32), Arc<HashSet<usize>>>,
 }
 
 #[derive(Clone)]
@@ -128,7 +140,7 @@ impl Index {
         module: &str,
         name: &'a str,
     ) -> Export<'a> {
-        self.exports(directory(&from.path), module, name, &mut Seen::default())
+        self.exports(&from.path, module, name, &mut Seen::default())
     }
 
     /// What the module file `m` binds `name` to.
@@ -136,15 +148,16 @@ impl Index {
         self.namespace(m, name, &mut Seen::default())
     }
 
+    /// What `module`, imported by the file at `from`, binds `name` to.
     fn exports<'a>(
         &'a self,
-        dir: &str,
+        from: &str,
         module: &str,
         name: &'a str,
         seen: &mut Seen<'a>,
     ) -> Export<'a> {
-        let files = self.python_modules(dir, module);
-        if files.is_empty() || !files.iter().all(|m| self.submodule_settled(dir, m, name)) {
+        let files = self.python_modules(directory(from), module);
+        if files.is_empty() || !files.iter().all(|m| self.submodule_settled(from, m, name)) {
             return Export::Unknown;
         }
         files
@@ -154,14 +167,14 @@ impl Index {
             .unwrap_or(Export::Unknown)
     }
 
-    /// Whether `from P import name`, run from a file in `dir` where `m` is
+    /// Whether `from P import name`, run by the file at `from` where `m` is
     /// P's `__init__`, surely takes what `m` binds `name` to although P has a
-    /// submodule `name`. Python gives P's attribute, which is the submodule
-    /// from when it is first loaded until P binds the name over it. A file
-    /// inside P can run while P is still importing, so there it is not known,
-    /// unless P binds the name only by `from .name import name`. Outside, it
-    /// is P's binding unless P loads the submodule after it.
-    fn submodule_settled(&self, dir: &str, m: &File, name: &str) -> bool {
+    /// submodule `name`. Loading that submodule sets P's attribute, whoever
+    /// loads it and when, so this holds only where P binds the name just by
+    /// `from .name import name`, which loads the submodule and binds over it
+    /// in one statement, does not take the submodule by name, and does not
+    /// load `from` before that line.
+    fn submodule_settled(&self, from: &str, m: &File, name: &str) -> bool {
         let Some(package) =
             (m.path.strip_suffix("/__init__.py")).or_else(|| m.path.strip_suffix("/__init__.pyi"))
         else {
@@ -174,56 +187,72 @@ impl Index {
         {
             return true;
         }
-        let module = |i: &Import| i.scope.start == 0 && !i.local && i.class.is_none();
-        let declared = (m.named(name))
-            .any(|d| d.scope.start == 0 && !d.local && d.class.is_none() && d.owner.is_none());
+        let module = |i: &&Import| i.scope.start == 0 && !i.local && i.class.is_none();
         let mut imports = (m.symbols.imports.iter())
-            .filter(|i| module(i) && python::binding(&i.alias) == name)
+            .filter(module)
+            .filter(|i| python::binding(&i.alias) == name)
             .peekable();
-        // `from .sub import sub` loads the submodule and binds its member in
-        // one statement, before anything can see the submodule by that name,
-        // unless the package itself takes it by name, as `from . import sub`.
         let takes = |i: &Import| {
             i.name == name
                 && python_stems(package, &i.module)
                     .iter()
                     .any(|s| s == package)
         };
-        if !declared
-            && imports.peek().is_some()
-            && imports.all(|i| i.name == name && python_stems(package, &i.module).contains(&sub))
-            && !m.symbols.imports.iter().any(takes)
-        {
-            return true;
-        }
-        if dir == package || dir.starts_with(&format!("{package}/")) {
+        let Some(line) = imports.peek().map(|i| i.byte) else {
             return false;
-        }
-        let first = (m.named(name))
-            .filter(|d| d.scope.start == 0 && !d.local && d.class.is_none() && d.owner.is_none())
-            .map(|d| m.symbols.names[d.pos as usize].byte)
-            .chain(
-                (m.symbols.imports.iter())
-                    .filter(|i| module(i) && python::binding(&i.alias) == name)
-                    .map(|i| i.byte),
-            )
-            .chain(
-                m.symbols
-                    .python_stars
-                    .iter()
-                    .filter(|i| module(i))
-                    .map(|i| i.byte),
-            )
-            .min();
-        let inner = format!("{sub}/");
-        let loads = |i: &&Import| {
-            let stems = python_stems(package, &i.module);
-            stems.iter().any(|s| *s == sub || s.starts_with(&inner)) || takes(i)
         };
-        !(m.symbols.imports.iter().chain(&m.symbols.python_stars))
-            .filter(|i| module(i))
-            .filter(loads)
-            .any(|i| first.is_some_and(|first| i.byte > first))
+        imports.all(|i| i.name == name && python_stems(package, &i.module).contains(&sub))
+            && !m.symbols.imports.iter().any(takes)
+            && self
+                .paths
+                .get(from)
+                .is_none_or(|id| !self.python_loaded(m, package, line).contains(id))
+    }
+
+    /// The files P's `__init__` `m` loads before the byte `before`, itself or
+    /// through the modules it loads: they can run while P is importing.
+    fn python_loaded(&self, m: &File, package: &str, before: u32) -> Arc<HashSet<usize>> {
+        let Some(&id) = self.paths.get(&m.path) else {
+            return Arc::default();
+        };
+        if let Some(kept) = self.kept().loaded.get(&(id, before)) {
+            return kept.clone();
+        }
+        // P and the packages around it are running already.
+        let running = |g: &File| {
+            (g.path.strip_suffix("/__init__.py"))
+                .or_else(|| g.path.strip_suffix("/__init__.pyi"))
+                .is_some_and(|d| package == d || package.starts_with(&format!("{d}/")))
+        };
+        let mut loaded = HashSet::new();
+        let mut todo = vec![m];
+        while let Some(f) = todo.pop() {
+            let dir = directory(&f.path);
+            for i in (f.symbols.imports.iter().chain(&f.symbols.python_stars))
+                .filter(|i| i.scope.start == 0 && (!std::ptr::eq(f, m) || i.byte < before))
+            {
+                // `import a.b` runs `a` and `a.b`, and `from a import b` can load `a.b`.
+                let dot = if i.module.ends_with('.') { "" } else { "." };
+                let member = format!("{}{dot}{}", i.module, i.name);
+                let prefixes = (i.module.match_indices('.'))
+                    .filter(|&(k, _)| k > 0 && !i.module[..k].ends_with('.'))
+                    .map(|(k, _)| &i.module[..k]);
+                let names = prefixes
+                    .chain([&*i.module])
+                    .chain((!matches!(&*i.name, "*" | "")).then_some(&*member));
+                for g in names.flat_map(|module| self.python_modules(dir, module)) {
+                    if !running(g)
+                        && let Some(&id) = self.paths.get(&g.path)
+                        && loaded.insert(id)
+                    {
+                        todo.push(g);
+                    }
+                }
+            }
+        }
+        let loaded = Arc::new(loaded);
+        (self.kept().loaded).insert((id, before), loaded.clone());
+        loaded
     }
 
     /// What `m` binds `name` to once it has run, kept for later lookups
@@ -307,7 +336,7 @@ impl Index {
             let found = if i.name == "*" || i.alias != name {
                 Export::Unknown
             } else {
-                match self.exports(dir, &i.module, &i.name, seen) {
+                match self.exports(&m.path, &i.module, &i.name, seen) {
                     // A submodule, or an import that fails.
                     Export::Absent => Export::Unknown,
                     found if i.conditional => found.uncertain(),
