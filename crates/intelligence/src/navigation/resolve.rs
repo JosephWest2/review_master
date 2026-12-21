@@ -1049,6 +1049,13 @@ impl Index {
     /// in the files whose `changed` matches. A use counts only where go to
     /// definition jumps to `t`, so a shadowing or unrelated name stays out.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
+        // A JavaScript default import names the default export, whatever its
+        // local name.
+        let default = family(from.symbols.grammar) == Grammar::Typescript
+            && self.paths.get(t.path).is_some_and(|&id| {
+                (self.files[id].symbols.js_exports.iter())
+                    .any(|e| &*e.name == "default" && *e.local == *name)
+            });
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1058,6 +1065,7 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
+                    || default && i.name == "default" && i.module.starts_with('.')
                 {
                     bound.push((&*i.alias, id as u32));
                 }

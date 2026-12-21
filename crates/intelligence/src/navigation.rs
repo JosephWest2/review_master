@@ -234,6 +234,21 @@ impl Import {
     }
 }
 
+/// A top-level JavaScript or TypeScript export that no export keyword on a
+/// declaration states: an export list, a default export or a re-export.
+struct JsExport {
+    /// The name other modules import: `default`, or `*` for `export * from`.
+    name: Box<str>,
+    /// The local name, or the name in `module`. `*` is the whole module, and
+    /// an empty name is an anonymous default.
+    local: Box<str>,
+    /// The module a re-export reads from.
+    module: Option<Box<str>>,
+    /// The name of `export default function make`, which is not a named
+    /// export, although it has an export keyword.
+    declaration: Option<u32>,
+}
+
 // Only class declarations supply an identity for a jump (the byte of
 // the declared name). Class expressions can still supply instance fields.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -252,6 +267,7 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
+    js_exports: Vec<JsExport>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
@@ -322,6 +338,16 @@ impl Symbols {
                 .imports
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self
+                .js_exports
+                .iter()
+                .map(|e| {
+                    size_of::<JsExport>()
+                        + e.name.len()
+                        + e.local.len()
+                        + e.module.as_deref().map_or(0, str::len)
+                })
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_methods.as_ref().map_or(0, |m| {

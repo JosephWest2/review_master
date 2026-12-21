@@ -9,13 +9,14 @@ members are not.
 `this.m()` inside a `class` declaration jumps to the member, unless something writes `this.m`
 or the member is inherited, which gives a list. Any other method call is a list. A TypeScript
 type annotation (`s: Searcher`, `s?: Searcher`) puts that class's methods first. A variable set
-by `new Searcher()` does not. A member of a TypeScript namespace (`N.x`) gets no answer. Named
-and namespace imports from relative paths jump. Package imports give an outside answer, or a
-list when the repository declares the name. Default imports and export lists give a list or the
-name only. Re-exports and `tsconfig` path aliases give a list, the name only or nothing, and
-several CommonJS export forms give a list or nothing.
+by `new Searcher()` does not. A member of a TypeScript namespace (`N.x`) gets no answer. Named,
+default and namespace imports from relative paths jump, through export lists and chains of
+re-exports. Package imports give an outside answer, or a list when the repository declares the
+name. `tsconfig` path aliases give a list, the name only or nothing, and several CommonJS export
+forms give a list or nothing.
 
-Wrong today: Where used misses the uses through a re-export or a destructured `require` alias.
+Wrong today: Where used misses the uses through a renamed re-export or a destructured `require`
+alias.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports](#imports-and-exports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -60,7 +61,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
 | Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | A list with the export and the replacement, for a `const`, `let` or `var` alias declared earlier in the same statement list or an enclosing one, not under `export`. A bound helper's list holds the replacement when the keys are passed at the call; keys bound in the initializer (`Object.assign.bind(null, lib, { run })`) give a list of the export alone. An inner name that shadows the alias, or a reassigned alias, gives a list where the jump was right. | Works | `js.mem.untracked-writes` |
 | Where used, through an import alias | `import {a as b}` | A use of `b` is listed among the uses of `a` wherever go to definition on it jumps to `a`. Where used on `b` adds every use spelled `a`. | Works | `js.ref.import-alias-uses-missed` |
-| Where used, through a re-export or a destructured `require` | `export {a as b}`, `export {a} from` then `import {a as b}`, `const {a: b} = require(…)` | The uses of `b` are missing from the uses of `a`, and nothing marks the list as incomplete. So are aliases of an overloaded or merged declaration, which get a list. | Wrong, to fix | `js.ref.alias-uses-without-jump` [#433](https://github.com/JosephWest2/review_master/issues/433) [#436](https://github.com/JosephWest2/review_master/issues/436) |
+| Where used, through a renamed re-export or a destructured `require` | `export {a as b}`, `export {a as b} from`, `export {default as b} from`, `const {a: b} = require(…)` | The uses of `b` are missing from the uses of `a`, and nothing marks the list as incomplete. So are aliases of an overloaded or merged declaration, which get a list. | Wrong, to fix | `js.ref.alias-uses-without-jump` [#433](https://github.com/JosephWest2/review_master/issues/433) [#436](https://github.com/JosephWest2/review_master/issues/436) |
 
 ## Imports and exports
 
@@ -69,9 +70,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Named import from a relative path | `import {Work as Alias} from '../dep'` | Jump to the exported declaration, including `index` files and `./x.js` meaning `x.ts`. A list when several files match. | Works | `js.imp.relative-named-import` |
 | Namespace import | `import * as ns from './a'` then `ns.read()` | Jump. An outside answer for a package. | Works | `js.imp.namespace-import` |
 | Type-only import | `import type {A} from './a'` | Jump, as for a named import. † | Works | `js.imp.type-only-import` |
-| Default import from a relative path | `import make from "./m"; make()` | A list, or the name only. Never a jump. | Gap, to fix | `js.imp.default-import-relative` [#313](https://github.com/JosephWest2/review_master/issues/313) |
-| An export list | `function read(){} export { read };` then `import {read} from './a'` | A list, or the name only. The export list is not read. † | Gap, to fix | `js.imp.export-clause-not-exported` [#313](https://github.com/JosephWest2/review_master/issues/313) |
-| Re-exports and barrel files | `export * from './a'`, `import {a} from './index'` | A list, the name only, or nothing. † | Gap, to fix | `js.imp.reexport` [#313](https://github.com/JosephWest2/review_master/issues/313) |
+| Default import from a relative path | `import make from "./m"; make()` | Jump to what `m` exports as `default`: `export default function make`, `export default make`, or `m` itself for an anonymous default. Where used on the declaration lists the uses of every local name. A named import of a declaration exported only as the default gives a list. | Works | `js.imp.default-import-relative` |
+| An export list | `function read(){} export { read };` then `import {read} from './a'` | Jump, also to `write` for `export { write as save }`. A name the module declares and does not export gives a list. | Works | `js.imp.export-clause-not-exported` |
+| Re-exports and barrel files | `export * from './a'`, `export {a, default as b} from './a'`, `import {a} from './a'; export {a}`, then `import {a} from './index'` | Jump along any chain of re-exports, which may loop. `export * as ns from` jumps to the module. A list when two `export *` supply the name, or when an `export *` on the way leaves the repository. | Works | `js.imp.reexport` |
 | Package import | `import {x} from 'pkg'` | An outside answer with the import line. A list if the name is declared in the repository and not renamed. | Limit | `js.imp.bare-package` |
 | `tsconfig` path alias | `import {a} from '@/lib/a'` | A list, or the name only. A renamed import from `@app/x` gets an outside answer. † | Gap, to fix | `ts.imp.paths-alias` [#332](https://github.com/JosephWest2/review_master/issues/332) |
 | Dynamic import | `const m = await import('./x'); m.read()` | `m` jumps to the local. `m.read` gives a list. † | Gap, to fix | `js.imp.dynamic-import` [#345](https://github.com/JosephWest2/review_master/issues/345) |

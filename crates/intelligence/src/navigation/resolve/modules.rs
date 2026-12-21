@@ -17,6 +17,14 @@ impl Index {
         n: &'a Occurrence,
         receiver: Option<&str>,
     ) -> Option<Answer<'a>> {
+        // A JSX attribute or a destructuring key names a property, never
+        // an imported binding of the same spelling.
+        if receiver.is_none()
+            && n.role == Role::Member
+            && family(f.symbols.grammar) == Grammar::Typescript
+        {
+            return None;
+        }
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
@@ -218,7 +226,49 @@ impl Index {
                 continue;
             }
             let mut found = false;
-            for (other, d) in self.candidates(f, wanted) {
+            if family(g) == Grammar::Typescript {
+                let mut exported = Exported {
+                    hits: Vec::new(),
+                    modules: Vec::new(),
+                    uncertain: false,
+                    seen: HashSet::new(),
+                    grammar: g,
+                };
+                if i.module.starts_with('.') {
+                    // A default import takes the module's `default`, under
+                    // any local name.
+                    let wanted = if receiver.is_none() && i.name == "default" {
+                        "default"
+                    } else {
+                        wanted
+                    };
+                    for module in self.js_modules(origin, &i.module) {
+                        self.js_export(module, wanted, n, 0, &mut exported);
+                    }
+                }
+                unresolved |= exported.uncertain;
+                found = !exported.hits.is_empty() || !exported.modules.is_empty();
+                for hit in exported.hits {
+                    if !hits
+                        .iter()
+                        .any(|&(file, def)| std::ptr::eq(file, hit.0) && std::ptr::eq(def, hit.1))
+                    {
+                        hits.push(hit);
+                    }
+                }
+                for module in exported.modules {
+                    if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
+                        modules.push(module);
+                    }
+                }
+                if hits.len() > LIMIT {
+                    return Some(answer(hits, Badge::BestMatches));
+                }
+            }
+            for (other, d) in self
+                .candidates(f, wanted)
+                .filter(|_| family(g) != Grammar::Typescript)
+            {
                 if !accepts_use(g, n, d.kind) {
                     continue;
                 }
@@ -332,6 +382,139 @@ impl Index {
     }
 }
 
+/// What a JavaScript or TypeScript module exports under one name.
+struct Exported<'a> {
+    hits: Vec<Hit<'a>>,
+    // A module that is the answer itself: an anonymous default, or the
+    // namespace of `export * as ns`.
+    modules: Vec<&'a File>,
+    // A re-export leaves the snapshot or the chain is too long, so a part of
+    // the answer may be missing.
+    uncertain: bool,
+    seen: HashSet<(*const File, &'a str)>,
+    // The language of the use.
+    grammar: Grammar,
+}
+
+// The extensions a module path can leave out, in the files the index reads.
+const JS_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
+
+impl Index {
+    /// The files that relative module path `module` names from `f`: the path
+    /// itself, with an extension, or its `index` file. `./x.js` also names
+    /// `x.ts`, which compiles to it.
+    fn js_modules(&self, f: &File, module: &str) -> Vec<&File> {
+        let Some(target) = relative(directory(&f.path), module) else {
+            return Vec::new();
+        };
+        let compiled = target.strip_suffix(".js");
+        let stems = [Some(&*target), compiled].into_iter().flatten();
+        let paths = std::iter::once(target.clone())
+            .chain(stems.flat_map(|stem| JS_EXTENSIONS.map(|e| format!("{stem}.{e}"))))
+            .chain(JS_EXTENSIONS.map(|e| format!("{target}/index.{e}")));
+        let mut files: Vec<&File> = Vec::new();
+        for path in paths {
+            if let Some(&id) = self.paths.get(&path) {
+                let other = &self.files[id];
+                if !files.iter().any(|&m| std::ptr::eq(m, other)) {
+                    files.push(other);
+                }
+            }
+        }
+        files
+    }
+
+    /// Collect what module `m` exports as `name` for the use `n`: its own
+    /// exported declarations, then its export lists and named re-exports,
+    /// and only when those have no such name, its `export *` modules.
+    fn js_export<'a>(
+        &'a self,
+        m: &'a File,
+        name: &'a str,
+        n: &Occurrence,
+        depth: u8,
+        out: &mut Exported<'a>,
+    ) {
+        if depth > 32 {
+            out.uncertain = true;
+            return;
+        }
+        if !out.seen.insert((std::ptr::from_ref(m), name)) {
+            return;
+        }
+        let g = out.grammar;
+        let before = (out.hits.len(), out.modules.len());
+        let exports = &m.symbols.js_exports;
+        let byte = |d: &Definition| m.symbols.names[d.pos as usize].byte;
+        let top = |d: &&Definition| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind);
+        // `export function`, and `exports.name =` in CommonJS, but not
+        // `export default function name`.
+        let defaults = exports
+            .iter()
+            .filter_map(|e| e.declaration)
+            .collect::<Vec<_>>();
+        for d in m.named(name).filter(top) {
+            if d.exported && !defaults.contains(&byte(d)) {
+                out.hits.push((m, d));
+            }
+        }
+        for e in exports.iter().filter(|e| *e.name == *name) {
+            match (&e.module, &*e.local) {
+                (None, "") => out.modules.push(m),
+                (None, local) => {
+                    let found = out.hits.len();
+                    // A declaration of the module, not an object's member.
+                    let declared = m.named(local).filter(top).filter(|d| !d.js_member);
+                    out.hits.extend(declared.map(|d| (m, d)));
+                    if out.hits.len() > found {
+                        continue;
+                    }
+                    // `import { a } from "./a"; export { a };`
+                    for i in m.symbols.imports.iter().filter(|i| *i.alias == *local) {
+                        self.js_reexport(m, &i.module, &i.name, n, depth, out);
+                    }
+                }
+                (Some(module), local) => self.js_reexport(m, module, local, n, depth, out),
+            }
+        }
+        if name != "default" && (out.hits.len(), out.modules.len()) == before {
+            for e in exports.iter().filter(|e| &*e.name == "*") {
+                if let Some(module) = &e.module {
+                    self.js_reexport(m, module, name, n, depth, out);
+                }
+            }
+        }
+    }
+
+    /// Follow `module`, as `m` names it, for `name`, or for the module
+    /// itself when `name` is `*`.
+    fn js_reexport<'a>(
+        &'a self,
+        m: &'a File,
+        module: &str,
+        name: &'a str,
+        n: &Occurrence,
+        depth: u8,
+        out: &mut Exported<'a>,
+    ) {
+        let targets = if module.starts_with('.') {
+            self.js_modules(m, module)
+        } else {
+            Vec::new()
+        };
+        if targets.is_empty() {
+            out.uncertain = true;
+        }
+        for target in targets {
+            if name == "*" {
+                out.modules.push(target);
+            } else {
+                self.js_export(target, name, n, depth + 1, out);
+            }
+        }
+    }
+}
+
 fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
@@ -370,15 +553,6 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
             }
         }
 
-        Typescript if m.starts_with('.') && d.exported && i.name != "default" => {
-            let Some(target) = relative(dir, m) else {
-                return false;
-            };
-            path == target
-                || stem == target
-                || stem.strip_suffix("/index") == Some(&target)
-                || target.strip_suffix(".js") == Some(stem)
-        }
         Python => {
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
             python_stems(dir, m).iter().any(|s| s == stem)

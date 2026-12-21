@@ -5,13 +5,13 @@
 import { read, limit, save, hidden } from "./store";
 
 export const data = read();
-//                  ^ jump read; known failure: gets list read
+//                  ^ jump read
 
 export const most = limit;
-//                  ^ jump limit; known failure: gets list limit
+//                  ^ jump limit
 
 export const saved = save();
-//                   ^ jump write; known failure: gets nothing
+//                   ^ jump write
 
 // The module declares `hidden` but does not export it. The import cannot
 // bind it, so the reader gets the declarations of that name to choose from.
