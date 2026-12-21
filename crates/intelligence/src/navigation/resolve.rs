@@ -490,11 +490,79 @@ impl Index {
             {
                 return result;
             }
+            if g == Php
+                && let Some(result) = self.php_captured(f, n, known)
+            {
+                return result;
+            }
             if let Some(result) = self.lexical(f, n, known) {
                 return result;
             }
         }
         self.ranked(f, n, known, expand, hint)
+    }
+
+    /// Inside a closure that captures `$x` with `use ($x)` and also assigns
+    /// it, a read can mean either value, so it lists what the capture names
+    /// and the closure's assignments. Where the closure does not assign it,
+    /// both are the same answer.
+    fn php_captured<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        known: bool,
+    ) -> Option<Answer<'a>> {
+        if !f.symbols.php_captured_names.contains(&*n.name) {
+            return None;
+        }
+        // An arrow function is part of the closure around it.
+        let (_, captured) = (f.symbols.php_closures.iter())
+            .filter(|(body, _)| body.contains(&n.byte))
+            .min_by_key(|(body, _)| body.end - body.start)?;
+        let capture = captured.iter().find_map(|byte| {
+            (f.symbols.names.binary_search_by_key(byte, |o| o.byte))
+                .ok()
+                .map(|i| &f.symbols.names[i])
+                .filter(|o| o.name == n.name)
+        })?;
+        // A declaration, a parameter of a closure inside too, names itself.
+        let declares = (f.named(&n.name)).any(|d| f.symbols.names[d.pos as usize].byte == n.byte);
+        if declares || !accepts_use(Grammar::Php, n, Kind::Variable) {
+            return None;
+        }
+        let outer = self
+            .php_captured(f, capture, known)
+            .or_else(|| self.lexical(f, capture, known))?;
+        let inner = self.lexical(f, n, known)?;
+        let targets = |a: Answer<'a>| match a {
+            Answer::Jump { badge, target } => Some((badge, vec![target])),
+            Answer::Matches {
+                badge,
+                targets,
+                truncated: false,
+            } => Some((badge, targets)),
+            _ => None,
+        };
+        let (badge, mut all) = targets(outer)?;
+        let (inner_badge, inner) = targets(inner)?;
+        for t in inner {
+            if !all.iter().any(|a| a.path == t.path && a.span == t.span) {
+                all.push(t);
+            }
+        }
+        if all.len() < 2 {
+            return None;
+        }
+        let badge = if badge == Badge::BestMatches || inner_badge == Badge::BestMatches {
+            Badge::BestMatches
+        } else {
+            Badge::Scoped
+        };
+        Some(Answer::Matches {
+            badge,
+            targets: all,
+            truncated: false,
+        })
     }
 
     /// `self::RATE`, `Tax::RATE` and `Suit::Hearts` name a constant or enum

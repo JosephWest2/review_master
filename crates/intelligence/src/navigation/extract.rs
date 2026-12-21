@@ -375,6 +375,8 @@ impl Grammar {
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
             php_defines: vec![],
+            php_closures: vec![],
+            php_captured_names: Default::default(),
             declared_imports: Vec::new(),
             python_defaults: Vec::new(),
         };
@@ -437,6 +439,30 @@ impl Grammar {
                     methods.includes.push((rust::scope(&stack), path));
                 }
                 rust::record_root(&mut out, node, &stack, source);
+            }
+            if self == Grammar::Php
+                && matches!(
+                    kind,
+                    "anonymous_function" | "anonymous_function_creation_expression"
+                )
+                && let Some(body) = node.child_by_field_name("body")
+            {
+                let mut cursor = node.walk();
+                let clause = (node.children(&mut cursor))
+                    .find(|c| c.kind() == "anonymous_function_use_clause");
+                let captured = clause.map_or(vec![], |clause| {
+                    let mut cursor = clause.walk();
+                    (clause.named_children(&mut cursor))
+                        .filter(|v| v.kind() == "variable_name")
+                        .filter_map(|v| v.named_child(0))
+                        .map(|name| {
+                            let text = &source[name.byte_range()];
+                            out.php_captured_names.insert(text.into());
+                            name.start_byte() as u32
+                        })
+                        .collect()
+                });
+                out.php_closures.push((range(body), captured));
             }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;

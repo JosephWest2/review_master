@@ -23,7 +23,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | --- | --- | --- | --- | --- |
 | Class, interface or trait | `namespace Reports; new Bill()` with `Bill` in another file | Yes. A class in the same namespace jumps from any directory. Several give a list. | Works | `php.imp.namespace-siblings` |
 | Function | `function helper() {}` then `helper();` | Yes. A call in the same file jumps to it. | Works | `all.def.lexical-scope-jump` |
-| Variable | `$local = 3; use($local);` | Yes, in the whole function. A variable assigned more than once gives a list of every assignment. `foreach` keys and values bind, by reference too. † | List | `php.def.function-wide-variables` |
+| Variable | `$local = 3; use($local);` | Yes, in the whole function. A variable assigned more than once gives a list of every assignment. `foreach` keys and values bind, by reference too. Inside a closure that captures `$x` with `use ($x)` and also assigns it, a read lists what the capture names and the closure's assignments. † | List | `php.def.function-wide-variables` |
 | Array destructuring | `[$first, $second] = $items;`, `list($a, $b) = $items;`, `foreach ($rows as [$a, $b])` | Yes, as an assignment of each element's variable. A key before `=>` is a use. A closure's `use ($a)` still names the enclosing `$a`. | Works | `php.def.array-destructuring` |
 | Closure `use` and arrow-function parameters | `function ($v) use ($k) { return $v * $k; }`, `fn($w) => $w + $k` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
 | Catch variable | `catch (Exception $e) { log($e); }` | Yes, inside its catch clause. A use after the clause does not find it. | Works | `php.def.catch-variable` |

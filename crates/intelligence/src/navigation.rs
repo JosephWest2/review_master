@@ -300,6 +300,10 @@ pub struct Symbols {
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
     // Each PHP `define('NAME', …)` name and the innermost block around it.
     php_defines: Vec<(u32, std::ops::Range<u32>)>,
+    // Each PHP closure's body and where each by-value `use ($x)` name is.
+    php_closures: Vec<(std::ops::Range<u32>, Vec<u32>)>,
+    // The names those `use ($x)` capture.
+    php_captured_names: HashSet<Box<str>>,
 }
 
 // What a C++ file that parsed cleanly says about the classes and namespaces
