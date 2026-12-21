@@ -1408,7 +1408,8 @@ export async function visibleDestinations(page, review, window) {
             sides &&
             (box.top >= top - 1 ||
               (!strict &&
-                band < need &&
+                // Rounding and the list's own 2 px make the boundary soft.
+                band < need + 4 &&
                 box.top >= 0 &&
                 box.top >= Math.min(top, avoid[0]?.top ?? top) - 4 - need - 2)),
           arrow: !!name || !el.dataset.arrow,
