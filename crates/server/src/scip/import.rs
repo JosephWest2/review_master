@@ -15,6 +15,17 @@ use std::{
 
 const MAX_INPUT: usize = 128 << 20;
 
+// The document does not fit the saved file: another tree, or an exporter
+// mistake on one line. The parser answers for that file.
+#[derive(Debug)]
+struct Mismatch(&'static str);
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Mismatch {}
+
 // SCIP counts code units. The reader counts scalars and uses one-based
 // inclusive spans. Build a map only for non-ASCII lines that need one.
 struct Source<'a> {
@@ -37,8 +48,13 @@ impl<'a> Source<'a> {
             units: HashMap::new(),
         })
     }
-    fn column(&mut self, row: usize, at: usize) -> Result<(usize, usize)> {
-        let s = self.lines.get(row).context("SCIP line outside the file")?;
+    // None: the export states no encoding and the position follows a
+    // non-ASCII character, so its column cannot be read without guessing.
+    fn column(&mut self, row: usize, at: usize) -> Result<Option<(usize, usize)>> {
+        let s = self
+            .lines
+            .get(row)
+            .ok_or(Mismatch("SCIP line outside the file"))?;
         let units = self.units.entry(row).or_insert_with(|| {
             if s.is_ascii() {
                 return vec![];
@@ -56,18 +72,21 @@ impl<'a> Source<'a> {
             units
         });
         if units.is_empty() {
-            ensure!(at <= s.len(), "SCIP column outside the line");
-            return Ok((at, at));
+            if at > s.len() {
+                Err(Mismatch("SCIP column outside the line"))?;
+            }
+            return Ok(Some((at, at)));
         }
-        let col = units
-            .binary_search_by_key(&at, |v| v.0)
-            .ok()
-            .context("SCIP column outside a character boundary")?;
-        ensure!(
-            self.encoding != 0 || col == at,
-            "Missing SCIP encoding for a non-ASCII column"
-        );
-        Ok((col, units[col].1))
+        let found = units.binary_search_by_key(&at, |v| v.0).ok();
+        if self.encoding == 0 {
+            // UTF-8, UTF-16 and UTF-32 agree only up to the first non-ASCII
+            // character. scip-python, for one, states no encoding.
+            return Ok(found
+                .filter(|&col| col == at)
+                .map(|col| (col, units[col].1)));
+        }
+        let col = found.ok_or(Mismatch("SCIP column outside a character boundary"))?;
+        Ok(Some((col, units[col].1)))
     }
 }
 
@@ -179,10 +198,9 @@ impl Import {
     ) -> Result<()> {
         self.locals.clear();
         let supplied = !doc.text.is_empty();
-        ensure!(
-            !supplied || doc.text == text,
-            "SCIP source text differs from the snapshot"
-        );
+        if supplied && doc.text != text {
+            Err(Mismatch("SCIP source text differs from the snapshot"))?;
+        }
         let mut source = Source::new(text, doc.position_encoding)?;
         for sym in doc.symbols {
             self.describe(sym, false)?;
@@ -203,8 +221,11 @@ impl Import {
                 continue;
             }
             let [line, a, end, b] = site.bounds()?;
-            let (first, i) = source.column(line, a)?;
-            let (last, j) = source.column(end, b)?;
+            let (Some((first, i)), Some((last, j))) =
+                (source.column(line, a)?, source.column(end, b)?)
+            else {
+                continue;
+            };
             if end != line || first >= last || j - i > 512 {
                 continue;
             }
@@ -221,17 +242,19 @@ impl Import {
             let mut name = spelling(word);
             if self.typescript {
                 name = name.trim_matches(['\'', '"']);
-                // scip-typescript links the class name in "new Rows()" to
-                // the constructor keyword. Only accept the stated owner.
-                if evidence.display.terminal == "<constructor>"
-                    && (if def {
-                        name == "constructor"
-                    } else {
-                        evidence.display.owner.as_deref() == Some(word)
-                    })
-                {
-                    name = "<constructor>";
-                }
+            }
+            // scip-typescript links the class name in "new Rows()" to the
+            // constructor keyword. scip-java declares every constructor,
+            // implicit ones too, on the class name. Only accept the owner.
+            let constructor = evidence.display.terminal.as_str();
+            if matches!(constructor, "<constructor>" | "<init>")
+                && (def && name == "constructor" || evidence.display.owner.as_deref() == Some(word))
+            {
+                name = if constructor == "<init>" {
+                    "<init>"
+                } else {
+                    "<constructor>"
+                };
             }
             if def && !supplied && evidence.name.is_empty() {
                 // Some exporters (including scip-typescript) omit both
@@ -257,11 +280,10 @@ impl Import {
                 previous = Some(line);
             }
             if def {
-                ensure!(
-                    supplied || evidence.name.is_empty() || name == evidence.name,
-                    "SCIP definition differs from the snapshot at line {}",
-                    line + 1
-                );
+                if !(supplied || evidence.name.is_empty() || name == evidence.name) {
+                    Err(Mismatch("SCIP definition differs from the snapshot"))
+                        .with_context(|| format!("line {}", line + 1))?;
+                }
                 if evidence.name.is_empty() {
                     evidence.name = name.to_owned();
                 }
@@ -290,6 +312,7 @@ pub(super) struct Stats {
     pub tool: String,
     pub documents: usize,
     pub occurrences: usize,
+    pub skipped: Vec<String>,
 }
 
 pub(super) fn compile(
@@ -317,6 +340,7 @@ pub(super) fn compile(
     ensure!(bytes.len() <= MAX_INPUT, "SCIP file exceeds 128 MiB");
     let index = wire::read(Bytes::from(bytes)).context("Cannot read SCIP")?;
     let mut input = BTreeMap::new();
+    let mut skipped = Vec::new();
     for (path, data) in index.documents {
         ensure!(
             !path.is_empty()
@@ -325,11 +349,16 @@ pub(super) fn compile(
                 && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
             "Invalid relative path in SCIP"
         );
-        let entry = snapshot
+        // Indexers also export generated files, such as C# obj/ sources.
+        // The reader cannot show what the snapshot does not hold.
+        let Some(entry) = snapshot
             .files()
             .get(&path)
             .filter(|e| matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable())
-            .with_context(|| format!("SCIP document {path:?} is not a saved source file"))?;
+        else {
+            skipped.push(format!("{path}: not a saved source file in this snapshot"));
+            continue;
+        };
         ensure!(
             input.insert(path, (entry.size, data)).is_none(),
             "Duplicate SCIP document"
@@ -352,7 +381,7 @@ pub(super) fn compile(
     for external in index.external {
         import.describe(wire::Symbol::decode(external)?, true)?;
     }
-    let documents = input.len();
+    let documents = input.len() + skipped.len();
     let mut entries = input.into_iter().peekable();
     let mut id = 0;
     while entries.peek().is_some() {
@@ -375,10 +404,19 @@ pub(super) fn compile(
         for ((name, (_, record)), bytes) in batch.into_iter().zip(blobs) {
             let bytes = bytes.context("SCIP document exceeds the snapshot limits")?;
             let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
-            import
-                .document(&transaction, id, wire::Document::decode(record)?, text)
-                .with_context(|| format!("SCIP document {name:?}"))?;
-            id += 1;
+            match import.document(&transaction, id, wire::Document::decode(record)?, text) {
+                Ok(()) => id += 1,
+                Err(e) if e.downcast_ref::<Mismatch>().is_some() => {
+                    // The reader numbers files by position, so the next
+                    // document takes this id.
+                    transaction.execute_batch(&format!(
+                        "DELETE FROM sites WHERE file={id}; DELETE FROM excerpts WHERE file={id};
+                        DELETE FROM files WHERE id={id};"
+                    ))?;
+                    skipped.push(format!("{name}: {e:#}"));
+                }
+                Err(e) => return Err(e.context(format!("SCIP document {name:?}"))),
+            }
         }
     }
     {
@@ -445,11 +483,15 @@ pub(super) fn compile(
     )?;
     let occurrences: usize =
         transaction.query_row("SELECT count(*) FROM sites", [], |row| row.get(0))?;
+    if let (0, Some(first)) = (occurrences, skipped.first()) {
+        anyhow::bail!("No SCIP document matches this snapshot. The first: {first}");
+    }
     ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
     transaction.commit()?;
     Ok(Stats {
         tool: clipped(&index.tool, 128).into(),
-        documents,
+        documents: documents - skipped.len(),
         occurrences,
+        skipped,
     })
 }

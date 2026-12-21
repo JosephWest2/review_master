@@ -138,7 +138,7 @@ macro_rules! operations {
 
 operations! {
     AttachIndex, "attach_index", "index attach", "Attach a prebuilt SCIP file to a Git snapshot for precise definitions, references and documentation. Supply the commit used to generate it and an absolute local file path.",
-        &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool"];
+        &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
         &["repo","commit"], &[], &["commit","tree","removed"];
     Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",

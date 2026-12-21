@@ -63,6 +63,9 @@ pub(crate) fn change(
         result["documents"] = json!(stats.documents);
         result["occurrences"] = json!(stats.occurrences);
         result["tool"] = json!(stats.tool);
+        // Each is "path: reason". Ten show the pattern; the count is exact.
+        result["skipped"] = json!(stats.skipped.len());
+        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
     } else {
         result["removed"] = json!(match fs::remove_file(target) {
             Ok(()) => true,

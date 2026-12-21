@@ -155,6 +155,123 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 }
 
 #[test]
+fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
+    // scip-python states no encoding. A name after "é" could be at UTF-8
+    // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
+    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\n")]);
+    let d = doc(
+        "a.py",
+        vec![
+            record("local 0", true, &[0, 0, 1]),
+            record("local 0", false, &[0, 13, 14]),
+            record("local 0", false, &[0, 12, 13]),
+            record("local 0", false, &[1, 4, 5]),
+        ],
+    );
+    assert_eq!(f.attach(&[d]).unwrap()["occurrences"], 2);
+    let db = f.open();
+    let file = db.file("a.py", None).unwrap();
+    assert!(file.lookup(1, 14, false, 0).is_none());
+    let (_, Answer::Jump { target, .. }) = file.lookup(2, 5, false, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!((target.span.line, target.span.columns), (1, [1, 1]));
+}
+
+#[test]
+fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
+    // scip-python declares PEP 695 classes at the wrong place. One such
+    // line in django must not refuse the other 7,000 files.
+    let f = Fixture::new(&[("a.py", "class A[T]: pass\n"), ("b.py", "b = 1\nb\n")]);
+    let bad = doc(
+        "a.py",
+        vec![record("scip-python python x 1 a/A#", true, &[0, 8, 9])],
+    );
+    let mut bad_symbol = bad.clone();
+    bad_symbol.symbols.push(wire::Symbol {
+        symbol: "scip-python python x 1 a/A#".into(),
+        display_name: "A".into(),
+        ..Default::default()
+    });
+    let good = doc(
+        "b.py",
+        vec![
+            record("local 0", true, &[0, 0, 1]),
+            record("local 0", false, &[1, 0, 1]),
+        ],
+    );
+    // scip-dotnet also exports generated sources from the ignored obj/.
+    let generated = doc("obj/Usings.g.cs", vec![record("local 0", true, &[0, 0, 1])]);
+    let result = f.attach(&[bad_symbol.clone(), good, generated]).unwrap();
+    assert_eq!(
+        (result["documents"].as_u64(), result["occurrences"].as_u64()),
+        (Some(1), Some(2))
+    );
+    assert_eq!(result["skipped"], 2);
+    let skipped = result["skipped_files"].to_string();
+    assert!(
+        skipped.contains("a.py: line 1: SCIP definition differs"),
+        "{skipped}"
+    );
+    assert!(
+        skipped.contains("obj/Usings.g.cs: not a saved source file"),
+        "{skipped}"
+    );
+    let db = f.open();
+    assert!(
+        db.file("a.py", None).is_err() || db.file("a.py", None).unwrap().links().next().is_none()
+    );
+    // Files are numbered by position: b.py must keep its own answers.
+    let file = db.file("b.py", None).unwrap();
+    let (_, Answer::Jump { target, .. }) = file.lookup(2, 1, false, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!((target.path, target.span.line), ("b.py", 1));
+    // An export of another tree matches nothing, and says why.
+    let error = f.attach(&[bad_symbol]).unwrap_err().to_string();
+    assert!(
+        error.contains("No SCIP document matches this snapshot"),
+        "{error}"
+    );
+}
+
+#[test]
+fn java_constructors_are_declared_on_the_class_name() {
+    // scip-java declares an implicit constructor on the class name, with
+    // the display name <init>. It must not make the file look stale.
+    let f = Fixture::new(&[("A.java", "class A {}\nclass B { A a = new A(); }\n")]);
+    let class = "scip-java maven . . p/A#";
+    let init = "scip-java maven . . p/A#`<init>`().";
+    let mut d = doc(
+        "A.java",
+        vec![
+            record(class, true, &[0, 6, 7]),
+            record(init, true, &[0, 6, 7]),
+            record(class, false, &[1, 10, 11]),
+            record(init, false, &[1, 20, 21]),
+        ],
+    );
+    for (symbol, name) in [(class, "A"), (init, "<init>")] {
+        d.symbols.push(wire::Symbol {
+            symbol: symbol.into(),
+            display_name: name.into(),
+            ..Default::default()
+        });
+    }
+    let result = f.attach(&[d]).unwrap();
+    assert_eq!(
+        (result["skipped"].as_u64(), result["occurrences"].as_u64()),
+        (Some(0), Some(4))
+    );
+    let db = f.open();
+    let file = db.file("A.java", None).unwrap();
+    let (_, Answer::Jump { target, .. }) = file.lookup(2, 21, false, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!((target.span.line, target.span.columns), (1, [7, 7]));
+}
+
+#[test]
 fn reject_mismatched_source_offsets_and_paths_before_replacing_an_attachment() {
     let f = Fixture::new(&[("a.rs", "🍐 name\n")]);
     let mut valid = doc("a.rs", vec![record("local 0", true, &[0, 5, 9])]);
