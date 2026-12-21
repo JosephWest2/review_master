@@ -30,6 +30,8 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["server","http1"] }
 hyper-util = { version = "0.1", features = ["tokio","service"] }
 tempfile = "3"
+prost = "0.14"
+rusqlite = { version = "0.37", features = ["bundled"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util","test-util"] }
 

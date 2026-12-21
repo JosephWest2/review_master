@@ -18,6 +18,8 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  for (let n = 1; n <= 7; n++)
+    file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
@@ -204,7 +206,7 @@ foreign = "1"
         "  const local = input;",
         `  /* 🍐 */ math.compute(local + ${n});`,
         "  obj.find();",
-        "  obj.only();",
+        "  obj.only(); obj.pick();",
         "remote();",
         "/** Doubles the argument. */",
         "function twice(x: number) { return x * 2; }",
@@ -271,7 +273,7 @@ async function nameBox(scope, line, name, side) {
   }, name);
 }
 
-async function moveToName(page, line, name, side, scope = page.locator(".code")) {
+export async function moveToName(page, line, name, side, scope = page.locator(".code")) {
   const { x, top, bottom } = await nameBox(scope, line, name, side);
   const y = (top + bottom) / 2;
   await page.mouse.move(x, y);
@@ -609,7 +611,8 @@ export async function followNames(page) {
     await page.locator(".item.current").filter({ hasText: "main.ts" }).waitFor();
     await press("b");
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
-    await point(page, "math.compute", "local");
+    await moveToName(page, "math.compute", "local", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await press("g");
     await active("lib.ts", "head", 3);
     await page.goBack();
@@ -644,6 +647,8 @@ export async function followNames(page) {
       .hover();
     assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await point(page, "remote()", "remote");
+    await card.filter({ hasText: "External" }).waitFor();
+    assert.match(await card.textContent(), /remote.*external/i);
     await press("g");
     await page
       .locator(".followMessage")
@@ -660,14 +665,60 @@ export async function followNames(page) {
     for (const [name, key, n] of [
       ["find", "g", 2],
       ["only", "v", 1],
+      ["pick", "g", 7],
     ]) {
       await point(page, `obj.${name}`, name);
+      await card.locator(".candidateRow").first().waitFor();
+      assert.equal(await card.locator(".candidateRow").count(), Math.min(5, n));
+      if (n > 5) assert.match(await card.textContent(), /Showing 5 of 7/);
+      assert.match(await card.textContent(), /Possible definitions/);
+      const paths = await card.locator(".candidatePath bdi").allTextContents();
       const before = await readingPosition(page);
       await press(key);
-      await page.locator(".locations .provenance").filter({ hasText: "Best matches" }).waitFor();
-      assert.equal(await page.locator(".results button").count(), n);
+      const definitions = page.locator(".locations.definitionPanel");
+      await definitions.filter({ hasText: "Possible definitions" }).waitFor();
+      const choices = definitions.locator(".results button.candidateRow");
+      assert.equal(await choices.count(), n);
+      const files = await choices.locator(".candidatePath bdi").allTextContents();
+      assert.deepEqual(files.slice(0, paths.length), paths);
+      // The stream holds the card's five rows. A longer list is fetched whole.
+      assert.equal(requests.includes("definition"), n > 5, "Go and Peek reuse short hover lists");
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
       await checkOverlay(before);
+      if (name === "pick") {
+        const pinned = await definitions.elementHandle();
+        const uses = page.locator(".locations.usagePanel").filter({ hasText: "Where used · pick" });
+        // A new command can replace a slow Where used lookup. The same
+        // card must survive the switch, even before the first page arrives.
+        const url = "**/owner/navigation";
+        const hold = async (route) => {
+          // Leave just the uses request paused for Go to cancel.
+          if (route.request().postDataJSON().action !== "references") return route.continue();
+        };
+        await page.route(url, hold);
+        try {
+          await press("w");
+          await uses.getByText("Finding uses…").waitFor();
+          assert.ok(await uses.evaluate((el, previous) => el === previous, pinned));
+          await Promise.all([
+            page.waitForEvent(
+              "requestfailed",
+              (req) =>
+                req.url().endsWith("/owner/navigation") &&
+                req.postDataJSON().action === "references",
+            ),
+            press("g"),
+          ]);
+          await choices.first().waitFor();
+          assert.ok(await definitions.evaluate((el, previous) => el === previous, pinned));
+        } finally {
+          await page.unroute(url, hold);
+        }
+        await press("w");
+        await uses.locator(".results button").first().waitFor();
+        assert.ok(await uses.evaluate((el, previous) => el === previous, pinned));
+        assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+      }
       if (key === "v") await press("Escape");
       else await closeList.click();
       await closeList.waitFor({ state: "hidden" });
@@ -675,16 +726,22 @@ export async function followNames(page) {
     }
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
-    await point(page, "math.compute", "local");
+    await moveToName(page, "math.compute", "local", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     assert.equal(await card.count(), 0);
     const selection = await readingPosition(page);
     assert.deepEqual(selection.selected, ["compute"]);
     await press("w");
-    await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    await page.locator(".locations .provenance").filter({ hasText: "Possible uses" }).waitFor();
     await checkOverlay(selection);
-    const hits = await page.locator(".results button").allTextContents();
-    assert.match(hits[0], /Changed/);
-    assert.match(hits[1], /uses\.ts/);
+    const hits = page.locator(".results button");
+    assert.match(await hits.first().textContent(), /Changed/);
+    assert.match(await hits.first().locator("code").textContent(), /math\.compute\(local \+ \d+\)/);
+    assert.match(await hits.nth(1).getAttribute("title"), /uses\.ts/);
+    assert.deepEqual(await page.locator(".results .usageFile").allTextContents(), [
+      "main.ts",
+      "uses.ts",
+    ]);
     const more = page.getByRole("button", { name: "More uses" });
     await more.click();
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
@@ -701,10 +758,10 @@ export async function followNames(page) {
     await active("uses.ts", "head", 67);
     await page.goBack();
     await active("uses.ts", "head", 68);
-    assert.match(await banner.textContent(), /Syntactic uses · head · line 68/);
+    assert.match(await banner.textContent(), /Possible uses · head · line 68/);
     await page.goForward();
     await active("uses.ts", "head", 67);
-    assert.match(await banner.textContent(), /Syntactic uses · head · line 67/);
+    assert.match(await banner.textContent(), /Possible uses · head · line 67/);
     await closeList.click();
     await point(page, "compute(1)", "compute", "head", page.locator(".code .row.active"));
     const end = await readingPosition(page);
@@ -733,7 +790,12 @@ export async function followNames(page) {
         await page.locator(".locations").evaluate((panel) => {
           const box = panel.getBoundingClientRect();
           const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
-          return name.bottom <= box.top || name.top >= box.bottom;
+          return (
+            name.bottom <= box.top ||
+            name.top >= box.bottom ||
+            name.right <= box.left ||
+            name.left >= box.right
+          );
         }),
         "the results cover the highlighted destination",
       );
@@ -893,9 +955,10 @@ async function scrollPlacement(page, review) {
   }
 }
 
-// Wheel into a gap before the opening range. The previous calculation
-// leaves room beside it, but the longer comment needs a compact card.
-async function latePlacement(page, review, compact) {
+// When earlier rows load, the card makes room for the calculation just
+// above the name. The distant wrapped comment must not push it off to the
+// top of the window. scrollPlacement covers a long line beside the card.
+async function latePlacement(page, review, wrap) {
   const original = page.viewportSize();
   const release = Promise.withResolvers();
   const path = "**/owner/file_rows";
@@ -911,8 +974,8 @@ async function latePlacement(page, review, compact) {
     const code = page.locator('.code[aria-label="late.ts"]');
     await code.locator("#row-200").waitFor();
     const wrapped = await code.evaluate((el) => el.classList.contains("wrap"));
-    if (wrapped !== compact) await page.keyboard.press("y");
-    const active = page.locator(compact ? ".code.wrap" : ".code:not(.wrap)");
+    if (wrapped !== wrap) await page.keyboard.press("y");
+    const active = page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)");
     // Start at the request boundary so the wheel exposes the same gap
     // before row 200 regardless of how much context the item opened with.
     const top = await active.evaluate((el) => {
@@ -920,7 +983,7 @@ async function latePlacement(page, review, compact) {
       return el.scrollTop;
     });
     await active.hover();
-    await page.mouse.wheel(0, compact ? -350 : -150);
+    await page.mouse.wheel(0, wrap ? -350 : -150);
     await page.waitForFunction((top) => document.querySelector(".code").scrollTop < top, top);
     const [, y] = await point(page, "total + fee", "fee");
     const card = await page.locator(".signature:not(.aboveSource)").elementHandle();
@@ -939,9 +1002,9 @@ async function latePlacement(page, review, compact) {
     });
     assert.ok(result.connected);
     assert.ok(Math.abs(result.y - y) < 1);
-    assert.equal(result.compact, compact);
-    if (!compact) assert.equal(result.gap, 16);
-    if (wrapped !== compact) await page.keyboard.press("y");
+    assert.equal(result.compact, false);
+    assert.equal(result.gap, 16);
+    if (wrapped !== wrap) await page.keyboard.press("y");
   } finally {
     release.resolve();
     await page.unroute(path, hold);
@@ -1130,7 +1193,9 @@ export async function visibleDestinations(page, review, window) {
       : page.setViewportSize({ width, height });
   const press = (key) => page.keyboard.press(key);
   const file = page.locator(".code");
-  const results = page.locator(".locations .results");
+  const panel = page.locator(".locations");
+  const results = panel.locator(".results");
+  const preview = page.locator(".signature.candidateCard");
   const openFile = async (width, height, wrap, path) => {
     await resize(width, height);
     await page.goto(review.items[0].url);
@@ -1162,25 +1227,28 @@ export async function visibleDestinations(page, review, window) {
       .locator(".chosen small")
       .filter({ hasText: new RegExp(`^${line}$`) })
       .waitFor();
-    assert.ok(
-      await results.evaluate(async (list, word) => {
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-        const name = CSS.highlights.get("follow")?.values().next().value;
-        if (name?.toString() !== word) return false;
-        const ink = name.getBoundingClientRect();
-        const row = list.querySelector(".chosen").getBoundingClientRect();
-        const viewport = list.getBoundingClientRect();
-        return (
-          document
+    const check = await results.evaluate(async (list) => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const name = CSS.highlights.get("follow")?.values().next().value;
+      const ink = name?.getBoundingClientRect();
+      const row = list.querySelector(".chosen").getBoundingClientRect();
+      const viewport = list.getBoundingClientRect();
+      return {
+        marked: name?.toString(),
+        source:
+          !!ink &&
+          !!document
             .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
-            ?.closest(".code") &&
+            ?.closest(".code"),
+        result:
           row.top >= viewport.top - 1 &&
           row.bottom <= viewport.bottom + 1 &&
-          !!document.elementFromPoint(row.left + row.width / 2, row.bottom - 2)?.closest(".chosen")
-        );
-      }, word),
-      `hidden source or result at line ${line}`,
-    );
+          [row.top + 2, row.bottom - 2].every((y) =>
+            document.elementFromPoint(row.left + row.width / 2, y)?.closest(".chosen"),
+          ),
+      };
+    });
+    assert.deepEqual(check, { marked: word, source: true, result: true }, `line ${line}`);
   }
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -1218,7 +1286,297 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
     await uses();
   }
+  async function showPick(width, height, block = "center") {
+    await resize(width, height);
+    await page.goto(review.items[0].url);
+    const pick = page.locator("[data-side=head] .source").filter({ hasText: "obj.pick" }).first();
+    await pick.waitFor();
+    if (await page.locator(".code.split").count()) await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await pick.evaluate((el, block) => el.scrollIntoView({ block, inline: "center" }), block);
+    await painted();
+  }
+  async function previewPick(width, height, block) {
+    await showPick(width, height, block);
+    await point(page, "obj.pick", "pick");
+    await preview.filter({ hasText: "of 7" }).waitFor();
+  }
+  // An overflowing header can leave the list with a nominal 28px viewport
+  // entirely outside the card. Check the actual hit targets before clicking.
+  async function usable(line, word) {
+    await painted();
+    const name = await nameBox(file, line, word, "head");
+    const layout = await panel.evaluate((el, name) => {
+      const box = el.getBoundingClientRect();
+      const list = el.querySelector(".results");
+      const view = list.getBoundingClientRect();
+      const row = list.querySelector(".chosen") ?? list.querySelector("button");
+      function fits(node, bounds) {
+        const r = node.getBoundingClientRect();
+        return (
+          r.left >= bounds.left - 1 &&
+          r.right <= bounds.right + 1 &&
+          r.top >= bounds.top - 1 &&
+          r.bottom <= bounds.bottom + 1 &&
+          [r.top + 1, r.bottom - 1].every((y) =>
+            node.contains(document.elementFromPoint(r.left + r.width / 2, y)),
+          )
+        );
+      }
+      return {
+        panel:
+          box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth,
+        source: [name.top + 1, name.bottom - 1].every((y) =>
+          document.elementFromPoint(name.x, y)?.closest(".code"),
+        ),
+        controls: [...el.querySelectorAll(".locationHeader :is(button, select)")].every((node) =>
+          fits(node, box),
+        ),
+        result: fits(row, view) && fits(row, box),
+      };
+    }, name);
+    assert.deepEqual(layout, { panel: true, source: true, controls: true, result: true });
+  }
+  // With ample room beside the code, the hover itself should become the
+  // interactive list without jumping to another part of the window.
+  async function pin(key, release) {
+    const hover = await page.locator(".signature").elementHandle();
+    const { x, y } = await hover.boundingBox();
+    await press(key);
+    release?.resolve();
+    await results.locator("button").first().waitFor();
+    await painted();
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    assert.ok(await panel.evaluate((el, previous) => el === previous, hover));
+    const box = await panel.boundingBox();
+    assert.deepEqual([box.x, box.y], [x, y]);
+    const anchor = await panel.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+      const range = document.createRange();
+      const ends = Array.from(document.querySelectorAll(".code .source"), (source) => {
+        range.selectNodeContents(source);
+        return range.getBoundingClientRect().right;
+      });
+      const tip = getComputedStyle(el, "::before");
+      const y = box.top + el.clientTop + parseFloat(tip.top) + parseFloat(tip.height) / 2;
+      return {
+        gap: box.left - Math.max(...ends),
+        arrow:
+          tip.content !== "none" &&
+          tip.display !== "none" &&
+          parseFloat(tip.left) < 0 &&
+          parseFloat(tip.width) > 0 &&
+          y >= name.top &&
+          y <= name.bottom,
+      };
+    });
+    assert.ok(anchor.arrow && anchor.gap > 0 && anchor.gap <= 32, JSON.stringify(anchor));
+    return box;
+  }
   try {
+    await previewPick(1440, 900);
+    const paths = await preview.locator(".candidatePath bdi").allTextContents();
+    assert.equal(paths.length, 5);
+    const rowPositions = (list) =>
+      list.locator(".candidateRow").evaluateAll((rows) =>
+        rows.slice(0, 5).map((el) => {
+          const { x, y, height } = el.getBoundingClientRect();
+          return [x, y, height];
+        }),
+      );
+    const shownRows = await rowPositions(preview);
+    const pinned = await pin("g");
+    assert.deepEqual(await rowPositions(panel), shownRows);
+    assert.ok(await results.evaluate((el) => el.scrollWidth === el.clientWidth));
+    // Cross a different name on the way to the third choice. It must
+    // neither bring up a second hover nor change the pinned candidates.
+    await moveToName(page, "twice(local)", "twice", "head");
+    await painted();
+    assert.equal(await page.locator(".signature:visible").count(), 0);
+    assert.deepEqual(await panel.boundingBox(), pinned);
+    const choices = results.locator("button.candidateRow");
+    assert.equal(await choices.count(), 7);
+    const files = await choices.locator(".candidatePath bdi").allTextContents();
+    assert.deepEqual(files.slice(0, paths.length), paths);
+    // The pointer is over the card now. The last name it crossed was
+    // twice, but both commands here still refer to pick.
+    const sameCard = await panel.elementHandle();
+    await choices.nth(2).hover();
+    await press("w");
+    await panel
+      .filter({ hasText: "Where used · pick" })
+      .locator(".usageResults button")
+      .first()
+      .waitFor();
+    await press("g");
+    await choices.first().waitFor();
+    assert.ok(await panel.evaluate((el, previous) => el === previous, sameCard));
+    assert.deepEqual(await choices.locator(".candidatePath bdi").allTextContents(), files);
+    await choices.nth(2).click();
+    await page
+      .locator(`.code[aria-label="${paths[2]}"] .row.active`)
+      .filter({ hasText: "function pick" })
+      .waitFor();
+    assert.equal(await results.locator(".chosen .candidatePath bdi").textContent(), paths[2]);
+    await press("Escape");
+    await panel.waitFor({ state: "hidden" });
+
+    // Keep the panel still as the reader goes from one end of the file to
+    // the other and into another file. The selection moves inside the list.
+    await openFile(1440, 900, false, "uses.ts");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await point(page, "compute(1)", "compute", "head", file.locator('[data-row="9"]'));
+    await page.locator(".signature .documentation").waitFor();
+    await pin("w");
+    const more = panel.getByRole("button", { name: "More uses" });
+    await more.waitFor();
+    const position = () =>
+      panel.evaluate((el) =>
+        [el, ...el.querySelectorAll(".locationHeader button[aria-label]")].map((node) =>
+          node.getBoundingClientRect().toJSON(),
+        ),
+      );
+    const start = await position();
+    await more.click();
+    await panel.getByText("69", { exact: true }).waitFor();
+    assert.deepEqual(await position(), start);
+    await press("Shift+F8");
+    await visible(68, "compute");
+    assert.deepEqual(await position(), start);
+    await press("F8");
+    await page
+      .locator('.code[aria-label="main.ts"] .row.active')
+      .filter({ hasText: "math.compute" })
+      .waitFor();
+    await painted();
+    assert.deepEqual(await position(), start);
+    await results.locator("button").nth(1).click();
+    await visible(1, "compute");
+    assert.deepEqual(await position(), start);
+    await press("Escape");
+    await panel.waitFor({ state: "hidden" });
+
+    // A distant use on an unwrapped line can be off the right edge.
+    // Keep the compact panel still while revealing the exact occurrence.
+    await open(520, 385, false);
+    await painted();
+    const compact = await position();
+    for (let i = 0; i < 16; i++) await press("F8");
+    await visible(17);
+    assert.deepEqual(await position(), compact);
+    await press("Shift+F8");
+    await visible(16);
+    assert.deepEqual(await position(), compact);
+    await press("Escape");
+
+    // The hover can fit only part of the list here. Keep each declaration
+    // and its path together, and leave the pointed name unobstructed.
+    await previewPick(500, 380);
+    const shown = await preview.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+      const frame = el.querySelector(".candidateRows").getBoundingClientRect();
+      const rows = Array.from(el.querySelectorAll(".candidateRow")).filter(
+        (row) => row.offsetHeight,
+      );
+      return {
+        count: rows.length,
+        fits:
+          box.top >= 0 &&
+          box.bottom <= innerHeight &&
+          (box.bottom <= name.top || box.top >= name.bottom || box.left > name.right) &&
+          rows.every((row) => row.getBoundingClientRect().bottom <= frame.bottom),
+      };
+    });
+    assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
+    assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    const compactCard = await preview.elementHandle();
+    const compactBox = await compactCard.boundingBox();
+    await press("g");
+    await choices.first().waitFor();
+    assert.equal(await choices.count(), 7);
+    assert.ok(await panel.evaluate((el, previous) => el === previous, compactCard));
+    assert.deepEqual(await panel.boundingBox(), compactBox);
+    assert.ok(
+      await results.evaluate(
+        (el) =>
+          el.firstElementChild.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom,
+      ),
+      "the first definition and its path fit together",
+    );
+
+    for (const [width, height, block] of [
+      [360, 300, "end"],
+      [420, 320, "center"],
+    ]) {
+      await previewPick(width, height, block);
+      const hover = await preview.elementHandle();
+      for (const key of ["g", "w", "g"]) {
+        await press(key);
+        await results
+          .locator(key === "g" ? ".candidateRow" : ".usageGroup button")
+          .first()
+          .waitFor();
+        assert.ok(await panel.evaluate((node, card) => node === card, hover));
+        await usable("obj.pick", "pick");
+      }
+      const beforeClick = await position();
+      // A wider UI font can leave too little room for "7 matches".
+      // Only the count may shrink when the footer runs out of space.
+      const count = panel.locator(".locationCount");
+      await count.evaluate((el) => {
+        el.style.letterSpacing = "0.25rem";
+      });
+      assert.deepEqual(await position(), beforeClick);
+      await count.evaluate((el) => {
+        el.style.letterSpacing = "";
+      });
+      await choices.first().click();
+      await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
+      await usable("function pick", "pick");
+      assert.deepEqual(await position(), beforeClick);
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+
+      // The first jump adds a banner. Reopen with both More uses and
+      // Earlier lists present, with less room on either side of the name.
+      await showPick(width, height);
+      for (const selected of [false, true]) {
+        await file
+          .locator("[data-side=head] .source")
+          .filter({ hasText: "math.compute" })
+          .first()
+          .evaluate((el) => el.scrollIntoView({ block: "center", inline: "center" }));
+        await painted();
+        const name = await point(page, "math.compute", "compute");
+        // A selection opens the list without a preview to inherit.
+        if (selected) {
+          await page.mouse.dblclick(...name);
+          await page.locator(".signature").waitFor({ state: "hidden" });
+        }
+        await press("w");
+        await more.waitFor();
+        await panel.getByText("64", { exact: true }).waitFor();
+        await usable("math.compute", "compute");
+        const opening = await position();
+        await press("F8");
+        await results.locator(".chosen").waitFor();
+        await page.locator(".banner").filter({ hasText: "Possible uses" }).waitFor();
+        await usable("math.compute", "compute");
+        assert.deepEqual(await position(), opening);
+        await press("Shift+F8");
+        await visible(63, "compute");
+        assert.deepEqual(await position(), opening);
+        await press("F8");
+        await file.locator(".row.active").filter({ hasText: "math.compute" }).waitFor();
+        await usable("math.compute", "compute");
+        assert.deepEqual(await position(), opening);
+        await panel.getByRole("button", { name: "Close locations" }).click();
+      }
+    }
+
     await openFile(1280, 840, false, "contrast.ts");
     await press("Control+f");
     const price = page.getByLabel("Search in the file", { exact: true });
@@ -1234,9 +1592,27 @@ export async function visibleDestinations(page, review, window) {
     }
     await press("Escape");
 
-    // A draft in the head gutter sits directly beneath the first result.
+    // Put a draft directly beneath the first hit, accounting for the file
+    // heading and the Earlier lists control on each subsequent opening.
     await openFile(520, 385, false, "counts.ts");
-    await file.locator('[data-row="7"] [data-side=head] .source').hover();
+    await uses();
+    await press("Escape");
+    await uses();
+    await painted();
+    const beneath = await results
+      .locator("button")
+      .first()
+      .evaluate((hit) => {
+        const rect = hit.getBoundingClientRect();
+        const y = rect.top + rect.height / 2;
+        return Array.from(document.querySelectorAll(".code .row")).find((row) => {
+          const box = row.getBoundingClientRect();
+          return box.top <= y && y < box.bottom;
+        })?.dataset.row;
+      });
+    assert.ok(beneath, "first result is outside the code");
+    await press("Escape");
+    await file.locator(`[data-row="${beneath}"] [data-side=head] .source`).hover();
     await press("c");
     await page.locator(".blurb textarea").fill("Keep this draft");
     await press("Escape");
@@ -1422,7 +1798,8 @@ export async function visibleDestinations(page, review, window) {
     await open(1280, 840, true);
     await press("Escape");
     await page.mouse.dblclick(...(await point(page, "tally(16)", "tally")));
-    await point(page, "tally(16)", "args");
+    await moveToName(page, "tally(16)", "args", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await press("w");
     await page.locator(".locationHeader").filter({ hasText: "Where used · tally" }).waitFor();
     assert.ok(
@@ -1466,8 +1843,8 @@ export async function visibleDestinations(page, review, window) {
       "the list covered the unresolved keyboard target",
     );
     // Either the source or the destination can be painted before its links.
-    let heldPath = "locations.ts";
-    const release = Promise.withResolvers();
+    let heldPath = "main.ts";
+    let release = Promise.withResolvers();
     const wait = async (route) => {
       const input = route.request().postDataJSON();
       if (input.path !== heldPath || input.side !== "head" || input.action !== "links")
@@ -1487,6 +1864,22 @@ export async function visibleDestinations(page, review, window) {
     await page.route("**/owner/file_rows", pending);
     await page.route("**/owner/navigation", wait);
     try {
+      // Pin a resolving signature, then let the real file lookup deliver
+      // seven definitions. The card can grow from its opening edge.
+      await showPick(1440, 900);
+      await moveToName(page, "obj.pick", "pick", "head");
+      await page.locator(".signature").filter({ hasText: "Resolving" }).waitFor();
+      await pin("g", release);
+      assert.equal(await choices.count(), 7);
+      await usable("obj.pick", "pick");
+      const opening = await position();
+      await press("Shift+F8");
+      await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
+      await usable("function pick", "pick");
+      assert.deepEqual(await position(), opening);
+
+      heldPath = "locations.ts";
+      release = Promise.withResolvers();
       await openFile(520, 385, true, heldPath);
       const box = await nameBox(file, "tally(5)", "tally", "head");
       await page.mouse.move(box.x, box.bottom - 1);
@@ -1612,33 +2005,36 @@ export async function lateAnswers(page, review) {
     if (action === "links" && side === "head") {
       if (offset) {
         resumed = true;
+        pause.resolve();
+        await release.promise;
         return route.continue();
       }
       const response = await route.fetch();
       const batch = await response.json();
       if (!batch.pending) {
-        batch.links = batch.links.slice(0, 2);
-        batch.next = 2;
+        batch.links = batch.links.filter((link) => link.line < 6);
+        batch.next = batch.links.length;
       }
       return route.fulfill({ response, json: batch });
     }
-    if (action === "definition") {
-      const response = await route.fetch();
-      pause.resolve();
-      await release.promise;
-      return route.fulfill({ response });
-    }
+    assert.notEqual(action, "definition", "Go should reuse the file's pending lookup");
     return route.continue();
   });
   try {
     await page.goto(review.items[0].url);
-    await point(page, "obj.find", "find");
+    await pause.promise;
+    await moveToName(page, "obj.find", "find", "head");
+    await page.locator(".signature").filter({ hasText: "Resolving" }).waitFor();
     assert.equal(resumed, true);
     await page.keyboard.press("g");
-    await pause.promise;
+    assert.equal(await page.locator(".followMessage").count(), 0);
     await point(page, "math.compute", "compute");
     assert.equal(await page.locator(".documentation").textContent(), "Adds 2 to <value> 🍐");
     release.resolve();
+    await point(page, "obj.find", "find");
+    await page.locator(".candidateRow").first().waitFor();
+    assert.equal(await page.locator(".locations").count(), 0);
+    await point(page, "math.compute", "compute");
     await page.keyboard.press("v");
     await page.locator(".peek").filter({ hasText: "return value + 2" }).waitFor();
     assert.equal(await page.locator(".locations").count(), 0);
@@ -1649,7 +2045,8 @@ export async function lateAnswers(page, review) {
         return [rect.x + rect.width / 2, rect.y + rect.height / 2];
       })),
     );
-    await point(page, "math.compute", "local");
+    await moveToName(page, "math.compute", "local", "head");
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await page.keyboard.press("g");
     await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=head]').waitFor();
     await delayedDocumentation(page);
@@ -1791,7 +2188,7 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.match(requests[1], /\/assets\/statistics/);
     await point(page, "total =", "sum");
     await press("w");
-    await page.locator(".locations .provenance").filter({ hasText: "Syntactic uses" }).waitFor();
+    await page.locator(".locations .provenance").filter({ hasText: "Possible uses" }).waitFor();
     assert.equal(await dialog.count(), 0);
     await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "return sum", "sum");
@@ -1860,7 +2257,9 @@ export async function bundledReferences(page, { review, repo }, window) {
     await point(page, ".count()", "count");
     await rustCard("count", false);
     await moveToName(page, "data.chars()", "chars", "head");
-    await card.waitFor({ state: "hidden" });
+    await card.locator(".provenance").filter({ hasText: "Unresolved" }).waitFor();
+    assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+    assert.match(await card.textContent(), /chars.*No definition found/);
     assert.deepEqual(requests, []);
     page.off("request", listen);
     await point(page, ".chars()", "chars");
@@ -1883,7 +2282,9 @@ export async function bundledReferences(page, { review, repo }, window) {
         await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
         assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
         await moveToName(page, "description.chars()", method, "head");
-        await card.waitFor({ state: "hidden" });
+        await card.locator(".provenance").filter({ hasText: "Unresolved" }).waitFor();
+        assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
+        assert.equal(await card.locator("code").textContent(), method);
       }
     }
     await press("s");

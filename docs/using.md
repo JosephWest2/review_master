@@ -92,6 +92,12 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   **Best matches** asks you to choose. A name from outside the repository shows its import.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
+- An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
+  MCP `attach_index`). Where it covers a name, hover, `g`, Peek and *Where used* answer from it and
+  the status line shows **SCIP**; elsewhere the parser answers. *Where used* lists the index's
+  uses, then the parser's possible uses in files the index does not hold. Each side of a
+  comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
+  current working tree. `rvw index detach <rev>` returns to the parser.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
@@ -157,3 +163,6 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 - Changed lines over 8 KiB or 512 tokens together lose their word marks.
 - A file over 1 MiB, or with a line over 16 KiB, shows as plain text with the reason.
 - A diagram that cannot be drawn, or is too large, stays as source.
+- An attached SCIP file is refused over 128 MiB, 100,000 documents, 500,000 symbols or two
+  million occurrences. A file of it that the snapshot lacks or that does not fit the saved text is
+  skipped, named in the result, and read by the parser.

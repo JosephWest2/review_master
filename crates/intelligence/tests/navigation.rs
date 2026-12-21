@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Index, RustIncludes},
+    navigation::{Answer, Badge, Candidates, Index, RustIncludes},
 };
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,50 @@ fn lookup<'a>(index: &'a Index, path: &str, source: &str, name: &str) -> Answer<
     let line = before.matches('\n').count() as u32 + 1;
     let column = before.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
     index.lookup(path, line, column)
+}
+
+#[test]
+fn preloaded_choices_keep_lookup_order_and_share_repeat_calls() {
+    let mut index = Index::default();
+    let path = "src/caller.ts";
+    add(
+        &mut index,
+        path,
+        "obj.get();\nobj.set();\nobj.get();\nobj.unknown();",
+        false,
+    );
+    for n in 0..80 {
+        add(
+            &mut index,
+            &format!("src/type{n}.ts"),
+            "export class Owner { get() {} set() {} }",
+            n == 79,
+        );
+    }
+    let mut page = Candidates::default();
+    let mut ids = Vec::new();
+    for name in index.identifiers(path, 0) {
+        let link = name.preload(&mut page);
+        if link.span.columns[0] != 5 {
+            continue;
+        }
+        let at = index.lookup(path, link.span.line, link.span.columns[0]);
+        if link.span.line == 4 {
+            assert!(matches!(link.answer, Answer::None));
+            continue;
+        }
+        let Answer::Candidates { id } = link.answer else {
+            panic!("{link:?}")
+        };
+        ids.push(id);
+        let answer = &page.answers()[id];
+        assert!(
+            matches!(answer, Answer::Matches { truncated:true, targets, .. } if targets.len() == 64 && targets[0].changed)
+        );
+        assert_eq!(format!("{answer:?}"), format!("{at:?}"));
+    }
+    assert_eq!(ids, [0, 1, 0]);
+    assert_eq!(page.answers().len(), 2);
 }
 
 // The tempting same-file function named get must not win for x.get().

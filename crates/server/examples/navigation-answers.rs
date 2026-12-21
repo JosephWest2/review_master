@@ -128,6 +128,10 @@ fn describe(answer: &Answer) -> String {
             let statement = statement.split_whitespace().collect::<Vec<_>>().join(" ");
             format!("outside {place} {} {statement}", reference.unwrap_or("-"))
         }
+        // The parser alone never answers these: they come from an attached
+        // index and from paged candidate lists.
+        Answer::External { origin, .. } => format!("external {origin}"),
+        Answer::Candidates { id } => format!("candidates {id}"),
         Answer::NameOnly => "name only".to_owned(),
         Answer::None => "nothing".to_owned(),
     }

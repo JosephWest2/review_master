@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 import type { Comparison, Interval, Side, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
+import type { Preview } from "./viewer/target";
 
 export interface Location {
   target: Target;
@@ -23,6 +24,9 @@ export interface LocationList {
   status?: string;
   badge?: string;
   origin?: () => Place | undefined;
+  usage?: string;
+  definition?: string;
+  attachment?: string | null;
   source?: { path: string; side: Side; line: number; columns: Interval };
   more?: () => void;
   by?: string;
@@ -36,6 +40,12 @@ export function locationLists(
   visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [list, setList] = createSignal<LocationList>();
+  let preview: Preview | undefined;
+  function takePreview() {
+    const current = preview;
+    preview = undefined;
+    return current;
+  }
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
   const [cursor, setCursor] = createSignal(-1);
   // Invalidate older Find requests as soon as a jump starts. Wait until
@@ -61,13 +71,23 @@ export function locationLists(
   createEffect(() => {
     if (list()?.by && index() >= 0) setCursor(index());
   });
-  function show(next?: LocationList) {
+  function show(next?: LocationList, card?: Preview) {
+    preview = card;
     const old = list();
     if (old?.locations.length)
       setEarlier([old, ...earlier().filter((x) => x !== next)].slice(0, 8));
     else setEarlier(earlier().filter((x) => x !== next));
     setCursor(-1);
     setList(next);
+  }
+  // More uses can finish after its list has moved into history. Update
+  // only that entry, even if another list is now open at the same name.
+  function replace(previous: LocationList, next: LocationList) {
+    if (list() === previous) setList(next);
+    else
+      setEarlier((saved) =>
+        saved.map((item) => (item === previous ? next : item)),
+      );
   }
   function select(i: number) {
     const current = list();
@@ -89,6 +109,8 @@ export function locationLists(
     earlier,
     index,
     show,
+    replace,
+    takePreview,
     update: setList,
     select,
     step,
