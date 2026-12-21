@@ -500,11 +500,13 @@ impl<'a> Identifier<'a> {
     }
 
     fn link(self, expansion: Expansion<'a, '_>) -> Link<'a> {
+        let (answer, unsure) =
+            unread::noting(|| self.index.resolve(self.file, self.occurrence, expansion));
         Link {
             span: self.span(),
-            answer: self.index.resolve(self.file, self.occurrence, expansion),
+            answer,
             doc: None,
-            incomplete: self.index.unsure_name(self.file, self.occurrence),
+            incomplete: unsure || self.index.unsure_name(self.file, self.occurrence),
         }
     }
 }
@@ -814,7 +816,10 @@ impl Index {
     /// declaration or use in a file the index could not read.
     pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
         self.at(path, line, column)
-            .map_or(self.incomplete, |(f, n)| self.unsure_name(f, n))
+            .map_or(self.incomplete, |(f, n)| {
+                let (_, unsure) = unread::noting(|| self.resolve(f, n, Expansion::Full));
+                unsure || self.unsure_name(f, n)
+            })
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)

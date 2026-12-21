@@ -4,7 +4,10 @@
 //! the directory narrows it further.
 use super::{File, Import, Index, Occurrence, resolve};
 use crate::Grammar;
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+};
 use unicode_normalization::UnicodeNormalization;
 
 /// Past this many distinct names on one side, a family's unread files are
@@ -21,6 +24,25 @@ pub(super) struct Unread {
     names: HashSet<Box<str>>,
     /// Go: the names of unread files by directory, which is the package.
     packages: HashMap<Box<str>, HashSet<Box<str>>>,
+}
+
+thread_local! {
+    static UNSURE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` and says whether a check on unread files was true meanwhile, so
+/// that an answer that depended on one is marked.
+pub(super) fn noting<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let before = UNSURE.replace(false);
+    let value = f();
+    (value, UNSURE.replace(before))
+}
+
+fn noted(unsure: bool) -> bool {
+    if unsure {
+        UNSURE.set(true);
+    }
+    unsure
 }
 
 fn identifier(c: u8) -> bool {
@@ -111,26 +133,30 @@ impl Index {
     /// Whether files of this family that the index could not read might
     /// declare `name`. PHP names are compared without case.
     pub(super) fn unsure(&self, g: Grammar, name: &str) -> bool {
-        self.incomplete
-            || self.unread.get(&resolve::family(g)).is_some_and(|u| {
-                let name = name.strip_prefix('$').unwrap_or(name);
-                u.whole
-                    || u.non_ascii && !name.is_ascii()
-                    || u.names.contains(name)
-                    || g == Grammar::Php
-                        && name.chars().any(char::is_uppercase)
-                        && u.names.contains(name.to_lowercase().as_str())
-            })
+        noted(
+            self.incomplete
+                || self.unread.get(&resolve::family(g)).is_some_and(|u| {
+                    let name = name.strip_prefix('$').unwrap_or(name);
+                    u.whole
+                        || u.non_ascii && !name.is_ascii()
+                        || u.names.contains(name)
+                        || g == Grammar::Php
+                            && name.chars().any(char::is_uppercase)
+                            && u.names.contains(name.to_lowercase().as_str())
+                }),
+        )
     }
 
     /// Like `unsure`, for a Go name that only the package in `dir` declares.
     pub(super) fn unsure_in_package(&self, dir: &str, name: &str) -> bool {
-        self.incomplete
-            || self.unread.get(&Grammar::Go).is_some_and(|u| {
-                u.whole
-                    || u.non_ascii && !name.is_ascii()
-                    || u.packages.get(dir).is_some_and(|p| p.contains(name))
-            })
+        noted(
+            self.incomplete
+                || self.unread.get(&Grammar::Go).is_some_and(|u| {
+                    u.whole
+                        || u.non_ascii && !name.is_ascii()
+                        || u.packages.get(dir).is_some_and(|p| p.contains(name))
+                }),
+        )
     }
 
     /// A name reached through an import also depends on the name it
@@ -147,8 +173,9 @@ impl Index {
             || self.unsure(g, &last.to_lowercase())
     }
 
-    /// Whether an unread file could change the answer or the uses for this
-    /// name: it may declare it, use it, or be the module it is imported from.
+    /// Whether an unread file could add a declaration or a use of this name:
+    /// it may spell it, or be the module it is imported from. An answer is
+    /// also marked when its resolution consulted unread files (`noting`).
     pub(super) fn unsure_name(&self, f: &File, n: &Occurrence) -> bool {
         self.unread_family(f.symbols.grammar) && self.unsure_spelled(f, &n.name)
     }
@@ -163,6 +190,6 @@ impl Index {
 
     /// Whether some unread file of this family exists.
     pub(super) fn unread_family(&self, g: Grammar) -> bool {
-        self.incomplete || self.unread.contains_key(&resolve::family(g))
+        noted(self.incomplete || self.unread.contains_key(&resolve::family(g)))
     }
 }
