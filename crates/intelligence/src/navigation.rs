@@ -238,6 +238,21 @@ impl Import {
     }
 }
 
+/// A top-level JavaScript or TypeScript export that no export keyword on a
+/// declaration states: an export list, a default export or a re-export.
+struct JsExport {
+    /// The name other modules import: `default`, or `*` for `export * from`.
+    name: Box<str>,
+    /// The local name, or the name in `module`. `*` is the whole module, and
+    /// an empty name is an anonymous default.
+    local: Box<str>,
+    /// The module a re-export reads from.
+    module: Option<Box<str>>,
+    /// The name of `export default function make`, which is not a named
+    /// export, although it has an export keyword.
+    declaration: Option<u32>,
+}
+
 // Only class declarations supply an identity for a jump (the byte of
 // the declared name). Class expressions can still supply instance fields.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -256,6 +271,9 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
+    js_exports: Vec<JsExport>,
+    // A limit dropped part of the module's exports when it was read.
+    js_exports_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python `from M import *`, which binds the names M exports.
@@ -346,6 +364,16 @@ impl Symbols {
                 .python_deleted
                 .iter()
                 .map(|d| 16 + d.len())
+                .sum::<usize>()
+            + self
+                .js_exports
+                .iter()
+                .map(|e| {
+                    size_of::<JsExport>()
+                        + e.name.len()
+                        + e.local.len()
+                        + e.module.as_deref().map_or(0, str::len)
+                })
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
@@ -587,6 +615,8 @@ pub struct Index {
     python_exports: std::sync::Mutex<resolve::PythonExports>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    // What each JavaScript or TypeScript module exports, built on first use.
+    js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
     pub incomplete: bool,
 }
 
@@ -742,6 +772,7 @@ impl Index {
             .python_exports
             .get_mut()
             .unwrap_or_else(|e| e.into_inner()) = Default::default();
+        self.js_exports.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path
