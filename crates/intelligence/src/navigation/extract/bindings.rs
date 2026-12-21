@@ -1108,7 +1108,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(body)
         }
         let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
-            || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
+            || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"))
+            // Only a plain `pub` item can be named from another crate.
+            || g == Grammar::Rust
+                && (p.children(&mut p.walk()))
+                    .any(|c| c.kind() == "visibility_modifier" && &self.source[c.byte_range()] == "pub")
+            // A `#[macro_export]` macro is named at its crate's root.
+            || k == "macro_definition"
+                && std::iter::successors(p.prev_named_sibling(), |s| s.prev_named_sibling())
+                    .take_while(|s| s.kind() == "attribute_item")
+                    .any(|s| self.source[s.byte_range()].contains("macro_export"));
         // A Go type keeps what a key in its literal is looked up through.
         let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
