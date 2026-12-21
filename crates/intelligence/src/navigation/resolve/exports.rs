@@ -10,8 +10,8 @@ use super::*;
 #[derive(Clone, Default)]
 pub(crate) struct Exported {
     pub(super) decls: Vec<(u32, u32)>,
-    modules: Vec<u32>,
-    uncertain: bool,
+    pub(super) modules: Vec<u32>,
+    pub(super) uncertain: bool,
     // Gathered through `export *` rather than named by the module.
     star: bool,
 }
