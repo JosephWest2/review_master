@@ -1332,24 +1332,24 @@ export async function visibleDestinations(page, review, window) {
           return state;
       }
       function measure() {
-      const name = CSS.highlights.get("follow")?.values().next().value;
-      const ink = name?.getBoundingClientRect();
-      const row = list.querySelector(".chosen").getBoundingClientRect();
-      const viewport = list.getBoundingClientRect();
-      return {
-        marked: name?.toString(),
-        source:
-          !!ink &&
-          !!document
-            .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
-            ?.closest(".code"),
-        result:
-          row.top >= viewport.top - 1 &&
-          row.bottom <= viewport.bottom + 1 &&
-          [row.top + 2, row.bottom - 2].every((y) =>
-            document.elementFromPoint(row.left + row.width / 2, y)?.closest(".chosen"),
-          ),
-      };
+        const name = CSS.highlights.get("follow")?.values().next().value;
+        const ink = name?.getBoundingClientRect();
+        const row = list.querySelector(".chosen").getBoundingClientRect();
+        const viewport = list.getBoundingClientRect();
+        return {
+          marked: name?.toString(),
+          source:
+            !!ink &&
+            !!document
+              .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
+              ?.closest(".code"),
+          result:
+            row.top >= viewport.top - 1 &&
+            row.bottom <= viewport.bottom + 1 &&
+            [row.top + 2, row.bottom - 2].every((y) =>
+              document.elementFromPoint(row.left + row.width / 2, y)?.closest(".chosen"),
+            ),
+        };
       }
     }, word);
     assert.deepEqual(check, { marked: word, source: true, result: true }, `line ${line}`);
