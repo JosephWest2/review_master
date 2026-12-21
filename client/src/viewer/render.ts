@@ -122,6 +122,8 @@ export function renderCode(
   let nameTarget = false;
   let afterJump: (() => void) | undefined;
   let origin: typeof pointer;
+  // The pointer rests on something over the code, such as a list.
+  let covered = false;
   let dismissed: false | "card" | "all" = false;
   let cardOpen = false;
   let hintScroller = host;
@@ -917,6 +919,9 @@ export function renderCode(
     scale = devicePixelRatio;
     if (drag) return;
     pointer = undefined;
+    // A zoom can move a list off the pointer, if only until the list is
+    // placed again. Only moving the pointer brings it back to the code.
+    if (covered) return;
     // Keep a validated pointer even when a keyboard jump has priority.
     // Scrolling the jump out of view should resume tracking the mouse.
     // A covered position stays inactive when a panel later closes.
@@ -930,9 +935,15 @@ export function renderCode(
   }
   host.addEventListener(
     "pointerleave",
-    () => {
+    (e) => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
+        const box = host.getBoundingClientRect();
+        covered =
+          e.clientX >= box.left &&
+          e.clientX < box.right &&
+          e.clientY >= box.top &&
+          e.clientY < box.bottom;
         // A floating panel can move under a stationary pointer during F8.
         // The keyboard destination is still the active name.
         dismiss(!!pinned);
@@ -944,6 +955,7 @@ export function renderCode(
   host.addEventListener(
     "pointerdown",
     (e) => {
+      covered = false;
       if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
         return;
       if (e.metaKey || e.ctrlKey) {
@@ -999,6 +1011,7 @@ export function renderCode(
   host.addEventListener(
     "pointermove",
     (e) => {
+      covered = false;
       pointer = e.pointerType === "mouse" && mouse ? mouse : pointerAt(e);
       if (
         pinned &&

@@ -2892,6 +2892,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
+        // `$count` in `Counter::$count` is a static property, not a variable.
+        if self.grammar == Grammar::Php
+            && k == "variable_name"
+            && parent.field == "name"
+            && let Some(access) = p.parent()
+            && access.kind() == "scoped_property_access_expression"
+        {
+            let scope = field_text(access, "scope", self.source).unwrap_or("");
+            n.receiver = Some(intern(pool, scope));
+        }
         // The receiver is the namespace path with its final `\`.
         if let Some(prefix) = prefix {
             n.receiver = Some(prefix);
