@@ -380,8 +380,11 @@ impl Index {
                 // it settles the answer, or keeps the list when it cannot. An
                 // attribute names a macro. A name that may not be a path at
                 // all is not followed.
-                let binds =
-                    |j: &Import| !j.local && (j.alias == wanted || j.alias == "*" && !vague);
+                let binds = |j: &Import| {
+                    !j.local
+                        && Self::rust_outside(module, j.byte)
+                        && (j.alias == wanted || j.alias == "*" && !vague)
+                };
                 let export = match vague {
                     true => rust_modules::Export::UNKNOWN,
                     false => self.rust_export(module, wanted, origin),

@@ -219,7 +219,7 @@ impl Index {
             && Self::rust_outside(file, file.symbols.names[d.pos as usize].byte)
     }
 
-    fn rust_outside(file: &File, byte: u32) -> bool {
+    pub(super) fn rust_outside(file: &File, byte: u32) -> bool {
         !file.symbols.rust_inline.iter().any(|r| r.contains(&byte))
     }
 
