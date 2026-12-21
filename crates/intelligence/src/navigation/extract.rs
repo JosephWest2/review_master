@@ -355,6 +355,8 @@ impl Grammar {
             containers: vec![],
             cpp: Default::default(),
             imports: vec![],
+            js_exports: vec![],
+            js_exports_cut: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
@@ -2726,6 +2728,23 @@ impl<'t, 's> Site<'_, 't, 's> {
                 .last()
                 .map_or(0, |node| node.start_byte() as u32);
         }
+        // A namespace in a PHP name, `App` in `App\User` or in
+        // `namespace App\Models;`, has an empty receiver. The first one of a
+        // name without a leading `\` has none, since it can be a `use` alias.
+        if self.grammar == Grammar::Php
+            && let [.., path, names] = self.ancestors
+            && names.node.kind() == "namespace_name"
+            && matches!(
+                path.node.kind(),
+                "qualified_name" | "relative_name" | "namespace_definition"
+            )
+        {
+            n.qualified = true;
+            if path.node.start_byte() != self.node.start_byte() {
+                n.receiver = Some(intern(pool, ""));
+            }
+            return;
+        }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.
         let mut ancestors = self.ancestors;
@@ -2742,6 +2761,31 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             field = edge.field;
             ancestors = outer;
+        }
+        // PHP's `\App\User` and `namespace\User` take their role from where
+        // they stand, as `User` would. A `use` path is from the global
+        // namespace. One in a group, `use App\{Models\User}`, is not read.
+        let mut prefix = None;
+        if self.grammar == Grammar::Php
+            && let Some((edge, outer)) = ancestors.split_last()
+            && matches!(edge.node.kind(), "qualified_name" | "relative_name")
+        {
+            let name = edge.node.byte_range().end - self.node.byte_range().len();
+            let path = &self.source[edge.node.start_byte()..name];
+            let clause = outer
+                .last()
+                .filter(|o| o.node.kind() == "namespace_use_clause");
+            prefix = match clause.and_then(|c| c.node.parent()) {
+                None => Some(path.into()),
+                Some(u) if u.kind() == "namespace_use_declaration" => {
+                    Some(format!("\\{}", path.trim_start_matches('\\')).into())
+                }
+                Some(_) => None,
+            };
+            if prefix.is_some() {
+                field = edge.field;
+                ancestors = outer;
+            }
         }
         let Some(parent) = ancestors.last() else {
             return;
@@ -2855,6 +2899,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                     | "qualified_type"
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
+        }
+        // The receiver is the namespace path with its final `\`.
+        if let Some(prefix) = prefix {
+            n.receiver = Some(prefix);
+            n.qualified = true;
         }
         // `ns::N<1>`, `ns::N<1>::type` and `ns::template N<1>` are qualified
         // names too, while `N<1>::type` is not.
