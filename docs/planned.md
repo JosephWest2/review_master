@@ -100,14 +100,11 @@ Dictation is planned; reading answers aloud is an open question. Provider option
 
 ## Precise navigation
 
-The parser tier is built; this refines it
+The parser tier and an [attached SCIP index](using.md#pointing-and-navigating) are built;
+this refines them
 ([D3](decisions/reading.md#d3-navigation-without-a-language-server)). Security rules for found
 indexes and repository code are in [security.md](security.md#repository-content-is-untrusted).
 
-- **A supplied SCIP index** is [#260](https://github.com/JosephWest2/review_master/issues/260).
-  An index is believed only after a check against the commit it claims; one from another or dirty
-  tree is refused, and a file whose places do not hold the index's names uses the parser. The
-  other side of a comparison uses the parser unless a second index is attached.
 - A `tags` file adds name matches only, so its answers are lists.
 - **Building an index** with a tool on the machine is a one-click offer beside a best match, then
   kept current in the background. Not automatic, because it can take minutes and gigabytes and run
