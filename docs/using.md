@@ -94,7 +94,11 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   arrow at the name. Parser and index answers look the same. The pop-up scrolls with the code,
   and opens above or below the name when the lines leave no room beside it. With its name out of
   view, or no place by the name clear of where the reader just went, it docks in the corner of
-  the pane. Over a row, `g` opens that row and `v` shows it in Peek, replacing any open Peek.
+  the pane. It stays inside the code pane wherever some place there shows its controls and first
+  result without covering the name or that place. Only where none does, in very short windows,
+  it extends above the pane, over the toolbar, by no more than those need, counting at most three
+  lines of the first result; the other rows scroll. Over a row, `g` opens that row and `v` shows
+  it in Peek, replacing any open Peek.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or

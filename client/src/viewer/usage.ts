@@ -45,8 +45,9 @@ export function placeNavigation(
           fixed: definition ? pinned.height : undefined,
         }
       : undefined;
-  // The destination in the code's scrolled coordinates.
-  let destination: DOMRect | undefined;
+  // Whether the reader has gone somewhere since the list opened. The
+  // destination is the cursor's place, measured afresh at each placement.
+  let going = false;
   let docked = "";
 
   const overlaps = (a: DOMRect, b: DOMRect) =>
@@ -63,22 +64,34 @@ export function placeNavigation(
       box.bottom > pane.bottom + 1
     );
   };
-  // A list that can't show a whole result doesn't fit where it is.
-  const clipped = () => {
+  // How far into the results the first result ends, with its heading,
+  // counting at most three lines. A longer one scrolls.
+  const first = () => {
     const list = panel.querySelector<HTMLElement>(".results");
     const row = list?.querySelector("button");
-    return !!list && !!row && list.clientHeight + 1 < row.offsetHeight;
+    if (!list || !row) return;
+    const top = list.getBoundingClientRect().top - list.scrollTop;
+    const end = row.getBoundingClientRect().bottom - top;
+    const line = Number.parseFloat(getComputedStyle(row).lineHeight);
+    return { list, end: line ? Math.min(end, 3 * line) : end };
+  };
+  // The height of the list's controls and first result.
+  const need = () => {
+    const max = panel.style.maxHeight;
+    panel.style.maxHeight = "none";
+    const at = first();
+    const height = at ? panel.offsetHeight - at.list.clientHeight + at.end : 0;
+    panel.style.maxHeight = max;
+    return height && height + 2;
+  };
+  // A list that can't show its first result doesn't fit where it is.
+  const clipped = () => {
+    const at = first();
+    return !!at && at.list.clientHeight + 1 < at.end;
   };
   // The destination now, if it is in the pane.
   const spot = (pane: Pane) => {
-    const ink =
-      destination &&
-      new DOMRect(
-        destination.x,
-        destination.y - code.scrollTop,
-        destination.width,
-        destination.height,
-      );
+    const ink = going ? viewer()?.destinationRect() : undefined;
     return ink && ink.bottom > pane.top && ink.top < pane.bottom
       ? ink
       : undefined;
@@ -142,7 +155,7 @@ export function placeNavigation(
     Object.assign(style, { left: `${pane.right - w}px`, width: `${w}px` });
     Object.assign(style, { maxWidth: "", bottom: "" });
     const fill = (top: number, height: number) => {
-      style.maxHeight = `${height}px`;
+      style.maxHeight = `${Math.max(0, height)}px`;
       style.setProperty("--room", style.maxHeight);
       style.top = `${top}px`;
     };
@@ -178,19 +191,24 @@ export function placeNavigation(
     if (closed || !panel.isConnected || !source) return;
     panel.classList.add("popover");
     const pane = paneOf(code, source.side);
+    if (pane.bottom <= pane.top) return;
     // A short reader leaves no room to read results under a declaration.
     panel.classList.toggle("short", pane.bottom - pane.top < 360);
     const name = viewer()?.nameRect(source);
+    const shown = name && name.bottom > pane.top && name.top < pane.bottom;
     const layout = () => {
-      const shown = name && name.bottom > pane.top && name.top < pane.bottom;
       if (shown && atName(name, pane)) docked = "";
       else dock(pane, shown ? name : undefined);
     };
     layout();
-    // A pane too short to show a result anywhere lends the list the space
-    // above it, as before lists followed their names.
-    if (clipped() && pane.top > 6) {
-      pane.top = 6;
+    // Only where no place in the pane shows the controls and first result
+    // clear of the name and the destination does the list extend above
+    // the pane, by as much as they need.
+    if (clipped()) {
+      const ends = [spot(pane), shown ? name : undefined].map((r) =>
+        r ? r.top - 4 : pane.bottom,
+      );
+      pane.top = Math.max(6, Math.min(pane.top, Math.min(...ends) - need()));
       layout();
     }
     // The chosen result stays in view as the list's box changes.
@@ -208,8 +226,6 @@ export function placeNavigation(
     if (!frame) frame = requestAnimationFrame(place);
   };
 
-  // Scroll the source so the destination isn't under a docked list,
-  // making room at a file boundary when the code can't scroll farther.
   // In an unwrapped comparison each side scrolls horizontally on its own.
   // Bring the destination into view there.
   const inView = () => {
@@ -236,50 +252,15 @@ export function placeNavigation(
     }
     return ink;
   };
-  const reveal = () => {
-    const v = viewer();
-    const ink = inView();
-    if (!v) return;
-    const box = panel.getBoundingClientRect();
-    if (
-      !ink ||
-      ink.right <= box.left ||
-      ink.left >= box.right ||
-      ink.bottom <= box.top ||
-      ink.top >= box.bottom
-    )
-      return;
-    const area = surface.getBoundingClientRect();
-    const before = box.top - area.top >= area.bottom - box.bottom;
-    const top = before ? area.top : box.bottom + 4;
-    const bottom = before ? box.top - 4 : area.bottom;
-    if (
-      before &&
-      code.scrollHeight - code.scrollTop - code.clientHeight <
-        ink.bottom - bottom
-    )
-      canvas.style.marginBottom = `${area.bottom - bottom}px`;
-    if (!before && code.scrollTop < top - ink.top)
-      canvas.style.marginTop = `${top - area.top}px`;
-    v.revealBetween(top, bottom);
-  };
   // A cursor move, Find match or opened result is a new destination. The
-  // list moves off it. If it can't, the code scrolls it clear.
+  // list moves off it.
   const moved = () => {
     queueMicrotask(() => {
       if (closed) return;
-      const ink = inView();
-      destination =
-        ink &&
-        new DOMRect(ink.x, ink.y + code.scrollTop, ink.width, ink.height);
+      inView();
+      going = true;
       cancelAnimationFrame(frame);
       place();
-      if (
-        destination &&
-        !panel.dataset.arrow &&
-        hidden(paneOf(code, source?.side ?? "head"))
-      )
-        reveal();
     });
   };
   place();
@@ -292,6 +273,8 @@ export function placeNavigation(
     schedule();
   });
   observer.observe(surface);
+  // The Find bar or a banner changes the pane without resizing the surface.
+  observer.observe(code);
   // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
   // Rows arriving can need another place. Place before they are painted.
@@ -309,8 +292,6 @@ export function placeNavigation(
       observer.disconnect();
       rows.disconnect();
       code.removeEventListener("scroll", schedule, true);
-      canvas.style.marginTop = "";
-      canvas.style.marginBottom = "";
     },
   };
 }

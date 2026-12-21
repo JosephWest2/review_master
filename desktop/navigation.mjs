@@ -1353,38 +1353,98 @@ export async function visibleDestinations(page, review, window) {
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   // A list is at its name, with an arrow, only while the name shows, and
-  // docked otherwise. Either way it stays inside the code and the window.
-  async function placed(path, line) {
+  // docked otherwise. It stays inside its code pane unless no band of the
+  // pane clear of the name and the destination holds its controls and
+  // first result (at most three lines of it). Then it extends above the
+  // pane by no more than those need. Strictly, it stays inside.
+  async function placed(path, line, strict = false) {
     await painted();
     const state = await panel.evaluate(
-      (el, { path, line }) => {
+      (el, { path, line, strict }) => {
         const code = document.querySelector(".code");
         const view = code.getBoundingClientRect();
+        const top = view.top;
+        const bottom = Math.min(view.top + code.clientHeight, innerHeight);
         const box = el.getBoundingClientRect();
-        let shown = false;
+        let name;
         if (code.getAttribute("aria-label") === path)
           for (const source of code.querySelectorAll("[data-side=head] .source")) {
             if (!source.textContent.includes(line)) continue;
             const r = source.getBoundingClientRect();
-            shown = r.bottom > view.top && r.top < view.top + code.clientHeight;
+            if (r.bottom > top && r.top < bottom) name = r;
             break;
           }
+        const list = el.querySelector(".results");
+        const max = el.style.maxHeight;
+        el.style.maxHeight = "none";
+        const row = list.querySelector("button");
+        const start = list.getBoundingClientRect().top - list.scrollTop;
+        const first = row
+          ? Math.min(
+              row.getBoundingClientRect().bottom - start,
+              3 * parseFloat(getComputedStyle(row).lineHeight),
+            )
+          : 0;
+        const need = el.offsetHeight - list.clientHeight + first;
+        el.style.maxHeight = max;
+        const marks = ["follow", "current-match"].flatMap((h) =>
+          [...(CSS.highlights.get(h)?.values() ?? [])].map((r) => r.getBoundingClientRect()),
+        );
+        const avoid = [name, ...marks]
+          .filter((r) => r?.height && r.bottom > top && r.top < bottom)
+          .sort((a, b) => a.top - b.top);
+        let band = 0;
+        let from = top;
+        for (const r of [...avoid, { top: bottom + 4, bottom: bottom + 4 }]) {
+          band = Math.max(band, Math.min(r.top - 4, bottom) - from);
+          from = Math.max(from, r.bottom + 4);
+        }
+        const sides =
+          box.left >= view.left - 1 &&
+          box.right <= Math.min(view.left + code.clientWidth, innerWidth) + 1 &&
+          box.bottom <= bottom + 1;
         return {
           inside:
-            box.left >= view.left - 1 &&
-            box.right <= Math.min(view.left + code.clientWidth, innerWidth) + 1 &&
-            // A pane too short for a result lends the list the space above.
-            box.top >= (code.clientHeight < 260 ? 0 : view.top - 1) &&
-            box.bottom <= Math.min(view.top + code.clientHeight, innerHeight) + 1,
-          arrow: shown || !el.dataset.arrow,
+            sides &&
+            (box.top >= top - 1 ||
+              (!strict &&
+                band < need &&
+                box.top >= 0 &&
+                box.top >= Math.min(top, avoid[0]?.top ?? top) - 4 - need - 2)),
+          arrow: !!name || !el.dataset.arrow,
           docked: !el.dataset.arrow && box.toJSON(),
+          above: Math.round(top - box.top),
+          need: Math.round(need),
+          band: Math.round(band),
         };
       },
-      { path, line },
+      { path, line, strict },
     );
-    const { docked, ...rest } = state;
-    assert.deepEqual(rest, { inside: true, arrow: true }, JSON.stringify({ path, line, docked }));
+    const { docked, above, need, band, ...rest } = state;
+    assert.deepEqual(
+      rest,
+      { inside: true, arrow: true },
+      JSON.stringify({ path, line, docked, above, need, band }),
+    );
     return docked;
+  }
+  // The current Find match and the marked name are not under the list.
+  async function clear() {
+    await painted();
+    await painted();
+    const covered = await panel.evaluate((el) => {
+      const code = document.querySelector(".code").getBoundingClientRect();
+      const out = [];
+      for (const name of ["current-match", "follow"])
+        for (const range of CSS.highlights.get(name)?.values() ?? []) {
+          const r = range.getBoundingClientRect();
+          if (!r.width || r.bottom <= code.top || r.top >= code.bottom) continue;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (el.contains(hit)) out.push([name, range.toString(), r.toJSON()]);
+        }
+      return out;
+    });
+    assert.deepEqual(covered, []);
   }
   async function visibleMatch(line, word = "countCalls", side = "head") {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
@@ -1587,7 +1647,9 @@ export async function visibleDestinations(page, review, window) {
       .locator('.code[aria-label="main.ts"] .row.active')
       .filter({ hasText: "math.compute" })
       .waitFor();
-    assert.deepEqual(await placed("uses.ts", "compute(1)"), docked);
+    // The other file's banner shortens the pane. The list keeps its corner.
+    const corner = ({ right, bottom }) => [Math.round(right), Math.round(bottom)];
+    assert.deepEqual(corner(await placed("uses.ts", "compute(1)")), corner(docked));
     await results.locator("button").nth(1).click();
     await visible(1, "compute");
     await placed("uses.ts", "compute(1)");
@@ -1603,6 +1665,89 @@ export async function visibleDestinations(page, review, window) {
     await placed("locations.ts", "tally(2)");
     await press("Shift+F8");
     await visible(16);
+    await placed("locations.ts", "tally(2)");
+    await press("Escape");
+    // Whatever moves the pane after a destination leaves it clear: the Find
+    // bar opening and closing, a resize and the file tree.
+    const find = page.getByLabel("Search in the file", { exact: true });
+    for (const [width, height] of [
+      [520, 385],
+      [900, 600],
+    ]) {
+      await open(width, height, false);
+      await press("F8");
+      await press("F8");
+      await clear();
+      await press("Control+f");
+      await clear();
+      await press("Escape");
+      await clear();
+      await press("Control+f");
+      await find.fill("tally");
+      for (let i = 0; i < 7; i++) await find.press("Enter");
+      await clear();
+      await press("Escape");
+      await page.locator(".findBar").waitFor({ state: "hidden" });
+      await clear();
+      await resize(width + 80, height + 40);
+      await page.waitForFunction((w) => innerWidth === w, width + 80);
+      await clear();
+      await file.focus();
+      await press("b");
+      await clear();
+      await press("b");
+      await clear();
+      await placed("locations.ts", "tally(2)");
+      await press("Escape");
+    }
+    // At ordinary sizes both lists stay inside the pane through jumps,
+    // Find and scrolling.
+    for (const [width, height] of [
+      [700, 500],
+      [900, 600],
+      [1280, 800],
+    ])
+      for (const split of [true, false])
+        for (const [path, line, word, key] of [
+          ["locations.ts", "tally(2)", "tally", "w"],
+          ["main.ts", "obj.pick", "pick", "g"],
+        ]) {
+          await openFile(width, height, false, path);
+          if (!split) {
+            await press("s");
+            await page.locator(".code:not(.split)").waitFor();
+          }
+          await point(page, line, word);
+          await press(key);
+          await results.locator("button").first().waitFor();
+          await placed(path, line, true);
+          for (let i = 0; i < 2; i++) {
+            await press("F8");
+            await placed(path, line, true);
+          }
+          await press("Control+f");
+          await placed(path, line, true);
+          await press("Escape");
+          await placed(path, line, true);
+          await page.mouse.move(width / 3, height / 2);
+          for (const dy of [120, -240]) {
+            await page.mouse.wheel(0, dy);
+            await placed(path, line, true);
+          }
+          await file.focus();
+          await press("Escape");
+          await panel.waitFor({ state: "hidden" });
+        }
+    // Opened in a short pane, the list stays inside it.
+    await open(520, 300, false);
+    await placed("locations.ts", "tally(2)");
+    await press("Escape");
+    await openFile(520, 300, false, "locations.ts");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await point(page, "tally(2)", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
     await placed("locations.ts", "tally(2)");
     await press("Escape");
 
