@@ -284,7 +284,8 @@ async function interruptedPreview(page, review, point) {
     assert.ok(await panel.evaluate((el, preview) => el === preview, original));
     const choices = await results.locator(".candidatePath bdi").allTextContents();
     assert.deepEqual(choices.slice(0, paths.length), paths);
-    assert.deepEqual(requests, ["links", "links"]);
+    // The stream holds five of the seven; the pinned list fetches all.
+    assert.deepEqual(requests, ["links", "links", "definition"]);
     await page.keyboard.press("Escape");
   } finally {
     release.resolve();
@@ -333,7 +334,8 @@ async function stalledPreview(page, review, point) {
     await page.locator(".candidateCard").filter({ hasText: "Showing 5 of 7" }).waitFor();
     await page.keyboard.press("g");
     await page.locator(".locations.definitionPanel .results button.candidateRow").first().waitFor();
-    assert.deepEqual(actions, ["links"]);
+    // The card's five come from the recovered links; pinning fetches all seven.
+    assert.deepEqual(actions, ["links", "definition"]);
     await page.keyboard.press("Escape");
   } finally {
     page.off("request", record);

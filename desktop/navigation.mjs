@@ -576,7 +576,8 @@ export async function followNames(page) {
       assert.equal(await choices.count(), n);
       const files = await choices.locator(".candidatePath bdi").allTextContents();
       assert.deepEqual(files.slice(0, paths.length), paths);
-      assert.ok(!requests.includes("definition"), "Go and Peek reuse the hover choices");
+      // The stream holds the card's five rows. A longer list is fetched whole.
+      assert.equal(requests.includes("definition"), n > 5, "Go and Peek reuse short hover lists");
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
       await checkOverlay(before);
       if (name === "pick") {
