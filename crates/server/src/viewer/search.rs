@@ -17,6 +17,9 @@ struct Query {
     lacks: String,
     case_sensitive: bool,
     word: bool,
+    // The text is a name `f` picked up, which Whole word keeps whole: `$`
+    // counts as part of a name, as the client reads names.
+    name: bool,
     regex: bool,
     path: Option<String>,
     directory: String,
@@ -25,7 +28,7 @@ struct Query {
 }
 
 impl Query {
-    fn patterns(&self) -> Result<(Regex, Option<Regex>)> {
+    fn patterns(&self) -> Result<(Pattern, Option<Regex>)> {
         // A negative filter needs evidence from a readable file. Test both
         // literals in one scan so an omitted file can never pass by default.
         let lacks = if self.lacks.is_empty() {
@@ -52,15 +55,97 @@ impl Query {
         } else {
             regex::escape(&self.text)
         };
-        if self.word && !self.text.is_empty() {
-            pattern = format!(r"\b(?:{pattern})\b");
+        // Whole word on literal text needs a boundary only at an edge that is
+        // a word character, so text that starts or ends with punctuation is
+        // found as typed. A name with `$` is checked as a name below.
+        let names = self.word && self.name && !self.regex && !self.text.chars().all(word_character);
+        if self.word && !self.text.is_empty() && !names {
+            if self.regex {
+                pattern = format!(r"\b(?:{pattern})\b");
+            } else {
+                let edge = |c: Option<char>| {
+                    if c.is_some_and(word_character) {
+                        r"\b"
+                    } else {
+                        ""
+                    }
+                };
+                pattern = format!(
+                    "{}{pattern}{}",
+                    edge(self.text.chars().next()),
+                    edge(self.text.chars().next_back())
+                );
+            }
         }
         let positive = RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
             .size_limit(1 << 20)
             .build()
             .map_err(|e| invalid(e.to_string()))?;
-        Ok((positive, lacks))
+        Ok((
+            Pattern {
+                re: positive,
+                names,
+            },
+            lacks,
+        ))
+    }
+}
+
+fn word_character(c: char) -> bool {
+    regex_syntax::is_word_character(c)
+}
+// `$` is part of a name too (`$foo`, `foo$`), as the client reads names.
+fn name_character(c: char) -> bool {
+    c == '$' || word_character(c)
+}
+
+/// The search pattern. For a name with `$` that `f` picked up, a match
+/// that begins or ends with a name character must not continue a longer
+/// name, and an edge of punctuation needs nothing.
+#[derive(Clone)]
+pub(crate) struct Pattern {
+    re: Regex,
+    names: bool,
+}
+impl Pattern {
+    fn whole(text: &str, start: usize, end: usize) -> bool {
+        let found = &text[start..end];
+        let joins = |edge: Option<char>, next: Option<char>| {
+            edge.is_some_and(name_character) && next.is_some_and(name_character)
+        };
+        !joins(found.chars().next(), text[..start].chars().next_back())
+            && !joins(found.chars().next_back(), text[end..].chars().next())
+    }
+    fn find_at<'t>(&self, text: &'t str, mut at: usize) -> Option<regex::Match<'t>> {
+        while let Some(m) = self.re.find_at(text, at) {
+            if !self.names || Self::whole(text, m.start(), m.end()) {
+                return Some(m);
+            }
+            at = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
+        }
+        None
+    }
+    fn find<'t>(&self, text: &'t str) -> Option<regex::Match<'t>> {
+        self.find_at(text, 0)
+    }
+    fn is_match(&self, text: &str) -> bool {
+        self.find(text).is_some()
+    }
+    fn find_iter<'a, 't: 'a>(
+        &'a self,
+        text: &'t str,
+    ) -> Box<dyn Iterator<Item = regex::Match<'t>> + 'a> {
+        if !self.names {
+            return Box::new(self.re.find_iter(text));
+        }
+        // Literal text is never empty, so each match moves past the last.
+        let mut at = 0;
+        Box::new(std::iter::from_fn(move || {
+            let m = self.find_at(text, at)?;
+            at = m.end();
+            Some(m)
+        }))
     }
 }
 
@@ -130,7 +215,7 @@ impl Api {
 
 struct Results<'a> {
     tx: &'a Sender,
-    pattern: Regex,
+    pattern: Pattern,
     pending: Vec<Value>,
     remaining: usize,
     deadline: Instant,
@@ -169,7 +254,7 @@ impl Results<'_> {
 
 // Borrow the open file's cached rows, including deletions, without rebuilding
 // its diff on each keystroke. Serialize borrowed hits directly in bounded batches.
-fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Regex, tx: &Sender) -> Result<()> {
+fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender) -> Result<()> {
     #[derive(Serialize)]
     struct Hit<'a> {
         path: &'a str,
@@ -233,7 +318,7 @@ fn scan(
     reader: &Reader,
     view: &Comparison<'_>,
     q: Query,
-    pattern: Regex,
+    pattern: Pattern,
     lacks: Option<Regex>,
     tx: &Sender,
 ) -> Result<()> {
@@ -331,7 +416,10 @@ mod tests {
 
     #[test]
     fn file_search_sends_completion_with_the_last_hits() {
-        let pattern = Regex::new("x").unwrap();
+        let pattern = Pattern {
+            re: Regex::new("x").unwrap(),
+            names: false,
+        };
         for count in [0, 4000, 4096, 4097, 20_000, 100_001] {
             let row = rvw_git::Row {
                 base: Some(3),
@@ -365,6 +453,40 @@ mod tests {
             }
             assert_eq!(seen, total);
         }
+    }
+
+    #[test]
+    fn whole_word_takes_dollar_names_and_punctuated_text() {
+        let search = |name: bool, text: &str, line: &str| {
+            let q: Query =
+                decode(json!({"text": text, "word": true, "name": name, "case_sensitive": true}))
+                    .unwrap();
+            let re = q.patterns().unwrap().0;
+            re.find_iter(line).map(|m| m.start()).collect::<Vec<_>>()
+        };
+        // A name `f` picked up.
+        let named = |text, line| search(true, text, line);
+        let line = "const $foo = $; let foo$ = $foo + $ + $foobar + a$foo;";
+        assert_eq!(named("$foo", line), [6, 27]);
+        assert_eq!(named("$", line), [13, 34]);
+        assert_eq!(named("foo$", line), [20]);
+        assert_eq!(named("$foo", "$foo$ $foo"), [6]);
+        assert_eq!(named("len", "len + length + $len"), [0, 16]);
+        // Typed or selected text finds everything the word boundary found,
+        // and text that starts or ends with punctuation.
+        let typed = |text, line| search(false, text, line);
+        assert_eq!(typed("e.attr", "this.$e.attr(1); $e.attr(2)"), [6, 18]);
+        assert_eq!(
+            typed("outer.item", "($outer.item(i)).apply($outer.item(i))"),
+            [2, 24]
+        );
+        assert_eq!(
+            typed("KUBE_ROOT/build", r#"source "$KUBE_ROOT/build/x.sh""#),
+            [9]
+        );
+        assert_eq!(typed("foo$", "use foo$0::Foo; foo$"), [4, 16]);
+        assert_eq!(typed("a.b(c) && a.b(c)", "if (a.b(c) && a.b(c)) {"), [4]);
+        assert_eq!(typed("len", "len + length + $len"), [0, 16]);
     }
 
     #[test]

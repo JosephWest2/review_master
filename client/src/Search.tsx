@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createRenderEffect,
@@ -6,6 +7,7 @@ import {
   For,
   on,
   onCleanup,
+  onMount,
   Show,
   untrack,
 } from "solid-js";
@@ -17,7 +19,7 @@ import type { LocationList, Locations } from "./locations";
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
-import type { Viewer } from "./viewer/target";
+import { ordered, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
 interface PanelProps {
@@ -364,6 +366,20 @@ function LocationPanel(props: PanelProps) {
   );
 }
 
+// The name around a UTF-16 offset, if the offset touches one. A name is
+// what Whole word treats as one: word characters (as the server's regex
+// \w) and `$`. A caret between characters also touches the name that
+// ends there.
+function wordAt(text: string, offset: number, caret = false) {
+  const name = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}$]+/gu;
+  for (const match of text.matchAll(name)) {
+    const end = match.index + match[0].length;
+    if (match.index <= offset && (offset < end || (caret && offset === end)))
+      return { word: match[0], index: match.index };
+    if (match.index > offset) return;
+  }
+}
+
 type Mode = "file" | "all";
 export function searchTools(
   snapshot: () => Comparison,
@@ -381,6 +397,8 @@ export function searchTools(
   const [changed, setChanged] = createSignal(false);
   const [sensitive, setSensitive] = createSignal(false);
   const [word, setWord] = createSignal(false);
+  // The query is a name `f` picked up, not text typed or selected.
+  const [named, setNamed] = createSignal(false);
   const [regex, setRegex] = createSignal(false);
   const [hits, setHits] = createSignal<Hit[]>([]);
   const [index, setIndex] = createSignal(-1);
@@ -389,6 +407,121 @@ export function searchTools(
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
+  // The occurrence `f` was pressed on becomes the current match.
+  let current: { side: string; line: number; column: number } | undefined;
+  let pointer: [number, number] | undefined;
+  const track = (e: PointerEvent) => {
+    pointer = [e.clientX, e.clientY];
+  };
+  addEventListener("pointermove", track, { passive: true });
+  onCleanup(() => removeEventListener("pointermove", track));
+  // Peek shows a plain excerpt. Read the name under the pointer there, and
+  // its place when Peek shows the open file.
+  function peekWord() {
+    const caret =
+      pointer &&
+      document.querySelector(".peek .excerpt code:hover") &&
+      document.caretPositionFromPoint(...pointer);
+    const code = caret?.offsetNode.parentElement?.closest("code");
+    if (!caret || !code) return;
+    const range = document.createRange();
+    range.setStart(code, 0);
+    range.setEnd(caret.offsetNode, caret.offset);
+    const before = range.toString().length;
+    const found = wordAt(code.textContent ?? "", before, true);
+    if (!found) return;
+    const peek = code.closest<HTMLElement>(".peek");
+    const row = code.closest<HTMLElement>("[data-line]")?.dataset;
+    const line = Number(row?.line);
+    const head = Number(row?.head);
+    const column =
+      [...(code.textContent ?? "").slice(0, found.index)].length + 1;
+    // Peek shows the open file when it shows that side's path, which for
+    // the base of a renamed file is its old path. Search reports an
+    // unchanged line once, on the head side.
+    const side = peek?.dataset.side;
+    const open =
+      side === "base" ? (viewer()?.rows.page?.previous ?? path()) : path();
+    const at =
+      !open || peek?.dataset.path !== open || !side || !line
+        ? undefined
+        : head
+          ? { side: "head", line: head, column }
+          : { side, line, column };
+    return { word: found.word, at };
+  }
+  function pick() {
+    const at = current;
+    current = undefined;
+    if (!at) return;
+    const i = hits().findIndex(
+      (hit) =>
+        hit.side === at.side &&
+        hit.line === at.line &&
+        hit.start < at.column &&
+        at.column <= hit.end,
+    );
+    if (i >= 0) setIndex(i);
+  }
+  // Like `*` in Vim: the name under the pointer, a focused name or a
+  // one-line selection, as a whole word with its case.
+  function findName() {
+    const peeked = peekWord();
+    let name = peeked?.word;
+    let at: typeof current = peeked?.at;
+    let picked = !!name;
+    const target = peeked ? undefined : viewer()?.target();
+    if (target) {
+      const { cell, selection } = target;
+      // Search reports an unchanged line once, on the head side.
+      const row = viewer()?.rows.data.get(target.row);
+      const [side, line]: [string, number] =
+        target.side === "base" && row?.head && !row.changed
+          ? ["head", row.head.line]
+          : [target.side, cell.line];
+      const [first, last] = selection ? ordered(selection) : [];
+      if (
+        selection &&
+        !selection.whole &&
+        first &&
+        last &&
+        first.row === last.row &&
+        first.side === last.side &&
+        first.column < last.column
+      ) {
+        name = [...cell.text].slice(first.column - 1, last.column - 1).join("");
+        at = { side, line, column: first.column };
+        picked = false;
+      } else {
+        const chars = [...cell.text];
+        const found = wordAt(
+          cell.text,
+          chars.slice(0, target.column - 1).join("").length,
+        );
+        name = found?.word;
+        picked = !!found;
+        at = found ? { side, line, column: target.column } : undefined;
+      }
+    }
+    if (!name || !path()) return;
+    current = at;
+    const same =
+      mode() === "file" &&
+      text() === name &&
+      sensitive() &&
+      word() &&
+      !regex() &&
+      named() === picked;
+    if (same) return pick();
+    batch(() => {
+      setMode("file");
+      setSensitive(true);
+      setWord(true);
+      setNamed(picked);
+      setRegex(false);
+      setText(name);
+    });
+  }
   // A definition or use list may have displaced even a partially streamed
   // search. Keep the query in the bar and run it again on returning to it.
   function resume() {
@@ -461,6 +594,7 @@ export function searchTools(
       text: value,
       case_sensitive: sensitive(),
       word: word(),
+      name: named(),
       regex: regex(),
       path: local ? path() : undefined,
       directory: local ? "" : directory(),
@@ -514,8 +648,10 @@ export function searchTools(
             update({ ...list, locations: list.locations.concat(entries) });
           });
           if (id !== version) return;
-          if (local) setHits(found);
-          else
+          if (local) {
+            setHits(found);
+            pick();
+          } else
             update({
               ...list,
               status: message || (!list.locations.length ? "No matches" : ""),
@@ -586,6 +722,12 @@ export function searchTools(
       run: () => start("file"),
     },
     {
+      name: "Find the name in the file",
+      key: "f",
+      enabled: !!path(),
+      run: findName,
+    },
+    {
       name: "Search in all files",
       key: "Ctrl-Shift-f",
       run: () => start("all"),
@@ -611,9 +753,29 @@ export function searchTools(
       },
     },
   ];
+  // The bar takes its height from the top of the code. Scroll by the same
+  // amount, with room at the end of a short file, so the text stays put.
+  function steady(bar: HTMLElement) {
+    const code = bar.parentElement?.querySelector<HTMLElement>(
+      ".readingSurface > .canvas > .code",
+    );
+    const block = code?.querySelector<HTMLElement>(".block");
+    if (!code || !block) return;
+    const height = bar.offsetHeight;
+    const end = block.offsetTop + block.offsetHeight;
+    const room = code.scrollTop + height + code.clientHeight - end;
+    code.style.paddingBottom = `${Math.max(0, room)}px`;
+    code.scrollTop += height;
+    onCleanup(() =>
+      queueMicrotask(() => {
+        code.style.paddingBottom = "";
+        code.scrollTop -= height;
+      }),
+    );
+  }
   const Bar = () => (
     <Show when={mode()}>
-      <div class="findBar">
+      <div class="findBar" ref={(bar) => onMount(() => steady(bar))}>
         <button
           type="button"
           aria-pressed={mode() === "file"}
@@ -637,7 +799,10 @@ export function searchTools(
           placeholder="Find…"
           value={text()}
           onFocus={resume}
-          onInput={(e) => setText(e.currentTarget.value)}
+          onInput={(e) => {
+            setNamed(false);
+            setText(e.currentTarget.value);
+          }}
         />
         <button
           type="button"
