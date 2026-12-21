@@ -421,9 +421,26 @@ impl Symbols {
                         add(ns, name, alias)
                     }
                 }
+                // `require 'x.php'`, `require('x.php')` and
+                // `require __DIR__ . '/x.php'` name a file beside this one.
                 Php => {
-                    if let Some((_, s)) = text.split_once(char::is_whitespace)
-                        && let Some(path) = unquote(s)
+                    let mut e = node.named_child(0);
+                    while let Some(p) = e.filter(|e| e.kind() == "parenthesized_expression") {
+                        e = p.named_child(0);
+                    }
+                    let mut dir = false;
+                    if let Some(b) = e.filter(|b| b.kind() == "binary_expression")
+                        && b.child_by_field_name("operator")
+                            .is_some_and(|o| o.kind() == ".")
+                        && let Some(left) = b.child_by_field_name("left")
+                        && src[left.byte_range()].eq_ignore_ascii_case("__DIR__")
+                    {
+                        e = b.child_by_field_name("right");
+                        dir = true;
+                    }
+                    let path = e.and_then(|e| unquote(&src[e.byte_range()]));
+                    if let Some(path) =
+                        path.and_then(|p| if dir { p.strip_prefix('/') } else { Some(p) })
                     {
                         add(path, "*", "*")
                     }
