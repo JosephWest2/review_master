@@ -44,6 +44,7 @@ function index(destination) {
 
 // Keep the same symbol and definition but vary the positions on the first
 // page. An offset from one attachment must never be used in the other.
+// With no skip the export omits uses.ts, so its uses come from the parser.
 function computeIndex(skip) {
   const id = "test npm example 1.0 compute().";
   const start = "  /* 🍐 */ math.".length;
@@ -51,10 +52,12 @@ function computeIndex(skip) {
     ...field(1, field(2, field(1, "example"))),
     ...file("main.ts", occurrence(4, start, start + 7, id)),
     ...file("lib.ts", occurrence(2, 16, 23, id, true)),
-    ...file(
-      "uses.ts",
-      ...Array.from({ length: 67 - skip }, (_, i) => occurrence(1 + i + skip, 0, 7, id)),
-    ),
+    ...(skip === undefined
+      ? []
+      : file(
+          "uses.ts",
+          ...Array.from({ length: 67 - skip }, (_, i) => occurrence(1 + i + skip, 0, 7, id)),
+        )),
   ]);
 }
 
@@ -249,6 +252,33 @@ async function attachmentChanges(page, review, path, run) {
     }
     await page.keyboard.press("Escape");
   }
+  await partialUses(page, path, run);
+}
+
+// The parser's uses in files an export omits stay marked as possible, row by
+// row, after the index's exact uses. A list of only one kind needs no marks.
+async function partialUses(page, path, run) {
+  writeFileSync(path, computeIndex());
+  assert.equal(run("attach", "HEAD", path).occurrences, 2);
+  const panel = page.locator(".usagePanel");
+  const rows = (file) => panel.locator(`.results button[aria-label^="${file} · "]`);
+  await point(page, "math.compute", "compute");
+  await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
+  await page.keyboard.press("w");
+  await panel.getByRole("button", { name: "More uses" }).click();
+  await rows("uses.ts").first().waitFor();
+  for (const file of ["lib.ts", "main.ts"])
+    assert.doesNotMatch(await rows(file).first().textContent(), /Possible uses/);
+  for (const row of await rows("uses.ts").allTextContents()) assert.match(row, /Possible uses/);
+  assert.equal(await panel.locator(".provenance").count(), 0);
+  run("detach", "HEAD");
+  await panel.waitFor({ state: "hidden" });
+  await point(page, "math.compute", "compute");
+  await page.keyboard.press("w");
+  await panel.locator(".provenance").getByText("Possible uses").waitFor();
+  await rows("uses.ts").first().waitFor();
+  assert.doesNotMatch(await panel.locator(".results").textContent(), /Possible uses/);
+  await page.keyboard.press("Escape");
 }
 
 // A partial export names compute but omits lib.ts. Replay the first cold
