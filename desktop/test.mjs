@@ -27,6 +27,7 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  listsAtTheName,
   point,
   startupDocumentation,
   visibleDestinations,
@@ -625,6 +626,8 @@ async function installed(t, phase) {
   await attachedNavigation(page, code, cli, root);
   phase("desktop destinations");
   await visibleDestinations(page, code.review, window);
+  phase("desktop lists at the name");
+  await listsAtTheName(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
@@ -1142,6 +1145,8 @@ async function installed(t, phase) {
   await startupDocumentation(tab, code.review);
   phase("browser destinations");
   await visibleDestinations(tab, code.review);
+  phase("browser lists at the name");
+  await listsAtTheName(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
   phase("browser reading-list placement");

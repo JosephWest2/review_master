@@ -1879,6 +1879,114 @@ export async function visibleDestinations(page, review, window) {
   }
 }
 
+// A list opened from a name sits beside it with one arrow at the name,
+// leaves the name readable and moves with it as the code scrolls.
+export async function atTheName(page, panel) {
+  const geometry = () =>
+    panel.evaluate((el) => {
+      const highlight = (key) => CSS.highlights.get(key)?.values().next().value;
+      const name = (highlight("follow") ?? highlight("selection")).getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const tip = getComputedStyle(el, "::before");
+      const side = el.dataset.arrow;
+      const at =
+        side === "left"
+          ? box.top + el.clientTop + parseFloat(tip.top) + parseFloat(tip.height) / 2
+          : box.left + el.clientLeft + parseFloat(tip.left) + parseFloat(tip.width) / 2;
+      return {
+        side,
+        top: box.top,
+        name: name.top,
+        arrow:
+          tip.content !== "none" &&
+          (side === "left"
+            ? at >= name.top && at <= name.bottom && box.left > name.right
+            : at >= name.left && at <= name.right),
+        clear:
+          box.right < name.left ||
+          box.left > name.right ||
+          box.bottom < name.top ||
+          box.top > name.bottom,
+      };
+    });
+  const paint = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await paint();
+  const opened = await geometry();
+  assert.ok(opened.arrow && opened.clear, JSON.stringify(opened));
+  const moved = await page.locator(".code").evaluate((code) => {
+    const from = code.scrollTop;
+    code.scrollTop += 40;
+    return code.scrollTop - from;
+  });
+  await paint();
+  const scrolled = await geometry();
+  assert.ok(Math.abs(scrolled.name - opened.name + moved) <= 1, JSON.stringify(scrolled));
+  assert.ok(Math.abs(scrolled.top - scrolled.name - (opened.top - opened.name)) <= 1);
+  assert.ok(scrolled.arrow && scrolled.clear, JSON.stringify(scrolled));
+  return opened.side;
+}
+
+// g and v over a row act on that row: v shows it in Peek, in place of any
+// earlier Peek, and g opens it in the reader.
+export async function rowKeys(page, panel, row, peek, opened) {
+  await row.hover();
+  await page.keyboard.press("v");
+  await page.locator(".peek").filter({ hasText: peek }).waitFor();
+  assert.equal(await page.locator(".peek").count(), 1);
+  await page.keyboard.press("Escape");
+  await page.locator(".peek").waitFor({ state: "hidden" });
+  await row.hover();
+  await page.keyboard.press("g");
+  await opened.waitFor();
+  assert.equal(await page.locator(".peek").count(), 0);
+}
+
+// The parser's uses, opened from the keyboard with no card to inherit.
+export async function listsAtTheName(page, review, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const resize = (width, height) =>
+    window
+      ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
+  const press = (key) => page.keyboard.press(key);
+  const panel = page.locator(".usagePanel");
+  const results = panel.locator(".results");
+  try {
+    await resize(1280, 840);
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await press("Control+p");
+    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
+    await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
+    const file = page.locator('.code[aria-label="locations.ts"]');
+    const line = file.locator("[data-side=head] .source").filter({ hasText: "tally(5)" }).first();
+    await line.waitFor();
+    if (await page.locator(".code.split").count()) await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.mouse.dblclick(...(await point(page, "tally(5)", "tally")));
+    await page.mouse.move(10, 10);
+    await page.locator(".signature").waitFor({ state: "hidden" });
+    await press("w");
+    await results.locator("button").nth(3).waitFor();
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    await atTheName(page, panel);
+    const row = results.locator("button").nth(3);
+    const number = await row.locator("small").textContent();
+    await rowKeys(
+      page,
+      panel,
+      row,
+      new RegExp(`head · line ${number}(?!\\d)`),
+      file.locator(`.row.active[data-row="${Number(number) - 1}"]`),
+    );
+    await press("Escape");
+  } finally {
+    await resize(...(window ? original : [original.width, original.height]));
+  }
+}
+
 // Split a real file response before the pointed name, then pause a
 // subsequent lookup until the pointer has moved to another identifier.
 export async function lateAnswers(page, review) {
