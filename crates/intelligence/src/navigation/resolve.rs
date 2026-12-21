@@ -154,8 +154,10 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
 /// In C, `typedef struct Foo {…} Foo` declares one type twice, and
 /// prototypes beside a function's definition declare one function. When one
 /// file holds all the declarations found, a use means the struct, or the
-/// definition. Two definitions, declarations in different `#if` arms, or
-/// functions the grammar did not read as written, stay a list.
+/// definition. Two definitions, declarations in different `#if` arms,
+/// functions whose parameter types differ, as overloads in C++ read with the
+/// C grammar do, or functions the grammar did not read as written, stay a
+/// list.
 fn c_one_declaration(hits: &mut Vec<Hit<'_>>) {
     let [(file, first), ..] = hits[..] else {
         return;
@@ -164,8 +166,8 @@ fn c_one_declaration(hits: &mut Vec<Hit<'_>>) {
         || hits.len() < 2
         || hits
             .iter()
-            .any(|(f, d)| !std::ptr::eq(*f, file) || d.c_branch != first.c_branch)
-        || first.c_branch == u32::MAX
+            .any(|(f, d)| !std::ptr::eq(*f, file) || d.c_key != first.c_key)
+        || first.c_key == u32::MAX
     {
         return;
     }

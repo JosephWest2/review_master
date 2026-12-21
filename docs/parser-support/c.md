@@ -21,7 +21,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | --- | --- | --- | --- | --- |
 | Function | `int helper(void) { return 1; }` | Yes. A call in the same file jumps to it. | Works | `c.def.top-level-kinds` |
 | `static` function and `extern` declaration | `static int helper(void) { … }`, `extern int shared;` | Yes. A use in the same file jumps to it. | Works | `all.def.lexical-scope-jump` |
-| Prototype | `int helper(void);` | Yes. With its definition in the same file, a use jumps to the definition, and so does the prototype's own name. A prototype and a definition in different `#if` arms, or in two files, give a list. | Works<br>Works | `c.def.top-level-kinds`<br>`c.def.prototype-and-definition-listed` |
+| Prototype | `int helper(void);` | Yes. With its definition in the same file and the same parameter types (names aside, `()` as `(void)`), a use jumps to the definition, and so does the prototype's own name. In different `#if` arms, in two files, or with other parameter types, as C++ overloads read as C have, they give a list. | Works<br>Works | `c.def.top-level-kinds`<br>`c.def.prototype-and-definition-listed` |
 | Struct, union or enum with a body | `struct Point { int x; };` `union Value { int i; };` | Yes. `struct Point origin;` and `union Value v;` jump to it. | Works | `c.def.top-level-kinds` |
 | Forward declaration | `struct S;` | No. It is a use of `S`, not a declaration. | Works | `c.def.top-level-kinds` |
 | Typedef | `typedef int Count;` | Yes. `Count total;` jumps to it. | Works | `c.def.top-level-kinds` |

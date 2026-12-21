@@ -1277,12 +1277,17 @@ impl<'t, 's> Site<'_, 't, 's> {
             js_member,
             type_parameter: generic.is_some() || template_value,
             class_global: None,
-            c_branch: if g != Grammar::C {
+            c_key: if g != Grammar::C {
                 0
-            } else if !matches!(kind, Function | Declaration)
-                || !self.c_cpp && c_function_read_whole(self.ancestors)
-            {
+            } else if !matches!(kind, Function | Declaration) {
                 c_branch(self.ancestors)
+            } else if !self.c_cpp && c_function_read_whole(self.ancestors) {
+                c_parameters(self.node, self.source).map_or(u32::MAX, |p| {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::hash::DefaultHasher::new();
+                    (c_branch(self.ancestors), p).hash(&mut h);
+                    (h.finish() as u32).min(u32::MAX - 1)
+                })
             } else {
                 u32::MAX
             },
@@ -1374,14 +1379,44 @@ fn c_tag(p: Node, node: Node, name: &str, source: &str) -> Option<Name> {
         .then(|| format!("{keyword} {name}").into())
 }
 
-/// Whether a C function's return type is written as a type: error recovery
-/// reads a run of macro invocations at file scope as functions returning the
-/// invocation before them.
+/// Whether the grammar read a C function as written. Error recovery reads a
+/// run of macro invocations at file scope as functions returning the
+/// invocation before them, and C++ class bodies as blocks, where C has no
+/// function definitions.
 fn c_function_read_whole(ancestors: &[Edge]) -> bool {
-    let declaration = (ancestors.iter().rev())
-        .find(|e| matches!(e.node.kind(), "declaration" | "function_definition"));
-    !declaration.is_some_and(|d| {
-        (d.node.child_by_field_name("type")).is_some_and(|t| t.kind() == "macro_type_specifier")
+    let mut outer = (ancestors.iter().rev())
+        .skip_while(|e| !matches!(e.node.kind(), "declaration" | "function_definition"));
+    let Some(d) = outer.next() else { return true };
+    !(d.node.child_by_field_name("type")).is_some_and(|t| t.kind() == "macro_type_specifier")
+        && !(d.node.kind() == "function_definition"
+            && outer.any(|e| e.node.kind() == "compound_statement"))
+}
+
+/// The parameter types of the C function `name` declares, without the
+/// parameters' names, or None where the grammar read no function declarator.
+/// `(void)`, and an old-style list of names, are written as `()`.
+fn c_parameters(name: Node, source: &str) -> Option<String> {
+    let declarator = name
+        .parent()
+        .filter(|p| p.kind() == "function_declarator")?;
+    let list = declarator.child_by_field_name("parameters")?;
+    let (mut types, mut stack) = (String::new(), vec![list]);
+    while let Some(node) = stack.pop() {
+        if node.child_count() > 0 {
+            stack.extend(
+                (node.children(&mut node.walk()).collect::<Vec<_>>())
+                    .into_iter()
+                    .rev(),
+            );
+        } else if !node.is_extra() && node.kind() != "identifier" {
+            types.push_str(&source[node.byte_range()]);
+            types.push(' ');
+        }
+    }
+    Some(if types == "( void ) " {
+        "( ) ".into()
+    } else {
+        types
     })
 }
 
