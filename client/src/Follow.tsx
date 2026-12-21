@@ -253,7 +253,12 @@ export function followCode(
           setMessage("Point at a name or use the arrow keys to select one.");
           return;
         }
-        result = current;
+        // The streamed list holds only what the card shows. Pin all of it.
+        result =
+          current.answer.kind === "matches" && current.answer.preview
+            ? await lookup()
+            : current;
+        if (signal.aborted) return;
       } else {
         result = await lookup();
         let retry = 125;
@@ -328,6 +333,9 @@ export function followCode(
             .filter(Boolean)
             .join(" · "),
         };
+        // An attached index's uses continue with the parser's in the files
+        // it does not cover. Those rows carry the parser's badge.
+        let pageBadge = badge;
         async function more() {
           if (lists.list() !== list || !list.more) return;
           const loading = { ...list, more: undefined, status: "Loading…" };
@@ -341,7 +349,11 @@ export function followCode(
               result.pending ||
               result.answer.kind !== "matches" ||
               result.attachment !== list.attachment ||
-              result.answer.badge !== badge
+              (result.answer.badge !== pageBadge &&
+                !(
+                  pageBadge === "scip_uses" &&
+                  result.answer.badge === "syntactic"
+                ))
             ) {
               list = {
                 ...loading,
@@ -349,6 +361,7 @@ export function followCode(
               };
             } else {
               const next = result.answer;
+              pageBadge = next.badge;
               // An earlier list can be reopened in another revision.
               const cached =
                 JSON.stringify(snapshot()) === JSON.stringify(at)

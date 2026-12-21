@@ -263,10 +263,34 @@ impl Subject {
                 "answer": answer,
             }))
         };
-        if let Some((span, answer)) = semantic
+        if let Some((span, mut answer)) = semantic
             .as_ref()
             .and_then(|file| file.lookup(line, column, uses, req.offset))
         {
+            // The export's uses are exact in the files it holds. Uses in the
+            // others, such as skipped files, follow from the parser.
+            let mut unchecked = false;
+            if let (Some(db), Some(file)) = (db, &semantic)
+                && let Answer::Matches {
+                    badge: Badge::ScipUses,
+                    targets,
+                    truncated,
+                } = &mut answer
+                && !*truncated
+            {
+                let others = |path: &str| !db.covers(path);
+                if targets.is_empty() && req.offset > 0 {
+                    let offset = req.offset.saturating_sub(file.use_count(line, column));
+                    let rest = index.references_in(&req.path, line, column, offset, others);
+                    return parser_response(Some(span.columns), rest);
+                }
+                unchecked = pending;
+                *truncated = pending
+                    || matches!(
+                        index.references_in(&req.path, line, column, 0, others),
+                        Answer::Matches { targets, .. } if !targets.is_empty()
+                    );
+            }
             let external = matches!(answer, Answer::External { .. });
             if external
                 && index
@@ -284,7 +308,7 @@ impl Subject {
             return json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
-                "incomplete": pending,
+                "incomplete": pending || unchecked,
                 "columns": span.columns,
                 "answer": answer,
             }));
@@ -392,6 +416,9 @@ fn merged<'a>(
     })
 }
 
+// The choices a hover card lists before its count.
+const PREVIEW: usize = 5;
+
 fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) -> Result<Vec<u8>> {
     let pending = !side.done.load(Ordering::Acquire);
     let semantic = db
@@ -445,7 +472,19 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
             if count != 0 {
                 choices.push(b',');
             }
-            serde_json::to_writer(&mut choices, new)
+            // Send what the hover card shows. Pinning a longer list asks for
+            // the whole of it, so every reader is not sent every choice.
+            let mut new =
+                serde_json::to_value(new).map_err(|_| invalid("Cannot encode candidates"))?;
+            if let Some(targets) = new.get_mut("targets").and_then(|t| t.as_array_mut())
+                && targets.len() > PREVIEW
+            {
+                let total = targets.len();
+                targets.truncate(PREVIEW);
+                new["total"] = total.into();
+                new["preview"] = true.into();
+            }
+            serde_json::to_writer(&mut choices, &new)
                 .map_err(|_| invalid("Cannot encode candidates"))?;
         }
         let text = match &link.answer {

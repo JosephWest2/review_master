@@ -37,6 +37,9 @@ export type Answer =
       badge: Badge;
       targets: Destination[];
       truncated: boolean;
+      /** Streamed lists hold the first choices of `total`. */
+      preview?: boolean;
+      total?: number;
     }
   | {
       kind: "outside";

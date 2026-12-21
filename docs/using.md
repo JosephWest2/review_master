@@ -94,9 +94,10 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Where it covers a name, hover, `g`, Peek and *Where used* answer from it and
-  the status line shows **SCIP**; elsewhere the parser answers. Each side of a comparison uses
-  the index attached to its own commit and tree, and `WORKTREE` takes one for the current working
-  tree. `rvw index detach <rev>` returns to the parser.
+  the status line shows **SCIP**; elsewhere the parser answers. *Where used* lists the index's
+  uses, then the parser's possible uses in files the index does not hold. Each side of a
+  comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
+  current working tree. `rvw index detach <rev>` returns to the parser.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.

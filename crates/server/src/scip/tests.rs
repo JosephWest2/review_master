@@ -176,6 +176,23 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         panic!()
     };
     assert_eq!((target.span.line, target.span.columns), (1, [1, 1]));
+    // Read as UTF-8, the UTF-16 range of the second x is the first x.
+    let f = Fixture::new(&[("b.py", "x = 1\néé x x\n")]);
+    let d = doc(
+        "b.py",
+        vec![
+            record("local 0", true, &[0, 0, 1]),
+            record("local 0", false, &[1, 5, 6]),
+        ],
+    );
+    assert_eq!(f.attach(&[d]).unwrap()["occurrences"], 1);
+    assert!(
+        f.open()
+            .file("b.py", None)
+            .unwrap()
+            .lookup(2, 6, false, 0)
+            .is_none()
+    );
 }
 
 #[test]
@@ -662,8 +679,8 @@ fn link(page: &Value, line: u32, start: u32) -> &Value {
 async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side() -> Result<()> {
     use std::process::Command;
 
-    // A size-limited export keeps the callers but skips core.ts. Its
-    // definition moved between snapshots, while the callers stayed put.
+    // A size-limited export keeps main.ts but omits core.ts and caller.ts.
+    // The definition moved between snapshots, while the callers stayed put.
     let f = Fixture::new(&[
         (
             "core.ts",
@@ -672,6 +689,10 @@ async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side
         (
             "main.ts",
             "import { calculate } from './core';\ncalculate();\ncalculate();\nother.calculate();\n",
+        ),
+        (
+            "caller.ts",
+            "import { calculate } from './core';\ncalculate();\n",
         ),
     ]);
     let repo = f.dir.path().canonicalize()?.join("source");
@@ -745,6 +766,8 @@ async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side
                 assert_eq!(batch["docs"][call["doc"].as_u64().unwrap() as usize], help);
             }
         }
+        // The export's uses are exact for main.ts. It omits caller.ts, so
+        // the list goes on with the parser's uses there.
         let uses = nav.point(side, "references", 2, 4).await?;
         assert_eq!(&uses["attachment"], id);
         assert_eq!(uses["answer"]["badge"], "scip_uses");
@@ -752,6 +775,24 @@ async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side
         assert_eq!(
             hits.iter().map(|t| &t["line"]).collect::<Vec<_>>(),
             [1, 2, 3]
+        );
+        assert_eq!(uses["answer"]["truncated"], true, "{uses}");
+        let rest = nav
+            .read(
+                "navigation",
+                json!({"action":"references","side":side,"line":2,"column":4,"offset":3}),
+            )
+            .await?;
+        assert_eq!(rest["answer"]["badge"], "syntactic", "{rest}");
+        let rest = rest["answer"]["targets"].as_array().unwrap();
+        assert_eq!(
+            rest.iter()
+                .map(|t| (&t["path"], &t["line"]))
+                .collect::<Vec<_>>(),
+            [
+                (&json!("caller.ts"), &json!(1)),
+                (&json!("caller.ts"), &json!(2))
+            ]
         );
     }
     nav.api.shutdown().await;
@@ -835,6 +876,10 @@ export function run(value?: string) { return value ?? 0; }
     assert_eq!(answer(3)["target"]["path"], "extra.ts");
     assert_eq!(answer(4)["badge"], "scip");
     assert_eq!(answer(4)["targets"].as_array().unwrap().len(), 2);
+    // Both files are in the export, so its use list is complete.
+    let uses = nav.point("head", "references", 4, 2).await?;
+    assert_eq!(uses["answer"]["badge"], "scip_uses", "{uses}");
+    assert_eq!(uses["answer"]["truncated"], false, "{uses}");
     assert_eq!(answer(5)["reference"], "js.String");
     assert_eq!(answer(6)["kind"], "external");
     assert_eq!(
@@ -1090,6 +1135,48 @@ async fn an_index_without_the_declaring_file_keeps_the_parser_best_matches() -> 
         external["answer"]["origin"], "core::fmt::Display",
         "{external}"
     );
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn streamed_choice_lists_hold_what_the_card_shows_and_a_point_lookup_holds_all() -> Result<()>
+{
+    // Every reader receives the stream, index or not. A long list is cut
+    // to the card's rows there; pinning it asks for the whole list.
+    let mut files = vec![("main.rs", "fn go() { run(); }\n".to_owned())];
+    for i in 0..7 {
+        files.push((
+            [
+                "m0.rs", "m1.rs", "m2.rs", "m3.rs", "m4.rs", "m5.rs", "m6.rs",
+            ][i],
+            "pub fn run() {}\n".into(),
+        ));
+    }
+    let files = files
+        .iter()
+        .map(|(p, s)| (*p, s.as_str()))
+        .collect::<Vec<_>>();
+    let f = Fixture::new(&files);
+    let main = doc("main.rs", vec![record("local 0", true, &[0, 3, 5])]);
+    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let listed = &link(&page, 1, 11)["answer"];
+    assert_eq!(listed["kind"], "candidates", "{listed}");
+    let preview = &page["candidates"][listed["id"].as_u64().unwrap() as usize];
+    assert_eq!(preview["targets"].as_array().unwrap().len(), 5, "{preview}");
+    assert_eq!(
+        (&preview["total"], &preview["preview"]),
+        (&json!(7), &json!(true))
+    );
+    let point = nav.point("head", "definition", 1, 11).await?;
+    assert_eq!(
+        point["answer"]["targets"].as_array().unwrap().len(),
+        7,
+        "{point}"
+    );
+    let all = point["answer"]["targets"].as_array().unwrap();
+    assert_eq!(all[..5], preview["targets"].as_array().unwrap()[..]);
     nav.api.shutdown().await;
     Ok(())
 }

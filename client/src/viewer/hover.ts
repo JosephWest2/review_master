@@ -206,7 +206,7 @@ function alternatives(
 ) {
   const card = element("div", "candidateCard");
   const header = element("div", "candidateHeading");
-  const count = answer.targets.length;
+  const count = answer.total ?? answer.targets.length;
   header.append(
     element("code", "cut", name),
     element(

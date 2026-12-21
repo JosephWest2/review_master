@@ -932,6 +932,19 @@ impl Index {
     }
 
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
+        self.references_in(path, line, column, offset, |_| true)
+    }
+
+    /// The uses in the files `keep` accepts, such as those a partial
+    /// SCIP export does not cover.
+    pub fn references_in(
+        &self,
+        path: &str,
+        line: u32,
+        column: u32,
+        offset: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Answer<'_> {
         let Some((file, at)) = self.at(path, line, column).filter(|(f, n)| !blank(f, n)) else {
             return Answer::None;
         };
@@ -975,7 +988,7 @@ impl Index {
             let declared = declared.into_iter().flatten().copied();
             for (id, pos) in spelled.chain(declared).chain(aliases) {
                 let f = &self.files[id as usize];
-                if f.changed != changed || !compatible(file, f) {
+                if f.changed != changed || !compatible(file, f) || !keep(&f.path) {
                     continue;
                 }
                 let site = &f.symbols.names[pos as usize];

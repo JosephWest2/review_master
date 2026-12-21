@@ -194,6 +194,14 @@ impl Database {
 
     // Read the source positions in file order. Fetch documentation and the
     // definition list once per symbol, even for a file with thousands of uses.
+    /// Whether the export answers for this file. Uses in other files can
+    /// only come from the parser.
+    pub(crate) fn covers(&self, path: &str) -> bool {
+        self.paths
+            .binary_search_by(|(p, _)| p.as_str().cmp(path))
+            .is_ok()
+    }
+
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
         let mut reader = self.reader.lock().unwrap();
         if let Some((cached, data)) = &reader.last
@@ -417,6 +425,22 @@ impl File<'_> {
                 ])
             })
             .unwrap_or(false)
+    }
+
+    /// The length of the use list `lookup` pages through.
+    pub(crate) fn use_count(&self, line: u32, column: u32) -> usize {
+        let Some(site) = self.site(line, column) else {
+            return 0;
+        };
+        let reader = self.db.reader.lock().unwrap();
+        reader
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sites JOIN excerpts USING(file,line) WHERE sym=?1",
+                [site.sym],
+                |row| row.get(0),
+            )
+            .unwrap_or(0)
     }
 
     pub(crate) fn lookup(
