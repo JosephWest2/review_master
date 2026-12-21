@@ -438,15 +438,21 @@ impl Symbols {
         let default = node
             .children(&mut node.walk())
             .any(|c| c.kind() == "default");
+        // An entry a limit drops leaves the module's exports incomplete, and
+        // a lookup through it gives a list.
         let mut add = |name: &str, local: &str, declaration: Option<u32>| {
-            if self.js_exports.len() >= 1024 || name.len() > 512 || local.len() > 512 {
-                self.uncertain_bindings = true;
+            if self.js_exports.len() >= 1024
+                || name.len() > 512
+                || local.len() > 512
+                || module.is_some_and(|m| m.len() > 512)
+            {
+                self.js_exports_cut = true;
                 return;
             }
             self.js_exports.push(JsExport {
                 name: name.into(),
                 local: local.into(),
-                module: module.filter(|m| m.len() <= 512).map(Into::into),
+                module: module.map(Into::into),
                 declaration,
             });
         };

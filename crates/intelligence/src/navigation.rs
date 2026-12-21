@@ -268,6 +268,8 @@ pub struct Symbols {
     cpp: CppScopes,
     imports: Vec<Import>,
     js_exports: Vec<JsExport>,
+    // A limit dropped part of the module's exports when it was read.
+    js_exports_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
@@ -568,6 +570,8 @@ pub struct Index {
     rust_module_paths: bool,
     rust_unseen_root: bool,
     rust_packages: HashSet<String>,
+    // What each JavaScript or TypeScript module exports, built on first use.
+    js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
     pub incomplete: bool,
 }
 
@@ -691,6 +695,7 @@ impl Index {
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        self.js_exports.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path

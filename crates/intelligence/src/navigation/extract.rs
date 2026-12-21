@@ -356,6 +356,7 @@ impl Grammar {
             cpp: Default::default(),
             imports: vec![],
             js_exports: vec![],
+            js_exports_cut: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_module_paths: false,

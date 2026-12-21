@@ -4,6 +4,7 @@ mod go;
 mod modules;
 use super::*;
 use builtins::builtin;
+pub(super) use modules::ExportMap;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
@@ -1050,12 +1051,16 @@ impl Index {
     /// definition jumps to `t`, so a shadowing or unrelated name stays out.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
         // A JavaScript default import names the default export, whatever its
-        // local name.
-        let default = family(from.symbols.grammar) == Grammar::Typescript
-            && self.paths.get(t.path).is_some_and(|&id| {
-                (self.files[id].symbols.js_exports.iter())
-                    .any(|e| &*e.name == "default" && *e.local == *name)
-            });
+        // local name, when its module exports this declaration as `default`.
+        let js = family(from.symbols.grammar) == Grammar::Typescript;
+        let default = |f: &File, i: &Import| {
+            js && i.name == "default"
+                && (self.js_imported(f, &i.module, "default").decls.iter())
+                    .filter_map(|&d| self.js_declaration(d))
+                    .any(|(file, d)| {
+                        file.path == t.path && file.symbols.names[d.pos as usize].span == t.span
+                    })
+        };
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1065,7 +1070,7 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
-                    || default && i.name == "default" && i.module.starts_with('.')
+                    || default(f, i)
                 {
                     bound.push((&*i.alias, id as u32));
                 }
