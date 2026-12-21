@@ -1038,7 +1038,7 @@ impl Blobs {
                     // A module directory is named by a Rust identifier.
                     linked_paths |= linked && !name.contains('.');
                     if regular && jvm_source(path) {
-                        index.write().unwrap().add_jvm_packages(None);
+                        index.write().unwrap().add_jvm_packages(path, None);
                     }
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
@@ -1094,7 +1094,10 @@ impl Blobs {
                 }
                 if jvm_source(path) {
                     let text = bytes.as_deref().map(String::from_utf8_lossy);
-                    index.write().unwrap().add_jvm_packages(text.as_deref());
+                    index
+                        .write()
+                        .unwrap()
+                        .add_jvm_packages(path, text.as_deref());
                 }
             }
             let cache = &self.parsed;

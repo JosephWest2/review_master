@@ -1,8 +1,10 @@
 // entry: java.imp.single-type-import-precedence
 //
-// A Java file can import a class that a Kotlin, Groovy or Scala file
-// declares, or one whose package line is written across lines or with a
-// comment. Neither import is outside.
+// A type in a package that a file of the snapshot declares is never
+// outside, whether a Kotlin, Groovy or Scala file declares it, or a Java
+// file whose package line has a comment or a line break, or the index does
+// not read it, as with an annotation type. Only a package no file declares
+// is outside.
 package app;
 
 import greet.kotlin.Greeter;
@@ -10,19 +12,47 @@ import greet.kotlin.Wave;
 import odd.lines.Thing;
 import odd.commented.Commented;
 import odd.lines.Missing;
+import lib.Fmt;
+import bom.kt.Bom;
+import one.line.Licence;
+import gvy.lines.Lines;
+import fun.util.Tick;
+import sc.chained.Chained;
+import next.line.Next;
 import org.junit.Test;
+import greet.elsewhere.Far;
 
 class Uses {
     Greeter g;
     // ^ nothing; known failure: gets list other-greeter
-    Wave.Builder w;
+    Wave w;
+    // ^ nothing
+    Wave.Builder b;
+    // ^ nothing
     //   ^ nothing
     Thing t;
     // ^ list thing
     Commented c;
     // ^ list commented
     Missing m;
+    // ^ nothing
+    Fmt.Style s;
+  //^ nothing
+    //  ^ list fmt-style
+    Bom bom;
+  //^ nothing
+    Licence licence;
+    // ^ nothing
+    Lines lines;
+    // ^ nothing
+    Tick tick;
+    // ^ nothing
+    Chained chained;
+    // ^ nothing
+    Next next;
+    // ^ nothing
+    Test test;
     // ^ outside
-    Test t;
-    // ^ outside
+    Far far;
+  //^ outside
 }

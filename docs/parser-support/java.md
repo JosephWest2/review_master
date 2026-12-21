@@ -13,9 +13,9 @@ A nested type is named through the types around it, and a type through its packa
 `import a.b.Outer.Inner;`, `Outer.Inner` and `a.b.Outer.Inner` jump. A static import jumps to the
 member it names. A member around the use, or one a supertype in the snapshot declares, can hide
 the import, and then the reader gets a list of both; a supertype outside the snapshot is taken to
-declare none. An import from a package no file declares, such as `java.util`, gets an outside
-answer. A package that only Kotlin, Groovy or Scala files declare counts as declared, but a type
-there whose name no Java file declares still gets an outside answer.
+declare none. Only a name from a package that no Java, Kotlin, Groovy or Scala file declares,
+such as `java.util`, gets an outside answer; a name in a declared package that the index does not
+know gets none.
 
 Annotation types are not recognised.
 

@@ -87,19 +87,17 @@ enum TypeRef<'a> {
 
 impl Index {
     /// Whether `path` can name something in the snapshot: it is a package
-    /// a file declares, or lies in one. A type in it may be one the index
-    /// does not record, such as an annotation type.
-    ///
-    /// A Kotlin, Groovy or Scala file, which the index does not read, can
-    /// declare a type in any package it names, and one that went unread in
-    /// any package.
+    /// that a Java, Kotlin, Groovy or Scala file declares, or lies in one.
+    /// A type there may be one the index does not record, such as an
+    /// annotation type or a Kotlin class. Java gives an outside answer only
+    /// where this is false.
     pub(super) fn java_known(&self, path: &str) -> bool {
-        self.java_other(path) || prefixes(path).any(|prefix| self.packages.contains(prefix))
-    }
-
-    /// Whether a Kotlin, Groovy or Scala file can declare a type at `path`.
-    fn java_other(&self, path: &str) -> bool {
-        self.jvm_unread || prefixes(path).any(|prefix| self.jvm_packages.contains(prefix))
+        self.jvm_unread
+            || (path
+                .match_indices('.')
+                .map(|(i, _)| &path[..i])
+                .chain([path]))
+            .any(|prefix| self.packages.contains(prefix))
     }
 
     /// The part `n` of a qualified name `receiver.n`: `a.b.Outer.Inner` with
@@ -181,13 +179,10 @@ impl Index {
         let (path, span) = match self.resolve(f, &first, Expansion::Names) {
             Answer::Jump { target, .. } => (target.path.to_owned(), target.span),
             Answer::Outside { .. } => {
-                let import = (f.symbols.imports.iter())
-                    .find(|i| i.alias == head && i.name != "static" && i.scope.contains(&at));
-                // The type can be one that another language's file declares.
-                return match import {
-                    Some(i) if self.java_other(&i.module) => TypeRef::Unknown,
-                    _ => TypeRef::Outside(import),
-                };
+                return TypeRef::Outside(
+                    (f.symbols.imports.iter())
+                        .find(|i| i.alias == head && i.name != "static" && i.scope.contains(&at)),
+                );
             }
             _ => return TypeRef::Unknown,
         };
@@ -315,11 +310,6 @@ impl Index {
         }
         hidden
     }
-}
-
-/// `a`, `a.b` and `a.b.c` for `a.b.c`.
-fn prefixes(path: &str) -> impl Iterator<Item = &str> {
-    (path.match_indices('.').map(|(i, _)| &path[..i])).chain([path])
 }
 
 /// The declaration of the innermost type around byte `at` of `file`.

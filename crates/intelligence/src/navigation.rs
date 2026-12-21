@@ -5,6 +5,7 @@ mod csharp;
 mod extract;
 mod imports;
 mod includes;
+mod jvm;
 mod python;
 mod resolve;
 use crate::Grammar;
@@ -551,11 +552,10 @@ pub struct Index {
     go_module: Option<String>,
     go_directories: HashSet<String>,
     // The Java packages and PHP namespaces that files declare, with each
-    // Java package also as the path its line starts with.
+    // Java package also as the path its line spells, and the packages of
+    // Kotlin, Groovy and Scala files. A file of those that went unread or
+    // whose package could not be read can declare any package.
     packages: HashSet<String>,
-    // Packages that Kotlin, Groovy or Scala files declare, and whether such
-    // a file went unread. Java counts them as declared.
-    jvm_packages: HashSet<String>,
     jvm_unread: bool,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
@@ -624,21 +624,13 @@ impl Index {
         .find(|d| self.rust_packages.contains(*d))
     }
 
-    /// Records the packages that the `package` lines of a Kotlin, Groovy
-    /// or Scala source declare. Without `text`, the file went unread and
-    /// could declare any package.
-    pub fn add_jvm_packages(&mut self, text: Option<&str>) {
-        let Some(text) = text else {
-            self.jvm_unread = true;
-            return;
-        };
-        for line in text.lines() {
-            if let Some(rest) = line.trim_start().strip_prefix("package")
-                && rest.starts_with(char::is_whitespace)
-                && let Some(path) = jvm_path(rest)
-            {
-                self.jvm_packages.insert(path);
-            }
+    /// Records the package that the Kotlin, Groovy or Scala source at `path`
+    /// declares. Without `text`, the file went unread.
+    pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
+        let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
+        match text.and_then(|text| jvm::packages(text, nested)) {
+            Some(packages) => self.packages.extend(packages),
+            None => self.jvm_unread = true,
         }
     }
 
@@ -752,7 +744,7 @@ impl Index {
             self.packages.insert(symbols.package.clone());
         }
         if symbols.grammar == Grammar::Java {
-            self.packages.extend(jvm_path(&symbols.package));
+            self.packages.extend(jvm::path(&symbols.package, false));
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's
@@ -868,15 +860,4 @@ impl Index {
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
         self.identifiers(path, offset).map(Identifier::basic)
     }
-}
-
-/// The dotted path at the start of `text`. One cut short by a comment or a
-/// line break is still a prefix of the package, which is enough.
-fn jvm_path(text: &str) -> Option<String> {
-    let text = text.trim_start();
-    let end = text
-        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
-        .unwrap_or(text.len());
-    let path = text[..end].trim_matches('.');
-    (!path.is_empty() && path.len() <= 512).then(|| path.to_owned())
 }

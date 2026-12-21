@@ -307,20 +307,19 @@ impl Index {
                     Grammar::Php => {
                         !(i.function && !i.module.is_empty() && self.packages.contains(&i.module))
                     }
-                    Grammar::Java => true,
+                    Grammar::Java => !self.java_known(&i.module),
                     _ => false,
                 };
                 if external
                     && !self.incomplete
-                    && (!self
-                        .definitions
-                        .get(&family(g))
-                        .is_some_and(|map| map.contains_key(wanted))
+                    && (g == Grammar::Java
+                        || !self
+                            .definitions
+                            .get(&family(g))
+                            .is_some_and(|map| map.contains_key(wanted))
                         || family(g) == Grammar::Typescript && i.name.is_empty()
                         || i.module.starts_with("node:")
-                        || i.name != i.alias && !wild && i.name != "static"
-                        // Nothing in the snapshot is named by the path.
-                        || g == Grammar::Java && !self.java_known(&i.module))
+                        || i.name != i.alias && !wild)
                 {
                     outside = Some(Answer::Outside {
                         path: Some(&origin.path),
