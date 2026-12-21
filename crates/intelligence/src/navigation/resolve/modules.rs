@@ -251,8 +251,10 @@ impl Index {
         let mut reexported = false;
         let mut crossed = false;
         let (mut globs, mut named) = (false, false);
-        // What a name in a macro's tokens is, is unknown: keep the list.
+        // What a name in a macro's tokens or a pattern is, is unknown, and
+        // an attribute's name is a macro that can be a function.
         let vague = (f.symbols.rust_vague).binary_search(&n.byte).is_ok();
+        let attribute = (f.symbols.rust_attributes).binary_search(&n.byte).is_ok();
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
         // a `use`, nor one in an inline module the name is outside, nor where
@@ -374,18 +376,21 @@ impl Index {
                 && crates
                 && let Some(module) = self.rust_module(origin, &i.module)
             {
-                // A name of no known namespace keeps the list wherever the
-                // module binds it through a `use`, as without following.
-                let binds = |j: &Import| !j.local && (j.alias == wanted || j.alias == "*");
+                // Where the module binds the name through a `use`, following
+                // it settles the answer, or keeps the list when it cannot. An
+                // attribute takes every item of its name. A name that may not
+                // be a path at all is not followed.
+                let binds =
+                    |j: &Import| !j.local && (j.alias == wanted || j.alias == "*" && !vague);
                 let export = match vague {
                     true => rust_modules::Export::UNKNOWN,
                     false => self.rust_export(module, wanted, origin),
                 };
-                let spaces = rust_modules::spaces(f, n, statement.is_some());
-                reexported |= match vague {
-                    true => module.symbols.imports.iter().any(binds),
-                    false => !export.settles(spaces),
+                let spaces = match attribute {
+                    true => rust_modules::ALL,
+                    false => rust_modules::spaces(f, n, statement.is_some()),
                 };
+                reexported |= module.symbols.imports.iter().any(binds) && !export.settles(spaces);
                 let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
                 for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
                     found = true;
@@ -464,6 +469,7 @@ impl Index {
         };
         if globs
             && !vague
+            && !attribute
             && !named
             && statement.is_none()
             && hits.is_empty()

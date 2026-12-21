@@ -363,6 +363,7 @@ impl Grammar {
             rust_inline: Vec::new(),
             rust_paths: Vec::new(),
             rust_vague: Vec::new(),
+            rust_attributes: Vec::new(),
             rust_module_paths: false,
             rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),
@@ -641,8 +642,12 @@ impl Grammar {
                     // macro or built in, and a name in a pattern is usually a
                     // new binding: their namespaces are not known either.
                     let parent = stack.last().map(|e| e.node.kind());
-                    let above = stack.iter().rev().nth(1).map(|e| e.node.kind());
+                    let up = stack.iter().rev().nth(1).map(|e| e.node);
+                    let above = up.map(|u| u.kind());
                     let tokens = parent == Some("token_tree");
+                    let derive = tokens
+                        && above == Some("attribute")
+                        && up.is_some_and(|u| source[u.start_byte()..].starts_with("derive"));
                     let next = source[node.end_byte()..].trim_start();
                     if self == Grammar::Rust
                         && (field == "path"
@@ -654,9 +659,13 @@ impl Grammar {
                     {
                         out.rust_paths.push(n.byte);
                     } else if self == Grammar::Rust
-                        && (tokens && !next.starts_with(['!', '(']) && !next.starts_with("::")
+                        && (derive
                             || parent == Some("attribute")
-                            || parent == Some("scoped_identifier") && above == Some("attribute")
+                            || parent == Some("scoped_identifier") && above == Some("attribute"))
+                    {
+                        out.rust_attributes.push(n.byte);
+                    } else if self == Grammar::Rust
+                        && (tokens && !next.starts_with(['!', '(']) && !next.starts_with("::")
                             || parent.is_some_and(|p| p.ends_with("_pattern")) && field != "type")
                     {
                         out.rust_vague.push(n.byte);

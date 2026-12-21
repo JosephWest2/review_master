@@ -15,7 +15,7 @@ const VISITS: u16 = 64;
 pub(super) const TYPES: u8 = 1;
 pub(super) const VALUES: u8 = 2;
 pub(super) const MACROS: u8 = 4;
-const ALL: u8 = TYPES | VALUES | MACROS;
+pub(super) const ALL: u8 = TYPES | VALUES | MACROS;
 
 /// A tuple or unit struct is also a value.
 pub(super) fn space(d: &Definition) -> u8 {
@@ -45,12 +45,14 @@ pub(super) fn spaces(f: &File, n: &Occurrence, statement: bool) -> u8 {
 /// they are the whole answer. In those in `absent` nothing visible supplies
 /// the name, which proves it absent only outside `open`: the namespaces a
 /// macro or attribute in it can add items in. In any other namespace a `use`
-/// that is not followed may supply it.
+/// that is not followed may supply it. In `named` a `use` of the name
+/// supplies an item that was not found.
 pub(super) struct Export<'a> {
     pub(super) hits: Vec<Hit<'a>>,
     pub(super) sure: u8,
     pub(super) absent: u8,
     pub(super) open: u8,
+    named: u8,
 }
 
 fn spaces_of(hits: &[Hit<'_>]) -> u8 {
@@ -63,15 +65,16 @@ impl<'a> Export<'a> {
         sure: 0,
         absent: 0,
         open: ALL,
+        named: 0,
     };
 
     /// Whether these declarations answer a name in the namespaces `wanted`.
-    /// A name in a `use` names every namespace it has: what was found, where
-    /// nothing unseen can add the name in another.
+    /// A name in any namespace has each item of that name, so the items
+    /// found answer it unless a `use` names another.
     pub(super) fn settles(&self, wanted: u8) -> bool {
         let found = spaces_of(&self.hits);
         match wanted {
-            ALL => found != 0 && found & !self.sure == 0 && self.open & !found == 0,
+            ALL => found != 0 && found & !self.sure == 0 && self.named & !found == 0,
             _ => wanted & !(self.sure | self.absent) == 0,
         }
     }
@@ -95,6 +98,7 @@ impl<'a> Export<'a> {
             maybe |= ALL & !glob.absent & !all;
             unseen |= glob.open & !all;
             self.open |= glob.open;
+            self.named |= glob.named & !bound;
             for hit in glob.hits.into_iter().filter(|(_, d)| space(d) & found != 0) {
                 if !self.hits.iter().any(|(_, h)| std::ptr::eq(*h, hit.1)) {
                     self.hits.push(hit);
@@ -269,6 +273,7 @@ impl Index {
             sure: 0,
             absent: ALL,
             open: 0,
+            named: 0,
         };
         for d in m.named(name) {
             if d.kind != Kind::Macro && d.reach >= reach && self.rust_top(m, d) {
@@ -296,6 +301,7 @@ impl Index {
                     sure: MACROS,
                     absent: 0,
                     open: 0,
+                    named: 0,
                 },
                 _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
                     self.rust_supply(t, &j.name, m, reach, hops - 1, visits)
@@ -303,6 +309,10 @@ impl Index {
             };
             own.absent &= found.absent;
             own.open |= found.open;
+            own.named |= found.named;
+            if found.hits.is_empty() {
+                own.named |= found.open | ALL & !found.absent;
+            }
             unsure |= spaces_of(&found.hits) & !found.sure;
             own.hits.extend(found.hits);
         }
@@ -357,6 +367,7 @@ impl Index {
             sure: 0,
             absent: ALL,
             open: 0,
+            named: 0,
         };
         Some(none.globs(globs))
     }
