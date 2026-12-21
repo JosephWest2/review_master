@@ -60,13 +60,20 @@ impl Index {
             }
             match m.replaces.get(prefix) {
                 // A replacement with no Go files here cannot be built from here.
-                // A pinned version may not be the one selected: a list.
-                Some(r @ (Replaced::Dir(to) | Replaced::Pinned(to))) => {
+                Some(Replaced::Dir(to)) => {
                     let dir = join(to, rest);
                     return match self.go_directories.contains(&dir) {
-                        false => Found::Outside,
-                        true if matches!(r, Replaced::Pinned(_)) => Found::Copies(vec![dir]),
                         true => Found::Dir(dir),
+                        false => Found::Outside,
+                    };
+                }
+                Some(Replaced::List(to)) => {
+                    let dirs: Vec<String> = (to.iter().map(|to| join(to, rest)))
+                        .filter(|dir| self.go_directories.contains(dir))
+                        .collect();
+                    return match dirs.is_empty() {
+                        true => Found::Outside,
+                        false => Found::Copies(dirs),
                     };
                 }
                 Some(Replaced::Outside) => return Found::Outside,

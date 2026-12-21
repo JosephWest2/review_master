@@ -7,8 +7,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Module {
     pub path: String,
-    /// Each required module path, with its version.
-    pub requires: HashMap<String, String>,
+    /// Each required module path, with its version if it is required once.
+    pub requires: HashMap<String, Option<String>>,
     pub replaces: HashMap<String, Replaced>,
 }
 
@@ -19,9 +19,9 @@ pub(super) enum Replaced {
     /// Another module, a directory outside the snapshot, or a replacement of
     /// another version than the one this `go.mod` requires.
     Outside,
-    /// A replacement of one version, of a module this `go.mod` does not
-    /// require: whether the go command selects that version is not known.
-    Pinned(String),
+    /// The directories that may replace it, depending on the version the
+    /// go command selects.
+    List(Vec<String>),
 }
 
 /// Where the go command finds an imported package.
@@ -70,17 +70,33 @@ fn join(base: &str, rel: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// Whether `v` is written as a tidy `go.mod` writes a version. Another form
+/// is a query that only the module proxy can answer.
+fn canonical(v: &str) -> bool {
+    let v = v.strip_suffix("+incompatible").unwrap_or(v);
+    let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+    let numbers: Vec<&str> = core.strip_prefix('v').unwrap_or("").split('.').collect();
+    let number =
+        |n: &&str| n.bytes().all(|b| b.is_ascii_digit()) && (*n == "0" || !n.starts_with('0'));
+    numbers.len() == 3
+        && numbers.iter().all(number)
+        && pre.is_none_or(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+        })
+}
+
 /// The module a `go.mod` at `path` declares, or None without a `module` line.
 pub(super) fn module(path: &str, text: &str) -> Option<Module> {
     let mut module = Module::default();
-    let mut replaces = vec![];
+    let mut replaces = HashMap::<String, Vec<_>>::new();
     for (verb, words) in directives(text) {
         match (verb, words.as_slice()) {
             ("module", [name, ..]) => module.path = name.to_string(),
             ("require", [name, version, ..]) => {
-                module
-                    .requires
-                    .insert(name.to_string(), version.to_string());
+                let once = !module.requires.contains_key(*name);
+                (module.requires).insert(name.to_string(), once.then(|| version.to_string()));
             }
             // `old [version] => new [version]`: only a path is a directory.
             ("replace", [old, .., "=>", new] | [old, .., "=>", new, _]) => {
@@ -89,26 +105,26 @@ pub(super) fn module(path: &str, text: &str) -> Option<Module> {
                     .then(|| join(directory(path), new))
                     .flatten();
                 let version = Some(words[1]).filter(|v| *v != "=>");
-                replaces.push((old.to_string(), version, dir));
+                replaces
+                    .entry(old.to_string())
+                    .or_default()
+                    .push((version, dir));
             }
             _ => {}
         }
     }
-    // A replacement of the required version wins over one of every version.
-    replaces.sort_by_key(|r| r.1.is_some());
-    for (old, version, dir) in replaces {
-        let required = module.requires.get(&old);
-        let to = match (version, required, dir) {
-            (Some(v), Some(r), _) if v != r => match module.replaces.contains_key(&old) {
-                true => continue,
-                false => Replaced::Outside,
+    // A replacement is followed only where the version the go command
+    // selects cannot change it: one line, with no version or with the one
+    // version this file requires. Otherwise every directory named may be it.
+    for (old, lines) in replaces {
+        let required = module.requires.get(&old).cloned().flatten();
+        let to = match (lines.as_slice(), required.filter(|r| canonical(r))) {
+            ([(None, dir)], _) => dir.clone().map_or(Replaced::Outside, Replaced::Dir),
+            ([(Some(v), dir)], Some(r)) if canonical(v) => match (*v == r, dir) {
+                (true, Some(dir)) => Replaced::Dir(dir.clone()),
+                _ => Replaced::Outside,
             },
-            (Some(_), None, Some(dir)) if !module.replaces.contains_key(&old) => {
-                Replaced::Pinned(dir)
-            }
-            (Some(_), None, _) => continue,
-            (_, _, Some(dir)) => Replaced::Dir(dir),
-            (_, _, None) => Replaced::Outside,
+            _ => Replaced::List(lines.into_iter().filter_map(|l| l.1).collect()),
         };
         module.replaces.insert(old, to);
     }
