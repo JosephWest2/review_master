@@ -4,8 +4,10 @@ Classes, interfaces, traits, functions, methods, variables and parameters are re
 in the same namespace, or one a `use` names, jumps from any file. `$this->x`, `$this->m()` and
 `self::m()` jump to a member of the enclosing class, while a static property `self::$count`
 gives a list of one. A variable assigned more than once in a function gives a list of every
-assignment. Constants (`const`, `define`), class constants and enum cases jump from `self::` and
-from the class's name.
+assignment, with one exception: inside its loop, `foreach ($xs as $x)` is the only one. A loop
+value written `&$x` or inside `[…]` is like that where nothing else in the function assigns `$x`,
+and one more assignment where something does. Constants (`const`, `define`), class constants and
+enum cases jump from `self::` and from the class's name.
 
 Any other method call is a list (`$w->draw()`, `Widget::make()`). A parameter type
 (`Widget $p`, `?Widget $p`) puts that class's methods first. A variable set by `new Widget()`, a
@@ -26,7 +28,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | Array destructuring | `[$first, $second] = $items;`, `list($a, $b) = $items;`, `foreach ($rows as [$a, $b])` | Yes, as an assignment of each element's variable. A key before `=>` is a use. A closure's `use ($a)` still names the enclosing `$a`. | Works | `php.def.array-destructuring` |
 | Closure `use` and arrow-function parameters | `function ($v) use ($k) { return $v * $k; }`, `fn($w) => $w + $k` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
 | Catch variable | `catch (Exception $e) { log($e); }` | Yes, inside its catch clause. A use after the clause does not find it. | Works | `php.def.catch-variable` |
-| Constant and class constant | `class Tax { const RATE = 2; } … Tax::RATE`, `const TOP = 1;`, `define('TOP', 1);` | Yes. `self::RATE` and `Tax::RATE` jump to the constant of that class; one it inherits, `static::` and `parent::` give a list. A class outside the repository has its constants outside, and `Tax::class` gets nothing. A `define` is global wherever it is called. | Works | `php.def.constants-not-indexed` |
+| Constant and class constant | `class Tax { const RATE = 2; } … Tax::RATE`, `const TOP = 1;`, `define('TOP', 1);` | Yes. `self::RATE` and `Tax::RATE` jump to the constant of that class; one it inherits, `static::` and `parent::` give a list. A class outside the repository has its constants outside, and `Tax::class` gets nothing. A `define` is global wherever it is called. A constant `define`d in more than one place is a list, unless the use's own file has the only `define` that reaches it: before the use, and not in a block the use is outside of. | Works | `php.def.constants-not-indexed` |
 | Enum case | `enum Suit { case Hearts; }` then `Suit::Hearts` | Yes, as a class constant. | Works | `php.def.constants-not-indexed` |
 
 ## Uses

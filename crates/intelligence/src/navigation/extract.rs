@@ -372,6 +372,7 @@ impl Grammar {
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
+            php_defines: vec![],
             declared_imports: Vec::new(),
             python_defaults: Vec::new(),
         };
@@ -399,6 +400,7 @@ impl Grammar {
         let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
+        let mut php_loop_values = Vec::new();
         let mut oversized_rust_names = Vec::new();
         let mut rust_modules = rust::Modules::default();
         let mut count = 0;
@@ -694,6 +696,15 @@ impl Grammar {
                                 });
                             }
                         }
+                        if self == Grammar::Php && node.kind() == "string_content" {
+                            let block = (stack.iter().rev())
+                                .find(|e| php_block(e.node.kind()))
+                                .map_or(0..u32::MAX, |e| range(e.node));
+                            out.php_defines.push((n.byte, block));
+                        }
+                        if self == Grammar::Php && php_reference_or_list_loop_value(&stack) {
+                            php_loop_values.push((n.name.clone(), def.pos));
+                        }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
@@ -747,6 +758,25 @@ impl Grammar {
                         && (!oversized_rust_names.is_empty() || !source.is_ascii())
                     {
                         methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
+                    }
+                    // `foreach ($xs as &$x)` and `foreach ($xs as [$a, $b])`
+                    // declare `$x` for the loop where nothing else declares
+                    // it. Elsewhere, such as where the loop body assigns it,
+                    // the loop is one more assignment of the function's `$x`.
+                    for (name, pos) in php_loop_values {
+                        let byte = out.names[pos as usize].byte;
+                        let Some(defs) = out.definitions.get_mut(&name) else {
+                            continue;
+                        };
+                        let outer = (defs.iter())
+                            .filter(|d| d.pos != pos && d.scope.contains(&byte))
+                            .map(|d| d.scope.clone())
+                            .min_by_key(|s| s.end - s.start);
+                        if let Some(scope) = outer
+                            && let Some(d) = defs.iter_mut().find(|d| d.pos == pos)
+                        {
+                            d.scope = scope;
+                        }
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
@@ -1979,6 +2009,45 @@ fn php_defined_name(node: Node<'_>, source: &str) -> bool {
                 let f = &source[f.byte_range()];
                 f.trim_start_matches('\\').eq_ignore_ascii_case("define")
             })
+}
+/// A PHP block whose statements may not run, or not before the code after it.
+fn php_block(kind: &str) -> bool {
+    matches!(
+        kind,
+        "compound_statement"
+            | "colon_block"
+            | "if_statement"
+            | "else_clause"
+            | "else_if_clause"
+            | "switch_statement"
+            | "case_statement"
+            | "default_statement"
+            | "while_statement"
+            | "do_statement"
+            | "for_statement"
+            | "foreach_statement"
+            | "try_statement"
+            | "catch_clause"
+            | "finally_clause"
+            | "function_definition"
+            | "method_declaration"
+            | "anonymous_function"
+            | "arrow_function"
+    )
+}
+/// Whether the name is a `foreach` value written `&$x` or inside `[$a, $b]`
+/// or `list($a, $b)`.
+fn php_reference_or_list_loop_value(stack: &[Edge<'_>]) -> bool {
+    let mut nested = false;
+    for edge in stack.iter().rev() {
+        match edge.node.kind() {
+            "variable_name" | "pair" | "array_element_initializer" => {}
+            "by_ref" | "list_literal" => nested = true,
+            "foreach_statement" => return nested,
+            _ => return false,
+        }
+    }
+    false
 }
 fn is_name(k: &str) -> bool {
     matches!(

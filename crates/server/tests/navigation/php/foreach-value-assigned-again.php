@@ -1,0 +1,26 @@
+<?php
+// entry: php.def.function-wide-variables
+//
+// A `foreach` value written `&$x` or inside `[…]` declares `$x` for the
+// loop. Where the function assigns `$x` elsewhere too, the loop is one more
+// assignment, and a read lists them all.
+function resort($rows, $fallback) {
+    foreach ($rows as &$row) {
+//                      ^ def loop-row
+        $row = $fallback;
+//       ^ def body-row
+        echo $row;
+//            ^ list loop-row, body-row
+    }
+    foreach ($rows as [$name, $size]) {
+//                      ^ def loop-name
+//                             ^ def loop-size
+        if ($size) {
+            $name = 'x';
+//           ^ def body-name
+        }
+        echo $name, $size;
+//            ^ list loop-name, body-name
+//                   ^ jump loop-size
+    }
+}

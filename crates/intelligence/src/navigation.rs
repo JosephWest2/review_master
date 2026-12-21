@@ -280,6 +280,8 @@ pub struct Symbols {
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
+    // Each PHP `define('NAME', …)` name and the innermost block around it.
+    php_defines: Vec<(u32, std::ops::Range<u32>)>,
 }
 
 // What a C++ file that parsed cleanly says about the classes and namespaces

@@ -447,6 +447,11 @@ impl Index {
                 }
             }
         } else {
+            if g == Php
+                && let Some(result) = self.php_defined(f, n)
+            {
+                return result;
+            }
             if let Some(result) = self.lexical(f, n, known) {
                 return result;
             }
@@ -499,6 +504,39 @@ impl Index {
             false => Badge::Resolved,
         };
         (hits.len() == 1).then(|| answer(hits, badge))
+    }
+
+    /// A constant `define`d in more than one place is a list of them, unless
+    /// the use's own file has the only one that reaches it: one before the
+    /// use, in a block the use is in too, or the `define` itself.
+    fn php_defined<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
+        if !accepts_use(Grammar::Php, n, Kind::Constant) {
+            return None;
+        }
+        let block = |o: &File, d: &Definition| {
+            let byte = o.symbols.names[d.pos as usize].byte;
+            (o.symbols.php_defines.iter())
+                .find_map(|(b, r)| (*b == byte).then(|| (byte, r.clone())))
+        };
+        let hits = (self.candidates(f, &n.name))
+            .filter(|(o, d)| d.kind == Kind::Constant && block(o, d).is_some())
+            .collect::<Vec<_>>();
+        if hits.len() < 2 {
+            return None;
+        }
+        let mut here = hits.iter().filter(|(o, _)| std::ptr::eq(*o, f));
+        if let (Some(&(o, d)), None) = (here.next(), here.next())
+            && let Some((byte, block)) = block(o, d)
+            && byte <= n.byte
+            && block.contains(&n.byte)
+        {
+            return Some(answer(vec![(o, d)], Badge::Scoped));
+        }
+        let badge = match self.incomplete {
+            true => Badge::BestMatches,
+            false => Badge::Resolved,
+        };
+        Some(answer(hits, badge))
     }
 
     fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
