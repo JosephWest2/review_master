@@ -713,6 +713,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 break;
             }
             let block = e.node.kind();
+            // A C enum constant, like a nested struct, belongs to the scope
+            // around its enum and any struct or union that holds it. An enum
+            // in a function's return type is outside the function; one in its
+            // body has already met the body's block.
+            if g == Grammar::C && kind == Constant && (ty(block) || function(block)) {
+                continue;
+            }
             if function(block)
                 || g == Grammar::CSharp
                     && matches!(

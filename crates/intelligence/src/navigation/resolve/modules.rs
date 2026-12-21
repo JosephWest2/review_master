@@ -205,10 +205,11 @@ impl Index {
                     && compatible(f, &self.files[id])
                 {
                     let other = &self.files[id];
-                    for d in other
-                        .named(wanted)
-                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
-                    {
+                    for d in other.named(wanted).filter(|d| {
+                        !d.local
+                            && (d.owner.is_none() || c_enum_constant(other, d))
+                            && accepts_use(g, n, d.kind)
+                    }) {
                         if hits.len() > LIMIT {
                             return Some(answer(hits, Badge::BestMatches));
                         }

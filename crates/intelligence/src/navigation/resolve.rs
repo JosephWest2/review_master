@@ -126,7 +126,15 @@ impl File {
     }
 }
 
-fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
+fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
+    // A C macro replaces an enum constant of its name, as in
+    // `enum { X = 1 }; #define X X`.
+    if badge != Badge::BestMatches
+        && hits.iter().any(|(_, d)| d.kind == Kind::Macro)
+        && hits.iter().any(|(f, d)| c_enum_constant(f, d))
+    {
+        hits.retain(|(f, d)| !c_enum_constant(f, d));
+    }
     if let [(f, d)] = hits.as_slice()
         && badge != Badge::BestMatches
     {
@@ -169,6 +177,11 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
+}
+/// A C enum constant keeps its enum as owner, for display, but is named
+/// without it.
+pub(super) fn c_enum_constant(f: &File, d: &Definition) -> bool {
+    f.symbols.grammar == Grammar::C && d.kind == Kind::Constant
 }
 /// The declaration whose own name `n` is, other than a parameter.
 fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
@@ -494,6 +507,9 @@ impl Index {
         {
             return None;
         }
+        if let Some(d) = own_declaration.filter(|d| c_enum_constant(f, d)) {
+            return Some(answer(vec![(f, d)], Badge::Scoped));
+        }
         let own_function = own_declaration.is_some_and(|d| {
             matches!(g, Go | Rust | C | CSharp) && matches!(d.kind, Kind::Function | Kind::Method)
         });
@@ -539,6 +555,7 @@ impl Index {
             if !d.local
                 && d.owner.is_some()
                 && d.class.is_none()
+                && !c_enum_constant(f, d)
                 && (d.owner.as_deref() != f.owner(n)
                     || matches!(
                         g,
