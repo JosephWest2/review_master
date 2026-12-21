@@ -18,6 +18,11 @@ recommending an attached index for a language that misses the
 [accuracy bar](../budgets.md#navigation-accuracy-bar-proposed).
 
 **Alternatives.** A language server only, or the parser only, for the reasons above.
+Tables of framework names in the parser, considered for C# values named like their type
+(`TimeSpan TimeSpan; … TimeSpan.Zero`, #479): across 12 C# trees such a value stood before a
+static or enum member the parser could not tell from an instance member 109 times, against
+2,982 right jumps to the value. An enum table would have fixed 84 of the 109. Rejected: a table is
+data to maintain, and an attached precise index answers these.
 
 ## D15: Pointing, not a cursor
 
