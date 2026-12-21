@@ -216,6 +216,8 @@ struct Import {
     local: bool,
     // A PHP `use function`, which binds a called name and no other.
     function: bool,
+    // A Go import with no name, which binds the name its package declares.
+    implicit: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
     class: Option<ClassBinding>,
@@ -538,6 +540,15 @@ pub struct Index {
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
+    // The package names declared in each directory, outside `_test.go` files,
+    // with those under the root `vendor/` by import path. Then each name that
+    // differs from its directory's last segment, or is declared at the root,
+    // with those directories (by import path under `vendor/`), and each last
+    // segment that is not its directory's package name.
+    go_packages: HashMap<String, Vec<String>>,
+    go_vendored: HashMap<String, Vec<String>>,
+    go_renamed: HashMap<String, Vec<String>>,
+    go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
@@ -711,6 +722,24 @@ impl Index {
             .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
+            let name = &symbols.package;
+            if !path.ends_with("_test.go") && !matches!(name.as_str(), "" | "?") {
+                let dir = resolve::directory(&path);
+                let (names, key) = match dir.strip_prefix("vendor/") {
+                    Some(module) => (self.go_vendored.entry(module.into()), module),
+                    None => (self.go_packages.entry(dir.into()), dir),
+                };
+                let names = names.or_default();
+                if !names.contains(name) {
+                    names.push(name.clone());
+                    let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
+                    if last != Some(name) {
+                        let keys = self.go_renamed.entry(name.clone()).or_default();
+                        keys.push(key.to_owned());
+                        self.go_moved.extend(last.map(str::to_owned));
+                    }
+                }
+            }
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());
