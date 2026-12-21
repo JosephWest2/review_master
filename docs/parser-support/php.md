@@ -1,13 +1,14 @@
 # PHP
 
 Classes, interfaces, traits, functions, methods, variables and parameters are recognised. A class
-in the same namespace, or one a `use` names, jumps from any file. `$this->x`, `$this->m()` and
-`self::m()` jump to a member of the enclosing class, while a static property `self::$count`
-gives a list of one. A variable assigned more than once in a function gives a list of every
-assignment, with one exception: inside its loop, `foreach ($xs as $x)` is the only one. A loop
-value written `&$x` or inside `[…]` is like that where nothing else in the function assigns `$x`,
-and one more assignment where something does. Constants (`const`, `define`), class constants and
-enum cases jump from `self::` and from the class's name.
+in the same namespace, or one a `use` names, jumps from any file. `$this->x`, `$this->m()`,
+`self::m()` and `self::$count` jump to a member of the enclosing class, and so does
+`static::$count` unless a subclass redeclares the property. A variable assigned more than once
+in a function gives a list of every assignment, with one exception: inside its loop,
+`foreach ($xs as $x)` is the only one. A loop value written `&$x` or inside `[…]` is like that
+where nothing else in the function assigns `$x`, and one more assignment where something does.
+Constants (`const`, `define`), class constants and enum cases jump from `self::` and from the
+class's name.
 
 Any other method call is a list (`$w->draw()`, `Widget::make()`). A parameter type
 (`Widget $p`, `?Widget $p`) puts that class's methods first. A variable set by `new Widget()`, a
@@ -34,8 +35,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| `$this->x` and `self::m()` | `$this->total()`, `self::total()` | Jump to the member of the innermost class. Not found, `static::`, `parent::` and `$obj->x` give a list. | Works | `php.mem.this-and-self` |
-| A static property through `self::` | `self::$count` | A list of one. | Gap, to fix | `php.mem.self-static-property` [#356](https://github.com/JosephWest2/review_master/issues/356) |
+| `$this->x` and `self::m()` | `$this->total()`, `self::total()` | Jump to the member of the innermost class. Not found, `static::m()`, `parent::` and `$obj->x` give a list. | Works | `php.mem.this-and-self` |
+| A static property through `self::` | `self::$count`, `static::$count` | Jump to the property of the enclosing class, never to a method `count()`. Where a subclass redeclares it, `static::$count` lists the enclosing class's declaration and the redeclaring ones, since the code can run in the subclass. Through a class name (`Counter::$count`), a list of properties of that name. | Works | `php.mem.self-static-property` |
 | A trait method through `$this` | `$this->hello()` with `hello` from a used trait | A list. | Works | `php.mem.this-and-self` |
 | A method call on a parameter with a type | `function f(Widget $p) { $p->draw(); }`, `?Widget $p` | A list of every `draw`, with `Widget`'s first. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
 | A method call on a typed property | `private Widget $w;` then `$this->w->draw()` | A list of every `draw`, in no particular order of class. | Gap, to fix | `php.mem.typed-property-receiver` [#327](https://github.com/JosephWest2/review_master/issues/327) |

@@ -138,6 +138,9 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
     {
         hits.retain(|(f, d)| !c_enum_constant(f, d));
     }
+    if badge != Badge::BestMatches {
+        c_one_declaration(&mut hits);
+    }
     if let [(f, d)] = hits.as_slice()
         && badge != Badge::BestMatches
     {
@@ -156,6 +159,54 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         badge,
         targets,
         truncated,
+    }
+}
+/// In C, `typedef struct Foo {…} Foo` declares one type twice, and
+/// prototypes beside a function's definition declare one function. When one
+/// file holds all the declarations found, a use means the struct, or the
+/// definition. Two definitions, declarations in different `#if` arms,
+/// functions whose parameter types differ, as overloads in C++ read with the
+/// C grammar do, or functions the grammar did not read as written, stay a
+/// list.
+fn c_one_declaration(hits: &mut Vec<Hit<'_>>) {
+    let [(file, first), ..] = hits[..] else {
+        return;
+    };
+    if file.symbols.grammar != Grammar::C
+        || hits.len() < 2
+        || hits
+            .iter()
+            .any(|(f, d)| !std::ptr::eq(*f, file) || d.c_key != first.c_key)
+        || first.c_key == u32::MAX
+    {
+        return;
+    }
+    let name = &*file.symbols.names[first.pos as usize].name;
+    let tag = |tag: &Definition, alias: &Definition| {
+        tag.kind == Kind::Type
+            && alias.kind == Kind::Type
+            && (tag.hint.as_deref().zip(alias.hint.as_deref()))
+                .is_some_and(|(keyword, full)| full == format!("{keyword} {name}"))
+    };
+    let one = match hits[..] {
+        [(_, a), (_, b)] if tag(a, b) => Some(0),
+        [(_, a), (_, b)] if tag(b, a) => Some(1),
+        _ if hits
+            .iter()
+            .all(|(_, d)| matches!(d.kind, Kind::Function | Kind::Declaration)) =>
+        {
+            let mut functions =
+                (hits.iter().enumerate()).filter(|(_, (_, d))| d.kind == Kind::Function);
+            match (functions.next(), functions.next()) {
+                (Some((i, _)), None) => Some(i),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(i) = one {
+        hits.swap(0, i);
+        hits.truncate(1);
     }
 }
 fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
@@ -407,22 +458,41 @@ impl Index {
                 return (self.php_qualified(f, n, receiver))
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
             }
-            if matches!(
+            if (matches!(
                 (g, receiver),
                 (Rust, "self" | "Self")
                     | (Python, "self")
                     | (Php, "$this" | "self")
                     | (Java | Cpp, "this")
-            ) && let Some(owner) = f.owner(n)
+            ) || g == Php && receiver == "static" && n.role != Role::Call)
+                && let Some(owner) = f.owner(n)
             {
+                // PHP names a method only in a call, so `self::$count` and
+                // `$this->count` are the property beside a method `count()`.
                 let hits = f
                     .named(name)
                     .filter(|d| {
-                        !d.local && d.owner.as_deref() == Some(owner) && accepts_use(g, n, d.kind)
+                        !d.local
+                            && d.owner.as_deref() == Some(owner)
+                            && accepts_use(g, n, d.kind)
+                            && !(g == Php && n.role != Role::Call && d.kind == Kind::Method)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
                 if !hits.is_empty() {
+                    // `static::$count` reads the property of the class the
+                    // code runs in, which a subclass can redeclare. Without
+                    // the whole snapshot, the subclasses are not known.
+                    if receiver == "static" {
+                        let mut hits = hits;
+                        hits.extend(self.php_redeclared(f, n, owner));
+                        let badge = if self.incomplete {
+                            Badge::BestMatches
+                        } else {
+                            Badge::Scoped
+                        };
+                        return answer(hits, badge);
+                    }
                     return answer(hits, Badge::Scoped);
                 }
                 hint = Some(owner)
@@ -1020,6 +1090,46 @@ impl Index {
         } else {
             self.imported(f, n, None)
         }
+    }
+
+    /// The properties named like `n` in classes that extend `owner`, directly
+    /// or through others. Only the declarations of that name and the classes
+    /// on the way up are read.
+    fn php_redeclared<'a>(&'a self, f: &'a File, n: &Occurrence, owner: &str) -> Vec<Hit<'a>> {
+        (self.candidates(f, &n.name))
+            .filter(|(_, d)| {
+                d.kind == Kind::Field
+                    && (d.owner.as_deref())
+                        .is_some_and(|o| o != owner && self.php_extends(f, o, owner))
+            })
+            .collect()
+    }
+
+    /// Whether `class` extends `base`, read from the `extends` on each class's
+    /// declaration line.
+    fn php_extends(&self, f: &File, class: &str, base: &str) -> bool {
+        let mut class = class;
+        for _ in 0..16 {
+            let mut parent = None;
+            for (_, d) in self
+                .candidates(f, class)
+                .filter(|(_, d)| d.kind == Kind::Type)
+            {
+                let mut words = d.signature.split_whitespace();
+                if let Some(name) = words.by_ref().find(|w| *w == "extends").and(words.next()) {
+                    let name = name.trim_end_matches('{').rsplit('\\').next().unwrap_or("");
+                    if name.eq_ignore_ascii_case(base) {
+                        return true;
+                    }
+                    parent = Some(name);
+                }
+            }
+            match parent {
+                Some(p) if !p.is_empty() => class = p,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// PHP's `\\App\\User`, `Models\\User` after `use App\\Models` and

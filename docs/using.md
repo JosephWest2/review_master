@@ -84,7 +84,8 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## Pointing and navigating
 
 - There is no text cursor: the token, line or function under the pointer is the target, and keys
-  act on it. A selection is the target while the pointer is on it.
+  act on it. A selection is the target while the pointer is on it. A pointer resting on a list
+  over the code stays inactive until it moves, even when a zoom uncovers code under it.
 - `g` goes to the definition; *Peek definition* opens it below the line and *Where used* lists
   uses, changed files first. They work in a review and while exploring.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
