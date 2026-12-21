@@ -330,6 +330,7 @@ impl Index {
                 };
                 let exported = self.js_imported(origin, &i.module, wanted);
                 unresolved |= exported.uncertain;
+                unsure |= self.note(exported.unread);
                 for hit in exported
                     .decls
                     .iter()

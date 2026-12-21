@@ -3818,6 +3818,102 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_file_in_a_reexport_chain_marks_the_answers_through_it() {
+        let long = format!("\n// {}\n", "x".repeat(16 << 10));
+        let main = "import { Card } from \"./barrel\";\nimport Menu from \"./menu\";\n\
+                    import { Plain } from \"./plain\";\nimport { A } from \"./b\";\n\
+                    import { B } from \"./a\";\nimport { Final } from \"./star.js\";\n\
+                    Card(); Menu(); Plain(); A(); B(); Final();\n";
+        let files = [
+            ("main.ts", main),
+            ("barrel.ts", "export { Inner as Card } from \"./middle\";\n"),
+            ("middle.ts", "export { Last as Inner } from \"./target\";\n"),
+            ("target.ts", "export function Last() {}\n"),
+            ("star.ts", "export * from \"./final\";\n"),
+            ("final.ts", "export function Final() {}\n"),
+            ("menu.ts", "export { default } from \"./impl\";\n"),
+            ("impl.ts", "export default function Shown() {}\n"),
+            ("plain.ts", "export function Plain() {}\n"),
+            // A re-export cycle that gathers from a skipped module.
+            ("a.ts", "export * from \"./b\";\nexport function A() {}\n"),
+            (
+                "b.ts",
+                "export * from \"./a\";\nexport * from \"./c\";\nexport function B() {}\n",
+            ),
+            ("c.ts", "export function C() {}\n"),
+        ];
+        let calls = ["Card", "Menu", "Plain", "A", "B", "Final"].map(|name| {
+            let line = main.lines().last().unwrap();
+            let at = line.find(&format!("{name}(")).unwrap();
+            (name, at as u32 + 1)
+        });
+        let mut blobs = blobs();
+        let skips = [
+            "barrel.ts",
+            "middle.ts",
+            "target.ts",
+            "star.ts",
+            "impl.ts",
+            "c.ts",
+            "",
+        ];
+        for skip in skips {
+            let root = tempfile::tempdir().unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            for (path, text) in files {
+                let text = text.to_owned() + if path == skip { &long } else { "" };
+                fs::write(root.path().join(path), text).unwrap();
+            }
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let build = |blobs: &mut Blobs| {
+                let index = RwLock::new(Index::default());
+                blobs
+                    .build(&reader, &shot, &HashSet::new(), &index, || false)
+                    .unwrap();
+                index.into_inner().unwrap()
+            };
+            let read = |index: &Index, order: Vec<(&'static str, u32)>| {
+                let mut seen = order
+                    .into_iter()
+                    .map(|(name, col)| {
+                        let answer = format!("{:?}", index.lookup("main.ts", 7, col));
+                        (name, answer, index.unsure_at("main.ts", 7, col))
+                    })
+                    .collect::<Vec<_>>();
+                seen.sort();
+                seen
+            };
+            // Marks and answers do not depend on which module is read first,
+            // in a fresh index or in one that has answered before.
+            let forward = read(&build(&mut blobs), calls.to_vec());
+            let backward = build(&mut blobs);
+            assert_eq!(
+                read(&backward, calls.iter().rev().copied().collect()),
+                forward
+            );
+            assert_eq!(read(&backward, calls.to_vec()), forward);
+            let marked = forward
+                .iter()
+                .filter(|(_, _, unsure)| *unsure)
+                .map(|(name, ..)| *name)
+                .collect::<Vec<_>>();
+            let expected: &[&str] = match skip {
+                "barrel.ts" | "middle.ts" | "target.ts" => &["Card"],
+                "star.ts" => &["Final"],
+                "impl.ts" => &["Menu"],
+                "c.ts" => &["A", "B"],
+                _ => &[],
+            };
+            assert_eq!(marked, expected, "{skip} skipped");
+        }
+    }
+
+    #[test]
     fn a_csharp_answer_read_between_batches_follows_the_later_batch() {
         let root = tempfile::tempdir().unwrap();
         let objects = tempfile::tempdir().unwrap();

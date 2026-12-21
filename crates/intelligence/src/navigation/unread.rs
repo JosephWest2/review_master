@@ -75,6 +75,8 @@ impl Index {
         text: Option<&[u8]>,
         keep: impl Fn(&[u8]) -> bool,
     ) {
+        // Kept export maps carry what unread files may change.
+        self.js_exports.get_mut().unwrap().clear();
         let family = resolve::family(grammar);
         let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
         let unread = self.unread.entry(family).or_default();
@@ -135,18 +137,27 @@ impl Index {
     /// Whether files of this family that the index could not read might
     /// declare `name`. PHP names are compared without case.
     pub(super) fn unsure(&self, g: Grammar, name: &str) -> bool {
-        noted(
-            self.incomplete
-                || self.unread.get(&resolve::family(g)).is_some_and(|u| {
-                    let name = name.strip_prefix('$').unwrap_or(name);
-                    u.whole
-                        || u.non_ascii && !name.is_ascii()
-                        || u.names.contains(name)
-                        || g == Grammar::Php
-                            && name.chars().any(char::is_uppercase)
-                            && u.names.contains(name.to_lowercase().as_str())
-                }),
-        )
+        noted(self.incomplete || self.spelled_unread(g, name))
+    }
+
+    /// Whether unread files may spell `name`, without the whole side's flag
+    /// and without marking the answer being resolved: for a check kept for
+    /// later lookups, which mark it with `note`.
+    pub(super) fn spelled_unread(&self, g: Grammar, name: &str) -> bool {
+        self.unread.get(&resolve::family(g)).is_some_and(|u| {
+            let name = name.strip_prefix('$').unwrap_or(name);
+            u.whole
+                || u.non_ascii && !name.is_ascii()
+                || u.names.contains(name)
+                || g == Grammar::Php
+                    && name.chars().any(char::is_uppercase)
+                    && u.names.contains(name.to_lowercase().as_str())
+        })
+    }
+
+    /// Marks the answer being resolved when a kept check was true.
+    pub(super) fn note(&self, unsure: bool) -> bool {
+        noted(unsure)
     }
 
     /// Like `unsure`, for a Go name that only the package in `dir` declares.

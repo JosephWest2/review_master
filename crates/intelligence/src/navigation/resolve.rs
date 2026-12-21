@@ -886,7 +886,7 @@ impl Index {
             })
             .collect::<Vec<_>>();
         let badge = match hits.iter().all(|(other, _)| std::ptr::eq(*other, f)) {
-            _ if self.incomplete => Badge::BestMatches,
+            _ if self.unsure(f.symbols.grammar, &n.name) => Badge::BestMatches,
             true => Badge::Scoped,
             false => Badge::Resolved,
         };

@@ -12,6 +12,8 @@ pub(crate) struct Exported {
     pub(super) decls: Vec<(u32, u32)>,
     pub(super) modules: Vec<u32>,
     pub(super) uncertain: bool,
+    // An unread file may change the answer, so it is marked.
+    pub(super) unread: bool,
     // Gathered through `export *` rather than named by the module.
     star: bool,
 }
@@ -29,6 +31,7 @@ impl Exported {
             }
         }
         self.uncertain |= other.uncertain;
+        self.unread |= other.unread;
     }
 }
 
@@ -42,6 +45,9 @@ pub(crate) struct ExportMap {
     // The map met a module still being built: itself, in a cycle, or the
     // depth limit. It is kept only for lookups that start at this module.
     cyclic: bool,
+    // An `export *` names a module an unread file may be, or that may
+    // itself gather names from one: any name may be missing.
+    unread: bool,
 }
 
 impl ExportMap {
@@ -51,10 +57,13 @@ impl ExportMap {
         if self.cut {
             return Exported {
                 uncertain: true,
+                unread: self.unread,
                 ..Default::default()
             };
         }
-        self.names.get(name).cloned().unwrap_or_default()
+        let mut x = self.names.get(name).cloned().unwrap_or_default();
+        x.unread |= self.unread;
+        x
     }
 }
 
@@ -105,9 +114,13 @@ impl Index {
     pub(super) fn js_imported(&self, f: &File, module: &str, name: &str) -> Exported {
         let mut found = Exported::default();
         if module.starts_with('.') {
-            for id in self.js_modules(f, module) {
+            let targets = self.js_modules(f, module);
+            found.uncertain = targets.is_empty();
+            for id in targets {
                 found.merge(&self.export_map(id, &mut Vec::new()).0.get(name));
             }
+            // `./a.js` names `a.ts`, which the import's own check misses.
+            found.unread |= self.js_unread(f, module);
         }
         found
     }
@@ -132,6 +145,7 @@ impl Index {
                 names: HashMap::new(),
                 cut: true,
                 cyclic: true,
+                unread: false,
             };
             return (Arc::new(cut), 0);
         }
@@ -183,6 +197,7 @@ impl Index {
         let mut cut = symbols.js_exports_cut;
         let mut star = HashMap::<Box<str>, Exported>::new();
         let mut uncertain = false;
+        let mut unread = false;
         for e in symbols.js_exports.iter().filter(|e| &*e.name == "*") {
             let Some(module) = e.module.as_deref().filter(|m| m.starts_with('.')) else {
                 uncertain = true;
@@ -190,10 +205,12 @@ impl Index {
             };
             let targets = self.js_modules(f, module);
             uncertain |= targets.is_empty();
+            unread |= self.js_unread(f, module);
             for t in targets {
                 let (child, l) = self.export_map(t, building);
                 low = low.min(l);
                 cut |= child.cut;
+                unread |= child.unread;
                 for (name, x) in &child.names {
                     if &**name != "default" && !names.contains_key(name) {
                         star.entry(name.clone()).or_default().merge(x);
@@ -215,6 +232,7 @@ impl Index {
             names,
             cut,
             cyclic: low <= k,
+            unread,
         });
         if low < k {
             return (map, low);
@@ -240,6 +258,7 @@ impl Index {
             Vec::new()
         };
         out.uncertain |= targets.is_empty();
+        out.unread |= self.js_unread(f, module);
         for t in targets {
             if name == "*" {
                 out.merge(&Exported {
@@ -256,6 +275,16 @@ impl Index {
                 out.merge(&x);
             }
         }
+    }
+
+    /// Whether an unread file may be one of the files `module` names from
+    /// `f`: its path holds the module's last file or directory name. Not
+    /// marked here, since export maps are kept; `Exported::unread` carries it
+    /// to each lookup.
+    fn js_unread(&self, f: &File, module: &str) -> bool {
+        let last = module.rsplit('/').next().unwrap_or(module);
+        let stem = last.split('.').next().filter(|s| !s.is_empty());
+        self.spelled_unread(f.symbols.grammar, stem.unwrap_or("index"))
     }
 
     /// The declaration an export names, by its file and name position.
