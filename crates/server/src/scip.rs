@@ -388,6 +388,7 @@ impl File<'_> {
                 span: site.span,
                 answer: self.definition(site)?,
                 doc: None,
+                incomplete: false,
             })
         })
     }

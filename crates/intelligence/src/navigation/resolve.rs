@@ -295,7 +295,7 @@ impl Index {
                     return self.go_fields(f, name, expand);
                 }
                 let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
-                let badge = match (self.incomplete, here) {
+                let badge = match (self.unsure(g, name), here) {
                     (true, _) => Badge::BestMatches,
                     (_, true) => Badge::Scoped,
                     _ => Badge::Resolved,
@@ -350,7 +350,7 @@ impl Index {
                         && !identity.is_static
                         && f.symbols.js_derived.contains(&class)
                         && hits.iter().any(|(_, d)| d.kind == Kind::Method)
-                        && (self.incomplete
+                        && (self.unread_family(g)
                             || self.js_instance_properties.contains(&key)
                             || self.js_instance_properties.contains(&None));
                     if !hits.is_empty() && !written && !inherited {
@@ -772,7 +772,10 @@ impl Index {
                 };
                 return Some(answer(
                     scoped,
-                    if self.incomplete {
+                    if match g {
+                        Go => self.unsure_in_package(directory(&f.path), name),
+                        _ => self.unsure(g, name),
+                    } {
                         Badge::BestMatches
                     } else {
                         badge
@@ -820,7 +823,7 @@ impl Index {
                     .any(|(o, d)| !trait_type_hidden(f, n, o, d)));
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
-                && !self.incomplete
+                && !self.unsure(g, name)
                 && let Some(key) = self.rust_method(f, n)
             {
                 return Answer::Outside {
@@ -830,7 +833,7 @@ impl Index {
                     reference: Some(key),
                 };
             }
-            return if !self.incomplete
+            return if !self.unsure(g, name)
                 && let Some(key) = builtin(f, n)
             {
                 Answer::Outside {

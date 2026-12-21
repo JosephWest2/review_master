@@ -91,7 +91,6 @@ fn unreadable_source_keeps_a_single_visible_overload_in_a_list() {
     for bytes in [
         utf16,
         format!("{MORE}\0").into_bytes(),
-        [MORE.as_bytes(), b"// \xff"].concat(),
         format!("{MORE:256}").into_bytes(),
     ] {
         let (index, stats) = build(
@@ -106,7 +105,8 @@ fn unreadable_source_keeps_a_single_visible_overload_in_a_list() {
             },
         );
         assert_eq!(stats.skipped, 1);
-        assert!(index.incomplete);
+        // The skipped file can spell `Print`, so the answer is a list.
+        assert!(!index.incomplete);
         let answer = print_call(&index);
         assert!(
             matches!(answer, Answer::Matches { badge: Badge::BestMatches, ref targets, .. }
@@ -154,8 +154,44 @@ fn a_readable_first_line_can_identify_unreadable_source() {
         ],
         Budgets::default(),
     );
-    assert_eq!(stats.skipped, 2);
-    assert!(index.incomplete);
+    assert_eq!(stats.skipped, 1);
+    assert!(!index.incomplete);
+}
+
+#[test]
+fn bytes_that_are_not_utf8_are_replaced() {
+    // Latin-1 in a comment, as in Spring's OpMultiply.java.
+    let more = [MORE.as_bytes(), b"\n// \xe9t\xe9 Paint\n"].concat();
+    let (index, stats) = build(
+        &[
+            ("Run.cs", RUN.as_bytes()),
+            ("Widget.cs", WIDGET),
+            ("More.cs", &more),
+            ("Paint.cs", b"namespace N; class Paint {}"),
+            ("Use.cs", b"namespace N; class Use { Paint p; Widget w; }"),
+        ],
+        Budgets::default(),
+    );
+    assert_eq!(stats.skipped, 0);
+    let answer = print_call(&index);
+    assert!(
+        matches!(answer, Answer::Matches { ref targets, .. } if targets.len() == 2),
+        "{answer:?}"
+    );
+    // A name on a line with replaced bytes may have been spelled with them.
+    let lookup = |name| {
+        index.unsure_at(
+            "Use.cs",
+            1,
+            b"namespace N; class Use { Paint p; Widget w; }"
+                .windows(6)
+                .position(|w| w == name)
+                .unwrap() as u32
+                + 1,
+        )
+    };
+    assert!(lookup(b"Paint "));
+    assert!(!lookup(b"Widget"));
 }
 
 #[test]

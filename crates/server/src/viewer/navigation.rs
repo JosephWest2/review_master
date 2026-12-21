@@ -258,7 +258,7 @@ impl Subject {
             json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
-                "incomplete": pending || index.incomplete,
+                "incomplete": pending || index.unsure_at(&req.path, line, column),
                 "columns": columns,
                 "answer": answer,
             }))
@@ -464,7 +464,10 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
                 if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
                     local
                 } else {
-                    link
+                    Link {
+                        incomplete: local.incomplete,
+                        ..link
+                    }
                 }
             }
         };

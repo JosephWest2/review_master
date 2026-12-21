@@ -409,7 +409,21 @@ fn build(files: &[(String, String)]) -> Result<Index, String> {
     let stats = Blobs::without_time_limit()
         .build(&reader, &shot, &Default::default(), &index, || false)
         .map_err(|e| e.to_string())?;
-    if stats.skipped > 0 || stats.limited {
+    // A file that says `skip: <limit>` must be skipped for that limit, and
+    // no other file may be.
+    let declared = |path: &str, limit: &str| {
+        files
+            .iter()
+            .any(|(p, text)| p == path && text.contains(&format!("skip: {limit}")))
+    };
+    let expected = files
+        .iter()
+        .filter(|(_, text)| text.contains("skip: "))
+        .count();
+    if stats.limited
+        || stats.skipped != expected
+        || !(stats.skipped_paths.iter()).all(|(path, limit)| declared(path, limit))
+    {
         let skipped = stats
             .skipped_paths
             .iter()

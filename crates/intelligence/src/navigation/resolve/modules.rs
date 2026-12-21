@@ -157,6 +157,7 @@ impl Index {
         let mut modules = Vec::new();
         let mut reexported = false;
         let mut crossed = false;
+        let mut unsure = false;
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
         // a `use`, nor one in an inline module the name is outside, nor where
@@ -174,6 +175,10 @@ impl Index {
                 && statement.is_none_or(|u| u.0.start == i.byte && i.imported.contains(&n.byte))
                 && own.is_none_or(|k| uses[k].1.contains(&n.byte));
             unresolved |= class.conditional(i.class, i.byte, n);
+            unsure |= match self.go_path(&i.module) {
+                Some(dir) if g == Grammar::Go => self.unsure_in_package(dir, name),
+                _ => self.unsure_import(g, name, i),
+            };
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 // `from pkg import sub` then `sub.run()`: a member of the module.
@@ -193,7 +198,7 @@ impl Index {
                 }
                 continue;
             }
-            if g == Grammar::Go && self.go_path(&i.module).is_none() && !self.incomplete {
+            if g == Grammar::Go && self.go_path(&i.module).is_none() && !unsure {
                 outside = Some(Answer::Outside {
                     path: Some(&origin.path),
                     line: Some(i.line),
@@ -311,7 +316,7 @@ impl Index {
                     _ => false,
                 };
                 if external
-                    && !self.incomplete
+                    && !unsure
                     && (!self
                         .definitions
                         .get(&family(g))
@@ -337,7 +342,7 @@ impl Index {
             if let [module] = modules[..]
                 && hits.is_empty()
                 && !unresolved
-                && !self.incomplete
+                && !unsure
             {
                 return Some(Answer::Jump {
                     badge: Badge::Resolved,
@@ -365,7 +370,7 @@ impl Index {
         } else {
             Some(answer(
                 hits,
-                if unresolved || self.incomplete {
+                if unresolved || unsure {
                     Badge::BestMatches
                 } else {
                     Badge::Resolved

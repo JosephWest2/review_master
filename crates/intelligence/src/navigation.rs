@@ -7,6 +7,7 @@ mod imports;
 mod includes;
 mod python;
 mod resolve;
+mod unread;
 use crate::Grammar;
 pub use includes::{RustIncludes, RustModulePath};
 use serde::Serialize;
@@ -472,6 +473,9 @@ pub struct Link<'a> {
     pub answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<usize>,
+    /// A file the index could not read may change this answer or its uses.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// A source name whose parser lookup can be skipped when another index
@@ -500,6 +504,7 @@ impl<'a> Identifier<'a> {
             span: self.span(),
             answer: self.index.resolve(self.file, self.occurrence, expansion),
             doc: None,
+            incomplete: self.index.unsure_name(self.file, self.occurrence),
         }
     }
 }
@@ -553,6 +558,8 @@ pub struct Index {
     rust_packages: HashSet<String>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    unread: HashMap<Grammar, unread::Unread>,
+    /// The whole side may be missing files, such as when the build stopped.
     pub incomplete: bool,
 }
 
@@ -802,6 +809,12 @@ impl Index {
         let span = target.span;
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
+    }
+    /// Whether the answer or the uses at a point may be missing a
+    /// declaration or use in a file the index could not read.
+    pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
+        self.at(path, line, column)
+            .map_or(self.incomplete, |(f, n)| self.unsure_name(f, n))
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)

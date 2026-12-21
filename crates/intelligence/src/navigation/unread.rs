@@ -1,0 +1,158 @@
+//! Source files the index could not read. A declaration is spelled in its
+//! file, so an unread file can only change the answer for a name it spells,
+//! and only in its own language family. Go names are package scoped, so in Go
+//! the directory narrows it further.
+use super::{File, Import, Index, Occurrence, resolve};
+use crate::Grammar;
+use std::collections::{HashMap, HashSet};
+use unicode_normalization::UnicodeNormalization;
+
+/// Past this many distinct names on one side, a family's unread files are
+/// treated as able to declare anything.
+const MAX_NAMES: usize = 1 << 18;
+
+#[derive(Default)]
+pub(super) struct Unread {
+    /// A file whose text was not read: any name may be declared.
+    whole: bool,
+    /// A file was read with replacement characters. A non-ASCII name could
+    /// have been spelled with the replaced bytes.
+    non_ascii: bool,
+    names: HashSet<Box<str>>,
+    /// Go: the names of unread files by directory, which is the package.
+    packages: HashMap<Box<str>, HashSet<Box<str>>>,
+}
+
+fn identifier(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$') || c >= 0x80
+}
+
+impl Index {
+    /// A navigable source file the index skipped, with its bytes when they
+    /// were read.
+    pub fn add_unread(&mut self, path: &str, grammar: Grammar, text: Option<&[u8]>) {
+        self.unread_lines(path, grammar, text, |_| true);
+    }
+
+    /// A file indexed after replacing bytes that are not UTF-8. Only the
+    /// lines holding them may spell a name the index did not see.
+    pub fn add_replaced(&mut self, path: &str, grammar: Grammar, text: &[u8]) {
+        self.unread_lines(path, grammar, Some(text), |line| {
+            std::str::from_utf8(line).is_err()
+        });
+        self.unread
+            .entry(resolve::family(grammar))
+            .or_default()
+            .non_ascii = true;
+    }
+
+    fn unread_lines(
+        &mut self,
+        path: &str,
+        grammar: Grammar,
+        text: Option<&[u8]>,
+        keep: impl Fn(&[u8]) -> bool,
+    ) {
+        let family = resolve::family(grammar);
+        let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
+        let unread = self.unread.entry(family).or_default();
+        let Some(mut text) = text.filter(|_| total < MAX_NAMES) else {
+            unread.whole = true;
+            return;
+        };
+        // UTF-16 spells ASCII names with a NUL after or before each letter.
+        let joined: Vec<u8>;
+        if text.contains(&0) {
+            joined = text.iter().copied().filter(|&c| c != 0).collect();
+            text = &joined;
+            unread.non_ascii = true;
+        }
+        // A module can be named by its file or directory rather than its text.
+        let segments = path
+            .split('/')
+            .flat_map(|s| [s, s.split('.').next().unwrap()]);
+        let words = text
+            .split(|&c| c == b'\n')
+            .filter(|line| keep(line))
+            .flat_map(|line| line.split(|&c| !identifier(c)))
+            // Keep the ASCII parts too: a replaced byte splits a name.
+            .flat_map(|t| std::iter::once(t).chain(t.split(|&c| c >= 0x80)))
+            .filter(|t| !t.is_empty() && t.len() <= 1024)
+            .filter_map(|t| std::str::from_utf8(t).ok());
+        let mut package = HashSet::new();
+        for word in segments.chain(words) {
+            let word = word.strip_prefix('$').unwrap_or(word);
+            let mut forms = vec![word.to_owned(), word.to_lowercase()];
+            if !word.is_ascii() {
+                forms.push(word.nfc().collect());
+            }
+            for form in forms {
+                if family == Grammar::Go {
+                    package.insert(form.clone().into());
+                }
+                unread.names.insert(form.into());
+            }
+        }
+        if family == Grammar::Go {
+            let dir = resolve::directory(path).into();
+            unread.packages.entry(dir).or_default().extend(package);
+        }
+        unread.whole |= unread.names.len() + total > MAX_NAMES;
+    }
+
+    /// Whether files of this family that the index could not read might
+    /// declare `name`. PHP names are compared without case.
+    pub(super) fn unsure(&self, g: Grammar, name: &str) -> bool {
+        self.incomplete
+            || self.unread.get(&resolve::family(g)).is_some_and(|u| {
+                let name = name.strip_prefix('$').unwrap_or(name);
+                u.whole
+                    || u.non_ascii && !name.is_ascii()
+                    || u.names.contains(name)
+                    || g == Grammar::Php && u.names.contains(name.to_lowercase().as_str())
+            })
+    }
+
+    /// Like `unsure`, for a Go name that only the package in `dir` declares.
+    pub(super) fn unsure_in_package(&self, dir: &str, name: &str) -> bool {
+        self.incomplete
+            || self.unread.get(&Grammar::Go).is_some_and(|u| {
+                u.whole
+                    || u.non_ascii && !name.is_ascii()
+                    || u.packages.get(dir).is_some_and(|p| p.contains(name))
+            })
+    }
+
+    /// A name reached through an import also depends on the name it
+    /// imports and on the module, which an unread file may be.
+    pub(super) fn unsure_import(&self, g: Grammar, name: &str, i: &Import) -> bool {
+        let module = i.module.trim_matches(|c| c == '"' || c == '\'');
+        let last = module
+            .rsplit(['/', '.', ':', '\\'])
+            .find(|s| !s.is_empty())
+            .unwrap_or("");
+        self.unsure(g, name)
+            || self.unsure(g, &i.name)
+            || self.unsure(g, last)
+            || self.unsure(g, &last.to_lowercase())
+    }
+
+    /// Whether an unread file could change the answer or the uses for this
+    /// name: it may declare it, use it, or be the module it is imported from.
+    pub(super) fn unsure_name(&self, f: &File, n: &Occurrence) -> bool {
+        self.unread_family(f.symbols.grammar) && self.unsure_spelled(f, &n.name)
+    }
+
+    /// `unsure` for a name spelled in `f`, which may be an import alias.
+    pub(super) fn unsure_spelled(&self, f: &File, name: &str) -> bool {
+        let g = f.symbols.grammar;
+        self.unsure(g, name)
+            || (f.symbols.imports.iter())
+                .any(|i| *i.alias == *name && self.unsure_import(g, name, i))
+    }
+
+    /// Whether some unread file of this family exists.
+    pub(super) fn unread_family(&self, g: Grammar) -> bool {
+        self.incomplete || self.unread.contains_key(&resolve::family(g))
+    }
+}

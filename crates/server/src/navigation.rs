@@ -1,6 +1,6 @@
 //! Batch loader for a review side or a standalone snapshot. Never materialize a checkout.
 mod rust_sources;
-use rvw_git::{Reader, Snapshot};
+use rvw_git::{Budgets, Reader, Snapshot};
 use rvw_intelligence::{
     Grammar, Limit,
     navigation::{Index, Symbols},
@@ -32,6 +32,8 @@ impl Default for Blobs {
 
 // Estimated retained bytes per side, including the reverse index.
 const MAX_COST: usize = 1024 << 20;
+/// The most bytes of files too large to index read for the names they spell.
+const SCAN_BYTES: usize = 32 << 20;
 
 /// Large index allocations raise glibc's automatic trim threshold for every
 /// worker. Even malloc_trim can leave tens of MiB free at the ends of their
@@ -62,6 +64,16 @@ fn deadline(parse_time: Option<Duration>) -> Instant {
     Instant::now() + parse_time.unwrap_or(Duration::from_secs(86_400))
 }
 
+/// A path or a readable first line can identify source even when the
+/// reader omitted the blob or the rest of it isn't usable text.
+fn navigable(path: &str, bytes: Option<&[u8]>) -> Option<Grammar> {
+    let first_line = bytes
+        .and_then(|b| b.split(|&c| c == b'\n').next())
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .unwrap_or("");
+    Grammar::detect(path, first_line).filter(|g| g.navigable())
+}
+
 fn parse(
     path: &str,
     bytes: Option<&[u8]>,
@@ -69,17 +81,13 @@ fn parse(
     id: &str,
     parse_time: Option<Duration>,
 ) -> Result<Parsed, &'static str> {
-    // A path or a readable first line can identify source even when the
-    // reader omitted the blob or the rest of it isn't usable text.
-    let first_line = bytes
-        .and_then(|b| b.split(|&c| c == b'\n').next())
-        .and_then(|line| std::str::from_utf8(line).ok())
-        .unwrap_or("");
-    let Some(grammar) = Grammar::detect(path, first_line).filter(|g| g.navigable()) else {
+    let Some(grammar) = navigable(path, bytes) else {
         return Ok(None);
     };
     let bytes = bytes.filter(|b| !b.contains(&0)).ok_or("not text")?;
-    let src = std::str::from_utf8(bytes).map_err(|_| "not UTF-8")?;
+    // Bytes that are not UTF-8 are read as replacement characters, as the
+    // viewer shows them.
+    let src = String::from_utf8_lossy(bytes);
 
     let language = cache_language(path, grammar);
     if let Some(symbols) = cached.get(&(id.into(), language)).and_then(Weak::upgrade) {
@@ -87,8 +95,8 @@ fn parse(
     }
     let deadline = deadline(parse_time);
     match language {
-        Some(grammar) => grammar.symbols(src, deadline),
-        None => Grammar::header_symbols(src, deadline),
+        Some(grammar) => grammar.symbols(&src, deadline),
+        None => Grammar::header_symbols(&src, deadline),
     }
     .map(|s| Some(Arc::new(s)))
     .map_err(|limit| match limit {
@@ -1011,6 +1019,7 @@ impl Blobs {
         let mut linked_paths = false;
         let mut sources = rust_sources::Sources::default();
         let mut entries = snapshot.files().iter().peekable();
+        let mut large = vec![];
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
             if cancel() {
@@ -1046,7 +1055,8 @@ impl Blobs {
                     }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
-                    if regular && Grammar::detect(path, "").is_some_and(Grammar::navigable) {
+                    if regular && let Some(grammar) = navigable(path, None) {
+                        large.push((path.as_str(), grammar, e.unavailable()));
                         stats.skipped += 1;
                         let reason = if e.unavailable() {
                             "unavailable"
@@ -1120,11 +1130,21 @@ impl Blobs {
                     Ok(Some(s)) => s,
                     Ok(None) => continue,
                     Err(reason) => {
+                        let bytes = data[i].as_deref();
+                        if let Some(grammar) = navigable(path, bytes) {
+                            index.write().unwrap().add_unread(path, grammar, bytes);
+                        }
                         stats.skipped += 1;
                         stats.skipped_paths.push((path.to_owned(), reason));
                         continue;
                     }
                 };
+                if let Some(bytes) = data[i].as_deref()
+                    && std::str::from_utf8(bytes).is_err()
+                {
+                    let grammar = symbols.grammar();
+                    index.write().unwrap().add_replaced(path, grammar, bytes);
+                }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
                 if stats.estimated_bytes > MAX_COST {
@@ -1150,6 +1170,24 @@ impl Blobs {
                     .insert(path.into(), symbols, changed.contains(path));
             }
         }
+        // Names in files too large to index, up to a total. Past it a file
+        // stands for any name in its language.
+        let mut budget = SCAN_BYTES;
+        let scan = reader.clone().with_budgets(Budgets {
+            diff_bytes: SCAN_BYTES,
+            ..reader.budgets().clone()
+        });
+        for (path, grammar, unavailable) in large {
+            let size = snapshot.files()[path].size as usize;
+            let bytes = (!unavailable && size <= budget && !cancel())
+                .then(|| scan.contents(snapshot, &[path]).ok()?.pop().flatten())
+                .flatten();
+            budget -= bytes.as_ref().map_or(0, |b| b.len());
+            index
+                .write()
+                .unwrap()
+                .add_unread(path, grammar, bytes.as_deref());
+        }
         cargo.check_configs(reader, snapshot, &cancel)?;
         let includes =
             sources.collect(reader, snapshot, index, &cargo, &cancel, self.parse_time)?;
@@ -1170,7 +1208,8 @@ impl Blobs {
             |dir| modern_rust_paths(&cargo.editions, dir),
             includes,
         );
-        index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        // A skipped file marks only the names it spells.
+        index.incomplete = snapshot.omitted_count() > 0;
         Ok(stats)
     }
 }
@@ -1178,7 +1217,7 @@ impl Blobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rvw_git::{Budgets, DirectoryStore};
+    use rvw_git::DirectoryStore;
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
 
@@ -3761,7 +3800,11 @@ mod tests {
             };
             assert_eq!(targets.len(), 2 - skipped);
             assert_eq!(stats.skipped, skipped);
-            assert_eq!(index.incomplete, skipped != 0);
+            // The skipped file marks the names it spells, not the side. One
+            // the reader omits could spell any name.
+            assert!(!index.incomplete);
+            let run = call.find("Run").unwrap() as u32 + 1;
+            assert_eq!(index.unsure_at("Run.cs", 1, run), size > capture_limit);
             if skipped != 0 {
                 assert!(matches!(
                     answer,

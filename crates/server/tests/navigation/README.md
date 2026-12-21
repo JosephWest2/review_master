@@ -17,7 +17,8 @@ A fixture is either one file or one directory inside a language directory:
   directory, at the same relative paths, including `Cargo.toml`.
 
 Each fixture is indexed on its own, so names in one fixture never compete with
-names in another. To add a fixture, add a file or a directory. No Rust code
+names in another. A file whose text says `skip: <limit>` must be skipped
+for that limit; no other file may be. To add a fixture, add a file or a directory. No Rust code
 changes.
 
 ## Markers
@@ -138,9 +139,9 @@ about 420,000 names) gives a 75 MB file in about 2 s.
 
 The example parses with no time limit, so a busy machine does not change its
 output. The first lines say whether the answers are complete and name each
-skipped file with the limit that skipped it. One skipped file makes the whole
-tree incomplete, which hides every `outside` answer, so the command exits
-with status 2. Remove the skipped files from the tree before comparing.
+skipped file with the limit that skipped it. A skipped file turns the answers
+for the names it spells into lists, so the command exits with status 2.
+Remove the skipped files from the tree before comparing.
 
 Read every changed line and decide whether it got better or worse; the
 command does not judge. An answer that was right, or a list, on `main` and is

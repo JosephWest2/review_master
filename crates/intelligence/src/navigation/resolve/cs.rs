@@ -103,6 +103,14 @@ impl Index {
         if lookup.uncertain {
             return None;
         }
+        let g = f.symbols.grammar;
+        // An unread file could declare a nearer container on the path, or
+        // the type behind a `using` alias.
+        let unsure = self.unread_family(g)
+            && (n.receiver.iter())
+                .flat_map(|path| path.split(['.', ':']))
+                .chain([&*n.name])
+                .any(|part| self.unsure_spelled(f, part));
         match binding {
             Binding::Definitions(mut hits) => {
                 if let ([hit], None) = (&hits[..], &n.receiver)
@@ -111,7 +119,7 @@ impl Index {
                     return Some(color);
                 }
                 hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
-                let badge = if self.incomplete || lookup.remaining == 0 {
+                let badge = if unsure || lookup.remaining == 0 {
                     Badge::BestMatches
                 } else if std::ptr::eq(hits.last()?.0, f) {
                     Badge::Scoped
@@ -120,7 +128,9 @@ impl Index {
                 };
                 Some(answer(hits, badge))
             }
-            Binding::Outside(origin, i) if !self.incomplete && lookup.remaining != 0 => {
+            Binding::Outside(origin, i)
+                if !unsure && !self.unsure_import(g, &n.name, i) && lookup.remaining != 0 =>
+            {
                 Some(Answer::Outside {
                     path: Some(&origin.path),
                     line: Some(i.line),

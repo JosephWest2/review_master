@@ -1180,3 +1180,40 @@ async fn streamed_choice_lists_hold_what_the_card_shows_and_a_point_lookup_holds
     nav.api.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_skipped_file_marks_only_the_names_it_spells() -> Result<()> {
+    // skipped.ts has a line over the limit, and spells `total` but not `count`.
+    let skipped = format!("export const x = total;\n// {}\n", "x".repeat(16 << 10));
+    let f = Fixture::new(&[
+        (
+            "use.ts",
+            "import { count, total } from \"./shop\";\ncount(); total();\n",
+        ),
+        (
+            "shop.ts",
+            "export function count() {}\nexport function total() {}\n",
+        ),
+        ("skipped.ts", &skipped),
+    ]);
+    let main = doc("use.ts", vec![record("local 0", true, &[0, 0, 6])]);
+    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    assert_eq!(page["incomplete"], false, "{page}");
+    let (count, total) = (link(&page, 2, 1), link(&page, 2, 10));
+    assert_eq!(count["answer"]["kind"], "jump", "{count}");
+    assert_eq!(count.get("incomplete"), None, "{count}");
+    assert_eq!(total["incomplete"], true, "{total}");
+    for action in ["definition", "references"] {
+        let count = nav.point("head", action, 2, 1).await?;
+        let total = nav.point("head", action, 2, 10).await?;
+        assert_eq!(count["incomplete"], false, "{count}");
+        assert_eq!(total["incomplete"], true, "{total}");
+    }
+    assert_eq!(
+        nav.point("head", "definition", 2, 10).await?["answer"]["kind"],
+        "matches"
+    );
+    nav.api.shutdown().await;
+    Ok(())
+}
