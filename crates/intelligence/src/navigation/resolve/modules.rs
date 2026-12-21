@@ -378,8 +378,8 @@ impl Index {
             {
                 // Where the module binds the name through a `use`, following
                 // it settles the answer, or keeps the list when it cannot. An
-                // attribute takes every item of its name. A name that may not
-                // be a path at all is not followed.
+                // attribute names a macro. A name that may not be a path at
+                // all is not followed.
                 let binds =
                     |j: &Import| !j.local && (j.alias == wanted || j.alias == "*" && !vague);
                 let export = match vague {
@@ -387,10 +387,13 @@ impl Index {
                     false => self.rust_export(module, wanted, origin),
                 };
                 let spaces = match attribute {
-                    true => rust_modules::ALL,
+                    true => rust_modules::MACROS,
                     false => rust_modules::spaces(f, n, statement.is_some()),
                 };
-                reexported |= module.symbols.imports.iter().any(binds) && !export.settles(spaces);
+                // Code that compiles has the macro an attribute names.
+                let macros = !attribute || export.hits.iter().any(|(_, d)| d.kind == Kind::Macro);
+                reexported |=
+                    module.symbols.imports.iter().any(binds) && !(export.settles(spaces) && macros);
                 let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
                 for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
                     found = true;

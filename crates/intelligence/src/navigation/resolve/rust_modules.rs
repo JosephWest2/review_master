@@ -75,7 +75,7 @@ impl<'a> Export<'a> {
         let found = spaces_of(&self.hits);
         match wanted {
             ALL => found != 0 && found & !self.sure == 0 && self.named & !found == 0,
-            _ => wanted & !(self.sure | self.absent) == 0,
+            _ => wanted & !(self.sure | self.absent & !self.open) == 0,
         }
     }
 
