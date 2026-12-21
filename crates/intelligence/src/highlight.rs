@@ -478,7 +478,8 @@ mod tests {
     /// The last pair in each row is what a misconfigured query gets wrong.
     #[test]
     fn configuration_and_markup_files() {
-        let cases: [(&str, &str, &[(&str, &str)]); 9] = [
+        type Words = &'static [(&'static str, &'static str)];
+        let cases: [(&str, &str, Words); 9] = [
             (
                 "Dockerfile.dev",
                 "FROM alpine AS build\nRUN echo hi \\\n  # note\n  && true\nENV A=\"b\"\n",
