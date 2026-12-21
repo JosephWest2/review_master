@@ -3773,4 +3773,48 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_csharp_answer_read_between_batches_follows_the_later_batch() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let app = "using N;\nnamespace App { class C { T t; } }\n";
+        fs::write(root.path().join("App.cs"), app).unwrap();
+        fs::write(root.path().join("T.cs"), "namespace N { class T {} }\n").unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        // One file per batch, so the reader sees App.cs before T.cs is indexed.
+        let reader = reader.with_budgets(Budgets {
+            bytes: app.len() + 100,
+            ..Default::default()
+        });
+        let column = app.find("T t").unwrap() - app.find('\n').unwrap();
+        let index = RwLock::new(Index::default());
+        let early = std::sync::Mutex::new(vec![]);
+        blobs()
+            .build(&reader, &shot, &HashSet::new(), &index, || {
+                if let Ok(index) = index.try_read() {
+                    let answer = index.lookup("App.cs", 2, column as u32);
+                    early
+                        .lock()
+                        .unwrap()
+                        .push(matches!(answer, Answer::Jump { .. }));
+                }
+                false
+            })
+            .unwrap();
+        // The early read found nothing, and must not stand once T.cs is in.
+        let early = early.into_inner().unwrap();
+        assert!(early.contains(&false), "{early:?}");
+        let index = index.into_inner().unwrap();
+        let answer = index.lookup("App.cs", 2, column as u32);
+        assert!(
+            matches!(&answer, Answer::Jump { target, .. } if target.path == "T.cs"),
+            "{answer:?}"
+        );
+    }
 }

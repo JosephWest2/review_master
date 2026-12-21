@@ -34,7 +34,8 @@ impl Index {
         };
         let (t, dir) = match base.split_once('.') {
             Some((alias, t)) => {
-                let import = f.symbols.imports.iter().find(|i| i.alias == alias);
+                let renamed = self.go_renamed.get(alias);
+                let import = (f.symbols.imports.iter()).find(|i| self.binds(f, i, alias, renamed));
                 match import.and_then(|i| self.go_path(&i.module)) {
                     Some(dir) => (t, Some(dir)),
                     // A key of a C struct through cgo is a field.

@@ -13,33 +13,28 @@ run. Where a row has several entries, its statuses follow their order.
 
 ## Statuses
 
-| Status | Meaning | Entries |
-| --- | --- | ---: |
-| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. | 229 |
-| List | The reader gets a list, by design. Choosing from it needs type inference, which is left to the precise index. | 43 |
-| Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. | 10 |
-| Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. | 79 |
-| Limit | The reader gets less than the code says, and no fix is planned. | 28 |
-| To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. | 30 |
-| Not supported | The language, file type or construct is not read. | 10 |
-| **Total** | | **429** |
+| Status | Meaning |
+| --- | --- |
+| Works | The reader gets the intended answer: a jump, an outside answer, a card, or nothing where nothing is meant. |
+| List | The reader gets a list, by design. Choosing from it needs type inference, which is left to the precise index. |
+| Wrong, to fix | The reader gets a wrong answer today. It is to be fixed. |
+| Gap, to fix | The reader gets a list or nothing where the code says which declaration is meant, or loses text or colour. It is to be fixed. |
+| Limit | The reader gets less than the code says, and no fix is planned. |
+| To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. |
+| Not supported | The language, file type or construct is not read. |
 
 ## Languages
 
-Each entry is counted once: on its own language's page if it has a row there (`all.*` on Every
-language), otherwise on the first page in this table with a row for it. `make lint`
-recounts both tables.
+- [Every language](parser-support/every-language.md)
+- [C](parser-support/c.md)
+- [C++](parser-support/cpp.md)
+- [C#](parser-support/csharp.md)
+- [Go](parser-support/go.md)
+- [Java](parser-support/java.md)
+- [JavaScript and TypeScript](parser-support/javascript-typescript.md)
+- [PHP](parser-support/php.md)
+- [Python](parser-support/python.md)
+- [Rust](parser-support/rust.md)
+- [Highlight-only formats](parser-support/highlight-only.md)
 
-| Page | Works | List | Wrong, to fix | Gap, to fix | Limit | To be removed | Not supported |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Every language](parser-support/every-language.md) | 28 | 6 | 1 | 6 | 8 | 8 | 3 |
-| [C](parser-support/c.md) | 15 | 3 | 0 | 4 | 1 | 1 | 2 |
-| [C++](parser-support/cpp.md) | 13 | 4 | 1 | 8 | 2 | 3 | 0 |
-| [C#](parser-support/csharp.md) | 27 | 8 | 1 | 7 | 2 | 4 | 1 |
-| [Go](parser-support/go.md) | 23 | 3 | 4 | 6 | 0 | 0 | 1 |
-| [Java](parser-support/java.md) | 16 | 0 | 0 | 6 | 0 | 0 | 0 |
-| [JavaScript and TypeScript](parser-support/javascript-typescript.md) | 31 | 10 | 1 | 14 | 5 | 2 | 0 |
-| [PHP](parser-support/php.md) | 11 | 1 | 0 | 10 | 1 | 0 | 1 |
-| [Python](parser-support/python.md) | 24 | 4 | 0 | 8 | 5 | 1 | 0 |
-| [Rust](parser-support/rust.md) | 33 | 4 | 2 | 10 | 2 | 11 | 2 |
-| [Highlight-only formats](parser-support/highlight-only.md) | 8 | 0 | 0 | 0 | 2 | 0 | 0 |
+`make parser-counts` prints how many entries have each status, per page and in total.

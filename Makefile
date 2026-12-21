@@ -1,4 +1,4 @@
-.PHONY: build test lint client notices
+.PHONY: build test lint client notices parser-counts
 
 build: client
 	cargo build --locked --workspace --release
@@ -12,6 +12,9 @@ lint: client
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	npm --prefix client run lint
 	client/node_modules/.bin/biome check --error-on-warnings --indent-style=space --line-width=100 desktop/*.mjs desktop/*.cjs crates/server/src/handoff.js scripts/parser-support-counts.mjs
+	node scripts/parser-support-counts.mjs >/dev/null
+
+parser-counts:
 	node scripts/parser-support-counts.mjs
 
 client: client/dist/index.html
