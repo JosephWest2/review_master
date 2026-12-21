@@ -5,6 +5,7 @@ mod go;
 mod modules;
 use super::*;
 use builtins::builtin;
+pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
 use std::cmp::Reverse;
 
