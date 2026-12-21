@@ -799,7 +799,12 @@ fn typescript_references_of_namespace_locals() {
 fn typescript_bare_name_lists_leave_out_enum_members() {
     let mut index = Index::default();
     add(&mut index, "a.ts", "export const CONTEXT = 1;\n", false);
-    add(&mut index, "b.ts", "export const CONTEXT = 2;\nexport enum P { CONTEXT }\n", false);
+    add(
+        &mut index,
+        "b.ts",
+        "export const CONTEXT = 2;\nexport enum P { CONTEXT }\n",
+        false,
+    );
     let main = "use(CONTEXT);\n";
     add(&mut index, "main.ts", main, false);
     let Answer::Matches { targets, .. } = lookup(&index, "main.ts", main, "CONTEXT") else {

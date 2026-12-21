@@ -72,8 +72,10 @@ impl Index {
                 .filter(|m| m.scope == d.scope)
                 .filter_map(|m| {
                     let b = names[m.pos as usize].byte;
-                    (entries[..entries.partition_point(|(r, _)| r.start <= b)].iter().rev())
-                        .find(|(_, s)| **s == *container)
+                    (entries[..entries.partition_point(|(r, _)| r.start <= b)]
+                        .iter()
+                        .rev())
+                    .find(|(_, s)| **s == *container)
                 })
                 .map(|(r, _)| r.end)
                 .collect::<Vec<_>>();

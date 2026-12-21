@@ -391,9 +391,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name",
             ) if p.child_by_field_name("body").is_none() => return None,
             ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
-            ("internal_module" | "module", "name")
-                if resolve::family(g) == Grammar::Typescript =>
-            {
+            ("internal_module" | "module", "name") if resolve::family(g) == Grammar::Typescript => {
                 Module
             }
             ("enum_body" | "enum_assignment", "name")
@@ -774,10 +772,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && matches!(block, "class" | "object")
                 && matches!(
                     k,
-                    "method_definition"
-                        | "field_definition"
-                        | "public_field_definition"
-                        | "pair"
+                    "method_definition" | "field_definition" | "public_field_definition" | "pair"
                 )
             {
                 owner = field_text(e.node, "name", self.source);

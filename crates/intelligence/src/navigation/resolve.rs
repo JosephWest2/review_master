@@ -148,9 +148,7 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         d.kind == Kind::Module
             && family(f.symbols.grammar) == Grammar::Typescript
             && hits.iter().any(|&(o, e)| {
-                std::ptr::eq(o, f)
-                    && e.kind != Kind::Module
-                    && name(o, e) == name(f, d)
+                std::ptr::eq(o, f) && e.kind != Kind::Module && name(o, e) == name(f, d)
             })
     };
     if hits.iter().any(merged) {
@@ -575,9 +573,8 @@ impl Index {
             // A name an import statement spells is its module's.
             let spelled = (family(g) == Typescript)
                 .then(|| {
-                    (f.symbols.imports.iter()).find(|i| {
-                        i.name == *name && !i.commonjs && i.statement_has(n)
-                    })
+                    (f.symbols.imports.iter())
+                        .find(|i| i.name == *name && !i.commonjs && i.statement_has(n))
                 })
                 .flatten();
             if let Some(i) = spelled
@@ -680,9 +677,7 @@ impl Index {
             if family(g) == Typescript
                 && d.kind == Kind::Module
                 && f.named(name).any(|e| {
-                    e.kind != Kind::Module
-                        && e.owner == d.owner
-                        && e.scope.contains(&n.byte)
+                    e.kind != Kind::Module && e.owner == d.owner && e.scope.contains(&n.byte)
                 })
             {
                 continue;
