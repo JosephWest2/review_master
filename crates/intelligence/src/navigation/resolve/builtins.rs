@@ -23,7 +23,7 @@ static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
     result
 });
 
-pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
+pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'static str> {
     if n.receiver.is_some() && n.role != Role::Key
         || n.kind != OccurrenceKind::Reference
         || matches!(
@@ -38,14 +38,16 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
     let scope = f.rust_at(n.byte);
+    let rust = symbols.grammar == Grammar::Rust;
     if scope.prelude_overridden
+        || rust && index.rust_glob_may(f, n, &n.name)
         || scope.slice_shadowed && &*n.name == "str"
         || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
         || symbols.imports.iter().any(|i| {
             i.visible_at(n)
                 && (i.alias == *n.name
-                    || i.alias == "*"
+                    || i.alias == "*" && !rust
                     || symbols.grammar == Grammar::Python && python::binding(&i.alias) == &*n.name)
         })
         || f.named(&n.name)
@@ -57,6 +59,25 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
 }
 
 impl Index {
+    /// Whether a glob visible at `n` in `f` may supply the type `name`.
+    /// Every Rust card is about a type. Only the file's own globs outside
+    /// nested groups are read, so any other glob may.
+    fn rust_glob_may(&self, f: &File, n: &Occurrence, name: &str) -> bool {
+        let s = &f.symbols;
+        let own = s.imports.iter().any(|i| i.alias == "*" && i.visible_at(n));
+        let includes = s
+            .rust_methods
+            .as_ref()
+            .is_some_and(|m| !m.includes.is_empty());
+        let unread = s
+            .rust_unread
+            .iter()
+            .any(|(r, w)| &**w == "*" && r.contains(&n.byte));
+        unread
+            || f.rust_at(n.byte).glob && (!own || includes)
+            || own && !(self.rust_globs(f, n, name)).is_some_and(|e| e.lacks(rust_modules::TYPES))
+    }
+
     pub(super) fn rust_method(&self, f: &File, n: &Occurrence) -> Option<&'static str> {
         let symbols = &f.symbols;
         let methods = symbols.rust_methods.as_ref()?;
@@ -121,6 +142,12 @@ impl Index {
                     {
                         return None;
                     }
+                    RustString::Slice { .. } if self.rust_glob_may(f, at, "str") => {
+                        return None;
+                    }
+                    RustString::Owned if self.rust_glob_may(f, at, "String") => {
+                        return None;
+                    }
                     // A trait on String or &mut str can win before the
                     // receiver is dereferenced or reborrowed as &str.
                     RustString::Slice { mutable }
@@ -141,6 +168,7 @@ impl Index {
             RustReceiver::Chars(pos) => {
                 let chars = &symbols.names[pos as usize];
                 return (!scope.prelude_overridden
+                    && !self.rust_glob_may(f, n, "Iterator")
                     && !extension
                     && !shadowed("Iterator", n)
                     && matches!(

@@ -11,6 +11,46 @@ pub(super) fn scope(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
         .map_or(0..u32::MAX, |e| range(e.node))
 }
 
+/// Whether a module-level macro call or attribute can add items that are not
+/// in the source: any macro, or an attribute other than the built-in ones that
+/// mark or check an item, or derive a standard trait.
+pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
+    const MARKS: &str = "allow cfg cold deny deprecated doc expect forbid ignore inline \
+        macro_export macro_use must_use no_mangle non_exhaustive path proc_macro \
+        proc_macro_attribute proc_macro_derive repr should_panic test track_caller warn";
+    const DERIVES: &str = "Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd";
+    let kind = node.kind();
+    if kind != "macro_invocation" && kind != "attribute_item" {
+        return false;
+    }
+    // `name!();` at module level is an expression statement.
+    let mut up = stack.iter().rev().map(|e| e.node);
+    let parent = up
+        .next()
+        .filter(|p| p.kind() != "expression_statement")
+        .or_else(|| up.next());
+    let module = parent.is_some_and(|p| {
+        p.kind() == "source_file"
+            || p.kind() == "declaration_list" && up.next().is_some_and(|m| m.kind() == "mod_item")
+    });
+    if !module || kind == "macro_invocation" {
+        return module;
+    }
+    let text = &source[node.byte_range()];
+    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));
+    let words = words
+        .filter(|w| !w.is_empty())
+        .map(|w| w.rsplit("::").next().unwrap_or(w));
+    let has = |list: &str, w: &str| list.split_whitespace().any(|m| m == w);
+    match words.collect::<Vec<_>>()[..] {
+        ["derive", ref traits @ ..] => traits.iter().any(|t| !has(DERIVES, t)),
+        [head, ..] => {
+            !has(MARKS, head) && !text.contains("clippy::") && !text.contains("rustfmt::")
+        }
+        [] => false,
+    }
+}
+
 // Read the bound name, not every path component. Only root declarations
 // can redirect a child's import, but a literal include! can use a local name.
 pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>], source: &str) {

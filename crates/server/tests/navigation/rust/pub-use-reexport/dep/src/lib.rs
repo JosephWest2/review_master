@@ -1,0 +1,17 @@
+// entry: rust.imp.pub-use-reexport
+mod inner;
+mod shop;
+mod other;
+pub mod traced;
+pub mod gadget;
+
+pub use inner::Thing;
+pub use shop::*;
+pub use attrs::*;
+
+// A braced struct is only a type, so a function can share its name.
+pub struct Maker {
+//         ^ def maker-struct
+    pub x: u8,
+}
+pub use other::Maker;

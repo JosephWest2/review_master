@@ -118,7 +118,6 @@ struct RustMethods {
     trait_imports: Vec<RustTraitImport>,
     type_imports: Vec<(std::ops::Range<u32>, &'static str)>,
     includes: Vec<(std::ops::Range<u32>, Box<str>)>,
-    inline_modules: Vec<std::ops::Range<u32>>,
     module_paths: Vec<RustModulePath>,
     uncertain: HashSet<Name>,
 }
@@ -171,6 +170,7 @@ struct Definition {
     documentation: Option<Box<Documentation>>,
     local: bool,
     exported: bool,
+    reach: Reach,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
@@ -203,6 +203,31 @@ impl Definition {
     }
 }
 
+/// How far a Rust item or `use` can be named from: inside its own module,
+/// in its crate (`pub(…)`), or from other crates (`pub`).
+#[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+enum Reach {
+    #[default]
+    Module,
+    Crate,
+    Public,
+}
+
+impl Reach {
+    /// A Rust item's or `use`'s, from its visibility.
+    fn of(item: crate::tree_sitter::Node<'_>, source: &str) -> Self {
+        let mut cursor = item.walk();
+        let visibility = item
+            .children(&mut cursor)
+            .find(|c| c.kind() == "visibility_modifier");
+        match visibility.map(|v| &source[v.byte_range()]) {
+            Some("pub") => Reach::Public,
+            Some(v) if !v.contains("self") => Reach::Crate,
+            _ => Reach::Module,
+        }
+    }
+}
+
 struct Import {
     module: String,
     name: String,
@@ -225,6 +250,7 @@ struct Import {
     // The name a Python `from` import takes from the module, or the name a
     // Rust `use` binds.
     imported: std::ops::Range<u32>,
+    reach: Reach,
 }
 
 impl Import {
@@ -254,6 +280,12 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
+    // Rust items a module-level macro or attribute can add, by position.
+    rust_open: Vec<u32>,
+    // The bodies of Rust inline modules.
+    rust_inline: Vec<std::ops::Range<u32>>,
+    // Rust names before `::`, which name a module or type, by position.
+    rust_paths: Vec<u32>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
@@ -332,6 +364,9 @@ impl Symbols {
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
+            + self.rust_open.capacity() * 4
+            + self.rust_inline.capacity() * size_of::<std::ops::Range<u32>>()
+            + self.rust_paths.capacity() * 4
             + self.rust_unread.capacity() * 48
             + self.rust_methods.as_ref().map_or(0, |m| {
                 size_of::<RustMethods>()
@@ -340,7 +375,6 @@ impl Symbols {
                     + m.type_imports.capacity() * size_of::<(std::ops::Range<u32>, &str)>()
                     + m.includes.capacity() * size_of::<(std::ops::Range<u32>, Box<str>)>()
                     + m.includes.iter().map(|(_, path)| path.len()).sum::<usize>()
-                    + m.inline_modules.capacity() * size_of::<std::ops::Range<u32>>()
                     + m.module_paths.capacity() * size_of::<RustModulePath>()
                     + m.module_paths
                         .iter()
@@ -519,6 +553,8 @@ struct RustScope {
     modules: bool,
     no_std: bool,
     prelude_overridden: bool,
+    // A glob import, which may supply any name.
+    glob: bool,
     slice_shadowed: bool,
     owned_shadowed: bool,
     extension: bool,

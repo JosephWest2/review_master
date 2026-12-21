@@ -1118,6 +1118,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && std::iter::successors(p.prev_named_sibling(), |s| s.prev_named_sibling())
                     .take_while(|s| s.kind() == "attribute_item")
                     .any(|s| self.source[s.byte_range()].contains("macro_export"));
+        let reach = match g {
+            Grammar::Rust if exported => Reach::Public,
+            Grammar::Rust => Reach::of(p, self.source),
+            _ => Reach::Module,
+        };
         // A Go type keeps what a key in its literal is looked up through.
         let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
@@ -1269,6 +1274,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             documentation: self.documentation(i, kind),
             local,
             exported,
+            reach,
             js_member,
             type_parameter: generic.is_some() || template_value,
             class_global: None,

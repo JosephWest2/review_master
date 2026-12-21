@@ -17,7 +17,7 @@ pub enum RustModulePath {
 
 impl RustScope {
     pub(super) fn shadow(&mut self, name: &str) {
-        self.prelude_overridden |= name == "*";
+        self.glob |= name == "*";
         self.slice_shadowed |= name == "str";
         self.owned_shadowed |= name == "String";
         if let Some(i) = RUST_LIBRARIES.iter().position(|&root| name == root) {
@@ -37,6 +37,7 @@ impl RustScope {
         self.modules |= other.modules;
         self.no_std |= other.no_std;
         self.prelude_overridden |= other.prelude_overridden;
+        self.glob |= other.glob;
         self.slice_shadowed |= other.slice_shadowed;
         self.owned_shadowed |= other.owned_shadowed;
         self.extension |= other.extension;
@@ -98,7 +99,7 @@ impl Symbols {
                 m.includes.len()
                     + m.type_imports.len()
                     + m.trait_imports.len()
-                    + m.inline_modules.len()
+                    + self.rust_inline.len()
                     + m.module_paths.len()
             })
     }
@@ -189,7 +190,7 @@ impl<'a> RustIncludes<'a> {
         let Some(methods) = &symbols.rust_methods else {
             return;
         };
-        for range in &methods.inline_modules {
+        for range in &symbols.rust_inline {
             let id = self.block(name, range);
             self.scopes[id].module = true;
         }

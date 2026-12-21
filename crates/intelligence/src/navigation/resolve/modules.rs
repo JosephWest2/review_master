@@ -153,10 +153,32 @@ impl Index {
         // A competing local binding remains ambiguous even if the import
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
+        // A Rust type parameter shadows an import, but is not found lexically.
+        // An associated type is not in scope by its bare name.
+        let imported = g == Grammar::Rust
+            && receiver.is_none()
+            && (f.symbols.imports.iter()).any(|i| i.alias == name && i.visible_at(n));
+        let inner = |d: &&Definition| {
+            imported
+                && d.kind == Kind::Type
+                && d.scope.start > 0
+                && !d.signature.starts_with("type ")
+        };
+        for d in f
+            .named(name)
+            .filter(inner)
+            .filter(|d| d.scope.contains(&n.byte))
+        {
+            if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
+                unresolved = true;
+                hits.push((f, d));
+            }
+        }
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
         let mut crossed = false;
+        let (mut globs, mut named) = (false, false);
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
         // a `use`, nor one in an inline module the name is outside, nor where
@@ -167,6 +189,15 @@ impl Index {
             .filter(|u| u.0.contains(&n.byte));
         let unread =
             (f.symbols.rust_unread.iter()).any(|(s, w)| s.contains(&n.byte) && &**w == name);
+        // An imported macro is named only by `name!` or in a `use` (only Rust
+        // macros are found here), and a Rust type is never a module: `&str`
+        // with a module `str` imported is the primitive.
+        let takes = |d: &Definition| {
+            let bare = n.role != Role::Macro && statement.is_none();
+            accepts_use(g, n, d.kind)
+                && !(bare && d.kind == Kind::Macro)
+                && !(g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module)
+        };
         for (origin, i) in imports {
             let uses = &origin.symbols.rust_uses;
             let own = uses.binary_search_by_key(&i.byte, |u| u.0.start).ok();
@@ -208,8 +239,10 @@ impl Index {
                 &i.name
             };
             if wild && g == Grammar::Rust {
+                globs = true;
                 continue;
             }
+            named |= g == Grammar::Rust;
             // A module binding names the module itself, never a declaration
             // that happens to share the local alias.
             if receiver.is_none() && i.name == "*" && !wild {
@@ -235,14 +268,7 @@ impl Index {
             }
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
-                // An imported macro is named only by `name!` or in a `use`
-                // (only Rust macros are found here), and a Rust type is never
-                // a module: `&str` with a module `str` imported is the primitive.
-                let bare = n.role != Role::Macro && statement.is_none();
-                if !accepts_use(g, n, d.kind)
-                    || bare && d.kind == Kind::Macro
-                    || g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module
-                {
+                if !takes(d) {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -254,22 +280,10 @@ impl Index {
                     continue;
                 }
                 found = true;
-                // The module the path names can also bind the name through a
-                // `use`, which is not followed, to an item in another
-                // namespace. A call, type or `name!` takes only one namespace.
-                if g == Grammar::Rust
+                crossed |= g == Grammar::Rust
                     && crates
-                    && let Some(lib) =
-                        self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
-                {
-                    let module = match d.kind {
-                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
-                        _ => Some(other),
-                    };
-                    reexported |=
-                        n.role == Role::Read && module.is_some_and(|m| rust_binds(m, wanted));
-                    crossed = true;
-                }
+                    && (self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default()))
+                        .is_some();
                 if !hits
                     .iter()
                     .any(|&(file, def)| std::ptr::eq(file, other) && std::ptr::eq(def, d))
@@ -278,6 +292,21 @@ impl Index {
                 }
                 if hits.len() > LIMIT {
                     return Some(answer(hits, Badge::BestMatches));
+                }
+            }
+            // The module the path names also binds names through its own
+            // `use` declarations and globs, which can be followed, or not.
+            if g == Grammar::Rust
+                && crates
+                && let Some(module) = self.rust_module(origin, &i.module)
+            {
+                let export = self.rust_export(module, wanted, origin);
+                reexported |= !export.settles(rust_modules::spaces(f, n));
+                for (other, d) in export.hits.into_iter().filter(|(_, d)| takes(d)) {
+                    found = true;
+                    if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
+                        hits.push((other, d));
+                    }
                 }
             }
             if !found && !wild {
@@ -333,6 +362,31 @@ impl Index {
         // name that a `pub use` re-exports, which is not followed.
         reexported |=
             crossed && statement.is_some() && hits.iter().all(|(_, d)| d.kind == Kind::Macro);
+        // Without an import of the name, the file's globs can supply it.
+        if globs
+            && !named
+            && hits.is_empty()
+            && receiver.is_none()
+            && let Some(export) = self.rust_globs(f, n, name)
+            && export.settles(rust_modules::spaces(f, n))
+        {
+            let found = export
+                .hits
+                .into_iter()
+                .filter(|(_, d)| takes(d))
+                .collect::<Vec<_>>();
+            if !found.is_empty() {
+                let one = found.len() == 1 && !self.incomplete;
+                return Some(answer(
+                    found,
+                    if one {
+                        Badge::Resolved
+                    } else {
+                        Badge::BestMatches
+                    },
+                ));
+            }
+        }
         if !modules.is_empty() {
             if let [module] = modules[..]
                 && hits.is_empty()
@@ -373,20 +427,6 @@ impl Index {
             ))
         }
     }
-}
-
-/// Whether a Rust file binds `name` with a `use` outside any function or
-/// inline module.
-fn rust_binds(file: &File, name: &str) -> bool {
-    let uses = &file.symbols.rust_uses;
-    let top = |j: &Import| {
-        let k = uses.binary_search_by_key(&j.byte, |u| u.0.start);
-        !j.local && k.is_ok_and(|k| uses[k].1 == (0..u32::MAX))
-    };
-    file.symbols
-        .imports
-        .iter()
-        .any(|j| j.alias == name && top(j))
 }
 
 fn relative(dir: &str, path: &str) -> Option<String> {
@@ -517,7 +557,7 @@ fn module_matches(
 /// layout, whether its `main.rs` is the root, and another it may name. Under
 /// `src/bin/`, `examples/`, `tests/` and `benches/`, a directory with a
 /// `main.rs` is one target; any other can be a module of the targets beside it.
-fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
+pub(super) fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
     let parts = dir.split('/').collect::<Vec<_>>();
     let package = |i: usize| index.rust_packages.contains(&parts[..i].join("/"));
     let srcs = || (0..parts.len()).filter(|&i| parts[i] == "src");

@@ -2,6 +2,7 @@ mod builtins;
 mod cs;
 mod go;
 mod modules;
+mod rust_modules;
 use super::*;
 use builtins::builtin;
 use std::cmp::Reverse;
@@ -831,7 +832,7 @@ impl Index {
                 };
             }
             return if !self.incomplete
-                && let Some(key) = builtin(f, n)
+                && let Some(key) = builtin(self, f, n)
             {
                 Answer::Outside {
                     path: None,
