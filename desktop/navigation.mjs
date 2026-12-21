@@ -427,6 +427,31 @@ export async function followNames(page) {
     const docs = card.locator(".documentation");
     await point(page, "twice(local)", "twice");
     assert.equal(await docs.textContent(), "Doubles the argument.");
+    // f searches the file for the pointed name, whole word and with its case,
+    // from that occurrence, without moving the code.
+    const still = () => nameBox(page.locator(".code"), "twice(local)", "local", "head");
+    const before = await still();
+    await point(page, "twice(local)", "local");
+    await press("f");
+    const bar = page.locator(".findBar");
+    // The occurrence under the pointer is the current match.
+    await page.waitForFunction(({ x, top }) => {
+      const match = CSS.highlights.get("current-match")?.values().next().value;
+      const box = match?.getBoundingClientRect();
+      return (
+        match?.toString() === "local" &&
+        box.left < x &&
+        x < box.right &&
+        Math.abs(box.top - top) < 1
+      );
+    }, before);
+    assert.equal(await bar.getByLabel("Search in the file").inputValue(), "local");
+    for (const option of ["Match case", "Whole word"])
+      assert.equal(await bar.getByLabel(option).getAttribute("aria-pressed"), "true");
+    assert.ok(Math.abs((await still()).top - before.top) < 1);
+    await press("Escape");
+    await bar.waitFor({ state: "detached" });
+    await point(page, "twice(local)", "twice");
     const geometry = () =>
       card.evaluate((element) => {
         const rect = element.getBoundingClientRect();
