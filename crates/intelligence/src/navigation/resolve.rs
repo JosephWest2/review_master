@@ -706,7 +706,7 @@ impl Index {
                 Some(_) => "",
                 None => &*o.symbols.package,
             };
-            if namespace == "" {
+            if namespace.is_empty() {
                 hits.push((o, d));
             } else if namespace == here {
                 return None;
