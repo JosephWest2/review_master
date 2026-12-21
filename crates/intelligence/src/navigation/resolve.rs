@@ -612,9 +612,11 @@ impl Index {
         (hits.len() == 1).then(|| answer(hits, badge))
     }
 
-    /// A constant `define`d in more than one place is a list of them, unless
-    /// the use's own file has the only one that reaches it: one before the
-    /// use, in a block the use is in too, or the `define` itself.
+    /// A global constant declared in more than one place, by `define` or by
+    /// `const`, is a list of them, unless the use's own file has the only one
+    /// that reaches it: a `define` before the use, in a block the use is in
+    /// too, or the `define` itself. A `const` in the use's own namespace comes
+    /// first in PHP's lookup, so there the answer is the usual one.
     fn php_defined<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
         if !self.php_defined.contains(&n.name) || !accepts_use(Grammar::Php, n, Kind::Constant) {
             return None;
@@ -624,9 +626,22 @@ impl Index {
             (o.symbols.php_defines.iter())
                 .find_map(|(b, r)| (*b == byte).then(|| (byte, r.clone())))
         };
-        let hits = (self.candidates(f, &n.name))
-            .filter(|(o, d)| d.kind == Kind::Constant && block(o, d).is_some())
-            .collect::<Vec<_>>();
+        let here = &*f.symbols.package;
+        let mut hits = Vec::new();
+        for (o, d) in self.candidates(f, &n.name) {
+            if d.kind != Kind::Constant || d.owner.is_some() {
+                continue;
+            }
+            let namespace = match block(o, d) {
+                Some(_) => "",
+                None => &*o.symbols.package,
+            };
+            if namespace == "" {
+                hits.push((o, d));
+            } else if namespace == here {
+                return None;
+            }
+        }
         if hits.len() < 2 {
             return None;
         }
