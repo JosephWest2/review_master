@@ -24,18 +24,34 @@
   max-width: none;
   user-select: none;
 }
-.signature:not(.aboveSource)::before,
-.navigationResults.anchored.pointing::before {
+/* One arrow for every card and list that opens from a name. */
+:is(.signature, .popover):is(
+  [data-arrow="left"],
+  [data-arrow="up"],
+  [data-arrow="down"]
+)::before {
   content: "";
   position: absolute;
-  left: -6px;
-  top: calc(var(--tip) - 6px);
   width: 10px;
   height: 10px;
-  transform: rotate(45deg);
   background: var(--raised);
   border: solid var(--edge);
   border-width: 0 0 1px 1px;
+}
+[data-arrow="left"]::before {
+  left: -6px;
+  top: calc(var(--tip) - 6px);
+  transform: rotate(45deg);
+}
+[data-arrow="up"]::before {
+  top: -6px;
+  left: calc(var(--tip) - 6px);
+  transform: rotate(135deg);
+}
+[data-arrow="down"]::before {
+  bottom: -6px;
+  left: calc(var(--tip) - 6px);
+  transform: rotate(-45deg);
 }
 .symbolCard {
   display: grid;
@@ -186,7 +202,8 @@
   grid-template-rows: minmax(0, max-content) auto;
   row-gap: 0.3rem;
   padding-block: 0.45rem;
-  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 7px;
 }
 .signature.aboveSource:has(.documentation) {
   grid-template-rows: minmax(0, max-content) minmax(0, auto) auto;

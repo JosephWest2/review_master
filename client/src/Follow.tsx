@@ -149,7 +149,69 @@ export function followCode(
   });
   onCleanup(close);
 
+  // Peek replaces whatever Peek shows. A stale index never fills it.
+  async function showPeek(
+    at: Comparison,
+    found: Location,
+    side: Side,
+    origin: () => Place | undefined,
+    attachment: string | null,
+    signal: AbortSignal,
+  ) {
+    const page = await request<Page>(
+      "file_rows",
+      { ...at, ...found.target, layout: "unified", limit: 18 },
+      signal,
+    );
+    const links = viewer()?.rows.links;
+    if (signal.aborted || (links && links.attachment(side) !== attachment))
+      return;
+    const cells = page.rows.flatMap((row) => row[side] ?? []);
+    setPeek({ location: found, origin, side, cells, attachment });
+  }
+
+  // A row under the pointer, or focused, is the place g and v act on.
+  function chosenRow() {
+    const row =
+      document.querySelector<HTMLElement>(
+        ".navigationResults [data-index]:hover",
+      ) ??
+      document.activeElement?.closest<HTMLElement>(
+        ".navigationResults [data-index]",
+      );
+    const list = lists.list();
+    const index = Number(row?.dataset.index);
+    const found = row && list?.locations[index];
+    if (found && found.status !== "unverified") return { list, index, found };
+  }
+
   async function follow(action: Action = "definition") {
+    const chosen = action !== "references" ? chosenRow() : undefined;
+    if (chosen) {
+      const { list, index, found } = chosen;
+      if (action === "definition") return lists.select(index);
+      moved();
+      const controller = new AbortController();
+      task = controller;
+      const side = found.target.base_lines ? "base" : "head";
+      const attachment = list.attachment ?? null;
+      const origin = list.origin ?? (() => undefined);
+      try {
+        await showPeek(
+          list.snapshot,
+          found,
+          side,
+          origin,
+          attachment,
+          controller.signal,
+        );
+      } catch (e) {
+        if (!controller.signal.aborted) fail(e);
+      } finally {
+        if (task === controller) task = undefined;
+      }
+      return;
+    }
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
@@ -296,21 +358,7 @@ export function followCode(
           visit(at, found, origin());
           return;
         }
-        const page = await request<Page>(
-          "file_rows",
-          { ...at, ...found.target, layout: "unified", limit: 18 },
-          signal,
-        );
-        if (signal.aborted || links.attachment(side) !== result.attachment)
-          return;
-        const cells = page.rows.flatMap((row) => row[side] ?? []);
-        setPeek({
-          location: found,
-          origin,
-          side,
-          cells,
-          attachment: result.attachment,
-        });
+        await showPeek(at, found, side, origin, result.attachment, signal);
       } else if (answer.kind === "matches") {
         const { badge } = answer;
         const rows = answer.targets.map((t) =>

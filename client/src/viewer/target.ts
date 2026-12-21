@@ -29,7 +29,13 @@ export interface CodeTarget extends Point {
 export interface Preview {
   element: HTMLElement;
   box: DOMRect;
-  beside: boolean;
+}
+// A name a list was opened from, in the file it was opened in.
+export interface Source {
+  path: string;
+  side: Side;
+  line: number;
+  columns: Interval;
 }
 export interface Viewer {
   rows: Rows;
@@ -38,6 +44,8 @@ export interface Viewer {
   holdPreview(active: boolean): void;
   rect(row: number, columns?: Interval): DOMRect;
   destinationRect(columns?: Interval): DOMRect | undefined;
+  // Where that name is now, also above or below the visible rows.
+  nameRect(source: Source): DOMRect | undefined;
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;

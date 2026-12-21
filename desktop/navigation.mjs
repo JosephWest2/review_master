@@ -434,6 +434,11 @@ export async function followNames(page) {
         const rect = element.getBoundingClientRect();
         const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
         return {
+          clear:
+            rect.left > name.right ||
+            rect.right < name.left ||
+            rect.top > name.bottom ||
+            rect.bottom < name.top,
           beside: rect.left > name.right && rect.top <= name.bottom && rect.bottom >= name.top,
           above: rect.bottom < name.top,
           fits:
@@ -469,7 +474,8 @@ export async function followNames(page) {
     await point(page, "math.compute", "compute", "base");
     assert.equal(await docs.textContent(), "Adds 1 to <value> 🍐");
     const split = await geometry();
-    assert.ok(split.fits && (split.above || split.beside));
+    // A card that doesn't fit beside or above opens below, never on the name.
+    assert.ok(split.fits && split.clear, JSON.stringify(split));
     await page.locator(".signature").filter({ hasText: "function compute" }).waitFor();
     await press("v");
     await page.locator(".peek").filter({ hasText: "return value + 1" }).waitFor();

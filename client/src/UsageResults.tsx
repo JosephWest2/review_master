@@ -161,6 +161,7 @@ export function UsageResults(props: { locations: Locations }) {
                   return (
                     <button
                       type="button"
+                      data-index={index}
                       aria-label={label}
                       title={label}
                       aria-current={

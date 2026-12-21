@@ -1428,6 +1428,30 @@ export function renderCode(
     },
     rect,
     destinationRect: destinationBounds,
+    nameRect({ path, side: which, line, columns }) {
+      if (
+        (which === "base" ? (page.previous ?? page.path) : page.path) !== path
+      )
+        return;
+      const row = rows.loaded(which, line);
+      if (row === undefined) return;
+      const node = lines.get(row);
+      const cell = rows.data.get(row)?.[which];
+      const ink =
+        node &&
+        cell &&
+        sourceRange(
+          node,
+          which,
+          cell.text,
+          columns[0],
+          columns[1] + 1,
+        )?.getBoundingClientRect();
+      if (ink?.height) return ink;
+      const box = host.getBoundingClientRect();
+      const top = box.top + heights.top(row) - host.scrollTop;
+      return new DOMRect(box.left, top, 0, heights.line);
+    },
     revealBetween,
     commands,
     signatureDelay: hint.setDelay,

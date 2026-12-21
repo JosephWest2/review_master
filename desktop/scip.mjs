@@ -371,7 +371,9 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
       () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
     );
     assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
-    assert.equal(await panel.locator(".provenance").count(), 0);
+    // The declaration stays above its uses, in the same pop-up.
+    assert.match(await panel.locator(".usageDeclaration").textContent(), /find\(\): Item/);
+    assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
     await attached.waitFor();
     const uses = await results.locator("button").allTextContents();

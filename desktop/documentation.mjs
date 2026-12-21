@@ -448,8 +448,16 @@ export async function formattedExamples(page, review, resize, point) {
         assert.ok(metrics.singleLine && metrics.fullPath, JSON.stringify(metrics));
         if (name === "reset") assert.ok(metrics.width <= 320);
       }
+      // A narrow reader keeps the card in the code: beside the name where
+      // the lines leave room, otherwise above or below it.
       if (width === 560)
-        assert.ok(await card.evaluate((el) => el.classList.contains("aboveSource")));
+        assert.ok(
+          await card.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const view = document.querySelector(".code").getBoundingClientRect();
+            return box.left >= view.left && box.right <= view.right + 1;
+          }),
+        );
       if (name === "discount") {
         assert.equal(await docs.locator("p strong").textContent(), "member");
         assert.equal(await docs.locator("code").textContent(), "price");
