@@ -1,6 +1,7 @@
 use super::*;
 use tree_sitter::{QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator};
 mod locals;
+mod sql;
 
 /// A one-based, inclusive range of Unicode scalars and its capture name.
 pub type Token = (usize, usize, &'static str);
@@ -14,6 +15,16 @@ pub struct Styles {
 }
 
 impl Styles {
+    fn new(names: &'static [&'static str], classes: Vec<u8>, source: &str) -> Self {
+        let starts = std::iter::once(0)
+            .chain(source.match_indices('\n').map(|(i, _)| (i + 1) as u32))
+            .collect();
+        Self {
+            names,
+            classes,
+            starts,
+        }
+    }
     pub fn bytes(&self) -> usize {
         self.classes.capacity() + self.starts.capacity() * size_of::<u32>()
     }
@@ -43,6 +54,9 @@ impl Styles {
 
 impl Grammar {
     pub fn highlight(self, source: &str, deadline: Instant) -> Result<Styles, Limit> {
+        if self == Self::Sql {
+            return sql::highlight(source, deadline);
+        }
         // The block grammar expects a line terminator on ATX headings.
         // Supply it only to the parser. Cells keep the original ending.
         let padded;
@@ -104,14 +118,7 @@ impl Grammar {
         if cursor.did_exceed_match_limit() {
             return Err(Limit::Captures);
         }
-        let starts = std::iter::once(0)
-            .chain(source.match_indices('\n').map(|(i, _)| (i + 1) as u32))
-            .collect();
-        Ok(Styles {
-            names,
-            classes,
-            starts,
-        })
+        Ok(Styles::new(names, classes, source))
     }
 }
 
@@ -423,6 +430,14 @@ mod tests {
                 "tag",
                 "color",
                 "property",
+            ),
+            (
+                "db/schema.sql",
+                "SELECT count(*) FROM t -- note",
+                "count",
+                "function",
+                "--",
+                "comment",
             ),
             (
                 "run",

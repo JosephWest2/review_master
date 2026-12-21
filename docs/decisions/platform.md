@@ -80,7 +80,9 @@ extension, where clients support it: still to measure.
 
 **Decision.** In the daemon, with tree-sitter, reusing the parse navigation needs. Tokens are sent
 to the client. Markdown is parsed in the daemon and drawn by the client. Mermaid diagrams are laid
-out by the client, in a sandboxed frame, when they come into view.
+out by the client, in a sandboxed frame, when they come into view. SQL is the one format coloured
+by a small lexer in the daemon instead of a grammar: the only grammar covering its dialects added
+13.4 MB to the binary and still lost colour on whole triggers and batches.
 
 **Status.** Accepted as built.
 
