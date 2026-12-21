@@ -542,10 +542,10 @@ pub struct Index {
     go_module: Option<String>,
     go_directories: HashSet<String>,
     // The Java packages and PHP namespaces that files declare, with each
-    // Java package also as its path alone, without comments or spaces.
+    // Java package also as the path its line starts with.
     packages: HashSet<String>,
     // Packages that Kotlin, Groovy or Scala files declare, and whether such
-    // a file went unread. A Java import into one is never outside.
+    // a file went unread. Java counts them as declared.
     jvm_packages: HashSet<String>,
     jvm_unread: bool,
     references: HashMap<Name, Vec<(u32, u32)>>,
@@ -587,9 +587,8 @@ impl Index {
     }
 
     /// Records the packages that the `package` lines of a Kotlin, Groovy
-    /// or Scala source declare, so that a Java import of one of their
-    /// classes is never answered as outside. Without `text`, the file went
-    /// unread and could declare any package.
+    /// or Scala source declare. Without `text`, the file went unread and
+    /// could declare any package.
     pub fn add_jvm_packages(&mut self, text: Option<&str>) {
         let Some(text) = text else {
             self.jvm_unread = true;
@@ -597,7 +596,7 @@ impl Index {
         };
         for line in text.lines() {
             if let Some(rest) = line.trim_start().strip_prefix("package")
-                && rest.starts_with(|c: char| c.is_whitespace() || c == '/')
+                && rest.starts_with(char::is_whitespace)
                 && let Some(path) = jvm_path(rest)
             {
                 self.jvm_packages.insert(path);

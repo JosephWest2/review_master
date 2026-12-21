@@ -1,14 +1,13 @@
 # Java
 
 Classes, interfaces, enums, records and their components, methods, fields, locals, parameters,
-lambda parameters, catch parameters, try resources and pattern variables are recognised. A bare name or `this.x` inside a
-class jumps to its member, and overloads give a list. A class in the same package, or one that a
+lambda parameters, catch parameters, try resources and pattern variables are recognised. A bare
+name or `this.x` inside a class jumps to its member, and overloads give a list. A class in the same package, or one that a
 single-type or wildcard import names, jumps from any file.
 
 A method call on any other receiver is a list. When the variable has a declared type
 (`View v`, `View w = new View()`), that class's methods come first. With `var`, they do not.
-Inherited members also give a list. A record's accessor (`p.x()`) gets a list of the members
-named `x`, its component among them.
+Inherited members also give a list. A record's accessor (`p.x()`) gets no answer.
 
 A nested type is named through the types around it, and a type through its package:
 `import a.b.Outer.Inner;`, `Outer.Inner` and `a.b.Outer.Inner` jump. A static import jumps to the
@@ -28,7 +27,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | --- | --- | --- | --- | --- |
 | Class, interface or enum | `class View { … }` then `new View()` in another file of the package | Yes. A use jumps to it. | Works | `java.imp.same-package-and-wildcards` |
 | Record | `record Point(int x, int y) {}` then `Point p` | Yes. `Point` jumps to it. | Works | `java.imp.same-package-and-wildcards` |
-| Record accessor | `p.x()` on a `Point` | Partly. `x` gets a list of the members named `x`. | Gap, to fix | `java.def.record-accessor` [#346](https://github.com/JosephWest2/review_master/issues/346) |
+| Record accessor | `p.x()` on a `Point` | No. `x` gets nothing. | Gap, to fix | `java.def.record-accessor` [#346](https://github.com/JosephWest2/review_master/issues/346) |
 | Enhanced-for variable | `for (String s : names) use(s);` | Yes. `s` jumps to it. | Works | `all.def.lexical-scope-jump` |
 | Field and method | `class A { void same(){} void run(){ same(); } }` | Yes. A bare use inside the class jumps. Overloads give a list. | Works | `java.mem.bare-members-of-enclosing-class` |
 | Catch parameter | `catch (IllegalStateException problem) { use(problem); }` | Yes, inside its handler. | Works | `java.def.catch-parameter` |
