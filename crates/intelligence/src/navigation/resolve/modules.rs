@@ -387,6 +387,8 @@ pub(crate) struct Exported {
     pub(super) decls: Vec<(u32, u32)>,
     modules: Vec<u32>,
     uncertain: bool,
+    // Gathered through `export *` rather than named by the module.
+    star: bool,
 }
 
 impl Exported {
@@ -412,6 +414,9 @@ pub(crate) struct ExportMap {
     // Names may be missing: the module's exports were cut short when read,
     // or the map met a limit.
     cut: bool,
+    // The map met a module still being built: itself, in a cycle, or the
+    // depth limit. It is kept only for lookups that start at this module.
+    cyclic: bool,
 }
 
 impl ExportMap {
@@ -485,9 +490,13 @@ impl Index {
     /// The exports of file `m`, from the cache or built now. `building` holds
     /// the maps being built around this one. A map that met one of them (a
     /// cycle) or the depth limit is incomplete, so it is not kept; the
-    /// position of the earliest such map is returned with it.
+    /// position of the earliest such map is returned with it. A map at the
+    /// start of a cycle is kept only for lookups that start there, so that
+    /// no answer depends on which module was looked up first.
     fn export_map(&self, m: usize, building: &mut Vec<usize>) -> (Arc<ExportMap>, usize) {
-        if let Some(map) = self.js_exports.lock().unwrap().get(&m) {
+        if let Some(map) = self.js_exports.lock().unwrap().get(&m)
+            && (building.is_empty() || !map.cyclic)
+        {
             return (map.clone(), usize::MAX);
         }
         if let Some(at) = building.iter().position(|&b| b == m) {
@@ -497,6 +506,7 @@ impl Index {
             let cut = ExportMap {
                 names: HashMap::new(),
                 cut: true,
+                cyclic: true,
             };
             return (Arc::new(cut), 0);
         }
@@ -572,10 +582,15 @@ impl Index {
         }
         for (name, mut x) in star {
             x.uncertain |= uncertain;
+            x.star = true;
             names.insert(name, x);
         }
         building.pop();
-        let map = Arc::new(ExportMap { names, cut });
+        let map = Arc::new(ExportMap {
+            names,
+            cut,
+            cyclic: low <= k,
+        });
         if low < k {
             return (map, low);
         }
@@ -609,7 +624,11 @@ impl Index {
             } else {
                 let (map, l) = self.export_map(t, building);
                 *low = (*low).min(l);
-                out.merge(&map.get(name));
+                // A map built around a module still being built may lack
+                // what that module supplies; only its named entries hold.
+                let mut x = map.get(name);
+                x.uncertain |= l != usize::MAX && map.names.get(name).is_none_or(|e| e.star);
+                out.merge(&x);
             }
         }
     }
