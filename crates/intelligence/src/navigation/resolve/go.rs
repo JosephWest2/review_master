@@ -76,6 +76,8 @@ impl Index {
                     let next = inner.to_owned() + &"[]".repeat(steps - depth);
                     self.go_key(f, at, &next, name, hops + 1)
                 }
+                // An unread file of the package may declare it as a struct.
+                _ if self.unsure_in_package(directory(&f.path), t) => Key::Struct(None),
                 _ => Key::Value,
             };
         }

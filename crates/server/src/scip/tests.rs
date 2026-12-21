@@ -1183,12 +1183,16 @@ async fn streamed_choice_lists_hold_what_the_card_shows_and_a_point_lookup_holds
 
 #[tokio::test]
 async fn a_skipped_file_marks_only_the_names_it_spells() -> Result<()> {
-    // skipped.ts has a line over the limit, and spells `total` but not `count`.
-    let skipped = format!("export const x = total;\n// {}\n", "x".repeat(16 << 10));
+    // skipped.ts has a line over the limit, and spells `total` and `assert`
+    // but not `count` or `equal`.
+    let skipped = format!(
+        "export const x = total, assert;\n// {}\n",
+        "x".repeat(16 << 10)
+    );
     let f = Fixture::new(&[
         (
             "use.ts",
-            "import { count, total } from \"./shop\";\ncount(); total();\n",
+            "import { count, total } from \"./shop\";\ncount(); total();\nimport * as assert from \"assert\";\nassert.equal();\n",
         ),
         (
             "shop.ts",
@@ -1204,6 +1208,11 @@ async fn a_skipped_file_marks_only_the_names_it_spells() -> Result<()> {
     assert_eq!(count["answer"]["kind"], "jump", "{count}");
     assert_eq!(count.get("incomplete"), None, "{count}");
     assert_eq!(total["incomplete"], true, "{total}");
+    // `assert` may name skipped.ts as a module, so `equal` is not called
+    // outside, and its answer is marked although it spells neither.
+    let equal = link(&page, 4, 8);
+    assert_eq!(equal["incomplete"], true, "{equal}");
+    assert_ne!(equal["answer"]["kind"], "outside", "{equal}");
     for action in ["definition", "references"] {
         let count = nav.point("head", action, 2, 1).await?;
         let total = nav.point("head", action, 2, 10).await?;
