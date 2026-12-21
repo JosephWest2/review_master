@@ -2309,6 +2309,7 @@ export async function listsAtTheName(page, review, window) {
     await press("s");
     await page.locator(".code.split").waitFor();
     await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.mouse.move(10, 10);
     await point(page, "tally(5)", "tally");
     await press("w");
     await results.locator("button").first().waitFor();
@@ -2332,6 +2333,7 @@ export async function listsAtTheName(page, review, window) {
     await page.waitForFunction(() => innerWidth === 1100);
     const long = file.locator("[data-side=head] .source").filter({ hasText: "tally(17)" });
     await long.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.mouse.move(10, 10);
     await point(page, "tally(17)", "tally");
     await page.locator(".signature").waitFor();
     await press("w");
