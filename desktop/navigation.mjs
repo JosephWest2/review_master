@@ -512,6 +512,13 @@ export async function followNames(page) {
     await page.mouse.move(pair.right - 2, y, { steps: 4 });
     await page.mouse.up();
     await findFrom(twin, 2);
+    // A selection keeps every match the word boundary finds, also beside $.
+    const call = await textBox(line, "el.on");
+    await page.mouse.move(call.left + 1, call.y);
+    await page.mouse.down();
+    await page.mouse.move(call.right - 1, call.y, { steps: 4 });
+    await page.mouse.up();
+    await findFrom("el.on", 1);
     // In Peek of the open file, the name under the pointer is current too.
     await point(page, "twice(local)", "twice");
     await press("v");
@@ -533,6 +540,55 @@ export async function followNames(page) {
     await bar.waitFor({ state: "detached" });
     await press("Escape");
     await page.locator(".peek").waitFor({ state: "detached" });
+    // In a comparison, f makes the pointed line's occurrence current on
+    // either side: removed, added, and both columns of an unchanged line.
+    const currentAt = async (y) => {
+      await press("f");
+      const handle = await page.waitForFunction((y) => {
+        const match = CSS.highlights.get("current-match")?.values().next().value;
+        const box = match?.getBoundingClientRect();
+        const status = document.querySelector(".findBar")?.textContent ?? "";
+        const place = status.match(/\d+ \/ \d+/)?.[0];
+        return match?.toString() === "local" && Math.abs((box.top + box.bottom) / 2 - y) < 4
+          ? place
+          : undefined;
+      }, y);
+      const place = await handle.jsonValue();
+      await press("Escape");
+      await bar.waitFor({ state: "detached" });
+      return place;
+    };
+    const removed = await point(page, "local + 1", "local", "base");
+    assert.equal(await currentAt(removed[1]), "2 / 4");
+    const added = await point(page, "local + 2", "local", "head");
+    assert.equal(await currentAt(added[1]), "3 / 4");
+    // Peek of the open file's base side, at an unchanged line.
+    await point(page, "local + 1", "local", "base");
+    await press("v");
+    const base = page.locator(".peek[data-side=base] .excerpt code").filter({
+      hasText: "const local",
+    });
+    await base.waitFor();
+    const declared = await textBox(base, "local");
+    await hover(declared);
+    assert.equal(
+      await currentAt(
+        await nameBox(page.locator(".code"), "const local", "local", "head").then(
+          (b) => (b.top + b.bottom) / 2,
+        ),
+      ),
+      "1 / 4",
+    );
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "detached" });
+    await press("s");
+    await page.locator(".code.split .row").first().waitFor();
+    for (const side of ["head", "base"]) {
+      const [, y] = await point(page, "twice(local)", "local", side);
+      assert.equal(await currentAt(y), "4 / 4");
+    }
+    await press("s");
+    await page.locator(".code:not(.split) .row").first().waitFor();
     await point(page, "twice(local)", "twice");
     const geometry = () =>
       card.evaluate((element) => {

@@ -17,6 +17,9 @@ struct Query {
     lacks: String,
     case_sensitive: bool,
     word: bool,
+    // The text is a name `f` picked up, which Whole word keeps whole: `$`
+    // counts as part of a name, as the client reads names.
+    name: bool,
     regex: bool,
     path: Option<String>,
     directory: String,
@@ -52,11 +55,27 @@ impl Query {
         } else {
             regex::escape(&self.text)
         };
-        // Whole word on text made only of word characters is the usual word
-        // boundary. Other literal text is checked as names below.
-        let names = self.word && !self.regex && !self.text.chars().all(word_character);
+        // Whole word on literal text needs a boundary only at an edge that is
+        // a word character, so text that starts or ends with punctuation is
+        // found as typed. A name with `$` is checked as a name below.
+        let names = self.word && self.name && !self.regex && !self.text.chars().all(word_character);
         if self.word && !self.text.is_empty() && !names {
-            pattern = format!(r"\b(?:{pattern})\b");
+            if self.regex {
+                pattern = format!(r"\b(?:{pattern})\b");
+            } else {
+                let edge = |c: Option<char>| {
+                    if c.is_some_and(word_character) {
+                        r"\b"
+                    } else {
+                        ""
+                    }
+                };
+                pattern = format!(
+                    "{}{pattern}{}",
+                    edge(self.text.chars().next()),
+                    edge(self.text.chars().next_back())
+                );
+            }
         }
         let positive = RegexBuilder::new(&pattern)
             .case_insensitive(!self.case_sensitive)
@@ -81,9 +100,9 @@ fn name_character(c: char) -> bool {
     c == '$' || word_character(c)
 }
 
-/// The search pattern. With Whole word on text that is not only word
-/// characters, a match that begins or ends with a name character must not
-/// continue a longer name, and an edge of punctuation needs nothing.
+/// The search pattern. For a name with `$` that `f` picked up, a match
+/// that begins or ends with a name character must not continue a longer
+/// name, and an edge of punctuation needs nothing.
 #[derive(Clone)]
 pub(crate) struct Pattern {
     re: Regex,
@@ -438,20 +457,36 @@ mod tests {
 
     #[test]
     fn whole_word_takes_dollar_names_and_punctuated_text() {
-        let found = |text: &str, line: &str| {
+        let search = |name: bool, text: &str, line: &str| {
             let q: Query =
-                decode(json!({"text": text, "word": true, "case_sensitive": true})).unwrap();
+                decode(json!({"text": text, "word": true, "name": name, "case_sensitive": true}))
+                    .unwrap();
             let re = q.patterns().unwrap().0;
             re.find_iter(line).map(|m| m.start()).collect::<Vec<_>>()
         };
+        // A name `f` picked up.
+        let named = |text, line| search(true, text, line);
         let line = "const $foo = $; let foo$ = $foo + $ + $foobar + a$foo;";
-        assert_eq!(found("$foo", line), [6, 27]);
-        assert_eq!(found("$", line), [13, 34]);
-        assert_eq!(found("foo$", line), [20]);
-        assert_eq!(found("$foo", "$foo$ $foo"), [6]);
-        assert_eq!(found("a.b(c) && a.b(c)", "if (a.b(c) && a.b(c)) {"), [4]);
-        // Letters, digits and _ behave as before.
-        assert_eq!(found("len", "len + length + $len"), [0, 16]);
+        assert_eq!(named("$foo", line), [6, 27]);
+        assert_eq!(named("$", line), [13, 34]);
+        assert_eq!(named("foo$", line), [20]);
+        assert_eq!(named("$foo", "$foo$ $foo"), [6]);
+        assert_eq!(named("len", "len + length + $len"), [0, 16]);
+        // Typed or selected text finds everything the word boundary found,
+        // and text that starts or ends with punctuation.
+        let typed = |text, line| search(false, text, line);
+        assert_eq!(typed("e.attr", "this.$e.attr(1); $e.attr(2)"), [6, 18]);
+        assert_eq!(
+            typed("outer.item", "($outer.item(i)).apply($outer.item(i))"),
+            [2, 24]
+        );
+        assert_eq!(
+            typed("KUBE_ROOT/build", r#"source "$KUBE_ROOT/build/x.sh""#),
+            [9]
+        );
+        assert_eq!(typed("foo$", "use foo$0::Foo; foo$"), [4, 16]);
+        assert_eq!(typed("a.b(c) && a.b(c)", "if (a.b(c) && a.b(c)) {"), [4]);
+        assert_eq!(typed("len", "len + length + $len"), [0, 16]);
     }
 
     #[test]

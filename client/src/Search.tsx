@@ -373,6 +373,8 @@ export function searchTools(
   const [changed, setChanged] = createSignal(false);
   const [sensitive, setSensitive] = createSignal(false);
   const [word, setWord] = createSignal(false);
+  // The query is a name `f` picked up, not text typed or selected.
+  const [named, setNamed] = createSignal(false);
   const [regex, setRegex] = createSignal(false);
   const [hits, setHits] = createSignal<Hit[]>([]);
   const [index, setIndex] = createSignal(-1);
@@ -405,13 +407,18 @@ export function searchTools(
     const found = wordAt(code.textContent ?? "", before, true);
     if (!found) return;
     const peek = code.closest<HTMLElement>(".peek");
-    const line = Number(code.closest<HTMLElement>("[data-line]")?.dataset.line);
+    const row = code.closest<HTMLElement>("[data-line]")?.dataset;
+    const line = Number(row?.line);
+    const head = Number(row?.head);
     const column =
       [...(code.textContent ?? "").slice(0, found.index)].length + 1;
+    // Search reports an unchanged line once, on the head side.
     const at =
-      peek?.dataset.path === path() && peek?.dataset.side && line
-        ? { side: peek.dataset.side, line, column }
-        : undefined;
+      peek?.dataset.path !== path() || !peek?.dataset.side || !line
+        ? undefined
+        : head
+          ? { side: "head", line: head, column }
+          : { side: peek.dataset.side, line, column };
     return { word: found.word, at };
   }
   function pick() {
@@ -433,9 +440,16 @@ export function searchTools(
     const peeked = peekWord();
     let name = peeked?.word;
     let at: typeof current = peeked?.at;
+    let picked = !!name;
     const target = peeked ? undefined : viewer()?.target();
     if (target) {
-      const { cell, side, selection } = target;
+      const { cell, selection } = target;
+      // Search reports an unchanged line once, on the head side.
+      const row = viewer()?.rows.data.get(target.row);
+      const [side, line]: [string, number] =
+        target.side === "base" && row?.head && !row.changed
+          ? ["head", row.head.line]
+          : [target.side, cell.line];
       const [first, last] = selection ? ordered(selection) : [];
       if (
         selection &&
@@ -447,7 +461,8 @@ export function searchTools(
         first.column < last.column
       ) {
         name = [...cell.text].slice(first.column - 1, last.column - 1).join("");
-        at = { side, line: cell.line, column: first.column };
+        at = { side, line, column: first.column };
+        picked = false;
       } else {
         const chars = [...cell.text];
         const found = wordAt(
@@ -455,20 +470,25 @@ export function searchTools(
           chars.slice(0, target.column - 1).join("").length,
         );
         name = found?.word;
-        at = found
-          ? { side, line: cell.line, column: target.column }
-          : undefined;
+        picked = !!found;
+        at = found ? { side, line, column: target.column } : undefined;
       }
     }
     if (!name || !path()) return;
     current = at;
     const same =
-      mode() === "file" && text() === name && sensitive() && word() && !regex();
+      mode() === "file" &&
+      text() === name &&
+      sensitive() &&
+      word() &&
+      !regex() &&
+      named() === picked;
     if (same) return pick();
     batch(() => {
       setMode("file");
       setSensitive(true);
       setWord(true);
+      setNamed(picked);
       setRegex(false);
       setText(name);
     });
@@ -545,6 +565,7 @@ export function searchTools(
       text: value,
       case_sensitive: sensitive(),
       word: word(),
+      name: named(),
       regex: regex(),
       path: local ? path() : undefined,
       directory: local ? "" : directory(),
@@ -749,7 +770,10 @@ export function searchTools(
           placeholder="Find…"
           value={text()}
           onFocus={resume}
-          onInput={(e) => setText(e.currentTarget.value)}
+          onInput={(e) => {
+            setNamed(false);
+            setText(e.currentTarget.value);
+          }}
         />
         <button
           type="button"
