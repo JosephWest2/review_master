@@ -51,6 +51,27 @@ fn cpp_prototype<'t>(mut outer: impl Iterator<Item = Node<'t>>) -> Option<Node<'
     Some(prototype)
 }
 
+// With an unknown return type, a local `RET (*f)(T *x);` parses cleanly as
+// a call of a call, `RET(*f)(T * x)`, and its parameters as expressions.
+fn misread_function_pointer(function: Node<'_>) -> bool {
+    let Some(body) = function.child_by_field_name("body") else {
+        return false;
+    };
+    body.named_children(&mut body.walk()).any(|statement| {
+        let call = statement
+            .named_child(0)
+            .filter(|c| c.kind() == "call_expression");
+        let inner = call.and_then(|c| c.child_by_field_name("function"));
+        let args = inner.filter(|f| f.kind() == "call_expression");
+        args.and_then(|f| f.child_by_field_name("arguments"))
+            .is_some_and(|a| {
+                a.named_child_count() == 1
+                    && a.named_child(0)
+                        .is_some_and(|p| p.kind() == "pointer_expression")
+            })
+    })
+}
+
 // The C++ grammar only accepts '=' in an init-capture. On a broken parse,
 // try [x(expr)] and [x{expr}] as [x=expr ], keeping every source offset.
 // Inside braces even [&x=expr] can parse as a subscript designator. The
@@ -332,7 +353,9 @@ impl Grammar {
             names: vec![],
             definitions: HashMap::new(),
             containers: vec![],
+            cpp: Default::default(),
             imports: vec![],
+            parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_module_paths: false,
             rust_exports: RustScope::default(),
@@ -347,6 +370,8 @@ impl Grammar {
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
+            declared_imports: Vec::new(),
+            python_defaults: Vec::new(),
         };
         if !self.navigable() {
             return Ok(out);
@@ -364,10 +389,12 @@ impl Grammar {
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
         let mut call_writes = HashMap::new();
+        let mut aliases = JavascriptAliases::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
         let mut binding_scopes = HashMap::new();
         let mut shadows = Vec::new();
+        let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
@@ -411,6 +438,48 @@ impl Grammar {
                     out.csharp.query(node, &mut binding_scopes);
                 }
             }
+            if self == Grammar::Python
+                && matches!(kind, "default_parameter" | "typed_default_parameter")
+                && let Some(function) = stack.iter().rev().nth(1).map(|e: &Edge<'_>| e.node)
+                && function.child_by_field_name("type_parameters").is_some()
+                && let Some(value) = node.child_by_field_name("value")
+            {
+                (out.python_defaults).push((range(value), function.start_byte() as u32));
+            }
+            if self == Grammar::Python
+                && matches!(kind, "global_statement" | "nonlocal_statement")
+                && let Some(item) = stack
+                    .iter()
+                    .rev()
+                    .map(|e: &Edge<'_>| e.node)
+                    .find(|n| matches!(n.kind(), "function_definition" | "class_definition"))
+            {
+                let body = scope_range(self, item);
+                // A class's `global` reaches only the class's own scope.
+                let class = (item.kind() == "class_definition")
+                    .then(|| stack.iter().rposition(|e| e.node == item))
+                    .flatten();
+                let mut cursor = node.walk();
+                let names = node.named_children(&mut cursor);
+                for name in names.filter(|n| n.kind() == "identifier") {
+                    let name = intern(&mut pool, &source[name.byte_range()]);
+                    // The body then names the outer binding, not a type parameter.
+                    for d in out.definitions.get_mut(&name).into_iter().flatten() {
+                        if d.type_parameter && d.scope.start == item.start_byte() as u32 {
+                            d.hidden = body.clone();
+                            d.class_global = class.map(|i| i as u8);
+                        }
+                    }
+                    if item.kind() == "function_definition" {
+                        let global = kind == "global_statement";
+                        declared.push(python::Declared {
+                            scope: body.start,
+                            name,
+                            global,
+                        });
+                    }
+                }
+            }
             if self == Grammar::Python && kind == "wildcard_import"
                 || self == Grammar::Rust && kind == "use_wildcard"
                 || self == Grammar::Go && kind == "dot"
@@ -425,6 +494,31 @@ impl Grammar {
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
+            // Error recovery can drop a namespace or invent a qualifier.
+            if self == Grammar::Cpp && !tree.root_node().has_error() {
+                cpp_scopes(&mut out.cpp, node, source, &mut pool);
+            }
+            if js
+                && kind == "variable_declarator"
+                && let Some(name) = node.child_by_field_name("name")
+                && name.kind() == "identifier"
+                && let Some(value) = node.child_by_field_name("value")
+                && value.byte_range().len() <= 256
+                && ["Object.", "Reflect.", ".bind("]
+                    .iter()
+                    .any(|helper| source[value.byte_range()].contains(helper))
+                && let Some(list) = node.parent().and_then(|d| d.parent())
+                && matches!(
+                    list.kind(),
+                    "program" | "statement_block" | "switch_case" | "switch_default"
+                )
+            {
+                let scope = node.end_byte()..list.end_byte();
+                aliases
+                    .entry(&source[name.byte_range()])
+                    .or_default()
+                    .push((scope, value));
+            }
             let site = Site {
                 source,
                 ancestors: &stack,
@@ -432,6 +526,8 @@ impl Grammar {
                 node,
                 grammar: self,
                 typedefs: &conditions.typedefs,
+                aliases: &aliases,
+                receivers: &js_receivers,
             };
             if js {
                 if kind == "class_heritage"
@@ -525,7 +621,7 @@ impl Grammar {
                         span,
                         byte: node.start_byte() as u32,
                         python_class: 0,
-                        python_closure: 0,
+                        body_start: 0,
                         role: Role::Read,
                         receiver: None,
                         kind: OccurrenceKind::Reference,
@@ -582,7 +678,20 @@ impl Grammar {
                             def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
-                        out.definitions.entry(n.name.clone()).or_default().push(def);
+                        let defs = out.definitions.entry(n.name.clone()).or_default();
+                        if self == Grammar::Go {
+                            // A name the grammar read as a type (see `declarator`).
+                            if def.kind == Kind::Parameter {
+                                n.role = Role::Read;
+                            }
+                            for scope in site.go_type_case_scopes().into_iter().skip(1) {
+                                defs.push(Definition {
+                                    scope,
+                                    ..def.clone()
+                                });
+                            }
+                        }
+                        defs.push(def);
                         n.kind = OccurrenceKind::Definition;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
@@ -590,6 +699,8 @@ impl Grammar {
                         && site.implicit_accessor(&n.name, token)
                     {
                         out.csharp.implicit_accessors.push(n.byte);
+                    } else if self == Grammar::CSharp && site.csharp_outside_primary(&n.name) {
+                        out.csharp.outside_primary.push(n.byte);
                     }
                     out.names.push(n);
                 }
@@ -602,6 +713,17 @@ impl Grammar {
             }
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
+                    out.bind_declared(declared);
+                    // A bound helper in a variable names its target before the call.
+                    for (target, pending) in call_writes.into_values() {
+                        let byte = target.start_byte() as u32;
+                        if target.kind() == "identifier"
+                            && js_receivers.contains(&source[target.byte_range()])
+                            && let Ok(pos) = out.names.binary_search_by_key(&byte, |n| n.byte)
+                        {
+                            writes.extend(pending.into_iter().map(|write| (pos, write)));
+                        }
+                    }
                     if !js_receivers.is_empty() {
                         out.check_javascript_writes(writes, source, deadline)?;
                     }
@@ -1293,13 +1415,19 @@ struct Invocation<'t> {
 }
 
 impl<'t> Invocation<'t> {
-    fn new(call: Node<'t>, source: &str, choices: &mut JavascriptChoices) -> Option<Self> {
+    fn new(
+        call: Node<'t>,
+        source: &str,
+        aliases: &JavascriptAliases<'_, 't>,
+        choices: &mut JavascriptChoices,
+    ) -> Option<Self> {
         let function = if call.kind() == "new_expression" {
             let constructor = choices.value(call.child_by_field_name("constructor")?);
             // new Object(obj) returns obj when it is already an object.
             (choices.builtin(constructor, source) == Some("Object")).then_some(constructor)?
         } else {
-            choices.value(call.child_by_field_name("function")?)
+            let function = choices.value(call.child_by_field_name("function")?);
+            javascript_alias(aliases, function, source).map_or(function, |v| choices.value(v))
         };
         // Avoid expanding arguments on ordinary calls.
         if function.kind() != "call_expression"
@@ -1336,6 +1464,7 @@ impl<'t> Invocation<'t> {
     fn peel(
         mut self,
         source: &str,
+        aliases: &JavascriptAliases<'_, 't>,
         choices: &mut JavascriptChoices,
         budget: &mut usize,
     ) -> Option<JavascriptCall<'t>> {
@@ -1344,7 +1473,7 @@ impl<'t> Invocation<'t> {
             *budget = budget.checked_sub(1)?;
             let callee = choices.value(self.function);
             if callee.kind() == "call_expression" {
-                let mut inner = Self::new(callee, source, choices)?;
+                let mut inner = Self::new(callee, source, aliases, choices)?;
                 self.later.push(self.args);
                 inner.later = self.later;
                 self = inner;
@@ -1483,7 +1612,25 @@ fn javascript_write_targets<'t>(
     Ok(targets)
 }
 
-type CallWrites<'t> = HashMap<usize, Vec<JavascriptWrite<'t>>>;
+type CallWrites<'t> = HashMap<usize, (Node<'t>, Vec<JavascriptWrite<'t>>)>;
+
+// A variable holding a helper (`const assign = Object.assign`, or a bound
+// helper). Like a required module, it applies to later code in its statement list.
+type JavascriptAliases<'s, 't> = HashMap<&'s str, Vec<(std::ops::Range<usize>, Node<'t>)>>;
+
+fn javascript_alias<'t>(
+    aliases: &JavascriptAliases<'_, 't>,
+    node: Node<'t>,
+    source: &str,
+) -> Option<Node<'t>> {
+    let name = (node.kind() == "identifier").then(|| &source[node.byte_range()])?;
+    let scopes = aliases.get(name)?;
+    let (_, value) = scopes
+        .iter()
+        .rev()
+        .find(|(scope, _)| scope.contains(&node.start_byte()))?;
+    Some(*value)
+}
 
 // The cursor visits outer calls first. Move writes to the returned object
 // down to its target, keeping the inner call's own writes as well.
@@ -1500,13 +1647,15 @@ fn javascript_call_writes<'t>(
     let mut budget = JAVASCRIPT_CALL_BUDGET;
     loop {
         budget = budget.checked_sub(1).ok_or(Limit::Captures)?;
-        if let Some(invocation) = Invocation::new(site.node, site.source, &mut choices)
-            && let Some(call) = invocation.peel(site.source, &mut choices, &mut budget)
+        if let Some(invocation) =
+            Invocation::new(site.node, site.source, site.aliases, &mut choices)
+            && let Some(call) =
+                invocation.peel(site.source, site.aliases, &mut choices, &mut budget)
         {
             let outer = returned.get_or_insert_with(|| site.javascript_writes(writes));
             javascript_record_call(
                 call,
-                site.source,
+                site,
                 outer,
                 &mut forwarded,
                 writes,
@@ -1529,13 +1678,14 @@ fn javascript_record_call<'t>(
         returns_target,
         args,
     }: JavascriptCall<'t>,
-    source: &str,
+    site: &Site<'_, 't, '_>,
     outer: &[JavascriptWrite<'t>],
     forwarded: &mut HashSet<usize>,
     writes: &mut CallWrites<'t>,
     marked: &mut HashSet<usize>,
     budget: &mut usize,
 ) -> Result<(), Limit> {
+    let source = site.source;
     let JavascriptArgs {
         values: args,
         opaque_tail,
@@ -1612,8 +1762,22 @@ fn javascript_record_call<'t>(
                     keys: keys.clone(),
                 });
             }
+            // A bound helper in a variable names its target before the call,
+            // so mark the keys here, ahead of the walk reaching them.
+            if target.start_byte() < site.node.start_byte()
+                && site.receivers.contains(&source[target.byte_range()])
+            {
+                for write in &pending {
+                    if let JavascriptWrite::Members { keys, .. } = write {
+                        mark_write_keys(marked, keys);
+                    }
+                }
+            }
             if !pending.is_empty() {
-                writes.entry(target.id()).or_default().extend(pending);
+                let entry = writes
+                    .entry(target.id())
+                    .or_insert_with(|| (target, Vec::new()));
+                entry.1.extend(pending);
             }
         }
     }
@@ -1774,6 +1938,21 @@ pub(super) fn scope_range(g: Grammar, node: Node<'_>) -> std::ops::Range<u32> {
     }
     range(node)
 }
+/// Error recovery can read a C# `case T x:` under `#if` as a statement
+/// `case T` that lacks its `;`, then a label, and a PHP template's
+/// `{{ name }}` as a label that lacks its `:`.
+fn written_label(name: Node<'_>) -> bool {
+    let cut_short = |s: Node<'_>| {
+        s.children(&mut s.walk())
+            .last()
+            .is_some_and(|l| l.is_missing())
+    };
+    name.next_sibling().is_some_and(|c| c.kind() == ":")
+        && !name
+            .parent()
+            .and_then(|s| s.prev_sibling())
+            .is_some_and(cut_short)
+}
 fn is_name(k: &str) -> bool {
     matches!(
         k,
@@ -1787,6 +1966,7 @@ fn is_name(k: &str) -> bool {
             | "namespace_identifier"
             | "package_identifier"
             | "statement_identifier"
+            | "label_name"
             | "name"
             | "self"
             | "primitive_type"
@@ -1833,11 +2013,107 @@ fn ty(k: &str) -> bool {
             | "trait_declaration"
             | "interface_declaration"
             | "type_spec"
+            | "type_alias"
             | "struct_declaration"
             | "record_declaration"
             | "enum_declaration"
     )
 }
+
+/// Go 1.26 lets `new` take a value, and `F[T](x)` can index a value, so the
+/// grammar reads the operand of `new(string)`, `make(int)` and `F[string](x)`
+/// as a value. A predeclared type's name there still answers as a type, as it
+/// does in any other type position.
+fn go_predeclared_type_operand(name: Node<'_>, src: &str) -> bool {
+    const TYPES: &str = "any bool byte comparable complex64 complex128 error float32 float64 \
+        int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr";
+    let text = &src[name.byte_range()];
+    if name.kind() != "identifier" || !TYPES.split_whitespace().any(|t| t == text) {
+        return false;
+    }
+    let mut operand = name;
+    while let Some(p) = operand
+        .parent()
+        .filter(|p| p.kind() == "unary_expression" && p.child(0).is_some_and(|o| o.kind() == "*"))
+    {
+        operand = p;
+    }
+    let Some(p) = operand.parent() else {
+        return false;
+    };
+    let function = p
+        .parent()
+        .filter(|c| c.kind() == "call_expression")
+        .and_then(|c| c.child_by_field_name("function"));
+    match p.kind() {
+        "argument_list" => {
+            p.named_child(0) == Some(operand)
+                && function.is_some_and(|f| matches!(&src[f.byte_range()], "new" | "make"))
+        }
+        "index_expression" => p.child_by_field_name("index") == Some(name) && function == Some(p),
+        _ => false,
+    }
+}
+
+// The type written for the Go literal a key sits in, following an element
+// literal whose type is left out to the outer literal's element type. The
+// count is the element steps still to take into a named type.
+fn go_key_type(key: Node<'_>) -> Option<(Node<'_>, usize)> {
+    go_value_type(key.parent()?.parent()?)
+}
+fn go_value_type(value: Node<'_>) -> Option<(Node<'_>, usize)> {
+    let p = value.parent()?;
+    let t = if p.kind() == "composite_literal" {
+        p.child_by_field_name("type")?
+    } else {
+        let e = p.parent()?;
+        let keyed = e.kind() == "keyed_element";
+        let in_key = keyed && e.child_by_field_name("key") == Some(p);
+        let (outer, steps) = go_value_type(if keyed { e.parent()? } else { e })?;
+        let part = match outer.kind() {
+            "map_type" if in_key => "key",
+            "map_type" => "value",
+            "slice_type" | "array_type" | "implicit_length_array_type" => "element",
+            "type_identifier" | "qualified_type" | "generic_type" if !in_key => {
+                return Some((outer, steps + 1));
+            }
+            _ => return None,
+        };
+        outer.child_by_field_name(part)?
+    };
+    let t = if t.kind() == "pointer_type" {
+        t.named_child(0)?
+    } else {
+        t
+    };
+    Some((t, 0))
+}
+// What a key in a Go type's literal is looked up through: `struct` and the
+// names of its embedded types, a named type, or `[]` before the element of a
+// slice, array or map.
+fn go_composite(t: Node<'_>, src: &str) -> Option<String> {
+    let part = match t.kind() {
+        "struct_type" => {
+            let list = t.named_child(0)?;
+            let mut cursor = list.walk();
+            let embedded = (list.named_children(&mut cursor))
+                .filter(|f| f.child_by_field_name("name").is_none())
+                .filter_map(|f| go_composite(f.child_by_field_name("type")?, src));
+            return Some(embedded.fold("struct".into(), |s, e| s + " " + &e));
+        }
+        "type_identifier" | "qualified_type" => return Some(src[t.byte_range()].into()),
+        "generic_type" => return go_composite(t.child_by_field_name("type")?, src),
+        "pointer_type" => return go_composite(t.named_child(0)?, src),
+        "map_type" => "value",
+        "slice_type" | "array_type" | "implicit_length_array_type" => "element",
+        _ => return None,
+    };
+    Some(format!(
+        "[]{}",
+        go_composite(t.child_by_field_name(part)?, src)?
+    ))
+}
+
 fn field_text<'s>(node: Node<'_>, field: &str, source: &'s str) -> Option<&'s str> {
     let r = node.child_by_field_name(field)?.byte_range();
     (r.len() <= 512).then(|| &source[r])
@@ -1864,6 +2140,79 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     }
     None
 }
+fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
+    let namespace = node.kind() == "namespace_definition";
+    // A specialisation such as `W<int>` or `A<int>::B` counts as a second
+    // `W` or `B`. A namespace keeps its whole name, `a::b`.
+    let mut named = node
+        .child_by_field_name("name")
+        .filter(|_| namespace || ty(node.kind()));
+    while let Some(n) = named.filter(|_| !namespace)
+        && matches!(n.kind(), "qualified_identifier" | "template_type")
+    {
+        named = n.child_by_field_name("name");
+    }
+    if let Some(name) = named
+        .map(|n| &src[n.byte_range()])
+        .filter(|n| n.len() <= 512)
+    {
+        let name = intern(pool, name);
+        if namespace {
+            let mut parent = cpp.namespaces.len().checked_sub(1);
+            while let Some(p) =
+                parent.filter(|&p| !cpp.namespaces[p].0.contains(&range(node).start))
+            {
+                parent = cpp.namespaces[p].2;
+            }
+            cpp.namespaces.push((range(node), name.clone(), parent));
+        }
+        cpp.scopes
+            .entry(name)
+            .and_modify(|s| *s = None)
+            .or_insert(Some((range(node), namespace)));
+    }
+    match node.kind() {
+        "friend_declaration" => cpp.friends.push(range(node)),
+        "call_expression" => {
+            let function = node.child_by_field_name("function");
+            let name = function.and_then(|f| match f.kind() {
+                "template_function" => f.child_by_field_name("name"),
+                _ => Some(f),
+            });
+            if let Some(arguments) = node.child_by_field_name("arguments")
+                && arguments.named_child_count() > 0
+                && let Some(name) = name
+            {
+                cpp.calls.insert(name.start_byte() as u32);
+            }
+        }
+        // The qualifiers of an out-of-line definition such as
+        // `int detail::Reader::run()` apply inside its body.
+        "function_definition" => {
+            let Some(body) = node.child_by_field_name("body") else {
+                return;
+            };
+            let mut declarator = node.child_by_field_name("declarator");
+            while let Some(d) = declarator
+                && d.kind() != "qualified_identifier"
+            {
+                declarator = d.child_by_field_name("declarator").or_else(|| {
+                    d.named_child(0)
+                        .filter(|_| d.kind() == "reference_declarator")
+                });
+            }
+            while let Some(q) = declarator {
+                if let Some(scope) = field_text(q, "scope", src) {
+                    cpp.bodies.push((range(body), intern(pool, simple(scope))));
+                }
+                declarator = q
+                    .child_by_field_name("name")
+                    .filter(|n| n.kind() == "qualified_identifier");
+            }
+        }
+        _ => {}
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Edge<'t> {
@@ -1877,6 +2226,8 @@ struct Site<'a, 't, 's> {
     node: Node<'t>,
     grammar: Grammar,
     typedefs: &'a HashMap<usize, usize>,
+    aliases: &'a JavascriptAliases<'s, 't>,
+    receivers: &'a HashSet<&'s str>,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.
@@ -1957,7 +2308,10 @@ impl<'t, 's> Site<'_, 't, 's> {
     }
 
     fn javascript_writes(&self, pending: &mut CallWrites<'t>) -> Vec<JavascriptWrite<'t>> {
-        let mut writes = pending.remove(&self.node.id()).unwrap_or_default();
+        let mut writes = pending
+            .remove(&self.node.id())
+            .map(|(_, w)| w)
+            .unwrap_or_default();
         if let Some(write) = self.javascript_write() {
             writes.push(write);
         }
@@ -2051,7 +2405,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             let node = edge.node;
             match node.kind() {
                 "function_definition" | "lambda" if field == "body" => {
-                    n.python_closure = scope_range(self.grammar, node).start;
+                    n.body_start = scope_range(self.grammar, node).start;
                     return;
                 }
                 "class_definition" if field == "body" && class_visible => {
@@ -2071,7 +2425,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     });
                     if !first_iterable {
                         if node.kind() == "generator_expression" {
-                            n.python_closure = node.start_byte() as u32 + 1;
+                            n.body_start = node.start_byte() as u32 + 1;
                             return;
                         }
                         class_visible = false;
@@ -2249,33 +2603,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                     n.kind = OccurrenceKind::Other;
                     break;
                 }
-                // Each type case has its own implicit variable. The case
-                // types and the guard expression still use the outer scope.
-                (Go, "type_switch_statement", "alias") => {
-                    n.kind = OccurrenceKind::Other;
-                    for case in edge.node.named_children(&mut edge.node.walk()) {
-                        if matches!(case.kind(), "type_case" | "default_case")
-                            && let Some(body) = case
-                                .named_children(&mut case.walk())
-                                .find(|child| child.kind() == "statement_list")
-                        {
-                            shadows.push((range(body), n.name.clone()));
-                        }
-                    }
-                    break;
-                }
-                (Go, "receive_statement", "left")
-                    if edge
-                        .node
-                        .children(&mut edge.node.walk())
-                        .any(|child| child.kind() == ":=") =>
-                {
-                    n.kind = OccurrenceKind::Other;
-                    if let Some(case) = self.ancestors[..i].last() {
-                        shadows.push((range(edge.node).end..range(case.node).end, n.name.clone()));
-                    }
-                    break;
-                }
                 (Python, "augmented_assignment", "left")
                     if self.ancestors[i + 1..].iter().all(|e| {
                         matches!(e.node.kind(), "tuple_pattern" | "parenthesized_expression")
@@ -2286,40 +2613,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                     break;
                 }
                 (Python, "type_alias_statement", "left")
-                | (Python, "function_definition" | "class_definition", "type_parameters") => {
-                    let inner = &self.ancestors[i + 1..];
-                    if field == "left"
-                        && inner
-                            .first()
-                            .is_some_and(|e| e.node.start_byte() == self.node.start_byte())
-                    {
-                        shadows.push((self.python_binding_scope(), n.name.clone()));
-                    } else if let Some(list) =
-                        inner.iter().position(|e| e.node.kind() == "type_parameter")
-                        && let Some(param) = inner.get(list + 1)
-                        && param.node.start_byte() == self.python_parameter_start()
-                    {
-                        shadows.push((range(edge.node), n.name.clone()));
-                    }
-                    break;
-                }
-                (Go, "function_declaration" | "type_spec" | "type_alias", "type_parameters")
-                    if self.field == "name"
-                        && self
-                            .ancestors
-                            .last()
-                            .is_some_and(|e| e.node.kind() == "type_parameter_declaration") =>
+                    if self
+                        .ancestors
+                        .get(i + 1)
+                        .is_some_and(|e| e.node.start_byte() == self.node.start_byte()) =>
                 {
-                    shadows.push((range(edge.node), n.name.clone()));
-                    break;
-                }
-                // Receiver type arguments declare the method's own parameters.
-                (Go, "method_declaration", "receiver")
-                    if self.ancestors[i + 1..]
-                        .iter()
-                        .any(|e| e.node.kind() == "type_arguments") =>
-                {
-                    shadows.push((range(edge.node), n.name.clone()));
+                    shadows.push((self.python_binding_scope(), n.name.clone()));
                     break;
                 }
                 // Another alias can write to the same module object.
@@ -2349,9 +2648,67 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
     }
 
+    // An attribute, a tuple element's name, and a parameter of a member
+    // whose parameters are not declarations never name a primary-constructor
+    // parameter.
+    fn csharp_outside_primary(&self, name: &str) -> bool {
+        if self.field == "name"
+            && self
+                .ancestors
+                .last()
+                .is_some_and(|e| e.node.kind() == "tuple_element")
+        {
+            return true;
+        }
+        self.ancestors
+            .iter()
+            .rev()
+            .map(|e| e.node)
+            .take_while(|node| !ty(node.kind()))
+            .any(|node| {
+                node.kind() == "attribute_list"
+                    || matches!(
+                        node.kind(),
+                        "operator_declaration"
+                            | "conversion_operator_declaration"
+                            | "indexer_declaration"
+                            | "delegate_declaration"
+                    ) && node.child_by_field_name("parameters").is_some_and(|list| {
+                        list.named_children(&mut list.walk()).any(|p| {
+                            p.child_by_field_name("name").is_some_and(|id| {
+                                csharp::identifier(&self.source[id.byte_range()]) == name
+                            })
+                        })
+                    })
+            })
+    }
+
     fn usage(&self, n: &mut Occurrence, pool: &mut Pool<'s>) {
         if self.grammar == Grammar::Python {
             self.python_scopes(n);
+        } else if self.grammar == Grammar::CSharp {
+            // A member body, unlike an initializer, sees a same-named member
+            // before a primary-constructor parameter.
+            n.body_start = self
+                .ancestors
+                .iter()
+                .rev()
+                .map(|e| e.node)
+                .take_while(|node| !ty(node.kind()))
+                .filter(|node| {
+                    matches!(
+                        node.kind(),
+                        "method_declaration"
+                            | "constructor_declaration"
+                            | "destructor_declaration"
+                            | "operator_declaration"
+                            | "conversion_operator_declaration"
+                            | "accessor_declaration"
+                            | "arrow_expression_clause"
+                    )
+                })
+                .last()
+                .map_or(0, |node| node.start_byte() as u32);
         }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.
@@ -2392,6 +2749,25 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 ("qualified_name" | "using_directive" | "type_argument_list" | "base_list", _) => {
                     n.role = Role::Type;
+                    return;
+                }
+                // `new W { Name = x }` names the member W.Name.
+                ("assignment_expression", "left")
+                    if p.parent()
+                        .is_some_and(|i| i.kind() == "initializer_expression") =>
+                {
+                    let created = p
+                        .parent()
+                        .and_then(|i| i.parent())
+                        .filter(|c| c.kind() == "object_creation_expression");
+                    n.receiver = Some(intern(
+                        pool,
+                        created
+                            .and_then(|c| field_text(c, "type", self.source))
+                            .unwrap_or(""),
+                    ));
+                    n.qualified = created.is_some();
+                    n.role = Role::Member;
                     return;
                 }
                 _ => {}
@@ -2443,9 +2819,13 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             ("pair", "key") if self.grammar != Grammar::Python => Some(""),
             ("keyword_argument", "name")
-            | ("field_designator" | "member_binding_expression" | "field_initializer", _) => {
-                Some("")
-            }
+            | ("field_designator" | "member_binding_expression", _) => Some(""),
+            // The value of a Rust struct literal's field is an ordinary
+            // expression, not a member.
+            ("field_initializer", f) if f != "value" => Some(""),
+            // So is the field named before the `:` in a struct pattern. The
+            // shorthand `Widget { x }` is the new binding itself.
+            ("field_pattern", "name") if self.node.kind() == "field_identifier" => Some(""),
             _ => None,
         };
         if let Some(key) = receiver
@@ -2460,8 +2840,74 @@ impl<'t, 's> Site<'_, 't, 's> {
             );
             n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
         }
-        n.role = if matches!(k, "goto_statement" | "labeled_statement") {
+        // `ns::N<1>`, `ns::N<1>::type` and `ns::template N<1>` are qualified
+        // names too, while `N<1>::type` is not.
+        if self.grammar == Grammar::Cpp && k == "template_type" && field == "name" {
+            let before = self.source[..self.node.start_byte()].trim_end();
+            let before = before.strip_suffix("template").unwrap_or(before);
+            n.qualified = before.trim_end().ends_with("::");
+        }
+        // The name before `=` in `Trait<X = …>` is the trait's associated
+        // type. It is received through the trait only where the path is
+        // bare or `self::` and the nearest module, or block for a bare path,
+        // declares that trait with that type, since nothing else there can
+        // be named so.
+        if k == "type_binding" && field == "name" {
+            let path = p.parent().and_then(|a| a.parent());
+            let path = path.and_then(|t| t.child_by_field_name("type"));
+            let bare = path.is_some_and(|t| t.kind() == "type_identifier");
+            let path = path.filter(|t| bare || field_text(*t, "path", self.source) == Some("self"));
+            let trait_name = path.map(|t| simple(&self.source[t.byte_range()]));
+            let module = self.ancestors.iter().rev().map(|e| e.node).find(|m| {
+                matches!((m.kind(), bare), ("block", true) | ("source_file", _))
+                    || m.parent().is_some_and(|i| i.kind() == "mod_item")
+            });
+            let named = |n: Node, name| field_text(n, "name", self.source) == name;
+            let item = field_text(p, "name", self.source);
+            let declared = module.is_some_and(|m| {
+                m.named_children(&mut m.walk())
+                    .filter(|c| c.kind() == "trait_item" && named(*c, trait_name))
+                    .filter_map(|c| c.child_by_field_name("body"))
+                    .any(|b| {
+                        b.named_children(&mut b.walk())
+                            .any(|t| t.kind() == "associated_type" && named(t, item))
+                    })
+            });
+            n.receiver = Some(intern(pool, trait_name.filter(|_| declared).unwrap_or("")));
+        }
+        // A Go key names a field only in a struct's literal. A named type
+        // declared in the repository is looked up for one.
+        let go_key = (k == "literal_element" && parent.field == "key")
+            .then(|| go_key_type(p))
+            .flatten();
+        // An element literal of a named type is looked up as `T[]`.
+        let named = go_key
+            .and_then(|(t, steps)| Some(go_composite(t, self.source)? + &"[]".repeat(steps)))
+            .filter(|t| !t.starts_with('[') && t.split(' ').next() != Some("struct"));
+        if let Some(t) = &named {
+            n.receiver = Some(t.as_str().into());
+        }
+        // C#'s `goto case X` names a constant, not a label.
+        n.role = if matches!(
+            k,
+            "goto_statement" | "labeled_statement" | "break_statement" | "continue_statement"
+        ) && !p.children(&mut p.walk()).any(|c| c.kind() == "case")
+            || k == "named_label_statement" && written_label(self.node)
+            || self.grammar == Grammar::Rust && k == "label"
+            // The name in Go's `package x` is no use, and no label is in
+            // scope there.
+            || k == "package_clause"
+        {
             Role::Label
+        } else if self.grammar == Grammar::Rust && k == "lifetime" {
+            Role::Lifetime
+        } else if matches!((k, field), ("argument", "name") | ("pair_pattern", "key"))
+            || k == "jsx_attribute"
+            || go_key.is_some_and(|(t, _)| t.kind() == "struct_type")
+        {
+            Role::Member
+        } else if named.is_some() {
+            Role::Key
         } else if k == "macro_invocation" {
             Role::Macro
         } else if self.grammar == Grammar::Java
@@ -2484,14 +2930,25 @@ impl<'t, 's> Site<'_, 't, 's> {
             // The constructor is a value and may be a local or parameter.
             Role::Call
         } else if self.node.kind() == "type_identifier"
+            || self.grammar == Grammar::Go && go_predeclared_type_operand(self.node, self.source)
             || self.grammar == Grammar::Php
                 && (matches!(
                     k,
                     "scoped_call_expression" | "scoped_property_access_expression"
                 ) && field == "scope"
                     || k == "class_constant_access_expression"
-                        && self.node.start_byte() == p.start_byte())
+                        && self.node.start_byte() == p.start_byte()
+                    // A class after extends, implements or instanceof, or a
+                    // trait a class uses.
+                    || matches!(k, "base_clause" | "class_interface_clause" | "use_declaration")
+                    || k == "binary_expression" && field == "right"
+                        && p.child_by_field_name("operator")
+                            .is_some_and(|o| o.kind() == "instanceof"))
             || matches!(field, "type" | "returns")
+            // An annotation names its type, never a field.
+            || self.grammar == Grammar::Java
+                && matches!(k, "annotation" | "marker_annotation")
+                && field == "name"
             || matches!(
                 k,
                 "named_type" | "object_creation_expression" | "new_expression" | "type"

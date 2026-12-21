@@ -653,7 +653,7 @@ fn docstring(node: Node<'_>, source: &str) -> Option<Box<Documentation>> {
 
 impl Site<'_, '_, '_> {
     pub(super) fn documentation(&self, i: usize, kind: Kind) -> Option<Box<Documentation>> {
-        if matches!(kind, Kind::Parameter | Kind::Label) {
+        if matches!(kind, Kind::Parameter | Kind::Label | Kind::Lifetime) {
             return None;
         }
         let mut node = self.ancestors[i].node;
@@ -730,7 +730,12 @@ impl Site<'_, '_, '_> {
         // Keep the nearest ordinary Rust group as a fallback. Stop
         // extending it at a block or attribute, but keep looking for docs.
         let mut fallback_complete = false;
-        for _ in 0..64 {
+        // Each step back through a run of comments costs time in proportion
+        // to the run. The cap covers the longest real doc comments seen; a
+        // walk that reaches it would show the middle, so it shows nothing.
+        let mut steps = 0..1024;
+        loop {
+            steps.next()?;
             if node != root
                 && node.start_byte() >= root.start_byte()
                 && node.prev_sibling().is_none()

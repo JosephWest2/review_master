@@ -1,0 +1,139 @@
+# Decisions: reading
+
+## D3: Navigation without a language server
+
+**Decision.** Navigation in tiers: a parser tier that is always on, an optional precise index and
+an optional live language server. When the parser is unsure, it shows a ranked list instead of
+jumping.
+
+**Status.** Accepted 2026-12-19. The parser tier is built. The index and language-server tiers
+are not (see [planned.md](../planned.md#precise-navigation)).
+
+**Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
+one snapshot, and may run code from the change under review. The parser alone has no types, so
+some lookups are ambiguous, and a tool that silently jumps to the wrong place would not be trusted.
+
+**What would change it.** A larger comparison with a language server on real diffs could justify
+recommending an attached index for a language that misses the
+[accuracy bar](../budgets.md#navigation-accuracy-bar-proposed).
+
+**Alternatives.** A language server only, or the parser only, for the reasons above.
+
+## D15: Pointing, not a cursor
+
+**Decision.** The mouse pointer names the target, and there is no text cursor. A selection
+overrides the pointer, and single keys act on the target. After a jump, the arrow keys move the
+target, so the viewer can be used without a mouse.
+
+**Status.** Accepted 2026-12-19. Built except the symbols list.
+
+**Reason.** A cursor exists so that text can be typed at it. Nothing is typed into the code here,
+so a cursor would only be a second pointer to move to where the eyes already are.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** A text cursor, for the reason above. An optional Vim mode: there is no cursor
+for it to drive.
+
+## D24: Solid code, a plain header and a curated reading list
+
+**Decision.** Nothing is inserted between lines of code: threads, drafts, questions and
+annotations are markers beside their lines and open over the code. The header is plain: the
+title, *Blocking* only when the review blocks, and the options, with no counters and no sign of
+whether an agent is listening. The explorer shows every file. The reading list is curated and
+never filled from the diff automatically.
+
+**Status.** Accepted as built.
+
+**Reason.** With no unlisted items or counters, the reader sees the path the agent chose, and the
+explorer shows the rest.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** The daemon adding an *unlisted* item for every change the list did not cover,
+counted in the header: the reader no longer sees the agent's chosen path.
+
+## D26: A right panel that can be put away
+
+**Decision.** A right panel and a left panel, each of which can be put away. The right panel holds
+the chat with the assistant. The note for the open item is one line above the code that expands.
+The review's summary opens from a *Summary* button beside the options, as a box at the top right.
+
+**Status.** From the owner 2026-12-11; a working reference, not final. The left panel, note bar
+and summary are built. The right panel and the chat are not.
+
+**Reason.** The chat is also how a reading list gets written when there is none. A summary card
+over the code covered the code.
+
+**What would change it.** None recorded.
+
+**Alternatives.** No right panel: no place for the chat. A summary card over the code: it covered
+the code. Lists of threads and annotations in a panel: dropped in D24 and not brought back.
+
+## D29: A compact comparison control that agents can set
+
+**Decision.** Two pickers side by side, what you are at and what it is compared with, each chosen
+on its own. With no comparison the second reads *None*, in a different colour from a branch name.
+Each shows only a name. An agent can set both.
+
+**Status.** Accepted as built.
+
+**Reason.** The header that spelled the comparison out took far too much room. *None* in a branch
+colour could be read as a branch called "None".
+
+**What would change it.** None recorded.
+
+**Alternatives.** A single merged control (`main -> sessions-to-db`): the two must be separate.
+Icons: likely to confuse. A menu of kinds of comparison, each with a description: overdone.
+
+## D30: File filters in the explorer
+
+**Decision.** A filter panel. Include and Exclude match paths, Contains and Lacks filter by the
+text in a file, and Changed only narrows a comparison to the files that differ. There is no "all"
+option: everything shows until a filter is on. An agent can set the filters.
+
+**Status.** Accepted as built.
+
+**Reason.** None recorded.
+
+**What would change it.** None recorded.
+
+**Alternatives.** A switch between all files and changed files, which the panel replaced.
+
+## D35: Documentation beside the code
+
+**Decision.** As soon as a resolved name is underlined, show its signature, where it comes from
+and a short excerpt from its declaration. It goes in the free space beside the code, aligned with
+the line, or in a compact card above the code when space is tight. The source stays still.
+
+**Status.** Accepted 2026-12-12. Built.
+
+**Reason.** Reading often means checking several names in a row, and the reader keeps their place.
+The parser already sees the declaration in the snapshot, so the text arrives with the links, with
+no language server and no request on pointer movement.
+
+**What would change it.** None recorded.
+
+**Alternatives.** None recorded.
+
+## D36: Go is parsed with a maintained fork of its grammar
+
+**Decision.** Parse Go with `stefanvanburen/tree-sitter-go`, pinned by commit, instead of the
+last upstream release, tree-sitter-go 0.25.0. The fork reads Go 1.26's `new(expr)` and Go 1.27's
+generic methods. The pinned commit, `a3b3fb2`, is the fork's v0.25.2 tag (`cdcf601f`) plus three
+commits that change only its CI workflow and test corpus, so the compiled grammar is v0.25.2's.
+
+**Status.** Accepted 2026-12-20. Built ([#483](https://github.com/JosephWest2/review_master/issues/483)).
+
+**Reason.** Upstream has had no release since 0.25.0, and the fixes for both forms sit in open
+pull requests there. With 0.25.0, a file using either form had a parse error, and navigation
+after it went wrong or was lost; in large Go projects that was a few hundred files. The fork is
+the one editors such as nvim-treesitter switched to, has no external scanner, changes upstream's
+Rust binding only in its metadata, and its committed parser is what its grammar generates.
+
+**What would change it.** An upstream release that reads both forms, or the fork falling behind
+the language as upstream did.
+
+**Alternatives.** Waiting for upstream: the misreading stays. Vendoring a patched grammar: the
+same result, but the repository carries a generated parser and its upkeep. Working around the
+misreading in navigation: each new syntax needs its own repair, and highlighting stays wrong.

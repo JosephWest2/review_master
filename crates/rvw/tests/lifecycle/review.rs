@@ -255,6 +255,10 @@ fn stdio_review() {
 
 fn run(stdio: bool) {
     let home = Home::repo();
+    // Each answer is delivered when its hold ends. Keep the holds short
+    // except where a check needs one to still be active.
+    let hold = |ms: &str| home.rvw(&["config", "set", &format!("review.undo_ms={ms}")]);
+    hold("500");
     let mut agent = Agent {
         home: &home,
         mcp: stdio.then(|| Mcp::new(&home)),
@@ -348,11 +352,13 @@ fn run(stdio: bool) {
         second["base"]["requested_commit"],
         first["base"]["requested_commit"]
     );
-    home.owner(
-        "respond",
-        json!({"review_id":id,"revision":2,"option":"approve"}),
-    );
+    let approve = json!({"review_id":id,"revision":2,"option":"approve"});
+    hold("600000");
+    home.owner("respond", approve.clone());
     home.gate(id.as_str().unwrap(), 2, "approve", false);
+    // A replacement takes the window in force when it is made.
+    hold("500");
+    home.owner("respond", approve);
     fs::create_dir_all(home.root.path().join("repo/crates")).unwrap();
     fs::write(home.root.path().join("repo/crates/rvwt_parser.rs"), "").unwrap();
     let list = agent.call(
@@ -1176,6 +1182,45 @@ fn agent_records_the_readers_decision_through_cli_and_mcp() {
         assert!(closed["review"]["response"].is_null());
         home.gate(id.as_str().unwrap(), 2, "b", false);
     }
+}
+
+#[test]
+fn gate_refuses_an_approved_snapshot_that_omitted_a_path() {
+    use std::os::unix::ffi::OsStrExt;
+    let h = Home::repo();
+    fs::create_dir(h.root.path().join("repo/sub")).unwrap();
+    // A committed name that is not UTF-8 cannot be captured, so the snapshot omits it.
+    h.git(&["hash-object", "-w", "--stdin"]);
+    success(
+        Command::new("git")
+            .current_dir(h.root.path().join("repo"))
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", h.root.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["update-index", "--add", "--cacheinfo", "100644"])
+            .arg("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+            .arg(std::ffi::OsStr::from_bytes(b"omitted-\xff"))
+            .output()
+            .unwrap(),
+    );
+    h.git(&["commit", "-qm", "omitted"]);
+    let review = |mode: &str| {
+        let submitted = h.rvw(&["submit", "--head", "HEAD", "--mode", mode]);
+        let id = submitted["review_id"].as_str().unwrap().to_owned();
+        h.rvw(&["decide", &id, "--revision", "1", "--option", "approve"]);
+        (id, submitted["warnings"].clone())
+    };
+    let (omitted, warnings) = review("blocking");
+    assert_eq!(warnings[0]["code"], "paths_omitted", "{warnings}");
+    h.gate(&omitted, 1, "approve", false);
+    // The same approval of a complete snapshot passes, so only the omission denies it.
+    h.git(&["rm", "-q", "--cached", "-r", "."]);
+    h.git(&["add", "f"]);
+    h.git(&["commit", "-qm", "complete"]);
+    let (complete, warnings) = review("blocking");
+    assert_eq!(warnings, json!([]));
+    h.gate(&complete, 1, "approve", true);
 }
 
 #[test]
@@ -2450,7 +2495,7 @@ fn settings_layers_atomic_validation_and_undo() {
             .as_array()
             .unwrap()
             .len(),
-        2
+        1
     );
     let a = h.rvw(&[
         "config",
@@ -4007,6 +4052,127 @@ fn settings_stalled_keyring_has_a_deadline_and_does_not_block_submit() {
             .contains("assistant")
     );
     assert!(h.rvw(&["config", "get", "assistant.api_key"])["settings"][0]["value"].is_null());
+}
+
+// On macOS the helper would reach the user's Keychain whatever the environment.
+#[cfg(target_os = "linux")]
+#[test]
+fn settings_keys_never_fall_back_to_files_or_come_from_the_environment() {
+    let h = Home::repo();
+    let (entered, inherited) = ("entered-key-7c1e", "inherited-key-52b9");
+    let names = [
+        "RVW_ASSISTANT_API_KEY",
+        "RVW_API_KEY",
+        "ASSISTANT_API_KEY",
+        "API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+    ];
+    // Every command, and the daemon the first one starts, sees only an absent,
+    // private bus. The keys in the command's environment must stay there.
+    let rvw = || {
+        let mut command = h.agent();
+        command.env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", h.root.path().join("no-bus").display()),
+        );
+        for name in names {
+            command.env(name, inherited);
+        }
+        command
+    };
+    let value = |name: &str| {
+        parse(&success(
+            rvw().args(["config", "get", name]).output().unwrap(),
+        ))["settings"][0]["value"]
+            .clone()
+    };
+    let address = value("assistant.address");
+    assert!(value("assistant.api_key").is_null());
+    let pid = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let socket = tokio::net::UnixStream::connect(h.data().join("daemon.sock"))
+                .await
+                .unwrap();
+            socket.peer_cred().unwrap().pid().unwrap()
+        });
+    let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let variables = environ.split(|b| *b == 0).collect::<Vec<_>>();
+    let has = |name: &str| {
+        let prefix = format!("{name}=");
+        variables.iter().any(|v| v.starts_with(prefix.as_bytes()))
+    };
+    assert!(has("DBUS_SESSION_BUS_ADDRESS") && has("HOME"));
+    for name in names.into_iter().chain(["RVW_SESSION", "XDG_CACHE_HOME"]) {
+        assert!(!has(name), "{name} reached the daemon");
+    }
+    let refused = || {
+        let mut child = rvw()
+            .args([
+                "config",
+                "set",
+                "assistant.address=https://example.invalid",
+                "assistant.api_key=-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{entered}").unwrap();
+        let result = child.wait_with_output().unwrap();
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            !result.status.success() && text.contains("Cannot update the system keyring"),
+            "{text}"
+        );
+        assert!(value("assistant.api_key").is_null());
+        assert_eq!(value("assistant.address"), address);
+        assert_eq!(h.rvw(&["config", "log"])["events"], json!([]));
+    };
+    refused();
+    h.stop();
+    // `rvw serve` keeps its whole environment, so the daemon itself must neither
+    // import a key nor fall back to one when the keyring fails.
+    let mut command = h.command();
+    command
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", h.root.path().join("no-bus").display()),
+        )
+        .env("XDG_RUNTIME_DIR", h.root.path());
+    for name in names {
+        command.env(name, inherited);
+    }
+    let mut server = Home::foreground_with(command);
+    assert!(value("assistant.api_key").is_null());
+    refused();
+    // Stop first, so the scan sees the finished daemon.log and nothing moves.
+    h.stop();
+    server.wait().unwrap();
+    assert!(h.data().join("daemon.log").exists());
+    let mut pending = vec![h.root.path().to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() {
+                let bytes = fs::read(&path).unwrap();
+                for secret in [entered, inherited] {
+                    assert!(
+                        !bytes.windows(secret.len()).any(|s| s == secret.as_bytes()),
+                        "{secret} in {}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 mod builtins;
 mod cs;
+mod go;
 mod modules;
 use super::*;
 use builtins::builtin;
@@ -18,6 +19,10 @@ pub(super) fn family(g: Grammar) -> Grammar {
         Cpp => C,
         _ => g,
     }
+}
+/// Go's blank identifier `_` declares nothing, so it has no definition and no uses.
+fn blank(f: &File, n: &Occurrence) -> bool {
+    f.symbols.grammar == Grammar::Go && &*n.name == "_"
 }
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
@@ -51,6 +56,23 @@ impl File {
             changed: self.changed,
         }
     }
+    /// The file itself, as a jump target: an empty span at its start, which
+    /// no declaration can have.
+    fn start(&self) -> Location<'_> {
+        Location {
+            path: &self.path,
+            span: Span {
+                line: 1,
+                columns: [1, 0],
+            },
+            kind: None,
+            signature: None,
+            documentation: None,
+            documentation_lines: None,
+            container: None,
+            changed: self.changed,
+        }
+    }
     pub(super) fn named<'a>(
         &'a self,
         name: &str,
@@ -76,6 +98,31 @@ impl File {
             .find(|(r, _)| r.contains(&n.byte))
             .map(|(_, s)| s.as_ref())
     }
+
+    // Innermost first: the qualifiers of the out-of-line body around the
+    // use, then the namespaces around it.
+    fn cpp_owners(&self, n: &Occurrence) -> impl Iterator<Item = &str> {
+        let cpp = &self.symbols.cpp;
+        let end = cpp.bodies.partition_point(|(r, _)| r.start <= n.byte);
+        let bodies = cpp.bodies[..end].iter().rev();
+        let bodies = bodies.take_while(|(r, _)| r.contains(&n.byte));
+        let bodies = bodies.map(|(_, s)| s.as_ref());
+        // The last namespace opened before the use, or one around it.
+        let mut next = cpp
+            .namespaces
+            .partition_point(|(r, ..)| r.start <= n.byte)
+            .checked_sub(1);
+        let namespaces = std::iter::from_fn(move || {
+            while let Some((r, s, parent)) = next.map(|i| &cpp.namespaces[i]) {
+                next = *parent;
+                if r.contains(&n.byte) {
+                    return Some(s.as_ref());
+                }
+            }
+            None
+        });
+        bodies.chain(namespaces)
+    }
 }
 
 fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
@@ -99,23 +146,97 @@ fn answer(hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         truncated,
     }
 }
-fn accepts(role: Role, kind: Kind) -> bool {
+fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
     use Kind::*;
     match role {
         Role::Type => matches!(kind, Type | Module),
         Role::Qualifier => matches!(kind, Type | Parameter | Variable | Field | Constant),
+        // Java and PHP look a called name up among methods and functions
+        // only: a variable is never called by its bare name. A PHP call
+        // through a variable, `$f()`, is a read of `$f`.
+        Role::Call if matches!(g, Grammar::Java | Grammar::Php) => {
+            matches!(kind, Method | Function | Declaration | Type | Macro)
+        }
         Role::Call => matches!(
             kind,
             Method | Function | Declaration | Type | Macro | Variable | Field | Parameter
         ),
         Role::Label => kind == Label,
+        Role::Lifetime => kind == Lifetime,
         Role::Macro => kind == Macro,
-        Role::Read => kind != Label,
+        // A Go embedded field is named by its type.
+        Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
+        Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
     }
+}
+/// The declaration whose own name `n` is, other than a parameter.
+fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
+    f.named(&n.name)
+        .find(|d| d.kind != Kind::Parameter && f.symbols.names[d.pos as usize].byte == n.byte)
+}
+/// A trait's associated type is named at its own declaration or through
+/// `Self::` in the trait. A bare or otherwise qualified name never finds it.
+fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> bool {
+    d.kind == Kind::Type
+        && d.owner.is_some()
+        && d.scope.is_empty()
+        && !(std::ptr::eq(f, other) && other.symbols.names[d.pos as usize].byte == n.byte)
+}
+/// A Java type parameter is named only where a type is.
+/// The grammar reads a C++ `template <C T>` as a value parameter: a type
+/// there is a parameter constrained by the concept `C`.
+fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    let g = f.symbols.grammar;
+    (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
+        && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
+        // A qualified name, as in `ns::N<1>`, is never a template parameter,
+        // nor a global where the file declares a type of that name in a
+        // namespace.
+        && !(g == Grammar::Cpp
+            && n.qualified
+            && (d.type_parameter || d.owner.is_none() && namespace_type(f, &n.name)))
+        && !go_bare_field(f, n, d)
+}
+/// Whether the file declares a type of this name in a namespace, which can
+/// be opened more than once.
+fn namespace_type(f: &File, name: &str) -> bool {
+    let namespaces = &f.symbols.cpp.namespaces;
+    f.named(name).any(|o| {
+        o.kind == Kind::Type
+            && namespaces
+                .iter()
+                .any(|(_, s, _)| Some(s) == o.owner.as_ref())
+    })
+}
+/// A member of a Go anonymous struct or interface is named through a value
+/// or as a key, never by a bare name, such as the qualifier of a parameter's
+/// type beside it. A file the grammar misreads keeps the older answer.
+fn go_bare_field(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    f.symbols.grammar == Grammar::Go
+        && !f.symbols.parse_error
+        && matches!(d.kind, Kind::Field | Kind::Method)
+        && d.owner.is_none()
+        && matches!(n.role, Role::Read | Role::Call | Role::Qualifier)
+        && n.receiver.is_none()
+        && n.kind != OccurrenceKind::Definition
+}
+/// A Java call through a receiver other than `this` may name a method that
+/// is generated from a field (a Lombok builder setter, a record accessor),
+/// so the field stays a candidate there.
+fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
+    accepts(g, n.role, kind)
+        || g == Grammar::Java
+            && n.role == Role::Call
+            && kind == Kind::Field
+            && n.receiver.as_deref().is_some_and(|r| r != "this")
 }
 
 impl Index {
-    fn candidates<'a>(&'a self, file: &'a File, name: &'a str) -> impl Iterator<Item = Hit<'a>> {
+    fn candidates<'a, 'n>(
+        &'a self,
+        file: &'a File,
+        name: &'n str,
+    ) -> impl Iterator<Item = Hit<'a>> + use<'a, 'n> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
@@ -135,6 +256,9 @@ impl Index {
         expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         use Grammar::*;
+        if blank(f, n) {
+            return Answer::None;
+        }
         let g = f.symbols.grammar;
         let name = &*n.name;
         let known = self
@@ -142,7 +266,57 @@ impl Index {
             .get(&family(g))
             .is_some_and(|map| map.contains_key(name));
         let mut hint = None;
-        if let Some(receiver) = n.receiver.as_deref() {
+        if n.role == Role::Key
+            && let Some(ty) = n.receiver.as_deref()
+        {
+            let hits = match self.go_key(f, n.byte, ty, name, 0) {
+                go::Key::Fields(hits) => Some(hits),
+                // An embedded field is named by its type: one of the struct's
+                // package, or an imported one, which gets the list. A key the
+                // struct does not embed can be promoted, and gets it too.
+                go::Key::Struct(Some((o, s))) => {
+                    let hint = s.hint.as_deref().unwrap_or_default();
+                    Some(match hint.split(' ').skip(1).any(|e| e == name) {
+                        true => (self.candidates(o, name))
+                            .filter(|(other, d)| {
+                                d.kind == Kind::Type && d.owner.is_none() && package(o, other)
+                            })
+                            .collect(),
+                        false => Vec::new(),
+                    })
+                }
+                go::Key::Struct(None) => Some(Vec::new()),
+                // Read as any other name.
+                go::Key::Value => None,
+            };
+            if let Some(hits) = hits {
+                if hits.is_empty() {
+                    return self.go_fields(f, name, expand);
+                }
+                let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
+                let badge = match (self.incomplete, here) {
+                    (true, _) => Badge::BestMatches,
+                    (_, true) => Badge::Scoped,
+                    _ => Badge::Resolved,
+                };
+                return answer(hits, badge);
+            }
+        }
+        if let Some(receiver) = n.receiver.as_deref()
+            && n.role != Role::Key
+        {
+            // A binding in `Trait<X = …>` names the associated type of the
+            // trait its module declares. Only a Rust trait's has no scope.
+            if g == Rust && n.role == Role::Type && !n.qualified {
+                let hits = f
+                    .named(name)
+                    .filter(|d| d.owner.as_deref() == Some(receiver) && d.scope.is_empty())
+                    .map(|d| (f, d))
+                    .collect::<Vec<_>>();
+                if !hits.is_empty() {
+                    return answer(hits, Badge::Scoped);
+                }
+            }
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
                     .csharp_definitions(f, n)
@@ -158,7 +332,7 @@ impl Index {
                             let site = &f.symbols.names[d.pos as usize];
                             d.js_member
                                 && f.symbols.js_this.get(&site.byte) == Some(identity)
-                                && accepts(n.role, d.kind)
+                                && accepts_use(g, n, d.kind)
                         })
                         .map(|d| (f, d))
                         .collect::<Vec<_>>();
@@ -195,7 +369,7 @@ impl Index {
                 let hits = f
                     .named(name)
                     .filter(|d| {
-                        !d.local && d.owner.as_deref() == Some(owner) && accepts(n.role, d.kind)
+                        !d.local && d.owner.as_deref() == Some(owner) && accepts_use(g, n, d.kind)
                     })
                     .map(|d| (f, d))
                     .collect::<Vec<_>>();
@@ -224,9 +398,10 @@ impl Index {
                     .min_by_key(|d| d.scope.len());
                 hint = bound.and_then(|d| d.hint.as_deref());
                 if g == Python {
-                    if let Some(imports) = class.modules(f, n, receiver, bound)
-                        && let Some(result) =
-                            self.resolve_imports(f, n, Some(receiver), imports, Vec::new())
+                    if let Some(imports) = class.modules(f, n, receiver, bound, |i| {
+                        self.python_submodule(f, i).is_some()
+                    }) && let Some(result) =
+                        self.resolve_imports(f, n, Some(receiver), imports, Vec::new())
                     {
                         return result;
                     }
@@ -273,13 +448,65 @@ impl Index {
         let g = f.symbols.grammar;
         let name = &*n.name;
         let class = f.class_lookup(n, name);
+        // The name an import under `global` or `nonlocal` takes is still what
+        // that statement imports, never the outer binding.
+        if g == Python
+            && n.kind == OccurrenceKind::Other
+            && let Some(i) =
+                (f.symbols.declared_imports.iter()).find(|i| i.imported.contains(&n.byte))
+        {
+            return self.python_imported(f, n, i);
+        }
+        // A name on an import line names what that statement imports: the
+        // module its path spells up to the name, or the name it takes.
+        if g == Python
+            && n.kind == OccurrenceKind::Other
+            && let Some(path) = (f.symbols.imports.iter())
+                .find(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
+        {
+            let module = if path.imported.contains(&n.byte) {
+                self.python_imported(f, n, path)
+            } else {
+                let imports = f.symbols.imports.iter().filter(|i| {
+                    python::binding(&i.alias) == name
+                        && class.import_visible(i, n)
+                        && self.binds_path_module(f, n, path, i)
+                });
+                self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new())
+            };
+            // Outside from the statement itself only means that it found
+            // nothing: then the name answers as any other does.
+            if !matches!(module, Some(Answer::Outside { line, .. }) if line == Some(path.line)) {
+                return module;
+            }
+        }
+        // A declaration's own name is never a use of another declaration. A
+        // PHP method or property, a Go field or method, or a Rust method,
+        // field, variant, associated item or type parameter skips the lexical
+        // and package lookup, which can find a function, class, type, module
+        // or import of that name, and gives the list other member
+        // declarations give. In Go, Rust, C and C# a function's or method's
+        // skips its parameters, as Java's and PHP's do through their scope.
+        let own_declaration = own_declaration(f, n);
+        if own_declaration
+            .is_some_and(|d| matches!(g, Php | Go | Rust) && d.owner.is_some() && !d.local)
+        {
+            return None;
+        }
+        let own_function = own_declaration.is_some_and(|d| {
+            matches!(g, Go | Rust | C | CSharp) && matches!(d.kind, Kind::Function | Kind::Method)
+        });
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
         for d in f.named(name) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
-            if d.js_member {
+            if own_function && d.kind == Kind::Parameter {
+                continue;
+            }
+            // A Go case variable is declared before its scope begins.
+            if d.js_member || own && g == Go && !d.scope.contains(&n.byte) {
                 if own {
                     return Some(answer(vec![(f, d)], Badge::Scoped));
                 }
@@ -293,15 +520,18 @@ impl Index {
             {
                 continue;
             }
-            if g == CSharp && !d.local {
+            if g == CSharp && (!d.local || cs::outside_primary(f, n, d)) {
                 continue;
             }
             if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
                 || (d.hidden_at(n) && !own)
+                || d.type_parameter
+                    && (f.symbols.python_defaults.iter())
+                        .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
                 || !class.allows(d.class, &d.scope, byte)
-                || !accepts(n.role, d.kind)
+                || !accepts_definition(f, n, d)
             {
                 continue;
             }
@@ -334,6 +564,15 @@ impl Index {
                 scoped.push((f, d))
             }
         }
+        // A C++ namespace's or class's declaration names itself, never an
+        // outer namesake that lookup reaches instead.
+        if let Some(d) = own_declaration.filter(|d| {
+            !d.local && (d.owner.as_ref()).is_some_and(|w| f.symbols.cpp.scopes.contains_key(w))
+        }) && !scoped.is_empty()
+            && !scoped.iter().any(|(_, s)| std::ptr::eq(*s, d))
+        {
+            return Some(answer(vec![(f, d)], Badge::Scoped));
+        }
         if !possible.is_empty() {
             possible.retain(|(_, d)| d.scope.len() <= depth);
             if !possible.is_empty() {
@@ -353,9 +592,10 @@ impl Index {
             scoped.retain(|(_, d)| d.hidden.end == latest);
         }
         if g == CSharp {
-            // An inner parameter can shadow value. Otherwise the implicit
-            // binding has no declaration span and hides same-named members.
-            if (name == "field" || name == "value" && scoped.is_empty())
+            // An inner parameter can shadow value, a primary-constructor one
+            // cannot. Otherwise the implicit binding has no declaration span
+            // and hides same-named members.
+            if (name == "field" || name == "value" && scoped.iter().all(|(f, d)| cs::primary(f, d)))
                 && f.symbols
                     .csharp
                     .implicit_accessors
@@ -363,6 +603,11 @@ impl Index {
                     .is_ok()
             {
                 return Some(Answer::None);
+            }
+            if let [hit] = scoped[..]
+                && let Some(member) = self.csharp_member_over(f, n, hit)
+            {
+                return Some(member);
             }
             if scoped.is_empty() {
                 return self.csharp_definitions(f, n);
@@ -405,6 +650,66 @@ impl Index {
                 return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
             }
         }
+        // In an expression, a C++ class or namespace variable or function
+        // hides a global one of the same name inside the namespace and in
+        // the class's out-of-line function bodies.
+        let value = |d: &Definition| {
+            !d.local
+                && matches!(
+                    d.kind,
+                    Kind::Variable
+                        | Kind::Field
+                        | Kind::Constant
+                        | Kind::Function
+                        | Kind::Method
+                        | Kind::Declaration
+                )
+        };
+        if g == Cpp
+            && n.kind != OccurrenceKind::Definition
+            && matches!(n.role, Role::Read | Role::Call)
+            && !scoped.is_empty()
+            && scoped.iter().all(|(_, d)| value(d) && d.owner.is_none())
+        {
+            let cpp = &f.symbols.cpp;
+            let named = f
+                .named(name)
+                .filter(|d| d.owner.is_some() && f.symbols.names[d.pos as usize].byte < n.byte);
+            let named = named.collect::<Vec<_>>();
+            for owner in f.cpp_owners(n) {
+                // A name for two classes or namespaces, such as a::detail and
+                // b::detail, or for one declared in another file.
+                let Some(Some((scope, namespace))) = cpp.scopes.get(owner) else {
+                    break;
+                };
+                // Argument-dependent lookup can find a function in the
+                // namespace of an argument instead.
+                if *namespace && cpp.calls.contains(&n.byte) {
+                    break;
+                }
+                let members = named
+                    .iter()
+                    .filter(|d| {
+                        let byte = f.symbols.names[d.pos as usize].byte;
+                        let friend = cpp.friends.partition_point(|r| r.start <= byte);
+                        // Declared in the scope itself: not in an unnamed
+                        // struct inside it, and not as a friend.
+                        d.owner.as_deref() == Some(owner)
+                            && d.scope == *scope
+                            && value(d)
+                            && accepts(g, n.role, d.kind)
+                            && !friend
+                                .checked_sub(1)
+                                .is_some_and(|i| cpp.friends[i].contains(&byte))
+                    })
+                    .copied()
+                    .map(|d| (f, d))
+                    .collect::<Vec<_>>();
+                if !members.is_empty() {
+                    return Some(answer(members, Badge::Scoped));
+                }
+            }
+        }
         if !scoped.is_empty()
             && (!shared
                 || scoped
@@ -421,9 +726,11 @@ impl Index {
             ));
         }
         // A single-type import binds the simple name even if its target is
-        // missing. Neither a sibling nor a wildcard can fill in for it.
+        // missing. Neither a sibling nor a wildcard can fill in for it. A PHP
+        // `use function` binds a called name the same way.
+        let call = g == Php && n.role == Role::Call;
         if matches!(g, Java | Php)
-            && matches!(n.role, Role::Type | Role::Qualifier)
+            && (call || matches!(n.role, Role::Type | Role::Qualifier))
             && scoped.is_empty()
         {
             let mut explicit = f
@@ -432,6 +739,7 @@ impl Index {
                 .iter()
                 .filter(|i| {
                     i.scope.contains(&n.byte)
+                        && i.function == call
                         && (i.alias == name || g == Php && i.alias.eq_ignore_ascii_case(name))
                 })
                 .map(|i| (f, i))
@@ -444,8 +752,10 @@ impl Index {
             for (other, d) in self.candidates(f, name) {
                 if !std::ptr::eq(other, f)
                     && package(f, other)
-                    && accepts(n.role, d.kind)
+                    && accepts_definition(f, n, d)
                     && d.owner.is_none()
+                    // Another file cannot name an anonymous struct's field.
+                    && !(n.role == Role::Member && d.kind == Kind::Field)
                 {
                     scoped.push((other, d));
                     if scoped.len() > LIMIT {
@@ -470,8 +780,9 @@ impl Index {
             }
         }
         // Python imports already competed with local bindings above. Retrying
-        // without those visibility checks would resurrect deleted names.
-        if g == Python {
+        // without those visibility checks would resurrect deleted names. No
+        // import is a label.
+        if g == Python || n.role == Role::Label {
             None
         } else {
             self.imported(f, n, None)
@@ -501,6 +812,11 @@ impl Index {
                     && f.symbols.names[d.pos as usize].receiver == n.receiver
             })
             .peekable();
+        let known = known
+            && (g != Grammar::Rust
+                || self
+                    .candidates(f, name)
+                    .any(|(o, d)| !trait_type_hidden(f, n, o, d)));
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
                 && !self.incomplete
@@ -552,7 +868,9 @@ impl Index {
             .candidates(f, name)
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
-                accepts(n.role, d.kind)
+                accepts_use(g, n, d.kind)
+                    && !go_bare_field(f, n, d)
+                    && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
             .collect::<Vec<_>>();
@@ -579,6 +897,7 @@ impl Index {
                 Reverse(hint.is_some() && d.owner.as_deref() == hint),
                 Reverse(
                     n.receiver.is_some()
+                        && n.role != Role::Key
                         && !n.qualified
                         && matches!(d.kind, Kind::Method | Kind::Field),
                 ),
@@ -612,7 +931,7 @@ impl Index {
     }
 
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
-        let Some((file, at)) = self.at(path, line, column) else {
+        let Some((file, at)) = self.at(path, line, column).filter(|(f, n)| !blank(f, n)) else {
             return Answer::None;
         };
         // A local binding can only be used in its own lexical region.
@@ -629,24 +948,55 @@ impl Index {
                     && file.symbols.names[d.pos as usize].span.columns == t.span.columns
             })
         });
+        // The declaration's uses under another spelling, through a renamed
+        // import. From a use of such an alias, its own uses are added too.
+        let declaration = target
+            .as_ref()
+            .filter(|t| local.is_none() && t.kind.is_some());
+        let declaration = declaration
+            .and_then(|t| Some((t, &self.at(t.path, t.span.line, t.span.columns[0])?.1.name)));
+        let reverse = declaration.filter(|(_, name)| {
+            **name != at.name
+                && (file.symbols.imports.iter()).any(|i| i.alias == *at.name && i.visible_at(at))
+        });
         let mut targets = Vec::new();
         let mut skip = offset;
         for changed in [true, false] {
-            for &(id, pos) in self.references.get(&at.name).into_iter().flatten() {
+            let spelled = self.references.get(&at.name).into_iter().flatten().copied();
+            let declared = reverse.and_then(|(_, name)| self.references.get(name));
+            // Collected only once a page reaches them.
+            let aliases = declaration.into_iter().flat_map(|(t, name)| {
+                let sites = self.aliases(file, name, t, changed).into_iter();
+                sites.filter(|&(id, pos)| {
+                    self.files[id as usize].symbols.names[pos as usize].name != at.name
+                })
+            });
+            let declared = declared.into_iter().flatten().copied();
+            for (id, pos) in spelled.chain(declared).chain(aliases) {
                 let f = &self.files[id as usize];
                 if f.changed != changed || !compatible(file, f) {
                     continue;
                 }
                 let site = &f.symbols.names[pos as usize];
-                if target
-                    .as_ref()
-                    .and_then(|t| t.kind)
-                    .is_some_and(|kind| !accepts(site.role, kind))
+                if local.is_none()
+                    && target
+                        .as_ref()
+                        .and_then(|t| t.kind)
+                        .is_some_and(|kind| !accepts_use(f.symbols.grammar, site, kind))
                 {
                     continue;
                 }
+                // A Go type switch variable has one definition per case.
                 if let Some(d) = local
-                    && (f.path != file.path || site.receiver.is_some() || !d.visible_at(site))
+                    && !cs::primary_use(self, file, d, f, site)
+                    && (f.path != file.path
+                        || !accepts_definition(f, site, d)
+                        || site.receiver.is_some() && site.role != Role::Key
+                        || !file
+                            .named(&at.name)
+                            .any(|other| other.pos == d.pos && other.visible_at(site))
+                        // A member can hide a C# primary-constructor parameter.
+                        || cs::primary(file, d) && !self.resolves_to(file, site, d))
                 {
                     continue;
                 }
@@ -679,5 +1029,42 @@ impl Index {
             targets,
             truncated: false,
         }
+    }
+
+    /// The uses of the declaration `t`, named `name`, through a renamed import
+    /// in the files whose `changed` matches. A use counts only where go to
+    /// definition jumps to `t`, so a shadowing or unrelated name stays out.
+    fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
+        let mut bound = Vec::new();
+        for (id, f) in self.files.iter().enumerate() {
+            if f.changed != changed || !compatible(from, f) {
+                continue;
+            }
+            for i in f.symbols.imports.iter().filter(|i| i.alias != name) {
+                if i.name == name
+                    // C# `using Alias = N.Work;`
+                    || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
+                {
+                    bound.push((&*i.alias, id as u32));
+                }
+            }
+        }
+        bound.sort_unstable();
+        bound.dedup();
+        let mut spellings = bound.iter().map(|&(alias, _)| alias).collect::<Vec<_>>();
+        spellings.dedup();
+        let mut sites = Vec::new();
+        for alias in spellings {
+            for &(id, pos) in self.references.get(alias).into_iter().flatten() {
+                let f = &self.files[id as usize];
+                if bound.binary_search(&(alias, id)).is_ok()
+                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], false),
+                        Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
+                {
+                    sites.push((id, pos));
+                }
+            }
+        }
+        sites
     }
 }

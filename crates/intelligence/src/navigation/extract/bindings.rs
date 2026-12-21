@@ -99,6 +99,29 @@ impl<'t, 's> Site<'_, 't, 's> {
 
     // Track the truth value that guarantees a match. Only a short-circuit
     // operand evaluated on that path, and the matching branch, see the name.
+    /// One scope per case of the type switch that this name is the alias
+    /// of: from the case's colon, so that a declaration in the body is
+    /// nearer, to the end of the case.
+    pub(super) fn go_type_case_scopes(&self) -> Vec<std::ops::Range<u32>> {
+        let [.., statement, alias] = self.ancestors else {
+            return Vec::new();
+        };
+        if self.grammar != Grammar::Go
+            || alias.field != "alias"
+            || statement.node.kind() != "type_switch_statement"
+        {
+            return Vec::new();
+        }
+        let p = statement.node;
+        p.named_children(&mut p.walk())
+            .filter(|case| go_case(case.kind()))
+            .filter_map(|case| {
+                let colon = case.children(&mut case.walk()).find(|c| c.kind() == ":")?;
+                Some(colon.start_byte() as u32..case.end_byte() as u32)
+            })
+            .collect()
+    }
+
     fn java_pattern_scope(
         &self,
         i: usize,
@@ -163,6 +186,89 @@ impl<'t, 's> Site<'_, 't, 's> {
         (scope, gap)
     }
 
+    /// The declaration that a Java, C++, Go or Python type parameter belongs
+    /// to, when this name declares one. Rust, TypeScript and C# name theirs
+    /// in a `name` field.
+    fn type_parameter_item(&self, i: usize) -> Option<Node<'t>> {
+        use Grammar::*;
+        let up = |j: usize| self.ancestors.get(i.checked_sub(j)?).map(|e| e.node);
+        match (self.grammar, up(0)?.kind()) {
+            (Java, "type_parameter") if self.node.kind() == "type_identifier" => up(2),
+            // `class T`, `class... T` and `class T = int`, but not the default.
+            (Cpp, "type_parameter_declaration" | "variadic_type_parameter_declaration")
+            | (Cpp, "optional_type_parameter_declaration")
+                if self.node.kind() == "type_identifier" && self.field != "default_type" =>
+            {
+                // A template template parameter belongs to the outer list.
+                let list = (1..=2)
+                    .find(|&j| up(j).is_some_and(|l| l.kind() == "template_parameter_list"))?;
+                // An unexpanded macro can stretch a template over the next
+                // one, so only a template that parsed cleanly is trusted.
+                up(list + 1).filter(|t| !t.has_error())
+            }
+            (Go, "type_parameter_declaration") if self.field == "name" => up(2),
+            // `func (b *Box[T]) Get() T` declares the method's own T.
+            (Go, "type_elem") => {
+                let mut j = 1;
+                for kind in [
+                    "type_arguments",
+                    "generic_type",
+                    "pointer_type",
+                    "parameter_declaration",
+                ] {
+                    if up(j)?.kind() == kind {
+                        j += 1;
+                    } else if kind != "pointer_type" {
+                        return None;
+                    }
+                }
+                let receiver = &self.ancestors[i - j];
+                (receiver.field == "receiver").then(|| up(j + 1)).flatten()
+            }
+            (Python, "type" | "splat_type" | "list_splat" | "ERROR") => {
+                let list = self
+                    .ancestors
+                    .iter()
+                    .rposition(|e| e.node.kind() == "type_parameter")?;
+                let param = self.ancestors.get(list + 1)?.node;
+                let list_node = self.ancestors[list].node;
+                if list_node.has_error() {
+                    // tree-sitter-python has no PEP 696 yet (upstream pull request
+                    // 346); remove this when it reads defaults. It reads a default,
+                    // `[T = int]`, as an error, so the list is read as text: a parameter is a name after `[`
+                    // or a top-level `,` (and `*` or `**`), before `:`, `=`,
+                    // `,` or `]`. A string or comment there declares nothing.
+                    let before = &self.source[list_node.start_byte()..self.node.start_byte()];
+                    let after = self.source[self.node.end_byte()..].trim_start();
+                    let open = before.matches(['[', '(', '{']).count();
+                    let lead = before.trim_end().trim_end_matches('*').trim_end();
+                    if open != before.matches([']', ')', '}']).count() + 1
+                        || before.contains(['"', '\'', '#'])
+                        || !lead.ends_with(['[', ','])
+                        || !after.starts_with([':', '=', ',', ']'])
+                    {
+                        return None;
+                    }
+                } else if param.start_byte() != self.python_parameter_start() {
+                    return None;
+                }
+                let owner = &self.ancestors[list - 1];
+                match owner.node.kind() {
+                    "function_definition" | "class_definition" => Some(owner.node),
+                    // `type Alias[T] = …`
+                    "generic_type" => {
+                        let alias = self.ancestors.get(list.checked_sub(3)?)?;
+                        (alias.node.kind() == "type_alias_statement"
+                            && self.ancestors[list - 2].field == "left")
+                            .then_some(alias.node)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn declarator(&self, n: &Occurrence) -> Option<(usize, Kind)> {
         use Kind::*;
         let g = self.grammar;
@@ -188,6 +294,21 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
                 _ => {}
             }
+        }
+        // tree-sitter-go splits a list of ten or more names, reading the first
+        // ones as unnamed parameters of a type. Go has no list that mixes
+        // named and unnamed parameters, so where the last one has a name, so do they.
+        if g == Grammar::Go
+            && (p.kind(), field, self.node.kind())
+                == ("parameter_declaration", "type", "type_identifier")
+            && p.child_by_field_name("name").is_none()
+            // A function type's names are declared in the enclosing function (#473).
+            && p.parent()
+                .filter(|list| list.parent().is_some_and(|o| o.kind() != "function_type"))
+                .and_then(|list| list.named_child(list.named_child_count().checked_sub(1)? as u32))
+                .is_some_and(|last| last.child_by_field_name("name").is_some())
+        {
+            return Some((i, Parameter));
         }
         let mut callable = false;
         // Follow declarator and binding patterns only on their binding edge.
@@ -258,8 +379,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let k = p.kind();
         let kind = match (k, field) {
+            // Also of an anonymous interface, which has no owner.
+            ("method_elem", "name") => Method,
             ("function_definition", "declarator")
-            | ("function_signature" | "method_signature" | "method_elem", "name") => Function,
+            | ("function_signature" | "method_signature", "name") => Function,
             (k, "name") if function(k) => Function,
             (
                 "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
@@ -268,10 +391,15 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
             (k, "name") if ty(k) => Type,
             (
-                "type_alias_declaration" | "type_item" | "alias_declaration" | "type_parameter",
+                "type_alias_declaration"
+                | "type_item"
+                | "associated_type"
+                | "alias_declaration"
+                | "type_parameter",
                 "name",
             )
             | ("type_definition", "declarator") => Type,
+            _ if self.type_parameter_item(i).is_some() => Type,
             ("macro_definition" | "preproc_function_def" | "preproc_def", "name") => Macro,
             ("mod_item", "name") => Module,
             (
@@ -300,6 +428,29 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name" | "property",
             ) => Field,
             ("labeled_statement", "label") => Label,
+            ("labeled_statement" | "named_label_statement", "")
+                if p.named_child(0) == Some(self.node) && written_label(self.node) =>
+            {
+                Label
+            }
+            ("label", _)
+                if g == Grammar::Rust
+                    && !matches!(
+                        self.ancestors[i - 1].node.kind(),
+                        "break_expression" | "continue_expression"
+                    ) =>
+            {
+                Label
+            }
+            ("lifetime", _)
+                if g == Grammar::Rust
+                    && matches!(
+                        self.ancestors[i - 1].node.kind(),
+                        "lifetime_parameter" | "for_lifetimes"
+                    ) =>
+            {
+                Lifetime
+            }
             (
                 "parameters"
                 | "formal_parameters"
@@ -323,11 +474,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "name" | "pattern" | "declarator",
             )
             | ("typed_parameter", "") => Parameter,
+            // The grammar puts a params parameter directly on the list.
+            ("parameter_list", "name") if g == Grammar::CSharp => Parameter,
             ("optional_parameter_declaration" | "variadic_parameter_declaration", "declarator")
                 if g == Grammar::Cpp =>
             {
                 Parameter
             }
+            ("variadic_parameter_declaration", "name") if g == Grammar::Go => Parameter,
             ("catch_clause", "parameter")
                 if matches!(
                     g,
@@ -354,6 +508,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                         .ancestors
                         .get(i + 1)
                         .is_some_and(|e| e.node.kind() == "as_pattern") =>
+            {
+                Variable
+            }
+            ("type_switch_statement", "alias") if g == Grammar::Go => Variable,
+            ("receive_statement", "left")
+                if g == Grammar::Go && p.children(&mut p.walk()).any(|c| c.kind() == ":=") =>
             {
                 Variable
             }
@@ -513,7 +673,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut owner = outer
             .iter()
             .rev()
-            .find_map(|e| container(g, e.node, self.source))
+            .find_map(|e| {
+                let c = container(g, e.node, self.source);
+                // A Go field declared in a method is not its receiver's.
+                match g == Grammar::Go && kind == Field && function(e.node.kind()) {
+                    true => c.map(|_| "func"),
+                    false => c,
+                }
+            })
             .or_else(|| container(g, p, self.source).filter(|_| kind == Function));
         let mut scope = 0..u32::MAX;
         let mut local = false;
@@ -537,8 +704,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                 owner = None;
             }
         }
+        let generic = (kind == Type)
+            .then(|| self.type_parameter_item(i))
+            .flatten();
+        let mut template_value = false;
         for (depth, e) in outer.iter().enumerate().rev() {
-            if js_variable || private_name {
+            if js_variable || private_name || generic.is_some() {
                 break;
             }
             let block = e.node.kind();
@@ -556,8 +727,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                 {
                     scope = scope_range(g, e.node);
                     // A parameter can shadow an expression's private name.
-                    if js
-                        && kind == Parameter
+                    // In Java and PHP the function's own name, which comes
+                    // before its parameters, is never a use of one of its
+                    // parameters or PHP locals.
+                    if (js && kind == Parameter || matches!(g, Grammar::Java | Grammar::Php))
                         && let Some(params) = e.node.child_by_field_name("parameters")
                     {
                         scope.start = params.start_byte() as u32;
@@ -619,13 +792,22 @@ impl<'t, 's> Site<'_, 't, 's> {
                     && matches!(
                         block,
                         "switch_statement" | "while_statement" | "for_range_loop"
-                    ))
+                    )
+                    // A switch statement and each case body are blocks.
+                    || g == Grammar::Go
+                        && (matches!(block, "expression_switch_statement" | "type_switch_statement")
+                            || block == "statement_list"
+                                && e.node.parent().is_some_and(|case| go_case(case.kind()))))
             {
                 scoped = true;
                 scope = range(e.node);
                 local = true;
             }
         }
+        // Error recovery can leave a Go `:=` outside any function, where it
+        // is an uncertain local.
+        let recovered = g == Grammar::Go && k == "short_var_declaration" && !local;
+        local |= recovered;
         if k == "delete_statement" {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
             return None;
@@ -664,13 +846,35 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             _ => None,
         };
+        // A primary-constructor parameter is in scope in its type, after its list.
+        let primary = g == Grammar::CSharp
+            && kind == Parameter
+            && matches!(outer, [.., t, list]
+                if ty(t.node.kind()) && list.node.kind() == "parameter_list"
+                    // A misparsed base argument list can follow it.
+                    && t.node.children(&mut t.node.walk()).find(|c| c.kind() == "parameter_list") == Some(list.node));
         if k == "catch_clause" {
             scope = range(p);
             local = true;
         } else if let Some(handler) = handler {
             scope = range(handler);
         } else if kind == Parameter
-            && g == Grammar::Cpp
+            && (g == Grammar::Cpp
+                // Error recovery around an unexpanded macro can make an
+                // expression or a real function's parameters look like a
+                // callback's, so C trusts only a function that parsed cleanly.
+                || g == Grammar::C
+                    && outer
+                        .iter()
+                        .rev()
+                        .find(|e| e.node.kind() == "function_definition")
+                        .is_some_and(|e| !e.node.has_error() && !misread_function_pointer(e.node))
+                    // `RET(CALL *f)(void *)` with unexpanded macros reads as
+                    // a function returning a function, which C does not have.
+                    && !matches!(outer, [.., outer_fn, list_fn, _]
+                        if [outer_fn, list_fn]
+                            .iter()
+                            .all(|e| e.node.kind().ends_with("function_declarator"))))
             && let Some(prototype) = cpp_prototype(outer.iter().rev().map(|e| e.node))
         {
             scope = range(outer.last()?.node).start..range(prototype).end;
@@ -687,14 +891,45 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             scope = range(t.node);
             local = true;
+            // As for a type parameter, only a template that parsed cleanly
+            // outside its list, where a default such as `= int` can fail.
+            let list = outer.last()?.node;
+            let mut parts = (0..t.node.child_count()).filter_map(|c| t.node.child(c as u32));
+            template_value = parts.all(|c| c == list || !c.has_error());
         } else if kind == Parameter {
             local = true;
-            if !inside_fn && k != "arrow_function" {
+            if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
                 return None;
             }
         }
-        let mut uncertain_from = u32::MAX;
+        // Default values in the list do not see the parameters.
+        if primary {
+            scope.start = range(outer.last()?.node).end;
+        }
+        // A Go function's own parameter is in scope in its body. One of an
+        // interface method or of a function type in a signature names only
+        // itself.
+        let go_fn = outer
+            .iter()
+            .rev()
+            .find(|e| function(e.node.kind()))
+            .map(|e| e.node);
+        let go_body = go_fn.and_then(|f| f.child_by_field_name("body")).map(range);
+        let go_own = go_body.is_some() && outer.last().and_then(|l| l.node.parent()) == go_fn;
+        let go_signature = go_body.as_ref().is_none_or(|b| n.byte < b.start);
+        // Error recovery can read a function literal as a type, so one
+        // beside an error keeps a body's parameter.
+        let go_type = outer.last().and_then(|l| l.node.parent()?.parent());
+        let go_trusted = go_signature || !go_type.is_some_and(|t| t.has_error());
+        if g == Grammar::Go && kind == Parameter && (!inside_fn || !go_own && go_trusted) {
+            scope = range(self.node);
+            owner = None;
+        }
+        let mut uncertain_from = if recovered { 0 } else { u32::MAX };
         let pattern_scope = match (g, k) {
+            (Grammar::Go, _) if kind == Parameter && go_signature && go_own => {
+                Some((scope.clone(), 0..go_body?.start))
+            }
             (Grammar::Cpp, _) if kind == Parameter => {
                 // A name in an earlier parameter or in this parameter's
                 // own type still sees the enclosing binding.
@@ -779,6 +1014,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                     0..p.end_byte() as u32,
                 ))
             }
+            // Each type case declares its own variable. Extract adds one
+            // definition for each later case.
+            (Grammar::Go, "type_switch_statement") => {
+                Some((self.go_type_case_scopes().into_iter().next()?, 0..0))
+            }
+            // The received value is bound for the rest of its case only.
+            (Grammar::Go, "receive_statement") => {
+                let case = outer.last()?.node;
+                Some((p.end_byte() as u32..case.end_byte() as u32, 0..0))
+            }
             (Grammar::Rust, "match_pattern") => {
                 let start = p
                     .child_by_field_name("condition")
@@ -791,7 +1036,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if pattern_scope.is_some() || handler.is_some() {
             class = None;
             local = true;
-        } else if owner.is_some() && !inside_fn && !js_variable && !private_name {
+        } else if owner.is_some() && !inside_fn && !js_variable && !private_name && !primary {
             if kind == Function {
                 kind = Method
             }
@@ -807,6 +1052,52 @@ impl<'t, 's> Site<'_, 't, 's> {
             local = false;
             scope = 0..u32::MAX
         }
+        // A trait's associated type is named at its own declaration or
+        // through `Self::`, never by its bare name, so no lexical lookup
+        // finds it. An extern block's `type` stays undeclared.
+        if k == "associated_type" {
+            owner?;
+            scope = 0..0;
+        }
+        // A type parameter covers the declaration that lists it, and so
+        // does a lifetime.
+        if let Some(item) = generic {
+            local = true;
+            scope = range(item);
+            // A receiver's base type, the first `Box` in `func (Box[Box])`,
+            // is outside its parameters.
+            if g == Grammar::Go && item.kind() == "method_declaration" {
+                scope.start = self.ancestors[i - 1].node.start_byte() as u32;
+            }
+        }
+        // A lifetime covers the item that declares it. A label that only
+        // `break` and `continue` name covers its own statement, so the next
+        // loop can use the same label. A `goto` label covers its function,
+        // or in C# its block. C and C++ labels already did.
+        if matches!(kind, Label | Lifetime) && !matches!(g, Grammar::C | Grammar::Cpp) {
+            local = true;
+            if kind == Lifetime {
+                let [item, _] = outer
+                    .windows(2)
+                    .rev()
+                    .find(|w| matches!(w[1].node.kind(), "type_parameters" | "for_lifetimes"))?
+                else {
+                    return None;
+                };
+                // `for<'a> T: Bound<'a>` covers the whole where predicate.
+                let predicate = item.node.parent().filter(|p| p.kind() == "where_predicate");
+                scope = range(predicate.unwrap_or(item.node));
+            } else if g == Grammar::Rust {
+                scope = range(outer.last()?.node);
+            } else if js || g == Grammar::Java {
+                scope = range(p);
+            } else if g == Grammar::CSharp
+                && let Some(block) = outer.iter().rev().find(|e| e.node.kind() == "block")
+            {
+                // C# can reuse a label in another block of the same method.
+                scope = range(block.node);
+            }
+        }
         if !js_variable
             && matches!(
                 k,
@@ -818,17 +1109,23 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"));
-        let hint = field_text(p, "type", self.source)
-            .or_else(|| {
-                if matches!(k, "variable_declarator" | "property_element") {
-                    field_text(outer.last()?.node, "type", self.source)
-                } else {
-                    None
-                }
-            })
-            .map(simple)
-            .filter(|s| !s.is_empty() && *s != "var")
-            .map(|s| intern(pool, s));
+        // A Go type keeps what a key in its literal is looked up through.
+        let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
+            let t = p.child_by_field_name("type");
+            t.and_then(|t| go_composite(t, self.source)).map(Name::from)
+        } else {
+            field_text(p, "type", self.source)
+                .or_else(|| {
+                    if matches!(k, "variable_declarator" | "property_element") {
+                        field_text(outer.last()?.node, "type", self.source)
+                    } else {
+                        None
+                    }
+                })
+                .map(simple)
+                .filter(|s| !s.is_empty() && *s != "var")
+                .map(|s| intern(pool, s))
+        };
         let exception_alias = g == Grammar::Python && k == "except_clause";
         let mut suite_end = 0;
         let hidden = if let Some((region, gap)) = pattern_scope {
@@ -894,6 +1191,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             0..0
         } else if kind == Variable
             && !matches!(g, Grammar::Python | Grammar::Php)
+            // A Go package variable is visible in the whole package.
+            && (local || g != Grammar::Go)
             && !matches!(
                 k,
                 "for_expression" | "for_statement" | "for_in_statement" | "enhanced_for_statement"
@@ -903,6 +1202,19 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else {
             0..0
         };
+        // The declaration's own name, as in `func Slice[Slice ~[]int]`,
+        // is not a use of its parameter.
+        let mut hidden = hidden;
+        if let Some(name) = generic.and_then(|item| {
+            item.child_by_field_name("name").or_else(|| {
+                let alias = item.child_by_field_name("left")?.named_child(0)?;
+                alias
+                    .named_child(0)
+                    .filter(|_| alias.kind() == "generic_type")
+            })
+        }) {
+            hidden = range(name);
+        }
         let start = self.node.start_byte() - self.node.start_position().column;
         let line = self.source[start..].split('\n').next()?.trim();
         let signature = if line.len() > 320 {
@@ -939,6 +1251,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             hidden,
             suite_end,
             exception_alias,
+            closure: g == Grammar::Python,
             uncertain_from,
             class,
             owner,
@@ -948,6 +1261,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
+            type_parameter: generic.is_some() || template_value,
+            class_global: None,
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {
@@ -967,6 +1282,13 @@ impl<'t, 's> Site<'_, 't, 's> {
 
 // A guard that exits on a failed match leaves the binding in scope for
 // the rest of its block. More complex control flow only supplies a candidate.
+fn go_case(kind: &str) -> bool {
+    matches!(
+        kind,
+        "type_case" | "expression_case" | "default_case" | "communication_case"
+    )
+}
+
 fn java_after_guard(
     node: Node<'_>,
     other: Node<'_>,

@@ -419,6 +419,76 @@ fn references_rank_changed_files_and_filter_languages() {
     );
 }
 
+// A field named in a struct pattern is not a use of the local it is spelled like.
+#[test]
+fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
+    let mut index = Index::default();
+    let src = "fn f(expr: E) {\n    let E::U { expr: e } = expr;\n    use_it(expr, e);\n}";
+    add(&mut index, "a.rs", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.rs", 1, 6, 0) else {
+        panic!()
+    };
+    let lines = targets.iter().map(|t| (t.span.line, t.span.columns[0]));
+    assert_eq!(lines.collect::<Vec<_>>(), [(2, 28), (3, 12)]);
+}
+
+// Where used for a variable leaves out a label spelled like it, and the reverse.
+#[test]
+fn references_keep_labels_and_variables_apart() {
+    for (path, src, variable, label) in [
+        (
+            "a.rs",
+            "fn f() {\n    let outer = 1;\n    'outer: loop { break 'outer; }\n    read(outer);\n}",
+            (2, 9),
+            (3, 6),
+        ),
+        (
+            "a.js",
+            "function f() {\n    let outer = 1;\n    outer: for (;;) { break outer; }\n    read(outer);\n}",
+            (2, 9),
+            (3, 5),
+        ),
+        (
+            "A.java",
+            "class A { void f() {\n    int outer = 1;\n    outer: for (;;) { break outer; }\n    read(outer);\n} }",
+            (2, 9),
+            (3, 5),
+        ),
+        (
+            "a.go",
+            "package p; func f() {\n    outer := 1\nouter: for { break outer }\n    read(outer)\n}",
+            (2, 5),
+            (3, 1),
+        ),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, src, false);
+        for ((line, column), expected) in [(variable, 4), (label, 3)] {
+            let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+                panic!("{path}")
+            };
+            assert!(!targets.is_empty(), "{path}");
+            assert!(targets.iter().all(|t| t.span.line == expected), "{path}");
+        }
+    }
+}
+
+// Under `#if`, `case Index key:` reads as a declaration and a label. The name
+// is not a label, so Where used still finds both of its places.
+#[test]
+fn references_reach_a_case_pattern_misread_as_a_label() {
+    let src = "class A { int F(object o) {\n    switch (o) {\n    case int i:\n        return i;\n#if X\n    case Index key:\n        return key.Value;\n#endif\n    }\n    return 0;\n} }";
+    let mut index = Index::default();
+    add(&mut index, "A.cs", src, false);
+    for (line, column) in [(6, 16), (7, 16)] {
+        let Answer::Matches { targets, .. } = index.references("A.cs", line, column, 0) else {
+            panic!()
+        };
+        let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
+        assert_eq!(lines, [6, 7], "{line}:{column}");
+    }
+}
+
 #[test]
 fn aliases_resolve_in_their_own_modules() {
     for (path, source, other, dependency) in [
@@ -664,6 +734,143 @@ fn incomplete_indices_do_not_assert_a_unique_import() {
 }
 
 #[test]
+fn incomplete_indices_list_a_go_key_field() {
+    let src = "package app\nvar s = Server{addr: \"x\"}";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.go", src, false);
+        add(
+            &mut index,
+            "b.go",
+            "package app\ntype Server struct{ addr string }",
+            false,
+        );
+        let answer = lookup(&index, "a.go", src, "addr");
+        assert_eq!(
+            matches!(
+                answer,
+                Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+            ),
+            incomplete
+        );
+    }
+}
+
+#[test]
+fn incomplete_indices_list_a_csharp_member_over_a_primary_constructor_parameter() {
+    // The other part's member is looked up through the type, the parameter
+    // is file-local.
+    let src = "partial class S(int n, int m) {\n  int A() => n + m;\n}";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.cs", src, false);
+        add(&mut index, "b.cs", "partial class S { int n; }", false);
+        let member = lookup(&index, "a.cs", src, "n + m");
+        if incomplete {
+            assert!(matches!(
+                member,
+                Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(member, Answer::Jump { target, .. } if target.path == "b.cs"));
+        }
+        assert!(matches!(
+            lookup(&index, "a.cs", src, "m;"),
+            Answer::Jump { badge: Badge::Scoped, target, .. } if target.span.line == 1
+        ));
+    }
+}
+
+#[test]
+fn where_used_of_a_primary_constructor_parameter_skips_uses_a_member_hides() {
+    let src = "class S(int log) : B(log) {\n  int log = log;\n  int Get() => log;\n}";
+    let mut index = Index::default();
+    add(&mut index, "a.cs", src, false);
+    let lines = |line, column| match index.references("a.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    // The member body's use is the field's.
+    assert_eq!(lines(1, 13), [(1, 22), (2, 13)]);
+    // In a derived type the body's use is a list that holds the parameter.
+    let src = "class B { protected int log; }\nclass D(int log) : B {\n  int Get() => log;\n}";
+    let mut index = Index::default();
+    add(&mut index, "b.cs", src, false);
+    assert!(matches!(
+        index.references("b.cs", 2, 13, 0),
+        Answer::Matches { targets, .. } if targets.iter().any(|t| t.span.line == 3)
+    ));
+    // Another part of a partial type, but not another type, and a type-named
+    // qualifier, which may read an instance member.
+    let mut index = Index::default();
+    let a = "namespace App;\npartial class Tray(int seconds) {}\nrecord V(Dev Dev) : W(Dev.Lat);";
+    add(&mut index, "a.cs", a, false);
+    let b = "namespace App;\npartial class Tray {\n  int B() => seconds;\n}\nclass O { int D() => seconds; }";
+    add(&mut index, "b.cs", b, false);
+    let uses = |line, column| match index.references("a.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.path, t.span.line))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(uses(2, 24), [("b.cs", 3)]);
+    assert_eq!(uses(3, 14), [("a.cs", 3)]);
+    // A type-named qualifier is the parameter's where go-to answers with it:
+    // before an instance member, not before a constant. The type's uses keep
+    // every spelling.
+    let src = "class Dev { public int Lat; public const int Size = 1; }\nrecord V(Dev Dev) : W(Dev.Lat) { int S() => Dev.Size; }";
+    let mut index = Index::default();
+    add(&mut index, "f.cs", src, false);
+    let columns = |line, column| match index.references("f.cs", line, column, 0) {
+        Answer::Matches { targets, .. } => targets
+            .iter()
+            .map(|t| (t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(columns(2, 14), [(2, 23)]);
+    assert!(columns(1, 7).contains(&(2, 45)));
+    // In another part, a field, a method's parameter, a local and a lambda's
+    // parameter claim their names. A namesake type that is not partial is not
+    // a part.
+    let a = "namespace N;\npartial class C(int x, int shadow, int lam, int fld) { int y = x + shadow + lam + fld; }";
+    let b = "namespace N;\npartial class C {\n  int fld = 3;\n  void M(int shadow) { Use(shadow); }\n  void N() { int x = 1; Use(x); }\n  System.Func<int, int> L = lam => lam + 1;\n  int F() => fld + x;\n}";
+    let e = "namespace N;\nclass C { int G() => x; }";
+    for (other, src, x) in [("d.cs", b, Some(7)), ("e.cs", e, None)] {
+        let mut index = Index::default();
+        add(&mut index, "c.cs", a, false);
+        add(&mut index, other, src, false);
+        let uses = |column| match index.references("c.cs", 2, column, 0) {
+            Answer::Matches { targets, .. } => targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        let expected: Vec<_> = [("c.cs", 2)]
+            .into_iter()
+            .chain(x.map(|l| (other, l)))
+            .collect();
+        assert_eq!(uses(21), expected);
+        for column in [28, 40, 49] {
+            assert_eq!(uses(column), [("c.cs", 2)], "{column}");
+        }
+    }
+}
+
+#[test]
 fn no_lexical_jump_through_a_macro_member_or_a_shadowed_module() {
     for (path, src) in [
         ("main.rs", "fn get(){} fn f(){check!(x.get());}"),
@@ -693,6 +900,74 @@ fn references_do_not_escape_local_scope_and_can_be_paged() {
     assert!(
         matches!(index.references("a.rs",1,6,64),Answer::Matches{targets,truncated:false,..} if targets.len()==3)
     );
+}
+
+// A call is never a use of a Java type parameter of the same name.
+// A type named by a C++ constrained template parameter is a use of it.
+#[test]
+fn cpp_constrained_template_parameter_references() {
+    let mut index = Index::default();
+    let src = "template <class X> concept C = true;
+struct T {};
+template <C T> void f(T t) { T u = t; ns::T<1> v; }
+void g(T t) {}";
+    add(&mut index, "a.cpp", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.cpp", 3, 13, 0) else {
+        panic!("no references");
+    };
+    let sites: Vec<_> = targets
+        .iter()
+        .map(|t| (t.span.line, t.span.columns[0]))
+        .collect();
+    assert_eq!(sites, [(3, 23), (3, 30)]);
+}
+
+#[test]
+fn cpp_namespace_member_references_keep_misread_uses() {
+    // Where used from a namespace member's own name still lists the uses the
+    // parser misreads after an unexpanded macro, as `const Options&` in leveldb.
+    let mut index = Index::default();
+    let src = "#define EXPORT
+namespace n { struct EXPORT Opt {}; void use(const Opt&); Opt make(); }";
+    add(&mut index, "a.cpp", src, false);
+    let Answer::Matches { targets, .. } = index.references("a.cpp", 2, 29, 0) else {
+        panic!("no references");
+    };
+    let sites: Vec<_> = targets
+        .iter()
+        .map(|t| (t.span.line, t.span.columns[0]))
+        .collect();
+    assert_eq!(sites, [(2, 52), (2, 59)]);
+}
+
+#[test]
+fn java_type_parameter_references_are_type_uses() {
+    let mut index = Index::default();
+    let src = "class R { void V() {} <V> V g(V v) { V(); return v; } }";
+    add(&mut index, "R.java", src, false);
+    let Answer::Matches { targets, .. } = index.references("R.java", 1, 24, 0) else {
+        panic!("no references");
+    };
+    let columns: Vec<u32> = targets.iter().map(|t| t.span.columns[0]).collect();
+    assert!(
+        columns.contains(&31) && !columns.contains(&38),
+        "{columns:?}"
+    );
+    // A record pattern and a declared type are uses of a local record.
+    let src = "class R {
+    int f(Object o) {
+        record Pair(int a, int b) {}
+        if (o instanceof Pair(int a, int b)) return a;
+        Pair p = null;
+        return switch (o) { case Pair(var a, var b) -> a; default -> 0; };
+    }
+}";
+    add(&mut index, "P.java", src, false);
+    let Answer::Matches { targets, .. } = index.references("P.java", 3, 16, 0) else {
+        panic!("no references");
+    };
+    let lines: Vec<u32> = targets.iter().map(|t| t.span.line).collect();
+    assert_eq!(lines, [4, 5, 6]);
 }
 
 #[test]
@@ -2396,6 +2671,43 @@ fn documentation_between_exported_class_decorators() {
             check_documentation(&[(path, &source, expected)]);
         }
     }
+}
+
+// A long doc comment shows its first lines. One too long to read to its
+// start shows nothing rather than its middle.
+#[test]
+fn documentation_starts_at_the_first_line_of_a_long_comment() {
+    for (path, head, marker, item) in [
+        ("x.rs", "", "///", "fn read() {}"),
+        ("x.go", "package x\n", "//", "func read() {}"),
+        ("x.c", "", "///", "int read(void);"),
+        ("x.js", "", "//", "function read() {}"),
+        ("x.ts", "", "//", "function read() {}"),
+        ("x.py", "", "#", "def read(): pass"),
+    ] {
+        for (lines, shown) in [(65, true), (200, true), (1100, false)] {
+            let comment: String = (0..lines)
+                .map(|i| format!("{marker} line {i} x\n"))
+                .collect();
+            let source = format!("{head}{comment}{item}");
+            let mut index = Index::default();
+            add(&mut index, path, &source, false);
+            let Answer::Jump { target, .. } = lookup(&index, path, &source, "read") else {
+                panic!("unresolved {path}");
+            };
+            let start = target
+                .documentation
+                .map(|d| d.starts_with("line 0 x line 1 x "));
+            assert_eq!(start, shown.then_some(true), "{path} {lines}");
+        }
+    }
+    // An ordinary Rust run above a doc comment is not part of it.
+    let ordinary: String = (0..100).map(|i| format!("// note {i}\n")).collect();
+    check_documentation(&[(
+        "x.rs",
+        &format!("{ordinary}/// Reads.\nfn read() {{}}"),
+        Some("Reads."),
+    )]);
 }
 
 fn check_documentation(cases: &[(&str, &str, Option<&str>)]) {
@@ -4379,6 +4691,7 @@ func f(x any, ch chan int, channels []chan int) {
  }
  switch ~error := x.(type) {
  case @error, string: println(~error)
+ case @error: println(~error)
  default: println(~error)
  }
  select {
@@ -4391,6 +4704,43 @@ func f(x any, ch chan int, channels []chan int) {
 }
 "#,
     );
+}
+
+// A type switch variable has one definition per case.
+#[test]
+fn go_type_switch_variable_is_used_in_every_case() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.go",
+        "package p\nfunc f(x any) {\n switch v := x.(type) {\n case int:\n  use(v)\n case string:\n  use(v)\n }\n}\n",
+        false,
+    );
+    let Answer::Matches { targets, .. } = index.references("x.go", 3, 9, 0) else {
+        panic!()
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+        [5, 7]
+    );
+}
+
+// Go's blank identifier declares nothing, so it has no uses to list.
+#[test]
+fn go_blank_identifier_has_no_uses() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.go",
+        "package p\nfunc f() {\n a, _ := g()\n a, _ = g()\n _ = a\n}\n",
+        false,
+    );
+    for (line, column) in [(3, 5), (4, 5), (5, 2)] {
+        assert!(matches!(
+            index.references("x.go", line, column, 0),
+            Answer::None
+        ));
+    }
 }
 
 #[test]
@@ -4637,4 +4987,96 @@ fn documentation_keeps_operators_inside_block_comments() {
         ("x.c", "/** Detached. */\n\nvoid read() {}", None),
         ("x.c", "/**\n * @license MIT\n */\nvoid read() {}", None),
     ]);
+}
+
+fn uses(index: &Index, path: &str, source: &str, name: &str) -> Vec<String> {
+    let (before, _) = source.split_once(name).unwrap();
+    let line = before.matches('\n').count() as u32 + 1;
+    let column = before.rsplit('\n').next().unwrap().chars().count() as u32 + 1;
+    let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+        panic!("{path} {name}")
+    };
+    let mut sites = targets
+        .iter()
+        .map(|t| format!("{}:{}:{}", t.path, t.span.line, t.span.columns[0]))
+        .collect::<Vec<_>>();
+    sites.sort();
+    sites
+}
+
+// Where used follows a renamed import (#324). A parameter and a declaration
+// elsewhere spelled like the alias are not uses of the imported declaration.
+#[test]
+fn references_follow_renamed_imports() {
+    let work = "export function Work(){}\nWork()";
+    let app = "import {Work as Alias} from './w'\nAlias()\nfunction f(Alias){ return Alias() }";
+    let mut index = Index::default();
+    add(&mut index, "w.ts", work, false);
+    add(&mut index, "a.ts", app, false);
+    add(&mut index, "u.ts", "function Alias(){}\nAlias()", false);
+    assert_eq!(
+        uses(&index, "w.ts", work, "Work"),
+        ["a.ts:1:17", "a.ts:1:9", "a.ts:2:1", "w.ts:2:1"]
+    );
+    // From the alias, the declaration's uses join those spelled like it.
+    assert_eq!(
+        uses(&index, "a.ts", app, "Alias()"),
+        [
+            "a.ts:1:17",
+            "a.ts:1:9",
+            "a.ts:2:1",
+            "a.ts:3:27",
+            "u.ts:2:1",
+            "w.ts:2:1"
+        ]
+    );
+}
+
+// C# names the declaration in the alias's target path.
+#[test]
+fn references_follow_csharp_using_aliases() {
+    let work = "namespace O {public class Work {}}";
+    let mut index = Index::default();
+    add(&mut index, "w.cs", work, false);
+    let app = "using Alias = O.Work;\nclass A { void R(){new Alias();} }";
+    add(&mut index, "a.cs", app, false);
+    assert_eq!(
+        uses(&index, "w.cs", work, "Work"),
+        ["a.cs:1:17", "a.cs:2:24"]
+    );
+}
+
+// A name that only a trait's associated type declares is not a link through
+// another qualifier, as before the associated type was a declaration.
+#[test]
+fn a_trait_associated_type_alone_does_not_make_a_qualified_name_a_link() {
+    let code = "trait Fallible {\n    type Residual;\n}\nfn residual(_: Holder::Residual) {}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.rs", code, false);
+    let link = index
+        .links("a.rs")
+        .find(|l| l.span.line == 4 && l.span.columns[0] == 24)
+        .unwrap();
+    assert!(matches!(link.answer, Answer::None), "{:?}", link.answer);
+}
+
+// Go 1.26 `new(expr)` and Go 1.27 generic methods parse without an error, so
+// the navigation fixtures that use them check the ordinary path, not recovery.
+#[test]
+fn go_new_expression_and_generic_methods_parse_cleanly() {
+    for (path, source) in [
+        (
+            "new-expression.go",
+            include_str!("../../server/tests/navigation/go/new-expression.go"),
+        ),
+        (
+            "generic-methods.go",
+            include_str!("../../server/tests/navigation/go/generic-methods.go"),
+        ),
+    ] {
+        let tree = Grammar::Go
+            .parse(source, Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(!tree.root_node().has_error(), "{path} has a parse error");
+    }
 }

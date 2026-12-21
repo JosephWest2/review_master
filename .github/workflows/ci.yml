@@ -1,5 +1,8 @@
 name: CI
 
+# Linux checks on every pull request push and every push to main. macOS runs from
+# macos.yml. Labels do not trigger this workflow, so marking a pull request ready to
+# merge leaves its Linux run alone.
 on:
   push:
     branches: [main]
@@ -8,63 +11,15 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's run in progress. Each push to
+# main gets a group of its own, so runs on main are never cancelled or replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          lfs: true
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            client/package-lock.json
-            desktop/package-lock.json
-      - run: rustc --version
-      - run: make lint
-      - run: make test
-      - name: Exercise the pre-2.45 transport guard with Ubuntu's Git
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          version=$(apt-cache madison git | awk '$3 ~ /^1:2[.]43[.]/ {print $3; exit}')
-          test -n "$version"
-          (
-            cd "$RUNNER_TEMP"
-            apt-get download "git=$version"
-            dpkg-deb -x git_*.deb distro
-          )
-          export PATH="$RUNNER_TEMP/distro/usr/bin:$PATH"
-          git --version
-          cargo test --locked -p rvw-git
-      - run: make build
-      - run: make notices
-      - name: Install X11 test tools
-        if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
-      - name: Test the packaged desktop application
-        env:
-          DEBUG: pw:browser
-        run: |
-          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true) == 1 ]]; then
-            # Let the packaged Chromium sandbox create its user namespace.
-            # Scope the profile to this test's private installation directory.
-            export RVW_TEST_PARENT=$(mktemp -d /tmp/rvw-ci.XXXXXX)
-            profile="$RVW_TEST_PARENT/desktop.profile"
-            cat > "$profile" <<EOF
-          abi <abi/4.0>,
-          include <tunables/global>
-          profile review-master-test "$RVW_TEST_PARENT/rvw-??????/Local Apps/lib/review-master/review-master" flags=(unconfined) {
-            userns,
-          }
-          EOF
-            sudo apparmor_parser -a "$profile"
-            trap 'sudo apparmor_parser -R "$profile"; rm -rf "$RVW_TEST_PARENT"' EXIT
-          fi
-          make desktop-test acceptance
+  linux:
+    uses: ./.github/workflows/checks.yml
+    with:
+      runner: ubuntu-24.04
+      save-rust-cache: ${{ github.event_name == 'push' }}

@@ -52,6 +52,7 @@ function draw(source: string, signal: AbortSignal) {
       const child = document.createElement("iframe");
       child.sandbox.add("allow-scripts");
       child.setAttribute("aria-hidden", "true");
+      child.inert = true;
       child.tabIndex = -1;
       child.className = "diagram-frame";
       child.src = "/diagram.html";

@@ -74,6 +74,7 @@ impl ClassLookup {
         n: &'a Occurrence,
         receiver: &'a str,
         bound: Option<&Definition>,
+        submodule: impl Fn(&Import) -> bool,
     ) -> Option<impl Iterator<Item = (&'a File, &'a Import)>> {
         let root = binding(receiver);
         let imports = f
@@ -88,7 +89,7 @@ impl ClassLookup {
         let imports = imports.filter(move |i| i.scope == inner.scope);
         if imports
             .clone()
-            .any(|i| i.name != "*" || self.conditional(i.class, i.byte, n))
+            .any(|i| (i.name != "*" && !submodule(i)) || self.conditional(i.class, i.byte, n))
         {
             return None;
         }
@@ -102,7 +103,7 @@ impl ClassLookup {
 
     pub(super) fn import_visible(&self, i: &Import, n: &Occurrence) -> bool {
         i.visible_at(n)
-            && (i.byte <= n.byte || n.python_closure > i.scope.start)
+            && (i.byte <= n.byte || n.body_start > i.scope.start)
             && self.allows(i.class, &i.scope, i.byte)
     }
 
@@ -128,5 +129,62 @@ impl ClassLookup {
         n: &Occurrence,
     ) -> bool {
         class.is_some_and(|c| n.byte >= c.suite_end || byte < self.maybe_deleted)
+    }
+}
+
+/// A name in a function's `global` or `nonlocal` statement.
+pub(super) struct Declared {
+    pub(super) scope: u32,
+    pub(super) name: Name,
+    pub(super) global: bool,
+}
+
+impl Symbols {
+    /// After `global` or `nonlocal`, the function's writes and imports to the
+    /// name rebind the module's or the enclosing function's binding, so they
+    /// are uses of it rather than local bindings. A global that no module-level
+    /// statement binds is created by the functions that assign it: their
+    /// assignments stay as they are, since there is nothing else to reach.
+    pub(super) fn bind_declared(&mut self, declared: Vec<Declared>) {
+        for Declared {
+            scope,
+            name,
+            global,
+        } in declared
+        {
+            let module = |d: &Definition| !d.local && d.class.is_none() && d.scope.start == 0;
+            if global
+                && !self
+                    .definitions
+                    .get(&name)
+                    .is_some_and(|defs| defs.iter().any(module))
+                && !self.imports.iter().any(|i| {
+                    !i.local
+                        && i.class.is_none()
+                        && i.scope.start == 0
+                        && binding(&i.alias) == &*name
+                })
+            {
+                continue;
+            }
+            // An import into the name rebinds it the same way as an assignment.
+            let rebinds = self.imports.extract_if(.., |i| {
+                i.local
+                    && i.class.is_none()
+                    && i.scope.start == scope
+                    && binding(&i.alias) == &*name
+            });
+            self.declared_imports.extend(rebinds);
+            let Some(defs) = self.definitions.get_mut(&name) else {
+                continue;
+            };
+            defs.retain(|d| {
+                let rebinds = d.local && d.class.is_none() && d.scope.start == scope;
+                if rebinds {
+                    self.names[d.pos as usize].kind = OccurrenceKind::Reference;
+                }
+                !rebinds
+            });
+        }
     }
 }

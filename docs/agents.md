@@ -1,0 +1,124 @@
+# Agents
+
+Agents reach the daemon two ways, and neither is a fallback: MCP tools, served over stdio by
+`rvw mcp`, and the `rvw` command. Both come from one operation table. The command costs no
+context until used, works from any shell, script or hook, and `rvw wait` can run outside a
+client's time limit on tool calls.
+
+Each operation's contract comes from the code: `rvw <command> --schema` (offline) and `rvw help`.
+`rvw guidance show [--repo <path>]` prints exactly what an agent is told.
+
+## Which operations are where
+
+| Operation | MCP tool | Command |
+| --- | --- | --- |
+| Read the rubric, policy and default answers | `get_guidelines` | `rvw guidelines` |
+| Ask for a reading of a snapshot or comparison | `submit_review` | `rvw submit` |
+| Change mode, title, summary or items of the pending revision | `amend_review` | `rvw amend` |
+| Send fixes as a new revision | `submit_revision` | `rvw revise` |
+| Read a revision, its answer and threads | `get_review` | `rvw status` |
+| Wait for feedback | `wait_for_feedback` | `rvw wait` |
+| Take back a review | `withdraw_review` | `rvw withdraw` |
+| Record the reader's choice, close, or both | `record_review_decision` | `rvw decide` |
+| List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
+| Start a published discussion | `start_thread` | `rvw thread start` |
+| Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
+| Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
+| Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
+| Read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
+| Find settings; change or unset several in one batch | `find_settings`, `change_settings` | `rvw config search`, `set` |
+| Get one setting, list settings, unset one | none: use `find_settings` with `keys` or `modified`, and `change_settings` with no value | `rvw config get`, `list`, `unset` |
+| Settings registry, change log, undo; what agents are told | none | `rvw config schema`, `log`, `undo`; `rvw guidance show` |
+| Check a commit against an answer | none: run by a hook or script | `rvw gate` |
+| Open a path for exploration | none | `rvw <path>[:line] [--at] [--compare] [--browser]` |
+| Install, uninstall, browser sessions, serve, stop, open, the MCP server | none: done by a person or script | `rvw install`, `uninstall`, `sessions [revoke]`, `serve`, `stop`, `open`, `mcp` |
+
+A new operation goes into `crates/server/src/operations.rs` and into this table.
+
+## Rules across tools
+
+**Sessions.** A session is a name an agent chooses so its work hangs together; the agent token is
+what authenticates. Use one stable name, so claims and keys survive reconnecting and moving between
+MCP and the command line. Settings
+commands run from the command line without a session are recorded as `command_line`.
+
+**Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
+withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed
+call leaves its key free. After a review is
+removed, a retry reports the removal instead of recreating it. Without a key each call runs anew.
+
+**State.** State is the truth and events are notifications: the later event wins, and `get_review`
+always returns the current state. A failed call changes nothing it touched. A call that names a
+`revision` needs the latest one; an older revision, a withdrawn or closed review, or a list
+replaced in the meantime fails as a conflict and changes nothing.
+
+**Policy.** A repository can require a blocking review for itself or for paths a revision touches.
+A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
+
+**The cursor.** Pass back the cursor from your last wait. It keeps a position per review and
+repository, because one position would lose events when the watched set changes: a review it has
+not seen starts from its beginning, a repeated cursor replays the same events, and it never expires.
+
+**Paths.** MCP needs absolute paths; the command line resolves relative ones from its
+directory. A directory inside a working tree selects that tree's root, and file paths are relative
+to it. Linked worktrees have their own reviews, lists and gates. Reviews, guidelines and the gate
+need a Git working tree; reading lists, open threads and repository waits also work in a plain
+directory. The filesystem root, the home directory and missing directories are refused.
+
+**Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
+a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
+as `found`, `corrected` or `unverified`. An unverified place cannot be opened.
+
+**What stays with the reader.** Drafts, individual check-offs, held comments and answers still in
+the undo window are private; agents see published comments and delivered answers. An agent may
+record the reader's decision, or resolve and reopen threads, at the reader's request. Items the
+reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners)).
+
+**Feedback.** Feedback arrives by waiting, the usual way for a blocking review, or later through
+`list_reviews` with `open_threads`, for non-blocking work and comments made outside a review. Run
+long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
+depends on server notifications, sampling, tasks or input requests, because client support varies.
+
+**What agents are told** is configuration
+([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Changed
+instructions and tool descriptions reach clients that connect afterwards; changed guidelines are
+seen at once.
+
+**Settings.** A batch is validated whole and applied together; a refused value comes with the
+accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait
+for a restart and say `restart: true`. `repo` (`--repo`) scopes a change to that repository. Undo
+by change id, so agents do not undo each other; an undo is refused, naming the later change, if
+the setting changed since.
+
+**The gate** ([D4](decisions/reviews.md#d4-enforcing-a-blocking-review)). `rvw gate` needs the review,
+revision and option, because option ids are local to a revision. It allows only that answer on
+the latest revision of a review in this repository whose tree matches the commit, with no pending
+blocking review of that tree. Withdrawn never passes, closing keeps the answer, an answer in its
+undo window counts as pending, and a rebase or squash that keeps the files still matches.
+
+Snapshots with omissions follow [requirements.md](requirements.md). `pre-push` is the dependable
+hook; `pre-merge-commit` skips fast-forward merges and hand-resolved conflicts, and the gate does
+not work in hosted CI.
+
+**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed.
+
+## Limits an agent can hit
+
+Limits held in settings are named by key; `find_settings` gives the value and range.
+
+| Limit | Value or setting | What happens |
+| --- | --- | --- |
+| A line to `rvw mcp`, a command's `--input` | 2 MiB | The line gets a parse error and the shim reads on; the command fails |
+| A call | 90 s | The call fails; a write that timed out has an unknown outcome, so retry it with its key |
+| A held wait | `server.wait_ms` | Returns `timed_out: true` with the same cursor |
+| Events per wait | 100 | `more: true`; wait again at once |
+| Every wait slot busy | `server.retry_ms` | The wait returns nothing new after that pause; wait again |
+| A thread claim | `review.claim_ms` | Lapses without activity; the session's activity, a wait included, renews it |
+| The reader's undo window | `review.undo_ms` | While an answer is held, decide, close and mode changes conflict |
+| Line ranges per item | 256 (`lines` plus `base_lines`) | The item is refused |
+| A thread anchor's quoted text | 64 KiB | Refused |
+| Places per `show` or notes per `annotate`; a `contains` or `lacks` filter | 1–256; 4,096 bytes | Refused |
+| Correcting a quote's position | within 80 lines | Otherwise the place is `unverified` |
+| Viewer windows waiting to open | 64 | The next launch fails |
+| Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
+| A repository settings file | 256 KiB | The file is ignored with a warning |

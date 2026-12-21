@@ -24,9 +24,12 @@ static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
 });
 
 pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
-    if n.receiver.is_some()
+    if n.receiver.is_some() && n.role != Role::Key
         || n.kind != OccurrenceKind::Reference
-        || matches!(n.role, Role::Label | Role::Macro)
+        || matches!(
+            n.role,
+            Role::Label | Role::Lifetime | Role::Macro | Role::Member
+        )
     {
         return None;
     }

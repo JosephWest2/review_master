@@ -1,0 +1,80 @@
+# Performance budgets
+
+These are the targets for a desktop machine and snapshots of up to 50,000 files. `AGENTS.md`
+("The design") says what they mean for a change. CI runs the behavioural tests with no
+wall-clock threshold, because timing depends on the machine. The numbers come from runs on one
+machine and are recorded here.
+
+Method: Linux release builds on an Intel Core i5-13600KF with Chrome at 1440×900, on two trees,
+Git (about 5,000 files) and Rust (about 50,000 files). Times are median / p95 / max in
+milliseconds unless a row says otherwise.
+
+## Measured
+
+| Budget | Target | Git | Rust | Misses, Git / Rust | Measured |
+| --- | --- | --- | --- | --- | --- |
+| Open a link from a chat window, client not loaded | 500 ms to paint | 197.05 / 423.20 / 3556.80 | 217.85 / 343.60 / 349.20 | 1 / 0 | 2026-12-13, a77cdb08 |
+| Open a prefetched file from the reading list | 50 ms to paint | 19.30 / 44.80 / 51.20 | 19.50 / 39.60 / 76.20 | 1 / 1 | 2026-12-13, a77cdb08 |
+| Open a cold 5,000-line file | 150 ms to paint | 73.05 / 148.70 / 170.10 | 114.25 / 183.50 / 203.60 | 1 / 5 | 2026-12-13, a77cdb08 |
+| Open rendered Markdown, 2,000 lines | 150 ms to paint | 71.00 / 130.50 / 163.70 | 112.80 / 192.00 / 210.30 | 1 / 5 | 2026-12-13, a77cdb08 |
+| Mark matches in a 20,000-line file | 50 ms from the keystroke | 24.66 / 43.92 / 53.31 | 29.06 / 72.91 / 227.88 | 1 / 4 | 2026-12-13, a77cdb08 |
+| First snapshot search result | 200 ms | 60.90 / 82.20 / 93.00 | 93.75 / 135.30 / 720.30 | 0 / 1 | 2026-12-13, a77cdb08 |
+| Scroll a 20,000-line file | No frame with more than 16 ms of main-thread work | 2.90 / 9.57 / 25.23 main-thread work | 3.16 / 9.68 / 18.94 main-thread work | Missed: 2 / 3 of 720 frames | 2026-12-13, a77cdb08 |
+| Mark the code under the pointer | Next frame, no request | 1.45 / 5.29 / 19.42 | 1.30 / 1.47 / 1.73 | 9 / 0 of 120 | 2026-12-13, a77cdb08 |
+| Open a comment blurb at the pointer | Next frame | 11.64 / 17.64 / 28.64 | 8.39 / 15.27 / 15.77 | 0 / 0 | 2026-12-13, a77cdb08 |
+| Show an agent's location list | 100 ms from the tool call to the list on screen | 18.20 / 33.39 / 47.21 | 13.88 / 21.25 / 47.47 | 0 / 0 | 2026-12-13, a77cdb08 |
+| Build the index cold, seconds | 10 s (5,000 files) or 90 s (50,000 files), UI not blocked | 1.06 median | 5.54 median | not recorded | 2026-12-15, 51cb8579 |
+| Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 5.50 median | 3.78 median | not recorded | 2026-12-15, 51cb8579 |
+| Ready definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
+| Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | 2026-12-13, a77cdb08 |
+| Submit 20 files and 5,000 changed lines | 1 s | 86.92 / 92.91 / 455.54 | 355.24 / 394.87 / 403.23 | 0 / 0 | 2026-12-13, a77cdb08 |
+| Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | 2026-12-13, a77cdb08 |
+
+- The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
+  or misses recorded.
+- Scroll: the budget counts main-thread work, the part the harness can attribute to the
+  application. No row was blank in 720 samples per tree.
+- The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
+  model. The provider's time before the tool call is outside the budget.
+- Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
+  is released; the next navigation request rebuilds it.
+
+## Other budgets
+
+| Budget | Target | Latest | Measured |
+| --- | --- | --- | --- |
+| Client JavaScript at startup, compressed | Under 200 KB | 65,537 bytes at gzip level 9 | 2026-12-15, 5d2ecaa5 |
+| Setup from install to first review | One command, `rvw install`, no configuration | Passes in every `make acceptance` run | — |
+
+The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded
+frames and the server binary.
+
+## Not yet measured
+
+- **Dictation:** first partial text within 500 ms of starting to speak, with a local provider.
+  Voice is not built.
+- **Other browsers:** the viewer budgets apply in Electron and in a paired browser (Chromium,
+  Firefox, WebKitGTK, Safari on macOS). Only Chrome and Electron have been timed.
+- **macOS:** nothing here has been timed on macOS hardware. macOS CI runs the workflows untimed.
+
+## Navigation accuracy bar (proposed)
+
+The bar a language must meet to be called first class. No language has been measured against
+it yet; the sample so far is pooled across ten languages.
+
+- Wrong jumps stay under 1% of jumps made. The share of identifiers that jump at all is
+  reported, with no bar.
+- For names defined in the repository, the right definition is jumped to or listed first in at
+  least 85% of cases, and jumped to or in the first five in at least 95%.
+- Names defined outside are reported as outside, or shown as clearly marked best matches, in at
+  least 90%. The warm lookup time is the fetched-list row above.
+- The error rate is counted over jumps, not all identifiers, so refusing to jump cannot pass.
+  No wrong jump in 200 shows only under 1.5%; showing under 1% takes at least 300 jumps per
+  language with none wrong. The first 200 per language find the kinds of failure.
+- A person settles an answer in doubt. References, and go to implementation where it exists,
+  are measured separately with no threshold yet.
+
+Latest pooled sample (2026-12-13, a77cdb08): 368 hand-checked uses on changed lines in ten
+languages gave 172 direct jumps with 0 wrong. Of 265 names defined in the repository, 244 (92%)
+were first and 260 (98%) were in the first five. Of 103 external names, 60 (58%, under the 90%
+bar) were flagged.

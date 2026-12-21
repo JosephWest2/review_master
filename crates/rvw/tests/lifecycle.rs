@@ -15,6 +15,32 @@ use tempfile::TempDir;
 struct Home {
     root: TempDir,
     bin: TempDir,
+    watchdog: Child,
+}
+
+/// Stop the daemon and remove the home if the test process dies without
+/// dropping it (SIGKILL, a signal to its process group, Ctrl-C). The helper has
+/// its own session, so those signals miss it. Its stdin reaches end of file
+/// when the test process exits; `Drop` writes a line first to dismiss it.
+/// It acts only on the paths it is given and with that home's environment.
+fn watchdog(bin: &Path, root: &Path) -> Child {
+    use std::os::unix::process::CommandExt;
+    const SCRIPT: &str = r#"trap '' HUP INT TERM
+read line && exit 0
+[ -d "$2" ] && HOME="$2" XDG_DATA_HOME="$2" RVW_PORT=0 PATH= "$1/rvw" stop
+rm -rf "$2" "$1""#;
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", SCRIPT, "watchdog"])
+        .args([bin, root])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and the only call before exec.
+    unsafe { command.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into)) };
+    command.spawn().unwrap()
 }
 
 impl Home {
@@ -32,9 +58,12 @@ impl Home {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let watchdog = watchdog(bin.path(), root.path());
         Self {
-            root: tempfile::tempdir_in("/tmp").unwrap(),
+            root,
             bin,
+            watchdog,
         }
     }
 
@@ -95,6 +124,10 @@ impl Drop for Home {
         if self.data().join("daemon.sock").exists() {
             let _ = self.command().arg("stop").output();
         }
+        if let Some(mut stdin) = self.watchdog.stdin.take() {
+            let _ = stdin.write_all(b"done\n");
+        }
+        let _ = self.watchdog.wait();
     }
 }
 
@@ -143,6 +176,34 @@ fn occupied_port_does_not_prevent_help_or_isolated_startup() {
     home.stop();
 }
 
+/// Command help reads each field's text from the operation schema, so MCP and
+/// the command line cannot drift apart.
+#[test]
+fn command_help_uses_the_schema_field_descriptions() {
+    let home = Home::new();
+    for (command, field) in [
+        ("submit", "head"),
+        ("submit", "base"),
+        ("revise", "base"),
+        ("wait", "until"),
+        ("wait", "session"),
+        ("decide", "key"),
+    ] {
+        let op = rvw_server::operations::OPERATIONS
+            .iter()
+            .find(|op| op.command == command)
+            .unwrap();
+        let schema = op.input();
+        let text = schema["properties"][field]["description"].as_str().unwrap();
+        let help = success(home.command().args([command, "--help"]).output().unwrap());
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            words(&help).contains(&words(text)),
+            "{command} {field}: {help}"
+        );
+    }
+}
+
 #[test]
 fn concurrent_start_and_stop() {
     let home = Home::new();
@@ -181,6 +242,22 @@ fn concurrent_start_and_stop() {
     assert_eq!(fs::read_to_string(token).unwrap(), original);
     home.stop();
     assert!(server.wait().unwrap().success());
+}
+
+/// A killed test runs no `Drop`. Its watchdog still stops the daemon and
+/// removes the home and the binary copy (#362).
+#[test]
+fn watchdog_cleans_up_after_a_test_that_dies() {
+    let mut home = Home::new();
+    success(home.command().output().unwrap());
+    let (_, address) = home.connect();
+    // Closing stdin without the dismissal line is what the helper sees when
+    // the test process dies.
+    drop(home.watchdog.stdin.take());
+    assert!(home.watchdog.wait().unwrap().success());
+    assert!(TcpStream::connect(address).is_err());
+    assert!(!home.root.path().exists());
+    assert!(!home.bin.path().exists());
 }
 
 #[test]

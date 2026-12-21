@@ -267,6 +267,7 @@ impl<'a> Sources<'a> {
         index: &RwLock<Index>,
         cargo: &CargoManifests<'a>,
         cancel: impl Fn() -> bool,
+        parse_time: Option<Duration>,
     ) -> anyhow::Result<RustIncludes<'a>> {
         let mut includes = RustIncludes::default();
         if !self.has_rust {
@@ -506,8 +507,7 @@ impl<'a> Sources<'a> {
                 if let Some(bytes) = reader.contents(snapshot, &[path])?.pop().flatten()
                     && let Ok(text) = std::str::from_utf8(&bytes)
                     && !text.contains('\0')
-                    && let Ok(symbols) =
-                        Grammar::Rust.symbols(text, Instant::now() + Duration::from_millis(500))
+                    && let Ok(symbols) = Grammar::Rust.symbols(text, super::deadline(parse_time))
                 {
                     record(&symbols);
                     continue;

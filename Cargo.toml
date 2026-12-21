@@ -12,3 +12,8 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+
+# Each command that needs the daemon hashes its own executable. Keep that
+# hash fast in debug builds, where blake3's C code is otherwise unoptimised.
+[profile.dev.package.blake3]
+opt-level = 3

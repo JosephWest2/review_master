@@ -77,16 +77,23 @@ function dbusNotices(dir) {
 function crate(pkg) {
   const { name, version, license, repository } = pkg;
   const dir = dirname(pkg.manifest_path);
-  let source = `https://crates.io/crates/${name}/${version}`;
+  // A git dependency is pinned by the commit after `#` in its source.
+  const commit = pkg.source.startsWith("git+") && pkg.source.split("#")[1];
+  let source = commit
+    ? `${repository}/tree/${commit}`
+    : `https://crates.io/crates/${name}/${version}`;
   if (name.startsWith("tree-sitter-") && name !== "tree-sitter-language") {
-    const { git } = JSON.parse(read(join(dir, ".cargo_vcs_info.json")));
+    const sha1 = commit || JSON.parse(read(join(dir, ".cargo_vcs_info.json"))).git.sha1;
     const queries = [
       name === "tree-sitter-md"
         ? "tree-sitter-markdown/queries/highlights.scm"
         : "queries/highlights.scm",
     ];
     if (name === "tree-sitter-javascript") queries.push("queries/highlights-jsx.scm");
-    source += `\nGrammar and highlight queries: ${repository}/tree/${git.sha1}\n${queries.join("\n")}`;
+    source += `\nGrammar and highlight queries: ${repository}/tree/${sha1}\n${queries.join("\n")}`;
+    if (name === "tree-sitter-go") {
+      source += "\nReview Master adds type captures for the operand of new and make and a lone type argument.";
+    }
     if (name === "tree-sitter-typescript") {
       source +=
         "\nReview Master adjusts the parameter capture and combines this query with JavaScript.";

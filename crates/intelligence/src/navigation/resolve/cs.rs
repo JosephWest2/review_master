@@ -96,7 +96,7 @@ impl Index {
             Some("this") if !n.qualified => lookup.this_member(site, n, count),
             Some(path) => {
                 let scope = lookup.path(site, path)?.container()?;
-                lookup.direct(f, &scope, &n.name, count, Role::Type)
+                lookup.direct(f, &scope, &n.name, count, n.role)
             }
             None => lookup.simple(site, &n.name, count, n.role, false),
         }?;
@@ -105,6 +105,11 @@ impl Index {
         }
         match binding {
             Binding::Definitions(mut hits) => {
+                if let ([hit], None) = (&hits[..], &n.receiver)
+                    && let Some(color) = lookup.color(site, n, *hit)
+                {
+                    return Some(color);
+                }
                 hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
                 let badge = if self.incomplete || lookup.remaining == 0 {
                     Badge::BestMatches
@@ -128,6 +133,128 @@ impl Index {
     }
 }
 
+// It comes before its scope, which starts after its parameter list.
+pub(super) fn primary(f: &File, d: &Definition) -> bool {
+    f.symbols.grammar == Grammar::CSharp
+        && d.kind == Kind::Parameter
+        && f.symbols.names[d.pos as usize].byte < d.scope.start
+}
+
+pub(super) fn outside_primary(f: &File, n: &Occurrence, d: &Definition) -> bool {
+    let skip = &f.symbols.csharp.outside_primary;
+    primary(f, d) && skip.binary_search(&n.byte).is_ok()
+}
+
+// The member access after a value named like its type: `Color.Red`.
+fn type_named<'a>(f: &'a File, n: &Occurrence, d: &Definition) -> Option<&'a Occurrence> {
+    let names = &f.symbols.names;
+    let next = names.get(names.binary_search_by_key(&n.byte, |o| o.byte).ok()? + 1)?;
+    (d.hint.as_deref() == Some(&*n.name) && next.receiver.as_deref() == Some(&*n.name))
+        .then_some(next)
+}
+
+// Where used also keeps a use in another part of the partial type that no
+// declaration there claims, which the compiler can bind to a
+// primary-constructor parameter but go-to does not answer.
+pub(super) fn primary_use(i: &Index, f: &File, d: &Definition, o: &File, n: &Occurrence) -> bool {
+    let skip = &o.symbols.csharp.outside_primary;
+    primary(f, d)
+        && n.receiver.is_none()
+        && n.kind == OccurrenceKind::Reference
+        && skip.binary_search(&n.byte).is_err()
+        && if o.path != f.path || !d.scope.contains(&n.byte) {
+            let own = f.symbols.csharp.scope(f.symbols.names[d.pos as usize].byte);
+            let at = o.symbols.csharp.scope(n.byte);
+            let ty = own.owner.rsplit(['.', '`']).nth(1).unwrap_or_default();
+            at.namespace == own.namespace
+                && at.owner == own.owner
+                && (o.named(ty)).any(|t| t.kind == Kind::Type && t.signature.contains("partial "))
+                && !matches!(i.resolve(o, n, false), Answer::Jump { .. })
+        } else {
+            false
+        }
+}
+
+impl Index {
+    // Members any base type could supply. Constructors are never inherited.
+    fn cs_inherited<'a>(
+        &'a self,
+        file: &'a File,
+        name: &'a str,
+        count: u32,
+        role: Role,
+    ) -> impl Iterator<Item = Hit<'a>> {
+        self.candidates(file, name).filter(move |(other, d)| {
+            d.owner
+                .as_deref()
+                .is_some_and(|owner| d.kind != Kind::Method || owner != name)
+                && accepts(Grammar::CSharp, role, d.kind)
+                && other.cs_accepts(d, count)
+        })
+    }
+
+    // Where used for a primary-constructor parameter keeps a use whose answer
+    // is the parameter, alone or in a list.
+    pub(super) fn resolves_to(&self, f: &File, n: &Occurrence, d: &Definition) -> bool {
+        let at = f.symbols.names[d.pos as usize].span;
+        let is = |t: &Location| {
+            t.path == f.path && t.span.line == at.line && t.span.columns == at.columns
+        };
+        match self.resolve(f, n, false) {
+            Answer::Jump { target, .. } => is(&target),
+            Answer::Matches { targets, .. } => targets.iter().any(is),
+            _ => false,
+        }
+    }
+
+    // A member of a primary-constructor parameter's type, or of a type nested
+    // in it, hides the parameter in a member body and at its own declaration.
+    pub(super) fn csharp_member_over<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        param: Hit<'a>,
+    ) -> Option<Answer<'a>> {
+        let d = param.1;
+        let byte = f.symbols.names[d.pos as usize].byte;
+        let definition = n.kind == OccurrenceKind::Definition;
+        let site = Site {
+            file: f,
+            byte: n.byte,
+            in_using: false,
+            definition,
+        };
+        let mut lookup = Lookup {
+            index: self,
+            remaining: 1024,
+            uncertain: false,
+        };
+        if let Some(color) = lookup.color(site, n, param) {
+            return Some(color);
+        }
+        if !primary(f, d) || byte == n.byte || !definition && n.body_start <= d.scope.start {
+            return None;
+        }
+        let facts = &f.symbols.csharp;
+        let own = facts.scope(byte);
+        let mut scope = site.scope().clone();
+        let until = own.owner.rfind('.')?;
+        let count = facts.arity(n.byte);
+        match lookup.enclosing(site, &mut scope, &n.name, count, n.role, until) {
+            // The full lookup reaches the same member first.
+            Some(_) => self.csharp_definitions(f, n),
+            _ if lookup.uncertain => {
+                let inherited = self.cs_inherited(f, &n.name, count, n.role);
+                Some(answer(
+                    [param].into_iter().chain(inherited).collect(),
+                    Badge::BestMatches,
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
 struct Lookup<'a> {
     index: &'a Index,
     // A directive may itself use an alias from an outer namespace. Bound
@@ -138,6 +265,41 @@ struct Lookup<'a> {
 }
 
 impl<'a> Lookup<'a> {
+    // A value named like its type is the type before a static member, nested
+    // type or enum member, and the value before an instance member. Where the
+    // tree shows neither, it may be either. None keeps the value.
+    fn color(&mut self, site: Site<'a>, n: &'a Occurrence, value: Hit<'a>) -> Option<Answer<'a>> {
+        let next = type_named(site.file, n, value.1)?;
+        let types = match self.path(site, &n.name) {
+            Some(Binding::Definitions(types)) => types,
+            // Elsewhere a type the tree lacks is rarely in scope at all.
+            _ if !primary(value.0, value.1) => return None,
+            _ => Vec::new(),
+        };
+        let count = site.file.symbols.csharp.arity(next.byte);
+        let scope = Binding::Definitions(types.clone()).container();
+        let members = scope.and_then(|s| self.direct(site.file, &s, &next.name, count, next.role));
+        // The signature is the declaration's line, which may hold others.
+        let fixed = |(_, d): &Hit| {
+            let head = d.signature.split(&*next.name).next().unwrap_or_default();
+            let head = head.rsplit([';', '{']).next().unwrap_or_default();
+            matches!(d.kind, Kind::Type | Kind::Constant)
+                || head
+                    .split_whitespace()
+                    .any(|w| w == "static" || w == "const")
+        };
+        match members {
+            Some(Binding::Definitions(m)) if !self.uncertain && m.iter().all(fixed) => {
+                Some(answer(types, Badge::Resolved))
+            }
+            Some(Binding::Definitions(m)) if !self.uncertain && !m.iter().any(fixed) => None,
+            _ => Some(answer(
+                [value].into_iter().chain(types).collect(),
+                Badge::BestMatches,
+            )),
+        }
+    }
+
     fn direct(
         &self,
         from: &'a File,
@@ -164,7 +326,7 @@ impl<'a> Lookup<'a> {
                 found.namespace == scope.namespace
                     && found.owner == scope.owner
                     && (scope.owner.is_empty() || found.file_local == scope.file_local)
-                    && accepts(role, d.kind)
+                    && accepts(Grammar::CSharp, role, d.kind)
                     && other.cs_accepts(d, count)
             })
             .take(LIMIT + 1)
@@ -271,6 +433,37 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    // Walk out through enclosing types while the owner is longer than `until`.
+    fn enclosing(
+        &mut self,
+        site: Site<'a>,
+        scope: &mut Scope,
+        name: &'a str,
+        count: u32,
+        role: Role,
+        until: usize,
+    ) -> Option<Binding<'a>> {
+        while scope.owner.len() > until {
+            if let Some(hit) = self.member(site, scope, name, count, role) {
+                return Some(hit);
+            }
+            // An inherited member would win before we leave this type.
+            // We don't resolve base chains, so keep possible members in the list.
+            if self.index.cs_derived.contains(scope)
+                && self
+                    .index
+                    .cs_inherited(site.file, name, count, role)
+                    .next()
+                    .is_some()
+            {
+                self.uncertain = true;
+                return None;
+            }
+            scope.owner.truncate(scope.owner.rfind('.')?);
+        }
+        None
+    }
+
     fn simple(
         &mut self,
         site: Site<'a>,
@@ -280,27 +473,12 @@ impl<'a> Lookup<'a> {
         alias_only: bool,
     ) -> Option<Binding<'a>> {
         let mut scope = site.scope().clone();
-        while !scope.owner.is_empty() {
-            if !alias_only && let Some(hit) = self.member(site, &scope, name, count, role) {
-                return Some(hit);
-            }
-            // An inherited member would win before we leave this type.
-            // We don't resolve base chains, so keep possible members in the list.
-            if !alias_only
-                && self.index.cs_derived.contains(&scope)
-                && self.index.candidates(site.file, name).any(|(other, d)| {
-                    // Constructors are never inherited.
-                    d.owner
-                        .as_deref()
-                        .is_some_and(|owner| d.kind != Kind::Method || owner != name)
-                        && accepts(role, d.kind)
-                        && other.cs_accepts(d, count)
-                })
-            {
-                self.uncertain = true;
-                return None;
-            }
-            scope.owner.truncate(scope.owner.rfind('.')?);
+        if alias_only {
+            scope.owner.clear();
+        } else if let Some(hit) = self.enclosing(site, &mut scope, name, count, role, 0) {
+            return Some(hit);
+        } else if self.uncertain {
+            return None;
         }
         loop {
             if !alias_only && let Some(hit) = self.direct(site.file, &scope, name, count, role) {

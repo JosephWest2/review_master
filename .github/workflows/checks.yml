@@ -1,0 +1,101 @@
+name: Checks
+
+# The steps shared by the Linux workflow (ci.yml) and the macOS workflow (macos.yml).
+# Concurrency is set by the callers.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: Runner label to check on.
+        required: true
+        type: string
+      ref:
+        description: Commit, branch or tag to check. Empty checks the commit that triggered the caller.
+        required: false
+        type: string
+        default: ""
+      save-rust-cache:
+        description: Save the Rust build cache after the run. Only runs on main save it, so pull requests restore main's cache and the repository stays within its cache quota.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          lfs: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            client/package-lock.json
+            desktop/package-lock.json
+      - run: rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ inputs.save-rust-cache }}
+      - run: make lint
+      - run: make test
+      - name: Exercise the pre-2.45 transport guard with Ubuntu's Git
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          version=$(apt-cache madison git | awk '$3 ~ /^1:2[.]43[.]/ {print $3; exit}')
+          test -n "$version"
+          (
+            cd "$RUNNER_TEMP"
+            apt-get download "git=$version"
+            dpkg-deb -x git_*.deb distro
+          )
+          export PATH="$RUNNER_TEMP/distro/usr/bin:$PATH"
+          git --version
+          cargo test --locked -p rvw-git
+      - run: make build
+      - run: make notices
+      - name: Install X11 test tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
+      - name: Let the packaged Chromium sandbox create its user namespace
+        run: |
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true) == 1 ]]; then
+            # Scope the profile to the tests' private installation directories.
+            parent=$(mktemp -d /tmp/rvw-ci.XXXXXX)
+            profile="$parent/desktop.profile"
+            cat > "$profile" <<PROFILE
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile review-master-test "$parent/rvw-??????/Local Apps/lib/review-master/review-master" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -a "$profile"
+            echo "RVW_TEST_PARENT=$parent" >> "$GITHUB_ENV"
+          fi
+      - name: Test the packaged desktop application
+        id: desktop
+        env:
+          DEBUG: pw:browser
+        run: make desktop-test
+      # Acceptance runs whenever the desktop tests ran, so a desktop failure does not hide
+      # an acceptance result. The job still fails if either fails.
+      - name: Run the acceptance workflow
+        if: ${{ !cancelled() && steps.desktop.outcome != 'skipped' }}
+        env:
+          DEBUG: pw:browser
+        run: make acceptance
+      - name: Remove the sandbox profile
+        if: always()
+        run: |
+          if [[ -n ${RVW_TEST_PARENT:-} ]]; then
+            sudo apparmor_parser -R "$RVW_TEST_PARENT/desktop.profile"
+            rm -rf "$RVW_TEST_PARENT"
+          fi

@@ -1,7 +1,7 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
 use super::*;
 impl Index {
-    fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
+    pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
         if let Some(root) = &self.go_module {
             if module == root {
                 return Some("");
@@ -20,10 +20,123 @@ impl Index {
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
+                && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
                 && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())
+    }
+
+    /// The module file that a Python `from pkg import sub` names, when the
+    /// package neither declares nor rebinds a `sub` and `pkg/sub/__init__.py`
+    /// or `pkg/sub.py` is in the snapshot. As in Python, the package wins.
+    pub(super) fn python_submodule(&self, f: &File, i: &Import) -> Option<&File> {
+        if f.symbols.grammar != Grammar::Python || matches!(&*i.name, "" | "*") {
+            return None;
+        }
+        if self
+            .candidates(f, &i.name)
+            .any(|(other, d)| module_matches(self, f, other, d, i))
+        {
+            return None;
+        }
+        let dir = directory(&f.path);
+        // An import in the package, or a star import, can rebind the name.
+        // `from . import sub` in the package binds the same submodule.
+        let rebinds = python_stems(dir, &i.module).into_iter().any(|stem| {
+            self.paths
+                .get(&format!("{stem}/__init__.py"))
+                .is_some_and(|&id| {
+                    let package = &self.files[id];
+                    package.symbols.uncertain_bindings
+                        || package.symbols.imports.iter().any(|p| {
+                            python::binding(&p.alias) == i.name
+                                && !(p.name == i.name
+                                    && p.alias == i.name
+                                    && python_stems(directory(&package.path), &p.module)
+                                        .contains(&stem))
+                        })
+                })
+        });
+        if rebinds {
+            return None;
+        }
+        let module = if i.module.ends_with('.') {
+            format!("{}{}", i.module, i.name)
+        } else {
+            format!("{}.{}", i.module, i.name)
+        };
+        python_stems(dir, &module)
+            .into_iter()
+            .find_map(|stem| {
+                (self.paths.get(&format!("{stem}/__init__.py")))
+                    .or_else(|| self.paths.get(&format!("{stem}.py")))
+            })
+            .map(|&id| &self.files[id])
+    }
+
+    /// Whether Python import `i` can answer for `n`, a name in the module
+    /// path of import `path`: it binds the module the path names up to `n`,
+    /// or `n` ends the path and `i` imports a member of that module, such as
+    /// `from socket import socket`, that is not itself a submodule.
+    pub(super) fn binds_path_module(
+        &self,
+        f: &File,
+        n: &Occurrence,
+        path: &Import,
+        i: &Import,
+    ) -> bool {
+        let end = (n.byte - path.path.start) as usize + n.name.len();
+        let Some(prefix) = path.module.get(..end).filter(|p| p.ends_with(&*n.name)) else {
+            return false;
+        };
+        let dir = directory(&f.path);
+        let named = python_stems(dir, prefix);
+        let same = |module: &str| python_stems(dir, module).iter().any(|s| named.contains(s));
+        match &*i.name {
+            "*" if i.alias == i.module => same(i.module.split('.').next().unwrap_or_default()),
+            "*" => same(&i.module),
+            name if same(&format!(
+                "{}{}{name}",
+                i.module,
+                if i.module.ends_with('.') { "" } else { "." }
+            )) =>
+            {
+                true
+            }
+            _ => {
+                end == path.module.len()
+                    && (std::ptr::eq(i, path) || i.name == n.name.as_ref() && same(&i.module))
+                    && self.python_submodule(f, i).is_none()
+            }
+        }
+    }
+
+    /// The name `from M import N` takes is what that statement imports.
+    /// When it finds neither a declaration nor a submodule, the answer is
+    /// nothing if `M` is in the snapshot or the import is renamed (an
+    /// outside answer there would be about the alias). Otherwise it stays
+    /// outside, and the name answers as an unrenamed import always has.
+    pub(super) fn python_imported<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        i: &'a Import,
+    ) -> Option<Answer<'a>> {
+        let own = self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+        let here = || {
+            let stems = python_stems(directory(&f.path), &i.module);
+            stems.iter().any(|s| {
+                ["py", "pyi"].iter().any(|e| {
+                    self.paths.contains_key(&format!("{s}.{e}"))
+                        || self.paths.contains_key(&format!("{s}/__init__.{e}"))
+                })
+            })
+        };
+        match own {
+            Some(Answer::Outside { .. }) if i.name != i.alias || here() => None,
+            own => own,
+        }
     }
 
     pub(super) fn resolve_imports<'a>(
@@ -41,10 +154,27 @@ impl Index {
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
         let class = f.class_lookup(n, receiver.unwrap_or(name));
+        let mut modules = Vec::new();
+        let mut reexported = false;
         for (origin, i) in imports {
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
+                // `from pkg import sub` then `sub.run()`: a member of the module.
+                if !wild && let Some(module) = self.python_submodule(origin, i) {
+                    let found = module
+                        .named(name)
+                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
+                        .collect::<Vec<_>>();
+                    // The module may re-export the member (#322).
+                    reexported |= found.is_empty();
+                    // Two statements can import the same module.
+                    for d in found {
+                        if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
+                            hits.push((module, d));
+                        }
+                    }
+                }
                 continue;
             }
             if g == Grammar::Go && self.go_path(&i.module).is_none() && !self.incomplete {
@@ -77,7 +207,7 @@ impl Index {
                     let other = &self.files[id];
                     for d in other
                         .named(wanted)
-                        .filter(|d| !d.local && d.owner.is_none() && accepts(n.role, d.kind))
+                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
                     {
                         if hits.len() > LIMIT {
                             return Some(answer(hits, Badge::BestMatches));
@@ -89,7 +219,7 @@ impl Index {
             }
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
-                if !accepts(n.role, d.kind) {
+                if !accepts_use(g, n, d.kind) {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -97,7 +227,7 @@ impl Index {
                     {
                         continue;
                     }
-                } else if !module_matches(f, other, d, i) {
+                } else if !module_matches(self, f, other, d, i) {
                     continue;
                 }
                 found = true;
@@ -112,6 +242,14 @@ impl Index {
                 }
             }
             if !found && !wild {
+                if receiver.is_none()
+                    && let Some(module) = self.python_submodule(origin, i)
+                {
+                    if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
+                        modules.push(module);
+                    }
+                    continue;
+                }
                 unresolved = true;
                 let external = match family(g) {
                     Grammar::Typescript => {
@@ -123,7 +261,14 @@ impl Index {
                     Grammar::Rust => {
                         matches!(i.module.split("::").next(), Some("std" | "core" | "alloc"))
                     }
-                    Grammar::Java | Grammar::Php => true,
+                    // A function the repository's own namespace declares can
+                    // sit behind a `function_exists` guard, which is not read.
+                    Grammar::Php => {
+                        !(i.function
+                            && !i.module.is_empty()
+                            && self.php_namespaces.contains(&i.module))
+                    }
+                    Grammar::Java => true,
                     _ => false,
                 };
                 if external
@@ -145,8 +290,35 @@ impl Index {
                 }
             }
         }
+        if !modules.is_empty() {
+            if let [module] = modules[..]
+                && hits.is_empty()
+                && !unresolved
+                && !self.incomplete
+            {
+                return Some(Answer::Jump {
+                    badge: Badge::Resolved,
+                    target: module.start(),
+                });
+            }
+            let targets = hits
+                .into_iter()
+                .take(LIMIT)
+                .map(|(f, d)| f.location(d))
+                .chain(modules.into_iter().map(File::start))
+                .collect();
+            return Some(Answer::Matches {
+                badge: Badge::BestMatches,
+                targets,
+                truncated: false,
+            });
+        }
         if hits.is_empty() {
             outside
+        } else if reexported {
+            // The declarations found through other imports may not be the
+            // member a module re-exports, so they are not the whole answer.
+            None
         } else {
             Some(answer(
                 hits,
@@ -177,7 +349,7 @@ fn relative(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
+fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Import) -> bool {
     use Grammar::*;
     let m = &*i.module;
     let path = &*other.path;
@@ -208,31 +380,16 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
                 || target.strip_suffix(".js") == Some(stem)
         }
         Python => {
-            let dots = m.len() - m.trim_start_matches('.').len();
-            let module = m[dots..].replace('.', "/");
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
-            if dots > 0 {
-                relative(dir, &format!("{}{module}", "../".repeat(dots - 1))).as_deref()
-                    == Some(stem)
-            } else {
-                stem == module || stem == format!("src/{module}")
-            }
+            python_stems(dir, m).iter().any(|s| s == stem)
         }
         Rust => {
             let mut root = dir.to_owned();
+            let (mut main, mut other) = (false, None);
             let mut parts = m.split("::").peekable();
             match parts.peek() {
                 Some(&"crate") => {
-                    root = dir
-                        .rsplit_once("/src/")
-                        .map(|(p, _)| format!("{p}/src"))
-                        .unwrap_or_else(|| {
-                            if dir.starts_with("src/") {
-                                "src".into()
-                            } else {
-                                dir.into()
-                            }
-                        });
+                    (root, main, other) = crate_root(index, dir);
                     parts.next();
                 }
                 Some(&"self" | &"super") => {
@@ -256,14 +413,68 @@ fn module_matches(f: &File, other: &File, d: &Definition, i: &Import) -> bool {
                 _ => return false,
             }
             let module = parts.collect::<Vec<_>>().join("/");
-            let Some(base) = relative(&root, &module) else {
-                return false;
-            };
-            stem == base
-                || directory(path) == base
-                    && (path.rsplit('/').next() == Some("mod.rs")
-                        || module.is_empty() && path.rsplit('/').next() == Some("lib.rs"))
+            [Some(root), other].into_iter().flatten().any(|root| {
+                let Some(base) = relative(&root, &module) else {
+                    return false;
+                };
+                stem == base
+                    || directory(path) == base
+                        && (path.rsplit('/').next() == Some("mod.rs")
+                            || module.is_empty() && path.rsplit('/').next() == Some("lib.rs"))
+                    || main && module.is_empty() && path == format!("{root}/main.rs")
+            })
         }
         _ => false,
+    }
+}
+
+/// The directory `crate::` names from a file in `dir` by Cargo's default
+/// layout, whether its `main.rs` is the root, and another it may name. Under
+/// `src/bin/`, `examples/`, `tests/` and `benches/`, a directory with a
+/// `main.rs` is one target; any other can be a module of the targets beside it.
+fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
+    let parts = dir.split('/').collect::<Vec<_>>();
+    let package = |i: usize| index.rust_packages.contains(&parts[..i].join("/"));
+    let srcs = || (0..parts.len()).filter(|&i| parts[i] == "src");
+    let src = srcs().rev().find(|&i| package(i)).or(srcs().next());
+    let kind = match src {
+        Some(s) if parts.get(s + 1) == Some(&"bin") => s + 1,
+        Some(s) => return (parts[..=s].join("/"), false, None),
+        None => match parts
+            .iter()
+            .rposition(|p| matches!(*p, "examples" | "tests" | "benches"))
+        {
+            Some(k) => k,
+            None => return (dir.into(), false, None),
+        },
+    };
+    let shared = parts[..=kind].join("/");
+    match parts.get(kind + 1) {
+        Some(name)
+            if index
+                .paths
+                .contains_key(&format!("{shared}/{name}/main.rs")) =>
+        {
+            (format!("{shared}/{name}"), true, None)
+        }
+        Some(_) => match (kind + 2..=parts.len()).rev().find(|&i| package(i)) {
+            Some(i) => (parts[..i].join("/"), false, None),
+            None => (shared, false, Some(dir.into())),
+        },
+        None => (shared, false, None),
+    }
+}
+
+/// The path stems, without an extension, that a Python module name can
+/// denote from a file in `dir`.
+fn python_stems(dir: &str, m: &str) -> Vec<String> {
+    let dots = m.len() - m.trim_start_matches('.').len();
+    let module = m[dots..].replace('.', "/");
+    if dots > 0 {
+        relative(dir, &format!("{}{module}", "../".repeat(dots - 1)))
+            .into_iter()
+            .collect()
+    } else {
+        vec![module.clone(), format!("src/{module}")]
     }
 }

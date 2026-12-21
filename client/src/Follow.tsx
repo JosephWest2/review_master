@@ -462,7 +462,7 @@ export function followCode(
                 {location.target.path}
               </strong>
               <small>
-                {side} · line {cells[0]?.line}
+                {side} · {cells.length ? `line ${cells[0].line}` : "empty file"}
               </small>
               <div class="spacer" />
               <button

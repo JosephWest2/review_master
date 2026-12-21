@@ -205,9 +205,19 @@ fn field(name: &str) -> Value {
         "modified" => json!({"type":"boolean"}),
         "mode" => json!({"enum":["blocking","non_blocking"]}),
         "compare" => json!({"enum":["direct","merge_base"]}),
-        "base" => json!({"type":["string","null"]}),
+        "head" => {
+            json!({"type":"string","description":"Commit, branch or tag to read, or WORKTREE for the working tree as it is now, uncommitted changes included."})
+        }
+        "base" => {
+            json!({"type":["string","null"],"description":"Commit, branch or tag to compare head against. Omit for a reading of head alone, with no comparison."})
+        }
+        "key" => {
+            json!({"type":"string","description":"Retry key. Repeating the call with the same key and input returns the first result instead of acting again; the same key with other input is refused. Keys belong to one session and one tool."})
+        }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
-        "until" => json!({"enum":["any","actionable","response"]}),
+        "until" => {
+            json!({"enum":["any","actionable","response"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. response: only an answer, a close or a withdrawal. any: every event."})
+        }
         "state" => json!({"enum":["addressed","declined","resolved","open"]}),
         "release" => {
             json!({"type":"boolean","description":"Release your session's claim and leave the thread open. Can include a reply without a state change."})
@@ -315,6 +325,16 @@ impl Operation {
         let mut schema = json!({"type":"object","additionalProperties":false,"required":self.required,"properties":{}});
         for key in self.fields() {
             schema["properties"][key] = field(key);
+        }
+        if self.action == Action::Revise {
+            schema["properties"]["base"]["description"] = json!(
+                "Commit, branch or tag to compare head against. Omit to keep the previous revision's base; null removes the comparison."
+            );
+        }
+        if self.action == Action::Wait {
+            schema["properties"]["session"]["description"] = json!(
+                "Watch the reviews this session submitted. It names that session, not the caller."
+            );
         }
         if self.viewer() {
             if self.action == Action::Show {
@@ -425,5 +445,57 @@ impl Operation {
 
     pub fn tool(&self) -> Value {
         json!({"name":self.name,"description":self.description,"inputSchema":self.input(),"outputSchema":self.output(),"_meta":{"rvw/errors":ERRORS}})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn description(action: Action, field: &str) -> String {
+        let op = OPERATIONS.iter().find(|op| op.action == action).unwrap();
+        op.tool()["inputSchema"]["properties"][field]["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// An agent learns these from the schema alone, so losing one is a wrong call.
+    #[test]
+    fn input_schemas_state_the_conventions_an_agent_needs() {
+        for action in [Action::Submit, Action::Revise] {
+            assert!(description(action, "head").contains("WORKTREE"));
+        }
+        assert!(description(Action::Show, "at").contains("working-tree"));
+        assert!(description(Action::Submit, "base").contains("Omit for a reading of head alone"));
+        let revise = description(Action::Revise, "base");
+        assert!(revise.contains("Omit to keep the previous revision's base"));
+        assert!(revise.contains("null removes"));
+        assert!(description(Action::Submit, "head").contains("uncommitted changes included"));
+        let until = description(Action::Wait, "until");
+        for meaning in [
+            "actionable (default)",
+            "leaving out the caller's own actions and what they caused",
+            "response: only an answer, a close or a withdrawal",
+            "any: every event",
+        ] {
+            assert!(until.contains(meaning), "{meaning}");
+        }
+        let session = description(Action::Wait, "session");
+        assert!(session.contains("reviews this session submitted"));
+        assert!(session.contains("not the caller"));
+        for op in OPERATIONS
+            .iter()
+            .filter(|op| op.fields().any(|f| f == "key"))
+        {
+            let key = description(op.action, "key");
+            for meaning in [
+                "same key and input returns the first result",
+                "same key with other input is refused",
+                "Keys belong to one session and one tool.",
+            ] {
+                assert!(key.contains(meaning), "{meaning}");
+            }
+        }
     }
 }

@@ -1,0 +1,114 @@
+# Decisions: platform
+
+## D1: Application shell
+
+**Decision.** Electron, as a thin window around the web client the daemon serves. The same client
+also opens in a paired browser on the same machine.
+
+**Status.** Accepted 2026-12-12; the shell's details (pairing, link handoff, installation) are
+proposed.
+
+**Reason.** From the owner's daily use: an app-mode browser window closes with the browser, is
+hard to find in the window switcher and cannot be brought forward, so links from a chat open new
+tabs. The tool has one window and a launcher, not tabs. Electron's costs (download size, memory,
+packaging) fall on the project, not on the person installing it.
+
+**What would change it.** The client inside Electron missing the scroll, open or cold-link
+[budgets](../budgets.md). The native option would then be reconsidered.
+
+**Alternatives.** A browser tab or app-mode window, for the reasons above. Tauri: it uses the
+system webview, and on Linux WebKitGTK is slower and inconsistent. A native Rust GUI: the viewer,
+selection, comments and accessibility would all be built by hand.
+
+## D2: Code viewer
+
+**Decision.** A custom, virtualized, read-only renderer over rows from the daemon. The framework
+is SolidJS.
+
+**Status.** Accepted 2026-12-12.
+
+**Reason.** There is no text cursor (D15), the code stays solid with boxes over it (D24), tokens
+and rows come from the daemon in pages, and unified and split view share one row model. An editor
+core wants the whole document in the client and brings a cursor model that is not used. SolidJS
+is the lowest-stakes choice, because the viewer does not depend on it.
+
+**What would change it.** The renderer missing the scroll and pointer [budgets](../budgets.md)
+with everything in [the renderer requirements](../requirements.md#the-code-renderer) built. The
+fallback is read-only CodeMirror 6 with removed lines interleaved as text.
+
+**Alternatives.** CodeMirror 6: two-side line numbers and split view would be built on top, and it
+is more than is needed. An existing diff component: it highlights with its own engine, so the
+daemon's tokens are not what is drawn. Monaco: large and built for editing.
+
+## D5: One Rust daemon
+
+**Decision.** One long-running Rust process per user holds all state and serves the HTTP API and
+the web client. The command line and the MCP stdio server are the same binary, talking to it.
+
+**Status.** Accepted as built.
+
+**Reason.** Several agents and windows share the same reviews, caches and events, and one owner of
+the database and caches avoids coordination. Rust because parsing, diffing and indexing are hot
+paths, tree-sitter is native to it, and one binary is easy to install.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** Node or Bun with native addons: the hot paths sit behind a foreign-function
+boundary, and a runtime has to be installed.
+
+## D6: Feedback delivery
+
+**Decision.** An append-only event log that agents long-poll with a cursor, through
+`wait_for_feedback` or `rvw wait`. Agents are advised to run long waits as `rvw wait` in the
+background ([agents.md](../agents.md#rules-across-tools)).
+
+**Status.** Accepted as built. What a background `rvw wait` costs is still to measure. A callback
+URL for orchestrators is not built.
+
+**Reason.** An agent acts only when a tool call returns, and clients handle server-initiated MCP
+messages unevenly. A call that waits is the one mechanism every client supports, and for the agent
+it behaves like push.
+
+**What would change it.** Measured tokens per hour of waiting (each timeout costs a model turn)
+and time to deliver feedback, per client and transport, for the background `rvw wait` and for the
+MCP tasks extension. The tasks extension could then become the default for long waits.
+
+**Alternatives.** Push through server-initiated messages: uneven client support. The MCP tasks
+extension, where clients support it: still to measure.
+
+## D7: Where highlighting happens
+
+**Decision.** In the daemon, with tree-sitter, reusing the parse navigation needs. Tokens are sent
+to the client. Markdown is parsed in the daemon and drawn by the client. Mermaid diagrams are laid
+out by the client, in a sandboxed frame, when they come into view.
+
+**Status.** Accepted as built.
+
+**Reason.** One parser, one set of grammars and one cache, and a smaller client. Native parsing is
+faster, and the result is reused across reviews. Diagram layout stays out of the daemon and out of
+startup.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** Highlighting in the client with TextMate grammars, as Shiki does: often nicer
+out of the box, but a second parser and a larger client.
+
+## D9: Reading repositories
+
+**Decision.** Git does revisions, merge bases, objects, the index, attributes, ignore rules and
+the pin refs. The daemon reads working-tree files itself. The gitoxide crates (`gix-hash`,
+`gix-object`, `gix-imara-diff`) decode, hash and diff. Every Git call runs hardened
+([security.md](../security.md#repository-content-is-untrusted)).
+
+**Status.** Accepted as built, 2026-12-17.
+
+**Reason.** Git is complete and correct for every repository format. One batched process avoids a
+process per read, and a stalled read can be stopped, even during pack decompression. Reading the
+working tree through Git could run a configured clean filter, so the daemon opens those files
+itself, without following symlinks.
+
+**What would change it.** Nothing foreseen.
+
+**Alternatives.** gitoxide for all reads, with Git as the fallback: incomplete for reftable,
+partial clones and SHA-256 when compared. libgit2: a C dependency whose repository handle is hard
+to share across threads.

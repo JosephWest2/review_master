@@ -1,29 +1,53 @@
 # Review Master
 
 Review Master is a local application for code review and exploration. Start with
-`docs/overview.md`. The documents under `docs/` are the source of truth for behaviour.
-`docs/roadmap.md` distinguishes current features from future work. The MVP acceptance
-flow is in `desktop/acceptance.mjs` and results are in `docs/measurements.md`.
-Standalone questions, decisions, plans and other review types are out of scope for now (D34).
+`docs/overview.md`. For what is built, the code and its tests are the source of truth. The
+documents under `docs/` hold what the code cannot say: what a person can do in each area, in
+brief; requirements a change must keep and the reasons that matter; decisions; measurements
+against the budgets; and what is decided about work not yet built. `docs/using.md` holds
+what works today, `docs/roadmap.md` what is next and the open questions. The MVP acceptance flow is in
+`desktop/acceptance.mjs` and results are in `docs/budgets.md`. Standalone questions,
+decisions, plans and other review types are out of scope for now (D34).
 
 ## Building it
 
 - Work is planned and tracked in GitHub issues. The MVP is issue #1, which lists the work items in
   order, what "done" means, and the choices the MVP is built on. Several of those choices are still
-  marked as proposed in `docs/decisions.md`. Build on them as issue #1 says, and keep each behind
-  an interface where that is cheap.
+  marked as proposed in `docs/decisions/README.md`. Build on them as issue #1 says, and keep each
+  behind an interface where that is cheap.
 - One issue is one pull request. The branch name describes the work and carries no tool or vendor
   prefix. The pull request says `Closes #N`, what was built, how it was tested, and anything the
   design left open that had to be decided.
+- An issue or pull request about the built-in parser carries the `parser` label: highlighting,
+  navigation, hover text, the index behind them, and the pages under `docs/parser-support/`.
 - Where code and a document disagree, fix one of them in the same pull request and say which.
-  Where the design leaves a case open, choose the simplest behaviour and write it into the
-  document.
+  Usually that means correcting or deleting the document's sentence. Where the design leaves a
+  case open, choose the simplest behaviour and cover it with a test. Write it into a document
+  only if it is a requirement or a choice someone would otherwise undo.
 - Behaviour comes with tests, and the checks named in the issue pass before a pull request is
   opened. Measurements that an issue asks for go in the pull request as numbers.
 - The installed app uses Git 2.36 or newer for repositories. Keep compilers, language
-  servers and project toolchains out of the runtime requirements. See `docs/zero-setup.md`.
+  servers and project toolchains out of the runtime requirements. See
+  `docs/requirements.md#out-of-the-box`.
 - Keep machine names, user names and home directory paths out of commits, issues and pull
   requests.
+
+## Tests and CI time
+
+A test earns its place by guarding a requirement or a case that real use has shown. The right form
+is the cheapest one that still guards it, and a pull request that makes CI noticeably slower says
+so, with the number.
+
+Tests here grew by habit instead: about 60 processes started to check input validation one case at
+a time, where one table over the shared checks does the same; real 15-second waits; 140,000 real
+files built (about 85 s on each macOS run) where a simulated listing checks the same limit; the
+same reader checks in both Electron and Chrome; one long desktop script whose first failure hides
+the rest; four copies of one Git helper; a test for each edge case a review round constructed
+without evidence from real code; and macOS runs left going after a newer push replaced them.
+
+The directed form is one test per case the feature exists for, such as the navigation fixtures in
+`crates/server/tests/navigation/`: one source file per case. Delete a test that guards nothing a
+requirement or real use needs.
 
 ## Keeping the machine you work on untouched
 
@@ -45,6 +69,14 @@ own client, is in real use. So nothing from this project may touch the real envi
   Desktop entries, URL handlers and icons are written under a temporary prefix.
 - Stop every process you start, and do not launch real agent clients.
 - Leave a shared compiler cache server alone. For an isolated build, set `RUSTC_WRAPPER=` (empty).
+- The machine is usually in use by a person and by other agents. Run builds, comparisons over
+  whole source trees and compiler oracles under a memory and CPU cap that leaves it usable, a few
+  jobs at a time and one tree at a time. Whoever starts several agents puts them under one cap
+  together and limits how many do heavy work at once.
+- A comparison on real code writes tens of gigabytes of dumps and build directories. Remove each
+  as soon as nothing later needs it, and all of them at the end, along with `target/` and
+  `node_modules` in a checkout whose work has merged. Whoever starts agents checks the disk
+  afterwards instead of relying on their reports.
 - Before and after a round of work, check that the real agent client configuration files have no
   entry for this tool, that no `rvw` process is running, that nothing listens on 4810, and that
   the isolated runs had no access to the real keyring. Check isolation without querying it.
@@ -58,37 +90,55 @@ own client, is in real use. So nothing from this project may touch the real envi
 - A finding is a **blocker** when it lets the wrong party act or read, exposes a key, loses or
   corrupts data or configuration, gives a wrong answer silently, fails a "Done when" item of the
   issue, or fails in ordinary use on Linux or macOS. Everything else is a follow-up.
+- A finding that asks for a new parser or navigation case is a follow-up. It stays a blocker when
+  the pull request itself makes an answer wrong that was right, or a list, before, in a form the
+  pull request set out to handle or already handled. A case it did not touch that was already
+  wrong, or a form nobody has shown evidence for, is the follow-up. A new case is taken on with
+  evidence: an example from real code, or a navigation fixture in `crates/server/tests/navigation/`
+  showing the wrong answer. Review findings about forms that searches of real code never showed
+  once produced about 2,300 lines of navigation code.
+- A known wrong answer gets fixed. Where its fix, or any other piece of work, would add a lot of
+  scope, stop and bring the owner what it would cost and why before building it.
 - A fix round fixes blockers and nothing else. Follow-ups go into an issue named for the pull
   request. Bundling small improvements into a fix round has repeatedly produced new regressions,
   and each round's new mechanism is what the next review should look at hardest.
 - A pull request merges, squashed, when a review finds no blockers, `make build test lint` passes
-  on the head, and CI is green on Linux and macOS. macOS is only exercised in CI, so read its
-  result.
+  on the head, and both the Linux check (workflow `CI`) and the macOS check (workflow `macOS`)
+  succeeded on the head commit. A skipped macOS check is not a pass.
+- Linux runs on every push. macOS does not: once review has found no blockers, the agent that
+  will merge adds the `ready-to-merge` label, which starts the macOS run. Each later push to a
+  labelled pull request runs macOS again on the new head. The label does not touch the Linux run.
+  macOS is only exercised in CI, so read its result.
 - Changes to the documents alone go straight to `main`.
 
 ## Development
 
-Images are stored in Git LFS. Before packaging the desktop icon or working with mockups, run
-`git lfs install --local` and `git lfs pull` in the checkout. Keep the image patterns
+Images are stored in Git LFS. Before packaging the desktop icon, run `git lfs install --local` and
+`git lfs pull` in the checkout. Keep the image patterns
 in `.gitattributes` and enable LFS in any CI checkout that uses those files.
 
 Run these commands at the repository root on Linux or macOS. Use Git 2.36+, GNU Make,
 a C/C++ toolchain, rustup and Node 22.12+ with npm. `rust-toolchain.toml` pins Rust 1.95.0
 with rustfmt and Clippy. Make installs the locked client dependencies and rebuilds changed
-assets before Cargo embeds them.
+assets before Cargo embeds them. Cargo fetches the Go grammar from github.com at its pinned
+commit, and the other crates from crates.io.
 Run `make client` before using Cargo or rust-analyzer directly, including after client edits.
 
 | Command | Result |
 | --- | --- |
 | `make build` | Builds the release workspace. `target/release/rvw` includes the browser client. |
 | `make test` | Runs the client and Rust workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
-| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints and TypeScript types. Warnings fail the checks. |
+| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints, TypeScript types and the counts in `docs/parser-support.md`. Warnings fail the checks. |
 | `make notices` | Generates `THIRD-PARTY-NOTICES.txt` with Rust, native library, grammar, query, JavaScript and runtime notices. |
 | `make desktop-install` | Installs the packaged Electron app and a relative command link under `PREFIX`. Use a temporary prefix during development. |
 | `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. |
 | `make acceptance` | Builds a temporary installation, exercises the issue #1 workflow from a fresh home and checks the measurement report. |
 
-CI runs build, test, lint, notices, desktop tests and acceptance on Linux and macOS.
+CI runs build, test, lint, notices, desktop tests and acceptance on Linux for every pull
+request push and every push to `main`. A newer push to a pull request cancels its run in
+progress. The same checks run on macOS once a day against `main`, on a pull request labelled
+`ready-to-merge`, and on request (`gh workflow run macos.yml -f ref=<branch>`). A failing daily
+run opens or comments on an issue assigned to the owner.
 Keep the Cargo, client and desktop lockfiles in version control. The desktop tests use
 Chrome and Electron. Linux needs Xvfb, xauth, xprop and working Chromium sandbox support.
 The acceptance script runs `make desktop-install` itself and limits the application's
@@ -113,44 +163,68 @@ client starts at `client/src/index.tsx`. The code renderer is in `client/src/vie
 `desktop/` holds the Electron shell and end-to-end tests. For client-only work, `npm --prefix client run dev`
 starts Vite after the first build.
 
+## Writing the documents
+
+The documents grew to nearly 10,000 lines that people could not read, mostly through six habits.
+Avoid them:
+
+- a paragraph added for each fix round;
+- an edge case from review recorded as prose instead of as a test or navigation fixture;
+- mechanism, constants and algorithm steps restated from the code;
+- one language's behaviour written into a general page (it belongs on that language's support
+  page, as a row);
+- the same fact stated in several documents;
+- history and superseded text left in place. Git keeps it.
+
+Before adding a sentence, ask whether a reader could get it from the code or a test. If so, leave
+it out. When unsure whether something is needed, leave it out. Most pull requests should change
+no document at all. A pull request changes a document when it adds or changes something a person
+can do, a requirement, a decision, a budget or its latest measurement.
+
+A decision records what was decided, its status, the reason, what would change it, and the
+alternatives considered, each with a short reason where there is one. A measurement records the
+budget, the latest number, its date and commit. A page stays under about 250 lines and a paragraph
+under 6. A page that outgrows that is usually holding something the code already says.
+
 ## The design
 
-- Technology choices are proposals until `docs/decisions.md` marks them accepted. A measurement is
-  what changes one.
+- Technology choices are proposals until `docs/decisions/README.md` marks them accepted. A
+  measurement is what changes one.
 - This repository is public, at `github.com/JosephWest2/review_master`, under the Apache License 2.0.
   Work is planned and tracked in its GitHub issues.
 - Diagrams are Mermaid blocks inside the markdown. Use only `flowchart`, `sequenceDiagram`,
   `stateDiagram-v2` and `erDiagram`, and check every block renders before committing:
   `scripts/check-diagrams`.
-- Keep the documents consistent with each other. A change to the review model usually touches
-  `docs/review-model.md`, `docs/mcp-api.md` and `docs/ui.md`.
+- State each fact in one document and link to it from others. When a change alters a requirement
+  or a decision, update the document that states it.
 - The unit is a snapshot of the code, and a comparison is optional. Nothing in the viewer, the
-  index or the assistant may assume a diff exists. See D13 in `docs/decisions.md`.
+  index or the assistant may assume a diff exists. See D13 in `docs/decisions/README.md`.
 - The answers a review offers are set by its submission. Do not build anything around a fixed
   pair such as accept and reject, or around a verdict on each file. See D18 in
-  `docs/decisions.md`.
+  `docs/decisions/README.md`.
 - Keep the existing boundary between the review store and Git when it helps with code reviews.
-  Design new interfaces around actual code review and exploration needs. See D34 and
-  `docs/extensibility.md`.
+  Design new interfaces around actual code review and exploration needs. See D34 in
+  `docs/decisions/README.md`.
 - Everything works with no configuration. A change that adds a required setting, a required
-  install or a first-run question needs a default that removes it. See `docs/zero-setup.md`.
+  install or a first-run question needs a default that removes it. See
+  `docs/requirements.md#out-of-the-box`.
 - MCP and the `rvw` command line are both first-class interfaces for agents. The command line
   offers every operation. MCP offers the ones an agent uses during a session. Do not describe an
   agent operation as available through MCP only, and list any new operation in the table in
-  `docs/mcp-api.md` that says which are where.
+  `docs/agents.md` that says which are where.
 - Keep mechanism and behaviour apart. Mechanisms (tools, events, the stored model) are fixed and
   few. What agents are told, what answers a review offers and what the defaults are belong in
-  configuration, where a person can change them. See D19 in `docs/decisions.md`.
+  configuration, where a person can change them. See D19 in `docs/decisions/README.md`.
 - Every setting is declared in the settings registry, so that it can be found and changed by an
   agent. Do not design a behaviour that is tunable only through the UI or only through a file. See
-  `docs/configuration.md`.
+  D12 in `docs/decisions/README.md`.
 - Anything written for agents to read or call (tool descriptions, guidelines, errors, prompts,
   schemas) assumes capable, trustworthy agents. State the goal and the reason, and leave the
   method to the agent. Add a rule only for a problem seen repeatedly, and prefer removing rules
-  to adding them. See D17 in `docs/decisions.md`.
+  to adding them. See D17 in `docs/decisions/README.md`.
 - Describe behaviour the way an application has it, not the way a legal document words it. "The
   assistant is off until you set up a connection" is the style. Consent dialogs, confirmations
   on settings and lists of things the program promises not to do are not. Settings are changed
   freely by the person and by agents, with no confirmation step (D12).
-- Performance budgets in `docs/overview.md` are requirements. A change that affects one needs a
+- Performance budgets in `docs/budgets.md` are requirements. A change that affects one needs a
   measurement.

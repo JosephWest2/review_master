@@ -90,6 +90,8 @@ pub struct Manager {
     keyring: Arc<dyn Vault>,
     pub(crate) store: Store,
     code: Arc<Code>,
+    // Retired settings the user file named at its last read.
+    retired: std::sync::Mutex<BTreeSet<String>>,
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -163,8 +165,13 @@ fn capture_revisions(code: &Code, old: &User, next: &User, scopes: BTreeSet<Stri
     revisions
 }
 
+// History keeps a key the registry no longer declares, but the settings do not.
+// Otherwise every later list, change and undo would fail on it.
 fn apply_changes(user: &mut User, changes: &[Value]) {
     for c in changes {
+        if declaration(c["key"].as_str().unwrap()).is_err() {
+            continue;
+        }
         put(
             user,
             c["scope"].as_str().unwrap(),
@@ -273,6 +280,7 @@ impl Manager {
             current,
             writer: tokio::sync::Mutex::new(pending),
             keyring,
+            retired: Default::default(),
         });
         let _ = manager.reload().await;
         // One reader handles file batches in order, even across a restart. The
@@ -334,9 +342,11 @@ impl Manager {
 
     async fn read_file(&self, old: &User) -> Result<User> {
         let dir = self.dir.clone();
-        let mut file = tokio::task::spawn_blocking(move || User::read(&dir))
-            .await
-            .map_err(|_| Error::Panic)??;
+        let (mut file, retired) =
+            tokio::task::spawn_blocking(move || User::read_noting_retired(&dir))
+                .await
+                .map_err(|_| Error::Panic)??;
+        *self.retired.lock().unwrap() = retired;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
         Ok(file)
     }
@@ -622,6 +632,8 @@ impl Manager {
         if let Some(file) = staged {
             file.persist(self.dir.join("config.toml"))
                 .map_err(|e| e.error)?;
+            // The file was written from the settings, which hold no retired key.
+            self.retired.lock().unwrap().clear();
         }
         if let (Some((_, file)), Some(merged)) = (&mut lock.staged, merged) {
             *file = merged;
@@ -673,6 +685,9 @@ impl Manager {
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
             let scope = change["scope"].as_str().unwrap();
+            if declaration(key).is_err() {
+                continue;
+            }
             if !scope.is_empty() {
                 scopes.insert(scope.to_owned());
             }
@@ -924,6 +939,18 @@ impl Manager {
             && action != Guidance
         {
             result["warnings"] = json!(p.warnings);
+        }
+        let retired = self.retired.lock().unwrap().clone();
+        if !retired.is_empty() && action != Guidance {
+            let warnings = result["warnings"].as_array_mut();
+            let mut list = warnings.map(std::mem::take).unwrap_or_default();
+            list.extend(retired.into_iter().map(|key| {
+                json!({"code":"user_settings","message":format!(
+                    "{key}: no longer a setting, so config.toml's value is ignored. \
+                     The next settings change removes it from the file."
+                )})
+            }));
+            result["warnings"] = json!(list);
         }
         if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset) {
             result["file_error"] = json!(match error {

@@ -28,6 +28,7 @@ pub enum Kind {
     Variable,
     Parameter,
     Label,
+    Lifetime,
     Macro,
     Declaration,
 }
@@ -40,10 +41,19 @@ enum Role {
     // The left side of a Java access can denote either a value or a type.
     Qualifier,
     Label,
+    Lifetime,
     Macro,
+    // A label before `:` or `=` names a member or parameter of something
+    // else, never a local: a named argument, a JSX attribute, a
+    // destructuring key, a Go struct literal's key or a C# initializer
+    // member.
+    Member,
+    // A key in the literal of a named Go type: that type's field if it has
+    // one, otherwise read as any other name, as in a named map type's literal.
+    Key,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Span {
     pub line: u32,
     pub columns: [u32; 2],
@@ -67,8 +77,10 @@ struct Occurrence {
     // Within a containing byte range the class's tree depth identifies it
     // uniquely. Zero is the module. The walk allows at most 256 ancestors.
     python_class: u8,
-    // Function body starts are distinct from zero, even at the first statement.
-    python_closure: u32,
+    // Where the enclosing body starts, or zero outside one: a Python function,
+    // lambda or generator, or a C# member within its type. Starts are distinct
+    // from zero, even at the first statement.
+    body_start: u32,
     role: Role,
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
@@ -128,12 +140,14 @@ struct RustTraitImport {
     library_root: Option<usize>,
 }
 
+#[derive(Clone)]
 struct Documentation {
     plain: Box<str>,
     // Only keep a second spelling when layout matters.
     lines: Option<Box<str>>,
 }
 
+#[derive(Clone)]
 struct Definition {
     pos: u32,
     kind: Kind,
@@ -144,6 +158,8 @@ struct Definition {
     // Python for, with and except targets shadow earlier bindings in the suite.
     suite_end: u32,
     exception_alias: bool,
+    // Only Python has the closure rule in hidden_at.
+    closure: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
@@ -158,11 +174,17 @@ struct Definition {
     js_value_name: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
+    type_parameter: bool,
+    // The depth of a class whose own scope declares this type parameter global.
+    class_global: Option<u8>,
     rust_string: Option<RustString>,
 }
 
 impl Definition {
     fn hidden_at(&self, n: &Occurrence) -> bool {
+        if let Some(depth) = self.class_global {
+            return n.python_class == depth && self.hidden.contains(&n.byte);
+        }
         if self.exception_alias && n.byte >= self.suite_end {
             return true;
         }
@@ -172,7 +194,7 @@ impl Definition {
         // A closure can run after a later enclosing assignment. A
         // comprehension's own gap still applies.
         self.hidden.contains(&n.byte)
-            && !(self.hidden.start == 0 && n.python_closure > self.scope.start)
+            && !(self.closure && self.hidden.start == 0 && n.body_start > self.scope.start)
     }
 
     fn visible_at(&self, n: &Occurrence) -> bool {
@@ -191,10 +213,16 @@ struct Import {
     commonjs: bool,
     conditional: bool,
     local: bool,
+    // A PHP `use function`, which binds a called name and no other.
+    function: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
     class: Option<ClassBinding>,
     scope: std::ops::Range<u32>,
+    // The module path a Python import names, as bytes in the file.
+    path: std::ops::Range<u32>,
+    // The name a Python `from` import takes from the module.
+    imported: std::ops::Range<u32>,
 }
 
 impl Import {
@@ -216,12 +244,19 @@ struct JsThis {
 
 pub struct Symbols {
     grammar: Grammar,
+    parse_error: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
     definitions: HashMap<Name, Vec<Definition>>,
     containers: Vec<(std::ops::Range<u32>, Name)>,
+    cpp: CppScopes,
     imports: Vec<Import>,
+    // Python imports under `global` or `nonlocal`, which bind the outer name.
+    declared_imports: Vec<Import>,
+    // Python parameter defaults of a function with type parameters, and the
+    // function's start: they are evaluated outside its type parameters.
+    python_defaults: Vec<(std::ops::Range<u32>, u32)>,
     uncertain_bindings: bool,
     rust_module_paths: bool,
     // An import-only file can contribute bindings to a caller, even when
@@ -236,6 +271,22 @@ pub struct Symbols {
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
+}
+
+// What a C++ file that parsed cleanly says about the classes and namespaces
+// a name can belong to.
+#[derive(Default)]
+struct CppScopes {
+    // The qualifiers of each out-of-line function body, outermost first.
+    bodies: Vec<(std::ops::Range<u32>, Name)>,
+    // Each with the index of the namespace around it.
+    namespaces: Vec<(std::ops::Range<u32>, Name, Option<usize>)>,
+    // Each class or namespace name with its range and whether it is a
+    // namespace, or None when the file has more than one by that name.
+    scopes: HashMap<Name, Option<(std::ops::Range<u32>, bool)>>,
+    friends: Vec<std::ops::Range<u32>>,
+    // The names of calls with arguments.
+    calls: HashSet<u32>,
 }
 
 impl Symbols {
@@ -304,7 +355,10 @@ impl Symbols {
                 .map(|v| 112 + v.capacity() * size_of::<python::ClassDeletion>())
                 .sum::<usize>()
             + 512
-            + self.containers.capacity() * 64
+            + (self.containers.capacity() + self.cpp.bodies.capacity()) * 64
+            + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
+            + self.cpp.friends.capacity() * 8
+            + self.cpp.calls.capacity() * 8
     }
 }
 
@@ -475,6 +529,7 @@ pub struct Index {
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
+    php_namespaces: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
     cs_namespaces: HashSet<String>,
@@ -486,6 +541,7 @@ pub struct Index {
     rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
     rust_module_paths: bool,
     rust_unseen_root: bool,
+    rust_packages: HashSet<String>,
     pub incomplete: bool,
 }
 
@@ -505,6 +561,11 @@ impl Index {
                 .or_default()
                 .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
         }
+    }
+
+    pub fn add_rust_package(&mut self, manifest: &str) {
+        self.rust_packages
+            .insert(resolve::directory(manifest).to_owned());
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
@@ -611,6 +672,9 @@ impl Index {
             .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
+        }
+        if symbols.grammar == Grammar::Php {
+            self.php_namespaces.insert(symbols.package.clone());
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's
