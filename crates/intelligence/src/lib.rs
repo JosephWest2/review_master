@@ -32,6 +32,15 @@ pub enum Grammar {
     Html,
     Css,
     Shell,
+    Xml,
+    Dockerfile,
+    Make,
+    Less,
+    Lua,
+    Hcl,
+    Protobuf,
+    Graphql,
+    Ini,
     /// Coloured by a lexer, with no tree-sitter grammar.
     Sql,
 }
@@ -42,6 +51,12 @@ impl Grammar {
         match name {
             "Cargo.lock" | "Pipfile" | "poetry.lock" => return Some(Self::Toml),
             ".bashrc" | ".profile" | ".bash_profile" | ".zshrc" => return Some(Self::Shell),
+            "Dockerfile" | "Containerfile" => return Some(Self::Dockerfile),
+            "Makefile" | "makefile" | "GNUmakefile" => return Some(Self::Make),
+            ".editorconfig" | ".gitconfig" | ".gitmodules" | "setup.cfg" => return Some(Self::Ini),
+            _ if name.starts_with("Dockerfile.") || name.starts_with("Containerfile.") => {
+                return Some(Self::Dockerfile);
+            }
             _ => {}
         }
         if let Some((_, ext)) = name.rsplit_once('.') {
@@ -93,6 +108,16 @@ impl Grammar {
             "shell" | "bash" | "sh" | "zsh" | "dash" | "ksh" => Shell,
             "sql" | "ddl" | "pgsql" | "plpgsql" | "postgres" | "postgresql" | "mysql"
             | "mariadb" | "tsql" | "mssql" | "plsql" => Sql,
+            "xml" | "xsd" | "xsl" | "xslt" | "svg" | "csproj" | "fsproj" | "vbproj" | "props"
+            | "targets" | "plist" | "resx" | "xaml" => Xml,
+            "dockerfile" | "docker" | "containerfile" => Dockerfile,
+            "make" | "makefile" | "mk" | "mak" => Make,
+            "less" => Less,
+            "lua" => Lua,
+            "hcl" | "tf" | "tfvars" | "terraform" => Hcl,
+            "proto" | "protobuf" => Protobuf,
+            "graphql" | "gql" | "graphqls" => Graphql,
+            "ini" => Ini,
             _ => return None,
         })
     }
@@ -118,12 +143,21 @@ impl Grammar {
             Html => tree_sitter_html::LANGUAGE,
             Css => tree_sitter_css::LANGUAGE,
             Shell => tree_sitter_bash::LANGUAGE,
+            Xml => tree_sitter_xml::LANGUAGE_XML,
+            Dockerfile => tree_sitter_containerfile::LANGUAGE,
+            Make => tree_sitter_make::LANGUAGE,
+            Less => return tree_sitter_less::language(),
+            Lua => tree_sitter_lua::LANGUAGE,
+            Hcl => tree_sitter_hcl::LANGUAGE,
+            Protobuf => tree_sitter_proto::LANGUAGE,
+            Graphql => tree_sitter_graphql::LANGUAGE,
+            Ini => tree_sitter_ini::LANGUAGE,
             Sql => unreachable!("SQL has no grammar"),
         }
         .into()
     }
 
-    /// Each arm has its own lazy query. TypeScript and C++ ship only the
+    /// Each arm has its own lazy query. TypeScript, C++ and Less ship only the
     /// additions to the parent grammar's query.
     pub fn highlights(self) -> &'static Query {
         use Grammar::*;
@@ -150,6 +184,12 @@ impl Grammar {
   function: (index_expression index: [(identifier) @type (unary_expression operand: (identifier) @type)])
   arguments: (argument_list . (_) .))
 "#;
+        // Older capture names the client does not colour.
+        let make = || {
+            tree_sitter_make::HIGHLIGHTS_QUERY
+                .replace("@include", "@keyword")
+                .replace("@exception", "@function")
+        };
         macro_rules! query {
             ($($part:expr),+) => {{
                 static QUERY: OnceLock<Query> = OnceLock::new();
@@ -178,6 +218,23 @@ impl Grammar {
             Html => query!(tree_sitter_html::HIGHLIGHTS_QUERY),
             Css => query!(tree_sitter_css::HIGHLIGHTS_QUERY),
             Shell => query!(tree_sitter_bash::HIGHLIGHT_QUERY),
+            Xml => query!(tree_sitter_xml::XML_HIGHLIGHT_QUERY),
+            Dockerfile => query!(tree_sitter_containerfile::HIGHLIGHTS_QUERY),
+            Make => query!(make().as_str()),
+            Less => query!(
+                tree_sitter_css::HIGHLIGHTS_QUERY,
+                tree_sitter_less::HIGHLIGHTS_QUERY
+            ),
+            Lua => query!(tree_sitter_lua::HIGHLIGHTS_QUERY),
+            // These two grammars ship no highlight query.
+            Hcl => query!(include_str!("../queries/hcl.scm")),
+            Protobuf => query!(
+                tree_sitter_proto::HIGHLIGHTS_QUERY
+                    .replace("@module", "@namespace")
+                    .as_str()
+            ),
+            Graphql => query!(include_str!("../queries/graphql.scm")),
+            Ini => query!(tree_sitter_ini::HIGHLIGHTS_QUERY),
             Sql => unreachable!("SQL has no grammar"),
         }
     }
@@ -239,7 +296,7 @@ mod tests {
     use super::*;
     #[test]
     fn bundled_grammars() {
-        for ext in "rs ts tsx js jsx py go c cpp java cs php md json toml yaml html css sh"
+        for ext in "rs ts tsx js jsx py go c cpp java cs php md json toml yaml html css sh xml dockerfile mk less lua tf proto graphql ini"
             .split_whitespace()
         {
             let grammar = Grammar::named(ext).unwrap();

@@ -84,6 +84,12 @@ impl Grammar {
         let mut locals = None;
         while let Some((m, index)) = captures.next() {
             let c = m.captures[*index];
+            // Spell-checking captures would paint over the colour another
+            // capture gave the same node.
+            let name = names[c.index as usize];
+            if name == "spell" {
+                continue;
+            }
             let range = c.node.byte_range();
             if range.len() > remaining {
                 return Err(Limit::Captures);
@@ -104,11 +110,7 @@ impl Grammar {
                     continue;
                 }
             }
-            let class = if names[c.index as usize] == "none" {
-                0
-            } else {
-                c.index + 1
-            };
+            let class = if name == "none" { 0 } else { c.index + 1 };
             classes[range].fill(class.try_into().map_err(|_| Limit::Captures)?);
         }
         drop(captures);
@@ -449,22 +451,143 @@ mod tests {
             ),
         ];
         for (path, source, a, ca, b, cb) in cases {
-            let g = Grammar::detect(path, source.lines().next().unwrap()).unwrap();
-            let styles = g
-                .highlight(source, Instant::now() + Duration::from_secs(3))
-                .unwrap();
-            for (word, class) in [(a, ca), (b, cb)] {
-                let byte = source.find(word).unwrap();
-                let line = source[..byte].matches('\n').count() + 1;
-                let col = source[..byte].rsplit('\n').next().unwrap().chars().count() + 1;
-                let tokens = styles.tokens(line, source.lines().nth(line - 1).unwrap());
-                assert!(
-                    tokens
-                        .iter()
-                        .any(|&(s, e, c)| s <= col && col <= e && c.starts_with(class)),
-                    "{path} {word} {tokens:?}"
-                );
-            }
+            check_classes(path, source, &[(a, ca), (b, cb)]);
+        }
+    }
+
+    /// Each word's first occurrence starts inside a token of that class.
+    fn check_classes(path: &str, source: &str, words: &[(&str, &str)]) {
+        let g = Grammar::detect(path, source.lines().next().unwrap()).unwrap();
+        let styles = g
+            .highlight(source, Instant::now() + Duration::from_secs(3))
+            .unwrap();
+        for &(word, class) in words {
+            let byte = source.find(word).unwrap();
+            let line = source[..byte].matches('\n').count() + 1;
+            let col = source[..byte].rsplit('\n').next().unwrap().chars().count() + 1;
+            let tokens = styles.tokens(line, source.lines().nth(line - 1).unwrap());
+            assert!(
+                tokens
+                    .iter()
+                    .any(|&(s, e, c)| s <= col && col <= e && c.starts_with(class)),
+                "{path} {word} {tokens:?}"
+            );
+        }
+    }
+
+    /// The last pair in each row is what a misconfigured query gets wrong.
+    #[test]
+    fn configuration_and_markup_files() {
+        let cases: [(&str, &str, &[(&str, &str)]); 9] = [
+            (
+                "Dockerfile.dev",
+                "FROM alpine AS build\nRUN echo hi \\\n  # note\n  && true\nENV A=\"b\"\n",
+                &[
+                    ("FROM", "keyword"),
+                    ("\"b\"", "string"),
+                    ("# note", "comment"),
+                ],
+            ),
+            (
+                "GNUmakefile",
+                "# build\nCC := gcc\nifeq ($(OS),x)\n$(error no)\nendif\ninclude config.mk\n",
+                &[
+                    ("ifeq", "conditional"),
+                    ("gcc", "string"),
+                    ("# build", "comment"),
+                    ("include", "keyword"),
+                    ("error", "function"),
+                ],
+            ),
+            (
+                "App.csproj",
+                "<?xml version=\"1.0\"?>\n<!-- c -->\n<Project Sdk=\"Web\"><![CDATA[ x ]]></Project>\n",
+                &[
+                    ("xml", "keyword"),
+                    ("Web", "string"),
+                    ("<!--", "comment"),
+                    ("Sdk", "property"),
+                ],
+            ),
+            (
+                "site.less",
+                "// note\n@import \"a.less\";\n.a { color: @c; }\n",
+                &[
+                    ("@import", "keyword"),
+                    ("\"a.less\"", "string"),
+                    ("// note", "comment"),
+                    ("color", "property"),
+                ],
+            ),
+            (
+                "init.lua",
+                "--[[ long\ncomment ]]\nlocal s = [[ text ]]\nreturn s\n",
+                &[
+                    ("local", "keyword"),
+                    ("[[ text", "string"),
+                    ("comment ]]", "comment"),
+                    ("return", "keyword"),
+                ],
+            ),
+            (
+                "main.tf",
+                "# c\nresource \"a\" \"b\" {\n  name = \"web-${var.env}\"\n}\n",
+                &[
+                    ("resource", "keyword"),
+                    ("web-", "string"),
+                    ("# c", "comment"),
+                    ("env", "property"),
+                ],
+            ),
+            (
+                "api.proto",
+                "// c\nsyntax = \"proto3\";\npackage a.b;\nmessage M {}\n",
+                &[
+                    ("message", "keyword"),
+                    ("\"proto3\"", "string"),
+                    ("// c", "comment"),
+                    ("a.b", "namespace"),
+                ],
+            ),
+            (
+                "schema.gql",
+                "# c\ntype User { name: String }\nquery { user(id: \"1\") }\n",
+                &[
+                    ("type", "keyword"),
+                    ("\"1\"", "string"),
+                    ("# c", "comment"),
+                    ("User", "type"),
+                ],
+            ),
+            (
+                ".editorconfig",
+                "; c\n[*.md]\nindent_size = 2\n",
+                &[
+                    ("*.md", "type"),
+                    ("indent_size", "property"),
+                    ("; c", "comment"),
+                ],
+            ),
+        ];
+        for (path, source, words) in cases {
+            check_classes(path, source, words);
+        }
+        use Grammar::*;
+        for (path, grammar) in [
+            ("Dockerfile", Dockerfile),
+            ("Containerfile", Dockerfile),
+            ("app.dockerfile", Dockerfile),
+            ("Makefile", Make),
+            ("rules.mk", Make),
+            ("pom.xml", Xml),
+            ("icon.svg", Xml),
+            ("Info.plist", Xml),
+            ("Directory.Build.props", Xml),
+            ("vars.tfvars", Hcl),
+            ("terragrunt.hcl", Hcl),
+            ("setup.cfg", Ini),
+        ] {
+            assert_eq!(Grammar::detect(path, ""), Some(grammar), "{path}");
         }
     }
 
