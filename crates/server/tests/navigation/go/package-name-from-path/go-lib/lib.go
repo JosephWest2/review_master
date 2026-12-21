@@ -6,3 +6,6 @@ package lib
 
 func Find() {}
 //   ^ def find
+
+type Opts struct{ Name string }
+//                ^ def opts-name

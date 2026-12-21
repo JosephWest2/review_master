@@ -13,7 +13,7 @@ var core kit
 //  ^ def core-var
 
 var _ = thing.Do
-//            ^ outside; known failure: gets list kit-do
+//            ^ outside
 
 func use(thing kit) {
     //   ^ def thing-param

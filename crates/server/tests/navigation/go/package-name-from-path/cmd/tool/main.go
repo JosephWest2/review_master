@@ -18,19 +18,21 @@ import (
 func main() {
     // A package in the snapshot: the package clause of its directory.
     app.Run()
-    //  ^ jump run; known failure: gets list run
+    //  ^ jump run
     lib.Find()
-    //  ^ jump find; known failure: gets list find
+    //  ^ jump find
     helpers.Help()
-    //      ^ jump help; known failure: gets list help
+    //      ^ jump help
+    _ = lib.Opts{Name: ""}
+    //           ^ jump opts-name
     // A vendored copy names the package; the answer is outside.
     colorable.New()
-    //        ^ outside; known failure: gets list colorable-new
+    //        ^ outside
     // Not in the snapshot: the conventions the go command uses.
     _ = yaml.Marshal
-    //       ^ outside; known failure: gets nothing
+    //       ^ outside
     thing.Do()
-    //    ^ outside; known failure: gets list kit-do
+    //    ^ outside
     // A version directory can hold a package of that name.
     _ = v1.Pod{}
     //     ^ outside
