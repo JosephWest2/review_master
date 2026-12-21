@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
 
@@ -102,6 +102,15 @@ fn main() { println!("{}", width("ab".into())); }
           "console.log(item2);",
         ].join("\n"),
       );
+    // A renamed file, with unchanged, removed and added lines.
+    const renamed = [
+      "function inner(local: number) { return local; }",
+      "const value = inner(3);",
+      ...Array(6).fill("// unchanged"),
+      n === 1 ? "let old = inner(value);" : "let fresh = inner(value + 1);",
+    ].join("\n");
+    rmSync(join(repo, "rb.ts"), { force: true });
+    file(n === 1 ? "rb.ts" : "rn.ts", renamed);
     file(
       "counts.ts",
       [
@@ -212,6 +221,7 @@ foreign = "1"
         "function twice(x: number) { return x * 2; }",
         "twice(local);",
         "}",
+        "const $el = $; $el.on(a.b(c) && a.b(c), a.b(c) && a.b(c), $el$);",
         "",
       ].join("\n"),
     );
@@ -236,6 +246,7 @@ foreign = "1"
       { path: "receipt.rs" },
       { path: "included.rs" },
       ...examples.map(({ path }) => ({ path })),
+      { path: "rn.ts" },
     ],
   };
   const review = JSON.parse(
@@ -429,6 +440,194 @@ export async function followNames(page) {
     const docs = card.locator(".documentation");
     await point(page, "twice(local)", "twice");
     assert.equal(await docs.textContent(), "Doubles the argument.");
+    // f searches the file for the pointed name, whole word and with its case,
+    // from that occurrence, without moving the code.
+    const still = () => nameBox(page.locator(".code"), "twice(local)", "local", "head");
+    const before = await still();
+    await point(page, "twice(local)", "local");
+    await press("f");
+    const bar = page.locator(".findBar");
+    // The occurrence under the pointer is the current match.
+    await page.waitForFunction(({ x, top }) => {
+      const match = CSS.highlights.get("current-match")?.values().next().value;
+      const box = match?.getBoundingClientRect();
+      return (
+        match?.toString() === "local" &&
+        box.left < x &&
+        x < box.right &&
+        Math.abs(box.top - top) < 1
+      );
+    }, before);
+    assert.equal(await bar.getByLabel("Search in the file").inputValue(), "local");
+    for (const option of ["Match case", "Whole word"])
+      assert.equal(await bar.getByLabel(option).getAttribute("aria-pressed"), "true");
+    assert.ok(Math.abs((await still()).top - before.top) < 1);
+    await press("Escape");
+    await bar.waitFor({ state: "detached" });
+    // f on a name or selection that starts or ends with punctuation or $:
+    // the occurrence it was pressed on is current, of all its occurrences.
+    const query = bar.getByLabel("Search in the file");
+    const findFrom = async (text, count) => {
+      await press("f");
+      await page.waitForFunction(
+        ({ text, count }) => {
+          const match = CSS.highlights.get("current-match")?.values().next().value;
+          const status = document.querySelector(".findBar")?.textContent ?? "";
+          return match?.toString() === text && status.includes(`1 / ${count}`);
+        },
+        { text, count },
+      );
+      assert.equal(await query.inputValue(), text);
+      await press("Escape");
+      await bar.waitFor({ state: "detached" });
+    };
+    // The box of the nth occurrence of text in an element's text.
+    const textBox = (scope, text, nth = 0) =>
+      scope.evaluate(
+        (node, { text, nth }) => {
+          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+          const nodes = [];
+          for (let t = walker.nextNode(); t; t = walker.nextNode()) nodes.push(t);
+          const whole = nodes.map((t) => t.data).join("");
+          let at = -1;
+          for (let i = 0; i <= nth; i++) at = whole.indexOf(text, at + 1);
+          const place = (offset) => {
+            for (const t of nodes) {
+              if (offset <= t.data.length) return [t, offset];
+              offset -= t.data.length;
+            }
+          };
+          const range = document.createRange();
+          range.setStart(...place(at));
+          range.setEnd(...place(at + text.length));
+          const box = range.getBoundingClientRect();
+          return { left: box.left, right: box.right, y: (box.top + box.bottom) / 2 };
+        },
+        { text, nth },
+      );
+    const line = page
+      .locator("[data-side=head] .source")
+      .filter({ hasText: "const $el = $;" })
+      .first();
+    const hover = async (box) => page.mouse.move((box.left + box.right) / 2, box.y);
+    await hover(await textBox(line, "$el"));
+    await findFrom("$el", 2);
+    await hover(await textBox(line, "$", 1));
+    await findFrom("$", 1);
+    const twin = "a.b(c) && a.b(c)";
+    const pair = await textBox(line, twin);
+    const y = pair.y;
+    await page.mouse.move(pair.left + 2, y);
+    await page.mouse.down();
+    await page.mouse.move(pair.right - 2, y, { steps: 4 });
+    await page.mouse.up();
+    await findFrom(twin, 2);
+    // A selection keeps every match the word boundary finds, also beside $.
+    const call = await textBox(line, "el.on");
+    await page.mouse.move(call.left + 1, call.y);
+    await page.mouse.down();
+    await page.mouse.move(call.right - 1, call.y, { steps: 4 });
+    await page.mouse.up();
+    await findFrom("el.on", 1);
+    // In Peek of the open file, the name under the pointer is current too.
+    await point(page, "twice(local)", "twice");
+    await press("v");
+    const peeked = page.locator(".peek .excerpt code").filter({ hasText: "function twice" });
+    await peeked.waitFor();
+    await hover(await textBox(peeked, "twice"));
+    await press("f");
+    await page.waitForFunction(() => {
+      const match = CSS.highlights.get("current-match")?.values().next().value;
+      const row = match?.startContainer.parentElement?.closest(".row");
+      const status = document.querySelector(".findBar")?.textContent ?? "";
+      return (
+        match?.toString() === "twice" &&
+        row?.textContent.includes("function twice") &&
+        status.includes("1 / 2")
+      );
+    });
+    await press("Escape");
+    await bar.waitFor({ state: "detached" });
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "detached" });
+    // In a comparison, f makes the pointed line's occurrence current on
+    // either side: removed, added, and both columns of an unchanged line.
+    const currentAt = async (y, name = "local") => {
+      await press("f");
+      const handle = await page.waitForFunction(
+        ({ y, name }) => {
+          const match = CSS.highlights.get("current-match")?.values().next().value;
+          const box = match?.getBoundingClientRect();
+          const status = document.querySelector(".findBar")?.textContent ?? "";
+          const place = status.match(/\d+ \/ \d+/)?.[0];
+          return match?.toString() === name && Math.abs((box.top + box.bottom) / 2 - y) < 4
+            ? place
+            : undefined;
+        },
+        { y, name },
+      );
+      const place = await handle.jsonValue();
+      await press("Escape");
+      await bar.waitFor({ state: "detached" });
+      return place;
+    };
+    const removed = await point(page, "local + 1", "local", "base");
+    assert.equal(await currentAt(removed[1]), "2 / 4");
+    const added = await point(page, "local + 2", "local", "head");
+    assert.equal(await currentAt(added[1]), "3 / 4");
+    // Peek of the open file's base side, at an unchanged line.
+    await point(page, "local + 1", "local", "base");
+    await press("v");
+    const base = page.locator(".peek[data-side=base] .excerpt code").filter({
+      hasText: "const local",
+    });
+    await base.waitFor();
+    const declared = await textBox(base, "local");
+    await hover(declared);
+    assert.equal(
+      await currentAt(
+        await nameBox(page.locator(".code"), "const local", "local", "head").then(
+          (b) => (b.top + b.bottom) / 2,
+        ),
+      ),
+      "1 / 4",
+    );
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "detached" });
+    await press("s");
+    await page.locator(".code.split .row").first().waitFor();
+    for (const side of ["head", "base"]) {
+      const [, y] = await point(page, "twice(local)", "local", side);
+      assert.equal(await currentAt(y), "4 / 4");
+    }
+    await press("s");
+    await page.locator(".code:not(.split) .row").first().waitFor();
+    // Peek of either side of a renamed open file, under the old path on
+    // the base side.
+    await page.locator(".item .itemLink").filter({ hasText: "rn.ts" }).click();
+    await page.locator('.code[aria-label="rn.ts"] .source').first().waitFor();
+    const unchanged = async () => {
+      const b = await nameBox(page.locator(".code"), "function inner", "inner", "head");
+      return (b.top + b.bottom) / 2;
+    };
+    for (const [line, side, path] of [
+      ["let old", "base", "rb.ts"],
+      ["let fresh", "head", "rn.ts"],
+    ]) {
+      await point(page, line, "inner", side);
+      await press("v");
+      const excerpt = page
+        .locator(`.peek[data-side=${side}][data-path="${path}"] .excerpt code`)
+        .filter({ hasText: "function inner" });
+      await excerpt.waitFor();
+      await hover(await textBox(excerpt, "inner"));
+      assert.equal(await currentAt(await unchanged(), "inner"), "1 / 4");
+      await press("Escape");
+      await page.locator(".peek").waitFor({ state: "detached" });
+    }
+    await page.goBack();
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await point(page, "twice(local)", "twice");
     const geometry = () =>
       card.evaluate((element) => {
         const rect = element.getBoundingClientRect();

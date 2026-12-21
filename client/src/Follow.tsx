@@ -66,7 +66,8 @@ interface Peek {
   attachment: string | null;
   origin: () => Place | undefined;
   side: Side;
-  cells: Cell[];
+  // A base cell of an unchanged line carries its head line for Find.
+  cells: (Cell & { head?: number })[];
 }
 type Action = "definition" | "peek" | "references";
 
@@ -303,7 +304,12 @@ export function followCode(
         );
         if (signal.aborted || links.attachment(side) !== result.attachment)
           return;
-        const cells = page.rows.flatMap((row) => row[side] ?? []);
+        const cells = page.rows.flatMap((row) => {
+          const cell = row[side];
+          if (!cell) return [];
+          const same = side === "base" && row.head && !row.changed;
+          return [{ ...cell, head: same ? row.head?.line : undefined }];
+        });
         setPeek({
           location: found,
           origin,
@@ -474,7 +480,12 @@ export function followCode(
       </Show>
       <Show when={peek()} keyed>
         {({ location, origin, side, cells }) => (
-          <section class="peek" aria-label="Peek definition">
+          <section
+            class="peek"
+            aria-label="Peek definition"
+            data-path={location.target.path}
+            data-side={side}
+          >
             <div class="locationHeader">
               <span class="provenance">{location.badge}</span>
               <strong class="cut" title={location.target.path}>
@@ -507,7 +518,7 @@ export function followCode(
             <div class="excerpt">
               <For each={cells}>
                 {(cell) => (
-                  <div>
+                  <div data-line={cell.line} data-head={cell.head}>
                     <span>{cell.line}</span>
                     <code
                       ref={(node) => highlight(node, cell.text, cell.tokens)}
