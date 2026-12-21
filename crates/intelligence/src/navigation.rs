@@ -1,5 +1,6 @@
 //! Snapshot-independent syntax facts, and a side-specific, in-memory name index.
 //! A blob may appear at several paths. Never cache an import destination on the blob.
+mod cargo;
 mod csharp;
 mod extract;
 mod imports;
@@ -215,13 +216,16 @@ struct Import {
     local: bool,
     // A PHP `use function`, which binds a called name and no other.
     function: bool,
+    // A Go import with no name, which binds the name its package declares.
+    implicit: bool,
     // Beyond a conditional class import's suite, lookup might still reach
     // an outer binding.
     class: Option<ClassBinding>,
     scope: std::ops::Range<u32>,
     // The module path a Python import names, as bytes in the file.
     path: std::ops::Range<u32>,
-    // The name a Python `from` import takes from the module.
+    // The name a Python `from` import takes from the module, or the name a
+    // Rust `use` binds.
     imported: std::ops::Range<u32>,
 }
 
@@ -263,6 +267,11 @@ pub struct Symbols {
     // function's start: they are evaluated outside its type parameters.
     python_defaults: Vec<(std::ops::Range<u32>, u32)>,
     uncertain_bindings: bool,
+    // Every Rust `use` statement, in order, including those not read, and
+    // the inline module it is in.
+    rust_uses: Vec<(std::ops::Range<u32>, std::ops::Range<u32>)>,
+    // The words of each nested `use` group, which is not read, and its scope.
+    rust_unread: Vec<(std::ops::Range<u32>, Box<str>)>,
     rust_module_paths: bool,
     // An import-only file can contribute bindings to a caller, even when
     // it has no calls or includes of its own.
@@ -339,6 +348,8 @@ impl Symbols {
                 .map(|d| 16 + d.len())
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
+            + self.rust_uses.capacity() * 16
+            + self.rust_unread.capacity() * 48
             + self.rust_methods.as_ref().map_or(0, |m| {
                 size_of::<RustMethods>()
                     + m.calls.capacity() * 20
@@ -544,6 +555,15 @@ pub struct Index {
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
+    // The package names declared in each directory, outside `_test.go` files,
+    // with those under the root `vendor/` by import path. Then each name that
+    // differs from its directory's last segment, or is declared at the root,
+    // with those directories (by import path under `vendor/`), and each last
+    // segment that is not its directory's package name.
+    go_packages: HashMap<String, Vec<String>>,
+    go_vendored: HashMap<String, Vec<String>>,
+    go_renamed: HashMap<String, Vec<String>>,
+    go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
     references: HashMap<Name, Vec<(u32, u32)>>,
     globals: Vec<(usize, usize)>,
@@ -559,6 +579,8 @@ pub struct Index {
     rust_packages: HashSet<String>,
     // What Python modules bind through imports, filled in by lookups.
     python_exports: std::sync::Mutex<resolve::PythonExports>,
+    cargo_manifests: HashMap<String, cargo::Manifest>,
+    rust_crates: HashMap<String, cargo::Package>,
     pub incomplete: bool,
 }
 
@@ -580,9 +602,36 @@ impl Index {
         }
     }
 
-    pub fn add_rust_package(&mut self, manifest: &str) {
-        self.rust_packages
-            .insert(resolve::directory(manifest).to_owned());
+    /// A `Cargo.toml` in the snapshot, with its text when it was read.
+    pub fn add_rust_package(&mut self, manifest: &str, text: Option<&[u8]>) {
+        let dir = resolve::directory(manifest).to_owned();
+        if let Some(read) = text
+            .and_then(|t| std::str::from_utf8(t).ok())
+            .and_then(|t| cargo::read(manifest, t))
+        {
+            self.cargo_manifests.insert(dir.clone(), read);
+        }
+        self.rust_packages.insert(dir);
+    }
+
+    /// The root file of the library that `name`, the first segment of a
+    /// path, names from `path`: a dependency of the file's package, or the
+    /// package's own library.
+    fn rust_crate(&self, path: &str, name: &str) -> Option<&str> {
+        let package = self.rust_crates.get(self.rust_package(path)?)?;
+        let library = match package.crates.get(name) {
+            Some(dir) => self.rust_crates.get(dir.as_deref()?)?.library.as_ref(),
+            None => package.library.as_ref().filter(|(own, _)| own == name),
+        };
+        library.map(|(_, root)| root.as_str())
+    }
+
+    /// The directory of the package a file belongs to.
+    fn rust_package<'a>(&self, path: &'a str) -> Option<&'a str> {
+        std::iter::successors(Some(resolve::directory(path)), |d| {
+            (!d.is_empty()).then(|| resolve::directory(d))
+        })
+        .find(|d| self.rust_packages.contains(*d))
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
@@ -603,6 +652,7 @@ impl Index {
         // boundaries. Its saved directory no longer proves the edition or
         // rules out an override in a different part of this snapshot.
         self.rust_module_paths |= linked_paths;
+        self.rust_crates = cargo::resolve(&std::mem::take(&mut self.cargo_manifests));
         includes.share_items(self);
         self.finish_rust_preludes();
         if !linked_paths {
@@ -693,6 +743,24 @@ impl Index {
             .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
+            let name = &symbols.package;
+            if !path.ends_with("_test.go") && !matches!(name.as_str(), "" | "?") {
+                let dir = resolve::directory(&path);
+                let (names, key) = match dir.strip_prefix("vendor/") {
+                    Some(module) => (self.go_vendored.entry(module.into()), module),
+                    None => (self.go_packages.entry(dir.into()), dir),
+                };
+                let names = names.or_default();
+                if !names.contains(name) {
+                    names.push(name.clone());
+                    let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
+                    if last != Some(name) {
+                        let keys = self.go_renamed.entry(name.clone()).or_default();
+                        keys.push(key.to_owned());
+                        self.go_moved.extend(last.map(str::to_owned));
+                    }
+                }
+            }
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());

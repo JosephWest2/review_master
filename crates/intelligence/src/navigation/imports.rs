@@ -76,6 +76,14 @@ impl Symbols {
             let field = |key: &str| node.child_by_field_name(key).map(|v| &src[v.byte_range()]);
             let line = node.start_position().row as u32 + 1;
             let k = node.kind();
+            if k == "use_declaration" {
+                // The names a `use` in an inline module binds stay inside it.
+                let module = std::iter::successors(node.parent(), |p| p.parent())
+                    .find(|p| p.parent().is_some_and(|m| m.kind() == "mod_item"))
+                    .map_or(0..u32::MAX, |m| m.start_byte() as u32..m.end_byte() as u32);
+                let statement = node.start_byte() as u32..node.end_byte() as u32;
+                self.rust_uses.push((statement, module));
+            }
             if k == "class_declaration" {
                 if let Some(name) = field("name").filter(|name| name.len() <= 512) {
                     receivers.insert(name);
@@ -178,6 +186,7 @@ impl Symbols {
                 });
             let function = std::cell::Cell::new(false);
             let star = std::cell::Cell::new(false);
+            let implicit = std::cell::Cell::new(false);
             // The bytes of the module path a Python import names.
             let path = std::cell::Cell::new(0..0);
             let imported = std::cell::Cell::new(0..0);
@@ -204,6 +213,7 @@ impl Symbols {
                         commonjs: k == "variable_declarator",
                         local,
                         function: function.get(),
+                        implicit: implicit.get(),
                         class,
                         scope: scope.clone(),
                         path: path.take(),
@@ -249,6 +259,10 @@ impl Symbols {
                         .split_once("::{")
                         .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));
                     if items.contains(['{', '}']) {
+                        // Not read, so a name it may bind is not looked up in
+                        // other crates.
+                        let words = path.split(|c: char| !c.is_alphanumeric() && c != '_');
+                        (self.rust_unread).extend(words.map(|w| (scope.clone(), w.into())));
                         continue;
                     }
                     for item in items.split(',') {
@@ -259,7 +273,13 @@ impl Symbols {
                             .filter(|s| !s.is_empty())
                             .collect::<Vec<_>>()
                             .join("::");
-                        add(&module, name, alias.rsplit("::").next().unwrap_or(alias));
+                        // `as _` binds no name.
+                        let alias = alias.rsplit("::").next().unwrap_or(alias);
+                        let at = (alias.as_ptr() as usize - src.as_ptr() as usize) as u32;
+                        imported.set(at..at + alias.len() as u32);
+                        if alias != "_" {
+                            add(&module, name, alias);
+                        }
                     }
                 }
                 Typescript | Tsx | Javascript | Jsx => {
@@ -337,6 +357,7 @@ impl Symbols {
                 }
                 Go => {
                     if let Some(path) = field("path").and_then(unquote) {
+                        implicit.set(field("name").is_none());
                         add(
                             path,
                             "*",

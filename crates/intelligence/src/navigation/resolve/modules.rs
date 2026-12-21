@@ -12,18 +12,90 @@ impl Index {
         self.go_directories.contains(module).then_some(module)
     }
 
+    /// Whether the import binds `name` in `f`. A Go import with no name binds
+    /// the name in the `package` clause of its directory, or of its copy under
+    /// `vendor/`. A directory outside the snapshot keeps the last segment of
+    /// its path, and also takes the name the go command assumes for a major
+    /// version suffix or a gopkg.in path, unless another import of the file
+    /// or a declaration of the package already has that name.
+    /// `renamed` is `self.go_renamed.get(name)`, which the caller looks up once
+    /// for all the imports of a file. The directory is looked up only where it
+    /// can change the answer.
+    pub(super) fn binds(
+        &self,
+        f: &File,
+        i: &Import,
+        name: &str,
+        renamed: Option<&Vec<String>>,
+    ) -> bool {
+        if !i.implicit {
+            return i.alias == name;
+        }
+        if i.alias == name {
+            if !self.go_moved.contains(name) && self.go_module.as_deref() != Some(&i.module) {
+                return true;
+            }
+        // Only an assumed name ends a path with a digit.
+        } else if !i.module.ends_with(|c: char| c.is_ascii_digit())
+            && !renamed.is_some_and(|keys| {
+                keys.iter()
+                    .any(|k| *k == self.go_path(&i.module).unwrap_or(&i.module))
+            })
+        {
+            return false;
+        }
+        match self.go_package(&i.module) {
+            Some(Some(declared)) => declared == name,
+            // No single package in the directory, as on `main`.
+            Some(None) => i.alias == name,
+            None => {
+                i.alias == name
+                    || go_assumed(&i.module) == Some(name)
+                        && !f.symbols.imports.iter().any(|o| {
+                            !std::ptr::eq(o, i)
+                                && (o.alias == name
+                                    || o.implicit && self.go_package(&o.module) == Some(Some(name)))
+                        })
+                        && !self
+                            .candidates(f, name)
+                            .any(|(o, d)| d.owner.is_none() && package(f, o))
+            }
+        }
+    }
+
+    /// The package an imported Go directory in the snapshot declares, if it
+    /// declares one. `package main` names no importable package, so it counts
+    /// only alone.
+    fn go_package(&self, module: &str) -> Option<Option<&str>> {
+        let names = match self.go_path(module) {
+            Some(dir) => self.go_packages.get(dir),
+            None => self.go_vendored.get(module),
+        }?;
+        let mut names = names.iter().filter(|p| *p != "main" || names.len() == 1);
+        Some(
+            names
+                .next()
+                .filter(|_| names.next().is_none())
+                .map(String::as_str),
+        )
+    }
+
     pub(super) fn imported<'a>(
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
         receiver: Option<&str>,
     ) -> Option<Answer<'a>> {
+        let name = receiver.unwrap_or(&n.name);
+        let renamed = (f.symbols.grammar == Grammar::Go)
+            .then(|| self.go_renamed.get(name))
+            .flatten();
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
                 && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
-                && (i.alias == "*" || i.alias == receiver.unwrap_or(&n.name))
+                && (i.alias == "*" || self.binds(f, i, name, renamed))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())
     }
@@ -37,7 +109,7 @@ impl Index {
         }
         if self
             .candidates(f, &i.name)
-            .any(|(other, d)| module_matches(self, f, other, d, i))
+            .any(|(other, d)| module_matches(self, f, other, d, i, true))
         {
             return None;
         }
@@ -162,7 +234,23 @@ impl Index {
         // re-exports under the same spelling.
         let on_path =
             g == Grammar::Python && (f.symbols.imports.iter()).any(|i| i.path.contains(&n.byte));
+        let mut crossed = false;
+        // Other crates are reached only through an import that binds the
+        // name here: not another `use` statement's, nor a path segment inside
+        // a `use`, nor one in an inline module the name is outside, nor where
+        // an unread nested group can bind it.
+        let uses = &f.symbols.rust_uses;
+        let statement = uses
+            .get(uses.partition_point(|u| u.0.end <= n.byte))
+            .filter(|u| u.0.contains(&n.byte));
+        let unread =
+            (f.symbols.rust_unread.iter()).any(|(s, w)| s.contains(&n.byte) && &**w == name);
         for (origin, i) in imports {
+            let uses = &origin.symbols.rust_uses;
+            let own = uses.binary_search_by_key(&i.byte, |u| u.0.start).ok();
+            let crates = !unread
+                && statement.is_none_or(|u| u.0.start == i.byte && i.imported.contains(&n.byte))
+                && own.is_none_or(|k| uses[k].1.contains(&n.byte));
             unresolved |= class.conditional(i.class, i.byte, n);
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
@@ -233,7 +321,14 @@ impl Index {
             }
             let mut found = false;
             for (other, d) in self.candidates(f, wanted) {
-                if !accepts_use(g, n, d.kind) {
+                // An imported macro is named only by `name!` or in a `use`
+                // (only Rust macros are found here), and a Rust type is never
+                // a module: `&str` with a module `str` imported is the primitive.
+                let bare = n.role != Role::Macro && statement.is_none();
+                if !accepts_use(g, n, d.kind)
+                    || bare && d.kind == Kind::Macro
+                    || g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module
+                {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -241,10 +336,26 @@ impl Index {
                     {
                         continue;
                     }
-                } else if !module_matches(self, f, other, d, i) {
+                } else if !module_matches(self, f, other, d, i, crates) {
                     continue;
                 }
                 found = true;
+                // The module the path names can also bind the name through a
+                // `use`, which is not followed, to an item in another
+                // namespace. A call, type or `name!` takes only one namespace.
+                if g == Grammar::Rust
+                    && crates
+                    && let Some(lib) =
+                        self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
+                {
+                    let module = match d.kind {
+                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
+                        _ => Some(other),
+                    };
+                    reexported |=
+                        n.role == Role::Read && module.is_some_and(|m| rust_binds(m, wanted));
+                    crossed = true;
+                }
                 if !hits
                     .iter()
                     .any(|&(file, def)| std::ptr::eq(file, other) && std::ptr::eq(def, d))
@@ -324,6 +435,10 @@ impl Index {
                 }
             }
         }
+        // A `use` of another crate's macro can also bring in an item of that
+        // name that a `pub use` re-exports, which is not followed.
+        reexported |=
+            crossed && statement.is_some() && hits.iter().all(|(_, d)| d.kind == Kind::Macro);
         if !modules.is_empty() {
             if let [module] = modules[..]
                 && hits.is_empty()
@@ -366,6 +481,20 @@ impl Index {
     }
 }
 
+/// Whether a Rust file binds `name` with a `use` outside any function or
+/// inline module.
+fn rust_binds(file: &File, name: &str) -> bool {
+    let uses = &file.symbols.rust_uses;
+    let top = |j: &Import| {
+        let k = uses.binary_search_by_key(&j.byte, |u| u.0.start);
+        !j.local && k.is_ok_and(|k| uses[k].1 == (0..u32::MAX))
+    };
+    file.symbols
+        .imports
+        .iter()
+        .any(|j| j.alias == name && top(j))
+}
+
 fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
@@ -383,7 +512,14 @@ fn relative(dir: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Import) -> bool {
+fn module_matches(
+    index: &Index,
+    f: &File,
+    other: &File,
+    d: &Definition,
+    i: &Import,
+    crates: bool,
+) -> bool {
     use Grammar::*;
     let m = &*i.module;
     let path = &*other.path;
@@ -419,7 +555,7 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
         }
         Rust => {
             let mut root = dir.to_owned();
-            let (mut main, mut other) = (false, None);
+            let (mut main, mut other, mut library) = (false, None, None);
             let mut parts = m.split("::").peekable();
             match parts.peek() {
                 Some(&"crate") => {
@@ -444,9 +580,30 @@ fn module_matches(index: &Index, f: &File, other: &File, d: &Definition, i: &Imp
                         parts.next();
                     }
                 }
-                _ => return false,
+                // Another crate: a dependency of this file's package, or its
+                // own library.
+                Some(&name) => {
+                    let Some(lib) = index.rust_crate(&f.path, name).filter(|_| crates) else {
+                        return false;
+                    };
+                    (root, library) = (directory(lib).into(), Some(lib));
+                    parts.next();
+                }
+                None => return false,
             }
             let module = parts.collect::<Vec<_>>().join("/");
+            if let Some(lib) =
+                library.filter(|_| module.is_empty() || !d.exported || d.kind == Kind::Macro)
+            {
+                // A `#[macro_export]` macro is at its crate's root, from any file.
+                let at_root = match d.kind {
+                    Kind::Macro => {
+                        module.is_empty() && index.rust_package(path) == index.rust_package(lib)
+                    }
+                    _ => lib == path,
+                };
+                return d.exported && at_root;
+            }
             [Some(root), other].into_iter().flatten().any(|root| {
                 let Some(base) = relative(&root, &module) else {
                     return false;
@@ -511,4 +668,24 @@ pub(super) fn python_stems(dir: &str, m: &str) -> Vec<String> {
     } else {
         vec![module.clone(), format!("src/{module}")]
     }
+}
+
+/// The package name the go command assumes for an import path it cannot
+/// read: `x` for `.../x/vN` (N at least 2) and for `gopkg.in/.../x.vN`. A
+/// name that is no identifier never matches a use.
+fn go_assumed(module: &str) -> Option<&str> {
+    let major = |v: &str| {
+        v.strip_prefix('v')
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 2) && !n.starts_with('0'))
+    };
+    let (parent, last) = module.rsplit_once('/')?;
+    let name = if major(last) {
+        parent.rsplit('/').next()?
+    } else if module.starts_with("gopkg.in/") {
+        let (name, version) = last.rsplit_once('.')?;
+        (version.strip_prefix('v')?.parse::<u32>().is_ok()).then_some(name)?
+    } else {
+        return None;
+    };
+    Some(name)
 }

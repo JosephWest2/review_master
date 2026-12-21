@@ -3,13 +3,13 @@
 Local bindings, parameters, patterns and closures are recognised, and a use jumps to the visible
 binding. Top-level items (functions, structs, enums, traits, type aliases, modules, constants, statics,
 variants and `macro_rules!` macros) jump within their file. From another file they jump when a
-`use crate::…`, `self::…` or `super::…` path leads to them, and otherwise give a list.
+`use crate::…`, `self::…` or `super::…` path, or a `use` of another crate in the repository, leads to them, and otherwise give a list.
 
 `self.m()`, `Self::f()` and `Self::MAX` jump to a member of the enclosing `impl` in the same
 file. Any other method call or field access is a list. When the variable is declared with the
 type's name (`t: &Widget`, `t: &mut Widget`, `let v: Widget`), that type's methods come first.
 When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`), they do not. Qualified paths (`util::parse`, `Ticket::new`), glob imports from another file, `pub use`
-re-exports, other crates in the workspace and registry crates give a list or nothing.
+re-exports and registry crates give a list or nothing.
 
 Wrong today: `crate::` resolves against the wrong root in crates without `src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
 
@@ -80,7 +80,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | `mod`, `#[path]` and `include!` | `#[path = "imp/unix.rs"] mod sys; use crate::sys::open;` | Not followed. A list or nothing. † | Gap, to fix | `rust.imp.module-path-conventions-only` [#320](https://github.com/JosephWest2/review_master/issues/320) |
 | The standard library | `use std::io::Read;` | An outside answer showing the `use` line, for `std`, `core` and `alloc`. | Works | `rust.imp.std-core-alloc-outside` |
 | A registry crate | `use serde::Serialize;` | A list of names spelled the same, or nothing. Never an outside answer. † | Limit | `rust.imp.external-registry-crates` |
-| Another crate in the workspace | `use sibling_crate::Thing;` | A list of every `Thing`, or nothing. † | Gap, to fix | `rust.imp.workspace-path-dependencies` [#333](https://github.com/JosephWest2/review_master/issues/333) |
+| Another crate in the repository | `use sibling_crate::Thing;` | A jump to the `pub` item, or to a `#[macro_export]` macro at the crate's root for `name!` and the `use` line, when the crate is the package's own library or a `path` dependency, including `workspace = true` and `package =` renames. An import in an inline module answers only inside it, and `as _` binds no name. As without this: a name reached through `pub use` ([#315](https://github.com/JosephWest2/review_master/issues/315)), a name a nested `use` group can bind ([#321](https://github.com/JosephWest2/review_master/issues/321)), and a crate whose `Cargo.toml` is unreadable, a list or nothing. † | Works | `rust.imp.workspace-path-dependencies` |
 | Glob import | `use super::*;` | In the same file (`mod tests { use super::*; … }`), a jump. From another file, not followed: a list or nothing. Every reference card in the file is withheld. † | Gap, to fix | `rust.imp.glob-use` [#315](https://github.com/JosephWest2/review_master/issues/315) |
 | `pub use` re-export | `lib.rs`: `pub use model::Ticket;`, elsewhere `use crate::Ticket;` | Not followed: a list containing the real `Ticket`. † | Gap, to fix | `rust.imp.pub-use-reexport` [#315](https://github.com/JosephWest2/review_master/issues/315) |
 
