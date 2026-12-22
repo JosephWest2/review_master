@@ -48,6 +48,88 @@ fn producer(tool: &str) -> &'static str {
         .map_or("prebuilt", |r| r.language)
 }
 
+pub(crate) const LIMITS: [(&str, usize, usize, &str); 4] = [
+    (
+        "index.max_bytes",
+        256 << 20,
+        384 << 20,
+        "Maximum bytes in one SCIP file.",
+    ),
+    (
+        "index.max_documents",
+        100_000,
+        125_000,
+        "Maximum documents in one SCIP index.",
+    ),
+    (
+        "index.max_symbols",
+        500_000,
+        750_000,
+        "Maximum symbol records and distinct identities in one SCIP index.",
+    ),
+    (
+        "index.max_occurrences",
+        3_000_000,
+        4_000_000,
+        "Maximum occurrences in one SCIP index.",
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct Limit {
+    key: &'static str,
+    value: usize,
+    ceiling: usize,
+}
+
+impl Limit {
+    fn check(self, count: u64) -> Result<()> {
+        if count > self.value as u64 {
+            let Self {
+                key,
+                value,
+                ceiling,
+            } = self;
+            let advice = if count <= ceiling as u64 {
+                format!("Raise {key} up to {ceiling} or index a narrower scope.")
+            } else {
+                format!("The maximum is {ceiling}. Index a narrower scope.")
+            };
+            anyhow::bail!("SCIP reached {count}, exceeding {key}={value}. {advice}");
+        }
+        Ok(())
+    }
+}
+
+// SQLite's page limit is connection-local. Keep the same connection through
+// publication and verification. Reserve room for other work on this volume.
+fn output<T>(
+    conn: &mut Connection,
+    free: u64,
+    write: impl FnOnce(&mut Connection) -> Result<T>,
+) -> Result<T> {
+    let page: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let pages = free.saturating_sub(128 << 20).min(768 << 20) / page;
+    ensure!(
+        pages > 0,
+        "SCIP found {free} free bytes. Free more than 128 MiB for the index."
+    );
+    conn.pragma_update(None, "max_page_count", pages)?;
+    write(conn).map_err(|e| {
+        let code = e
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code());
+        if code == Some(rusqlite::ErrorCode::DiskFull) {
+            return e.context(format!(
+                "SCIP needs more than the available space or its {pages} pages of {page} bytes. \
+                 Free space or index a narrower scope."
+            ));
+        }
+        e
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn change(
     root: &Path,
     scope: &str,
@@ -56,6 +138,7 @@ pub(crate) fn change(
     file: Option<&Path>,
     inputs: Option<&Inputs>,
     language: Option<&str>,
+    settings: &crate::settings::Snapshot,
 ) -> Result<Value> {
     ensure!(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
@@ -72,43 +155,53 @@ pub(crate) fn change(
         if let Some(inputs) = inputs {
             inputs.check_saved(snapshot)?;
         }
-        let stats = import::compile(input, reader, snapshot, tmp.path())?;
-        let language = inputs
-            .map(|i| i.built.language.as_str())
-            .or(language)
-            .unwrap_or_else(|| producer(&stats.tool));
-        result["language"] = json!(language);
-        // Keep replacing an older, unsuffixed publication in its original slot.
-        let target = existing
-            .iter()
-            .find(|db| db.language == language)
-            .map(|db| db.path.clone())
-            .unwrap_or_else(|| {
-                if target.exists() {
-                    target.with_extension(format!("{language}.sqlite"))
-                } else {
-                    target
-                }
+        let space = rustix::fs::fstatvfs(tmp.as_file())?;
+        let free = space.f_bavail.saturating_mul(space.f_frsize);
+        let target = output(&mut Connection::open(tmp.path())?, free, |conn| {
+            let limits = LIMITS.map(|(key, _, ceiling, _)| Limit {
+                key,
+                value: settings.number(key),
+                ceiling,
             });
-        result["documents"] = json!(stats.documents);
-        result["occurrences"] = json!(stats.occurrences);
-        result["tool"] = json!(stats.tool);
-        // Each is "path: reason". Ten show the pattern; the count is exact.
-        result["skipped"] = json!(stats.skipped.len());
-        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
-        // Save the report with the index. Publishing both takes one rename.
-        Connection::open(tmp.path())?.execute(
-            "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
-            params![scope, result.to_string()],
-        )?;
-        if let Some(inputs) = inputs {
-            let now = reader.snapshot("WORKTREE")?;
-            ensure!(
-                now.tree() == snapshot.tree() && now.checkout() == snapshot.checkout(),
-                "Files changed while the index was building. Build again."
-            );
-            inputs.verify(Path::new(scope), snapshot, &stats.paths, tmp.path())?;
-        }
+            let stats = import::compile(input, reader, snapshot, conn, limits)?;
+            let language = inputs
+                .map(|i| i.built.language.as_str())
+                .or(language)
+                .unwrap_or_else(|| producer(&stats.tool));
+            result["language"] = json!(language);
+            // Keep replacing an older, unsuffixed publication in its original slot.
+            let target = existing
+                .iter()
+                .find(|db| db.language == language)
+                .map(|db| db.path.clone())
+                .unwrap_or_else(|| {
+                    if target.exists() {
+                        target.with_extension(format!("{language}.sqlite"))
+                    } else {
+                        target
+                    }
+                });
+            result["documents"] = json!(stats.documents);
+            result["occurrences"] = json!(stats.occurrences);
+            result["tool"] = json!(stats.tool);
+            // Each is "path: reason". Ten show the pattern; the count is exact.
+            result["skipped"] = json!(stats.skipped.len());
+            result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+            // Save the report with the index. Publishing both takes one rename.
+            conn.execute(
+                "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
+                params![scope, result.to_string()],
+            )?;
+            if let Some(inputs) = inputs {
+                let now = reader.snapshot("WORKTREE")?;
+                ensure!(
+                    now.tree() == snapshot.tree() && now.checkout() == snapshot.checkout(),
+                    "Files changed while the index was building. Build again."
+                );
+                inputs.verify(Path::new(scope), snapshot, &stats.paths, conn)?;
+            }
+            Ok(target)
+        })?;
         tmp.as_file().sync_all()?;
         if let Some(inputs) = inputs {
             inputs.transfer.attach(tmp, &target)?;

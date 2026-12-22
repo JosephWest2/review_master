@@ -326,6 +326,29 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 - Changed lines over 8 KiB or 512 tokens together lose their word marks.
 - A file over 1 MiB, or with a line over 16 KiB, shows as plain text with the reason.
 - A diagram that cannot be drawn, or is too large, stays as source.
-- An attached SCIP file is refused over 128 MiB, 100,000 documents, 500,000 symbols or two
-  million occurrences. A file of it that the snapshot lacks or that does not fit the saved text is
-  skipped, named in the result, and read by the parser.
+
+### Precise index limits
+
+Each language's index has its own allowance. `rvw config search index.max` finds the settings.
+They apply on the next import, including an automatic build. A failed import leaves the
+previous index in place.
+
+| Setting | Default | Maximum |
+| --- | ---: | ---: |
+| `index.max_bytes` (bytes) | 268435456 (256 MiB) | 402653184 (384 MiB) |
+| `index.max_documents` | 100,000 | 125,000 |
+| `index.max_symbols` | 500,000 | 750,000 |
+| `index.max_occurrences` | 3,000,000 | 4,000,000 |
+
+The result names the first limit exceeded and the value reached. Raise that setting up
+to its maximum or export a narrower project. Symbols count both descriptions (including
+external ones) and distinct identities, each against the same limit.
+
+The parser handles files missing from the snapshot, files that disagree with the saved
+text and files over the reader's `git.diff_bytes` limit. The result counts skipped files
+and gives up to ten paths with reasons. At least one usable name must remain.
+
+Fixed safeguards limit a record to 16 MiB and the direct entries in each document's
+symbol and occurrence vectors to 32 MiB. Path storage is limited to 16 MiB and cumulative
+symbol strings to 384 MiB. The temporary SQLite file can use up to 768 MiB, leaving
+128 MiB of the space free at import start.

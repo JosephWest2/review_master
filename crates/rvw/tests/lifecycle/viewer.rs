@@ -549,6 +549,23 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
     };
     let revision = attached["commit"].as_str().unwrap();
     assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
+    h.rvw(&["config", "set", "index.max_occurrences=1"]);
+    let refused = h.refused(&["index", "attach", revision, "../index.scip"]);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("index.max_occurrences=1"),
+        "{refused}"
+    );
+    agent.start("attach_index", args.clone());
+    let reply = agent.mcp.as_mut().unwrap().receive();
+    assert_eq!(reply["isError"], true);
+    assert_eq!(
+        parse(reply["content"][0]["text"].as_str().unwrap())["error"],
+        refused
+    );
+    h.rvw(&["config", "unset", "index.max_occurrences"]);
     // A clean working copy can use the commit's index, a change anywhere
     // in the tree (even outside a.rs) must not carry the answer along.
     let clean = h.rvw(&["submit", "--head", "WORKTREE"]);

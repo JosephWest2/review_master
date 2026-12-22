@@ -732,6 +732,9 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
+    for (key, default, ceiling, description) in crate::scip::LIMITS {
+        number!(key, default, 1, ceiling, description, false);
+    }
     number!(
         "index.memory_mb",
         8192,

@@ -41,6 +41,7 @@ impl Fixture {
             Some(&file),
             None,
             None,
+            &Default::default(),
         )
     }
     fn write_index(
@@ -74,7 +75,7 @@ impl Fixture {
         Database::open(self.dir.path(), "project", &self.snapshot, None).unwrap()
     }
 }
-fn record(key: &str, definition: bool, range: &[i32]) -> Bytes {
+pub(super) fn record(key: &str, definition: bool, range: &[i32]) -> Bytes {
     Occurrence {
         range: range.to_vec(),
         symbol: key.into(),
@@ -84,7 +85,7 @@ fn record(key: &str, definition: bool, range: &[i32]) -> Bytes {
     .encode_to_vec()
     .into()
 }
-fn doc(path: &str, occurrences: Vec<Bytes>) -> Document {
+pub(super) fn doc(path: &str, occurrences: Vec<Bytes>) -> Document {
     Document {
         relative_path: path.into(),
         occurrences,
@@ -1218,6 +1219,7 @@ fn built_index_requires_the_original_sources_and_manifests() {
             Some(&file),
             Some(inputs),
             None,
+            &Default::default(),
         )
     };
     for (name, body) in [
@@ -1273,6 +1275,7 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
         Some(&file),
         Some(&inputs),
         None,
+        &Default::default(),
     )
     .unwrap();
     let db = Database::open(f.dir.path(), scope, &after, None).unwrap();
@@ -1399,6 +1402,7 @@ fn restored_during_indexing(ignored: bool) {
         Some(&file),
         Some(&inputs),
         None,
+        &Default::default(),
     );
     let open = || Database::open(f.dir.path(), scope, &after, None);
     if ignored {
@@ -1448,6 +1452,7 @@ fn changed_ignored_inputs_invalidate_script_and_go_exports() {
             Some(&file),
             Some(&before),
             None,
+            &Default::default(),
         )
         .unwrap_err();
         assert!(error.to_string().contains("Build again"), "{error}");
@@ -2079,5 +2084,250 @@ fn suffixed_prebuilt_is_discovered_beside_a_known_producer() -> Result<()> {
         panic!("missing prebuilt definition")
     };
     assert_eq!(target.path, "p.lua");
+    Ok(())
+}
+
+fn limits() -> [Limit; 4] {
+    LIMITS.map(|(key, value, ceiling, _)| Limit {
+        key,
+        value,
+        ceiling,
+    })
+}
+
+#[test]
+fn import_limits_defaults_ceilings_and_remedies() {
+    let dir = tempfile::tempdir().unwrap();
+    for (limit, (key, default, ceiling)) in limits().into_iter().zip([
+        ("index.max_bytes", 256 << 20, 384 << 20),
+        ("index.max_documents", 100_000, 125_000),
+        ("index.max_symbols", 500_000, 750_000),
+        ("index.max_occurrences", 3_000_000, 4_000_000),
+    ]) {
+        assert_eq!(
+            (limit.key, limit.value, limit.ceiling),
+            (key, default, ceiling)
+        );
+        assert_eq!(crate::settings::Snapshot::default().number(key), default);
+        for n in [
+            default - 1,
+            default,
+            default + 1,
+            ceiling - 1,
+            ceiling,
+            ceiling + 1,
+        ] {
+            fs::write(dir.path().join("config.toml"), format!("{key} = {n}\n")).unwrap();
+            let setting = crate::settings::Snapshot::read(dir.path());
+            assert_eq!(setting.is_ok(), n <= ceiling, "{key}={n}");
+            if let Ok(s) = setting {
+                assert_eq!(s.number(key), n);
+            }
+            for value in [default, ceiling] {
+                let result = Limit { value, ..limit }.check(n as u64);
+                assert_eq!(result.is_ok(), n <= value);
+                if let Err(e) = result {
+                    let msg = e.to_string();
+                    for part in [
+                        key,
+                        &n.to_string(),
+                        &value.to_string(),
+                        &ceiling.to_string(),
+                        "narrower scope",
+                    ] {
+                        assert!(msg.contains(part), "{msg}");
+                    }
+                    assert_eq!(msg.contains("Raise"), n <= ceiling);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn import_limits_check_both_file_size_and_actual_read() {
+    let limit = Limit {
+        value: 4,
+        ..limits()[0]
+    };
+    for n in [3, 4, 5] {
+        let bytes = vec![0; n];
+        assert_eq!(
+            import::read_index(bytes.as_slice(), 1, limit).is_ok(),
+            n <= 4
+        );
+        assert_eq!(import::read_index(&[][..], n as u64, limit).is_ok(), n <= 4);
+    }
+    let mut growing = &[0; 100][..];
+    assert!(import::read_index(&mut growing, 1, limit).is_err());
+    assert_eq!(growing.len(), 95);
+}
+
+#[test]
+fn import_limits_count_across_documents_and_external_records_before_filtering() -> Result<()> {
+    let f = Fixture::new(&[("a", "x y"), ("b", "z")]);
+    let a = doc("a", vec![record("local 0", true, &[0, 0, 1])]);
+    let b = doc("b", vec![record("local 0", true, &[0, 0, 1])]);
+    let unused = doc("absent", vec![Bytes::new()]);
+    let mut symbol = unused.clone();
+    symbol.symbols.push(wire::Symbol::default());
+    let file = f.write_index(&[a.clone(), b.clone()], None, &[])?;
+    let size = fs::metadata(&file)?.len();
+    let run = |key: &str, n: u64| {
+        fs::write(f.dir.path().join("config.toml"), format!("{key} = {n}\n"))?;
+        let settings = crate::settings::Snapshot::read(f.dir.path())?;
+        change(
+            f.dir.path(),
+            "project",
+            &f.reader,
+            &f.snapshot,
+            Some(&file),
+            None,
+            None,
+            &settings,
+        )
+    };
+    for (key, n) in [
+        ("index.max_documents", 2),
+        ("index.max_occurrences", 2),
+        ("index.max_symbols", 2),
+        ("index.max_bytes", size),
+    ] {
+        for value in [n + 1, n] {
+            assert_eq!(run(key, value)?["documents"], 2);
+        }
+        let id = f.open().id;
+        let e = run(key, n - 1).unwrap_err();
+        assert!(format!("{e:#}").contains(key), "{e:#}");
+        assert_eq!(id, f.open().id);
+    }
+    // Reference-only identities are interned separately. Repeated local names in
+    // distinct documents above cannot share one identity.
+    for (docs, external, key) in [
+        (
+            vec![a.clone(), unused.clone()],
+            vec![],
+            "index.max_occurrences",
+        ),
+        (vec![a.clone(), unused], vec![], "index.max_documents"),
+        (
+            vec![a.clone(), symbol.clone(), symbol.clone()],
+            vec![],
+            "index.max_symbols",
+        ),
+        (
+            vec![doc("a", vec![record("external", true, &[0, 0, 1])]), symbol],
+            vec!["external"],
+            "index.max_symbols",
+        ),
+    ] {
+        f.write_index(&docs, None, &external)?;
+        let e = run(key, 1).unwrap_err();
+        assert!(format!("{e:#}").contains(key), "{e:#}");
+    }
+    Ok(())
+}
+
+#[test]
+fn import_limits_reject_truncation_and_expansion_before_decoding() {
+    let error = |bytes: Vec<u8>| {
+        wire::read(bytes.into(), limits())
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    // Protobuf frames declare byte lengths, not item counts.
+    assert!(error(vec![0x12, 5, 0x0a, 1, b'a']).contains("Truncated SCIP record"));
+    assert!(error(vec![0x12, 3, 0x12, 5, 0]).contains("buffer underflow"));
+    let frame = |n| {
+        let mut bytes = vec![0x12];
+        prost::encode_length_delimiter(n, &mut bytes).unwrap();
+        bytes
+    };
+    assert!(error(frame((16 << 20) + 1)).contains("maximum 16 MiB"));
+    assert!(error(frame(16 << 20)).contains("Truncated"));
+    // A two-byte empty symbol allocates a full Symbol in a decoded document.
+    let count = (32 << 20) / size_of::<wire::Symbol>();
+    let mut packed = frame(2 * (count + 1));
+    packed.extend([0x1a, 0].repeat(count + 1));
+    assert!(error(packed).contains("vectors"));
+    let sites = (32 << 20) / size_of::<Bytes>() + 1;
+    let mut packed = frame(2 * sites);
+    packed.extend([0x12, 0].repeat(sites));
+    assert!(error(packed).contains("vectors"));
+    let mut paths = vec![];
+    let d = doc(&"x".repeat(4096), vec![]);
+    for _ in 0..4097 {
+        prost::encoding::message::encode(2, &d, &mut paths);
+    }
+    assert!(error(paths).contains("SCIP paths"));
+}
+
+#[test]
+fn import_limits_bound_pages_even_for_small_exports_with_large_excerpts() -> Result<()> {
+    let mut conn = Connection::open_in_memory()?;
+    let page: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let reserve = 128 << 20;
+    assert!(
+        output(&mut conn, reserve, |_| Ok(()))
+            .unwrap_err()
+            .to_string()
+            .contains("free bytes")
+    );
+    output(&mut conn, u64::MAX, |db| {
+        let n: u64 = db.query_row("PRAGMA max_page_count", [], |r| r.get(0))?;
+        assert_eq!(n * page, 768 << 20);
+        Ok(())
+    })?;
+    let f = Fixture::new(&[("a", &format!("x{}\n", "a".repeat(255)).repeat(500))]);
+    let d = doc(
+        "a",
+        (0..500)
+            .map(|i| record("local 0", true, &[i, 0, 1]))
+            .collect(),
+    );
+    let file = f.write_index(&[d], None, &[])?;
+    assert!(fs::metadata(&file)?.len() < 10_000);
+    let e = output(&mut conn, reserve + page * 16, |db| {
+        import::compile(&file, &f.reader, &f.snapshot, db, limits()).map(|_| ())
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("16 pages"), "{e:#}");
+    Ok(())
+}
+
+#[test]
+fn import_limits_skip_a_large_saved_source_and_verify_the_rest() -> Result<()> {
+    let mut f = Fixture::new(&[("a.go", "x123"), ("b.go", "y12")]);
+    f.reader = f.reader.with_budgets(rvw_git::Budgets {
+        diff_bytes: 3,
+        ..Default::default()
+    });
+    let docs = ["a.go", "b.go"].map(|p| doc(p, vec![record("local 0", true, &[0, 0, 1])]));
+    let file = f.write_index(&docs, Some("scip-go"), &[])?;
+    let root = f.dir.path().join("source");
+    let scope = root.to_str().unwrap();
+    let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "go")?;
+    inputs.built.resolution.environment = "test".into();
+    let result = change(
+        f.dir.path(),
+        scope,
+        &f.reader,
+        &f.snapshot,
+        Some(&file),
+        Some(&inputs),
+        None,
+        &Default::default(),
+    )?;
+    assert_eq!(result["documents"], 1);
+    assert_eq!(result["skipped"], 1);
+    assert_eq!(
+        result["skipped_files"][0],
+        "a.go: 4 bytes exceed git.diff_bytes=3. Left to the parser."
+    );
+    let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
+    assert!(!db.covers("a.go"));
+    assert!(db.covers("b.go"));
+    assert_eq!(db.report(), Some(result));
     Ok(())
 }

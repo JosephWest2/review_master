@@ -130,6 +130,7 @@ impl Api {
         let viewer = self.viewer.clone();
         let code = self.code.clone();
         let directory = self.directory.clone();
+        let settings = self.settings();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
@@ -142,6 +143,7 @@ impl Api {
                 file.as_deref(),
                 inputs.as_ref(),
                 language,
+                &settings,
             )
             .map_err(|e| invalid(format!("{e:#}")));
             if let Ok(value) = &result
