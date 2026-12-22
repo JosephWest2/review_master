@@ -219,8 +219,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   save, check your edits and retry. The directory and file can be symlinks. A file link must
   point to an existing regular file. Review Master saves the target and keeps the link.
 - Give each setting its own line under a table header or use a dotted or quoted key at the
-  top level. Inline tables work on one line. Edit a table by hand if it spans several lines
-  inside braces or mixes inline members with separate assignments for the same table.
+  top level. Inline tables work on one line, with newlines in values escaped. For a nested
+  setting, the inner table must already exist inside the braces. Edit a table by hand if its
+  braces span several lines or it also has separate assignments, even through a quoted key
+  such as `'guidance.tools.submit_review'` alongside `guidance.tools={}`.
 - Undo restores the original text. If you changed the assignment, even just its comment, or
   its original position is unclear, Undo leaves the file alone and tells you what to restore
   by hand.

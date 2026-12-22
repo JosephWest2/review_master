@@ -38,6 +38,22 @@ pub(super) fn undo_conflict(key: &str, restore: &Value, reason: &str) -> Error {
     ))
 }
 
+// Registry values have no null members. JSON's one-line spelling works for
+// them in TOML with an equals sign between key and value and DEL escaped.
+fn inline_value(value: &Value) -> Result<String> {
+    struct Inline;
+    impl serde_json::ser::Formatter for Inline {
+        fn begin_object_value<W: Write + ?Sized>(&mut self, w: &mut W) -> std::io::Result<()> {
+            w.write_all(b" = ")
+        }
+    }
+    let mut buf = Vec::new();
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut buf, Inline,
+    ))?;
+    Ok(String::from_utf8(buf).unwrap().replace('\u{7f}', "\\u007f"))
+}
+
 fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value) -> Result<Value> {
     let doc = Document::parse(text.as_str()).map_err(|_| invalid("Invalid settings TOML"))?;
     let unsupported = |name: &Key| {
@@ -52,6 +68,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
     let mut at = bom;
     let mut inline = false;
     let mut found = None;
+    let mut dotted = Vec::<&str>::new();
     let mut parts = ["repo", scope]
         .into_iter()
         .filter(|_| !scope.is_empty())
@@ -60,14 +77,19 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
     while let Some(part) = parts.next() {
         let table = parent.as_table_like().ok_or_else(layout)?;
         let child = table.get_key_value(part);
+        // Carry quoted siblings down the path, even after finding the exact key.
+        dotted = dotted
+            .into_iter()
+            .chain(table.iter().map(|(n, _)| n))
+            .filter_map(|n| n.strip_prefix(part)?.strip_prefix('.'))
+            .collect();
         if let Some((name, item)) = child
-            && parts.peek().is_some()
+            && let Some(&next) = parts.peek()
             && let Some(t) = item.as_inline_table()
             && (t.is_dotted()
                 || text[item.span().unwrap()].contains('\n')
-                || table
-                    .iter()
-                    .any(|(n, _)| n.strip_prefix(part).is_some_and(|s| s.starts_with('.'))))
+                || !dotted.is_empty()
+                || (parts.clone().nth(1).is_some() && !t.contains_key(next)))
         {
             return Err(unsupported(name));
         }
@@ -76,7 +98,11 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         {
             path.push(Key::new(key).to_string());
             found = Some(pair);
-            break;
+        }
+        if found.is_some() {
+            let Some((_, item)) = child else { break };
+            parent = item;
+            continue;
         }
         path.push(Key::new(part).to_string());
         let Some((name, item)) = child else {
@@ -200,7 +226,9 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
             written.reverse();
         } else {
             let value = match restore["value"].as_str() {
+                Some(v) if inline && v.contains(['\n', '\r']) => return Err(layout()),
                 Some(v) => v.to_owned(),
+                None if inline => inline_value(new)?,
                 None => new
                     .serialize(toml_edit::ser::ValueSerializer::new())
                     .map_err(|_| invalid("Cannot store these settings in TOML"))?

@@ -691,6 +691,13 @@ fn settings_staging_rejects_stale_or_redirected_files() {
     assert!(User::read(root).is_ok());
 }
 
+// The watcher must see one hand edit, never the empty file between truncate and write.
+fn replace_config(file: &Path, text: &str) {
+    let temp = file.with_extension("tmp");
+    std::fs::write(&temp, text).unwrap();
+    std::fs::rename(temp, file).unwrap();
+}
+
 #[tokio::test]
 async fn settings_round_trip_dotted_inline_and_table_assignments() {
     let dir = tempfile::tempdir().unwrap();
@@ -700,17 +707,12 @@ async fn settings_round_trip_dotted_inline_and_table_assignments() {
     std::fs::write(dir.path().join("team.md"), "old").unwrap();
     for (text, key, value) in [
         ("\u{feff}review.undo_ms = 42\n", "review.undo_ms", json!(12)),
-        (
-            "\u{feff}review.undo_ms = 42\n",
-            "review.undo_ms",
-            Value::Null,
-        ),
         ("'review.undo_ms' = 0x17", "review.undo_ms", json!(12)),
         ("review={claim_ms=42}\n", "review.undo_ms", json!(23)),
         (
             "review={claim_ms=42, undo_ms=23}",
             "review.undo_ms",
-            Value::Null,
+            json!(57),
         ),
         (
             "# top\nreview.undo_ms=1_000\ngit.files=100\nreview.require_read=false",
@@ -720,12 +722,12 @@ async fn settings_round_trip_dotted_inline_and_table_assignments() {
         (
             "review = { undo_ms = 23, require_read = false }\n",
             "review.undo_ms",
-            Value::Null,
+            json!(57),
         ),
         (
             "[review]\n# preserve\nundo_ms=23",
             "review.undo_ms",
-            Value::Null,
+            json!(57),
         ),
         (
             "[review.rubric]\n'café' = 'tests'\n[viewer]\ncode_ligatures=false",
@@ -733,26 +735,53 @@ async fn settings_round_trip_dotted_inline_and_table_assignments() {
             json!({"a":"b"}),
         ),
         (
+            "[guidance]\ninstructions=\"\"\"\nmulti\nline\"\"\"",
+            "guidance.instructions",
+            json!("other\nlines"),
+        ),
+        (
+            "guidance={tools={}}",
+            "guidance.tools.submit_review",
+            json!("a\nb"),
+        ),
+        (
+            "guidance.tools={submit_review='old'}",
+            "guidance.tools.submit_review",
+            json!("a\nb"),
+        ),
+        (
+            "'guidance.tools.submit_review'='old'",
+            "guidance.tools.submit_review",
+            json!("a\nb"),
+        ),
+        (
             "[guidance.instructions]\nmarkdown='team.md'\n",
             "guidance.instructions",
             json!("new"),
         ),
     ] {
-        std::fs::write(&file, text).unwrap();
-        call(
-            Action::Change,
-            json!({"changes":[{"key":key,"value":value}]}),
-        )
-        .await
-        .unwrap();
-        let changed = std::fs::read_to_string(&file).unwrap();
-        assert_ne!(changed, text);
-        assert_eq!(
-            changed.starts_with('\u{feff}'),
-            text.starts_with('\u{feff}')
-        );
-        call(Action::Undo, json!({})).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        replace_config(&file, text);
+        let present = !at(&User::read(dir.path()).unwrap(), "", key).is_null();
+        for (action, input) in [
+            (
+                Action::Change,
+                json!({"changes":[{"key":key,"value":value}]}),
+            ),
+            (Action::Unset, json!({"setting":key})),
+        ]
+        .into_iter()
+        .take(if present { 2 } else { 1 })
+        {
+            let id = call(action, input).await.unwrap()["id"].clone();
+            let changed = std::fs::read_to_string(&file).unwrap();
+            assert_ne!(changed, text);
+            assert_eq!(
+                changed.starts_with('\u{feff}'),
+                text.starts_with('\u{feff}')
+            );
+            call(Action::Undo, json!({"id":id})).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
     }
     let text = "review.undo_ms = 4_000 # A\nviewer.code_ligatures=true # B\n";
     std::fs::write(&file, text).unwrap();
@@ -921,11 +950,11 @@ async fn save_undo_relocates_removed_assignments() {
             "[options.sets.mine]\n[[options.sets.mine.options]]\nid='go'\nlabel = 'Go'\n",
         ),
     ] {
-        std::fs::write(&file, text).unwrap();
+        replace_config(&file, text);
         call(Action::Unset, json!({"setting":key})).await.unwrap();
         let rest = std::fs::read_to_string(&file).unwrap();
         let edited = format!("# elsewhere\n{rest}");
-        std::fs::write(&file, &edited).unwrap();
+        replace_config(&file, &edited);
         call(Action::Undo, json!({})).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -935,11 +964,11 @@ async fn save_undo_relocates_removed_assignments() {
         call(Action::Undo, json!({})).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
     }
-    std::fs::write(&file, "[server]\nwaits=23 # old\n").unwrap();
+    replace_config(&file, "[server]\nwaits=23 # old\n");
     call(Action::Unset, json!({"setting":"server.waits"}))
         .await
         .unwrap();
-    std::fs::write(&file, "[server] # moved\n").unwrap();
+    replace_config(&file, "[server] # moved\n");
     let err = call(Action::Undo, json!({})).await.unwrap_err().to_string();
     assert!(
         err.contains("position") && err.contains("waits=23 # old"),
@@ -1107,7 +1136,7 @@ async fn settings_undo_requires_unchanged_assignment() {
         let later = fs::read_to_string(&file)
             .unwrap()
             .replace("73", "73 # keep my new comment");
-        fs::write(&file, &later).unwrap();
+        replace_config(&file, &later);
         let err = call(Action::Undo, json!({"id":id}))
             .await
             .unwrap_err()
@@ -1123,7 +1152,7 @@ async fn settings_undo_requires_unchanged_assignment() {
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), later);
         let later = later.replace("73", "74");
-        fs::write(&file, &later).unwrap();
+        replace_config(&file, &later);
         let err = call(Action::Undo, json!({"id":id}))
             .await
             .unwrap_err()
@@ -1150,7 +1179,7 @@ async fn settings_undo_uses_a_unique_position() {
         .await
         .unwrap()["id"]
         .clone();
-    fs::write(&file, "[review]\nrequire_read=false\n").unwrap();
+    replace_config(&file, "[review]\nrequire_read=false\n");
     call(Action::Undo, json!({"id":id})).await.unwrap();
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
@@ -1330,7 +1359,7 @@ async fn refuse_layout(text: &str) {
         (text, Action::Unset, json!({"setting":"review.undo_ms"})),
         (text, Action::Change, change),
     ] {
-        fs::write(&file, source).unwrap();
+        replace_config(&file, source);
         m.reload().await.unwrap();
         let log = m.store.settings_changes().await.unwrap();
         let err = call(action, input).await.unwrap_err().to_string();
@@ -1390,11 +1419,10 @@ async fn settings_undo_requires_the_original_assignment_form() {
     .await
     .unwrap()["id"]
         .clone();
-    fs::write(
+    replace_config(
         &file,
-        format!("{}claim_ms=42", fs::read_to_string(&file).unwrap()),
-    )
-    .unwrap();
+        &format!("{}claim_ms=42", fs::read_to_string(&file).unwrap()),
+    );
     call(Action::Undo, json!({"id":id})).await.unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "[review]\nclaim_ms=42");
 }
@@ -1420,4 +1448,126 @@ fn settings_undo_never_infers_a_missing_form_from_a_surviving_inline_table() {
     assert!(
         matches!(result,Err(Error::SettingsConflict(msg)) if msg.contains("layout") && msg.contains(line))
     );
+}
+
+#[tokio::test]
+async fn settings_inline_values_keep_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    for (text, key, value) in [
+        (
+            "guidance={instructions=\"short\"}",
+            "guidance.instructions",
+            json!("multi\nline"),
+        ),
+        (
+            "review={rubric={a=\"x\"}}",
+            RUBRIC,
+            json!({"a":"multi\nline"}),
+        ),
+        (
+            "editor={command=['old']}",
+            "editor.command",
+            json!(["edit", "tab\tquote\"\nline\r\n\u{7f}"]),
+        ),
+        (
+            "assistant={inline_defaults={}}",
+            "assistant.inline_defaults",
+            json!({"selectors":{"a.b":"two\nlines"}}),
+        ),
+    ] {
+        replace_config(&file, text);
+        for (action, input) in [
+            (
+                Action::Change,
+                json!({"changes":[{"key":key,"value":value}]}),
+            ),
+            (Action::Unset, json!({"setting":key})),
+        ] {
+            let id = call(action, input).await.unwrap()["id"].clone();
+            let changed = std::fs::read_to_string(&file).unwrap();
+            assert_ne!(changed, text);
+            assert!(!changed.contains(['\n', '\r']), "{changed}");
+            call(Action::Undo, json!({"id":id})).await.unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_nested_inline_and_quoted_keys_refuse_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    let key = "guidance.tools.submit_review";
+    // Creating a dotted member inside an inline table would also make undo refuse.
+    replace_config(&file, "guidance={}");
+    m.reload().await.unwrap();
+    let before = m.store.settings_changes().await.unwrap();
+    let err = call(
+        Action::Change,
+        json!({"changes":[{"key":key,"value":"new"}]}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains(key) && err.contains("line 1"), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "guidance={}");
+    assert_eq!(m.store.settings_changes().await.unwrap(), before);
+    for table in ["{}", "{list_reviews='list'}", "{\n}"] {
+        for end in ["", "\n"] {
+            let assignment = format!("'{key}' = 'old' # keep{end}");
+            replace_config(&file, &assignment);
+            let id = call(
+                Action::Change,
+                json!({"changes":[{"key":key,"value":"next"}]}),
+            )
+            .await
+            .unwrap()["id"]
+                .clone();
+            let source = format!("guidance.tools={table}\n{assignment}");
+            let later = source.replace("'old'", "\"next\"");
+            for (text, action, input) in [
+                (&later, Action::Undo, json!({"id":id})),
+                (&source, Action::Unset, json!({"setting":key})),
+                (
+                    &source,
+                    Action::Change,
+                    json!({"changes":[{"key":key,"value":"new"}]}),
+                ),
+            ] {
+                replace_config(&file, text);
+                m.reload().await.unwrap();
+                let log = m.store.settings_changes().await.unwrap();
+                let err = call(action, input).await.unwrap_err().to_string();
+                assert!(
+                    err.contains(key) && err.contains("line 1") && err.contains("edit config.toml"),
+                    "{err}"
+                );
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), *text);
+                assert_eq!(m.store.settings_changes().await.unwrap(), log);
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_undo_cannot_expand_inline_tables_from_an_older_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "guidance.instructions";
+    let saved = json!({"":{key:{"value":"\"\"\"\nmulti\nline\"\"\""}}});
+    let expected = User::parse(dir.path(), "guidance.instructions='''multi\nline'''")
+        .unwrap()
+        .0;
+    let result = edit::Staged::new(
+        dir.path(),
+        Some("guidance={instructions='short'}".into()),
+        vec![json!({"scope":"","key":key,"new":"multi\nline"})],
+        &saved,
+        expected,
+    );
+    assert!(matches!(result, Err(Error::Invalid(msg)) if msg.contains("layout")));
 }
