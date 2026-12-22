@@ -349,6 +349,7 @@ export function searchTools(
   path: () => string | undefined,
   viewer: () => Viewer | undefined,
   compared: () => boolean,
+  newOnly: () => boolean,
   locations: Locations,
   source: () => void,
   fail: (e: unknown) => void,
@@ -571,6 +572,7 @@ export function searchTools(
     const local = kind === "file";
     if (!local) refresh();
     const at = snapshot();
+    const headOnly = local && compared() && newOnly();
     const input = {
       ...at,
       text: value,
@@ -615,7 +617,11 @@ export function searchTools(
           const message = await search<Hit>(input, stop.signal, (batch) => {
             if (id !== version) return;
             if (local) {
-              found.push(...batch);
+              found.push(
+                ...(headOnly
+                  ? batch.filter((hit) => hit.side === "head")
+                  : batch),
+              );
               return;
             }
             const entries = batch.map((hit) => ({

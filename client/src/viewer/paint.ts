@@ -57,26 +57,26 @@ export function highlight(
 export function paintRow(
   row: Row,
   index: number,
-  page: Page,
-  split: boolean,
+  total: number,
+  layout: "unified" | "split" | "single",
   current?: Place["range"],
 ) {
   const line = element("div", "row");
   line.id = `row-${index}`;
   line.role = "option";
   line.ariaPosInSet = String(index + 1);
-  line.ariaSetSize = String(page.total);
+  line.ariaSetSize = String(total);
   line.dataset.row = String(index);
   const labels: string[] = [];
   function cell(side: Side) {
     const c = row[side];
     const changed = row.changed && c;
-    const range = c?.selected || (!split && row.base?.selected);
+    const range = c?.selected || (layout === "unified" && row.base?.selected);
     const box = element(
       "div",
       `cell ${changed ? side : ""}${range ? " range" : ""}`,
     );
-    if (range && current && (!split || side === current.side)) {
+    if (range && current && (layout !== "split" || side === current.side)) {
       const line = row[current.side]?.line;
       if (line && current.first <= line && line <= current.last)
         box.classList.add("currentRange");
@@ -86,20 +86,41 @@ export function paintRow(
     if (!c) return;
     const number = (value: Cell | null) =>
       element("span", "number", value ? String(value.line) : "");
-    if (page.comparison && !split)
-      box.append(number(row.base), number(row.head));
+    if (layout === "unified") box.append(number(row.base), number(row.head));
     else box.append(number(c));
+    const sign = element(
+      "span",
+      "sign",
+      changed ? (side === "head" ? "+" : "−") : "",
+    );
+    if (row.removed_before || row.removed_after) {
+      const count = (row.removed_before ?? 0) + (row.removed_after ?? 0);
+      const mark = element("span", "removed", "−" + count);
+      if (row.removed_before) mark.classList.add("before");
+      if (row.removed_after) mark.classList.add("after");
+      const where =
+        row.removed_before && row.removed_after
+          ? "before and after"
+          : row.removed_before
+            ? "before"
+            : "after";
+      mark.title =
+        count +
+        (count === 1 ? " line" : " lines") +
+        " removed " +
+        where +
+        " this line";
+      labels.push(mark.title);
+      sign.append(mark);
+    }
     const source = element("code", "source");
     highlight(source, c.text, c.tokens, c.words);
-    box.append(
-      element("span", "sign", changed ? (side === "head" ? "+" : "−") : ""),
-      source,
-    );
+    box.append(sign, source);
     labels.push(
       `${side} line ${c.line}${changed ? (side === "head" ? ", added" : ", removed") : ""}, ${c.text || "blank"}`,
     );
   }
-  if (split) {
+  if (layout === "split") {
     cell("base");
     cell("head");
   } else cell(row.head ? "head" : "base");

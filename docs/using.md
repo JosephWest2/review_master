@@ -95,9 +95,13 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   or the pointed or first visible block. The old side uses its own path, commit and line
   numbers. A snapshot without a commit says `WORKTREE`.
   To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
-- A comparison shows the whole file with changes inline. By default, red underlines mark removed
-  words and green underlines mark additions. You can split the view, show changes only, or
-  wrap lines. Reviews open in `viewer.default_layout`.
+- **Unified** shows changes inline. **Split** (`s`) puts the sides next to each other and gives
+  the full width to the side with text when the other is empty. **New only** (`u`) keeps the
+  new side. A rule counts removed lines even with signs off. Press `u` again to return. Set
+  `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
+  target switches to **Split** for that visit without changing the default.
+- Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
+- By default, red underlines mark removed words and green underlines mark additions.
 - **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.
