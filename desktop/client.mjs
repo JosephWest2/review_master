@@ -1185,7 +1185,7 @@ Count all three.`,
 export async function filesPanel(page, repo, agent) {
   const folder = "main/java/org/messaging";
   const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
-  const short = "Queue.java";
+  const short = "QueueDeliveryNotice.java";
   mkdirSync(join(repo, folder), { recursive: true });
   for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {}\n");
   const review = agent("submit", {
@@ -1212,6 +1212,32 @@ export async function filesPanel(page, repo, agent) {
       return label.evaluate((n) => n.closest("[title]")?.title);
     };
     assert.equal(await tip(short), undefined);
+    // Keep the pointer on the same name while either end crosses the panel edge.
+    const label = panel.getByText(short, { exact: true });
+    const left = (await label.boundingBox()).x - (await panel.boundingBox()).x;
+    const check = async (clipped) => {
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      assert.ok(await label.evaluate((el) => el.matches(":hover")));
+      assert.equal(await label.getAttribute("title"), clipped ? `${folder}/${short}` : null);
+    };
+    await panel.evaluate((el, x) => {
+      el.scrollLeft = x;
+    }, left + 5);
+    await check(true);
+    await panel.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+    await check(false);
+    await panel.evaluate((el) => {
+      el.style.maxWidth = "150px";
+    });
+    await check(true);
+    await panel.evaluate((el) => {
+      el.style.maxWidth = "";
+    });
+    await check(false);
     assert.equal(await tip(long), `${folder}/${long}`);
     const end = await panel.evaluate((el) => {
       el.scrollLeft = el.scrollWidth;
