@@ -1684,7 +1684,7 @@ export async function viewerWindows(
 async function amber(page) {
   const canvas = page.locator(".marks canvas:not(.findMarks)");
   const point = await canvas.evaluate((canvas) => {
-    const x = canvas.width - 5;
+    const x = 7;
     const pixels = canvas.getContext("2d").getImageData(x, 0, 1, canvas.height).data;
     for (let y = canvas.height - 1; y >= 0; y--) {
       const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);

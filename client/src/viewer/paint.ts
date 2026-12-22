@@ -149,8 +149,9 @@ export function strip(
   root.replaceChildren(canvas, vp);
   const { total, marks } = page;
   const ranges: { row: number; side: Side; top: number; bottom: number }[] = [];
-  const amberLeft = () => canvas.width - 6;
-  const amberWidth = 3;
+  // Leave the outer four pixels free for Find results.
+  const amberLeft = 5;
+  const amberWidth = 5;
   function draw() {
     ranges.length = 0;
     canvas.width = root.clientWidth;
@@ -169,14 +170,19 @@ export function strip(
       ctx.fillStyle = colors.getPropertyValue(side ? "--amber" : "--green");
       for (const [start, end] of intervals) {
         const top = Math.min(canvas.height - 3, Math.floor(start * ratio));
-        const height = Math.max(3, Math.min(24, (end - start + 1) * ratio));
+        const height = Math.max(
+          3,
+          side
+            ? Math.ceil((end + 1) * ratio) - top
+            : Math.min(24, (end - start + 1) * ratio),
+        );
         ctx.fillRect(x, top, width, height);
         if (side) ranges.push({ row: start, side, top, bottom: top + height });
       }
     }
-    bars(marks.changes, 2, 5);
-    bars(marks.base, amberLeft(), amberWidth, "base");
-    bars(marks.head, amberLeft(), amberWidth, "head");
+    bars(marks.changes, canvas.width - 10, 5);
+    bars(marks.base, amberLeft, amberWidth, "base");
+    bars(marks.head, amberLeft, amberWidth, "head");
   }
   // Keep the marks at their file positions. The thumb follows the actual
   // scroll range, including measured wraps and a horizontal scrollbar.
@@ -318,7 +324,7 @@ export function strip(
       // pixels. Test the pixel's intersection with the painted rectangle.
       const x = e.clientX - left;
       const y = e.clientY - top;
-      if (x + 1 > amberLeft() && x < amberLeft() + amberWidth) {
+      if (x + 1 > amberLeft && x < amberLeft + amberWidth) {
         // The minimum paint height can put several ranges under one pixel.
         // Only jump to an exact cell when the click identifies one range.
         const hits = ranges.filter((r) => y + 1 > r.top && y < r.bottom);
