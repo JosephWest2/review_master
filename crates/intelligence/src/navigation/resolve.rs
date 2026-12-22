@@ -281,7 +281,7 @@ fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
     (accepts_use(g, n, d.kind)
         || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type
         || d.java_accessor && n.role == Role::Call)
-        && (family(g) != Grammar::Typescript || typescript::binds(d, n))
+        && (family(g) != Grammar::Typescript || typescript::binds(f, d, n))
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
         // A qualified name, as in `ns::N<1>`, is never a template parameter,
         // nor a global where the file declares a type of that name in a
@@ -1142,14 +1142,16 @@ impl Index {
             .peekable();
         // An enum member is named only through its enum.
         // A local value hiding Color also rules out Color.Red in a list.
-        let shadow = family(g) == Grammar::Typescript
-            && n.receiver.as_deref().is_some_and(|root| {
-                f.named(root).any(|d| {
-                    matches!(d.kind, Kind::Variable | Kind::Parameter)
-                        && d.visible_at(n)
-                        && typescript::binds(d, n)
-                })
-            });
+        let shadow = n
+            .receiver
+            .as_deref()
+            .filter(|_| family(g) == Grammar::Typescript)
+            .and_then(|root| {
+                f.named(root)
+                    .filter(|d| d.visible_at(n) && typescript::binds(f, d, n))
+                    .min_by_key(|d| d.scope.len())
+            })
+            .filter(|d| matches!(d.kind, Kind::Variable | Kind::Parameter));
         let bare_enum = |d: &Definition| typescript::enum_member(d) && n.receiver.is_none();
         let known = known
             && (g != Grammar::Rust
@@ -1189,8 +1191,9 @@ impl Index {
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
-                let scope = (g == Grammar::CSharp || shadow || replacements.peek().is_some())
-                    .then_some(n.byte);
+                let scope =
+                    (g == Grammar::CSharp || shadow.is_some() || replacements.peek().is_some())
+                        .then_some(n.byte);
                 let key = RankKey {
                     path: &f.path,
                     name,
@@ -1217,12 +1220,18 @@ impl Index {
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
             .collect::<Vec<_>>();
-        if shadow
+        if let Some(binding) = shadow
             && hits
                 .iter()
                 .any(|(_, d)| typescript::enum_member(d) && d.owner == n.receiver)
         {
-            hits.retain(|(_, d)| !typescript::enum_member(d));
+            hits.retain(|(o, d)| {
+                std::ptr::eq(*o, f)
+                    && !typescript::enum_member(d)
+                    && binding
+                        .scope
+                        .contains(&o.symbols.names[d.pos as usize].byte)
+            });
         }
         if hits.is_empty() {
             return Answer::None;

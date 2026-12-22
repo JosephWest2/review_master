@@ -66,6 +66,7 @@ pub struct Span {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OccurrenceKind {
     Definition,
+    TypeQualifier,
     Reference,
     // A property key or import can still have a syntactic match in the
     // snapshot, but isn't eligible for a bundled reference.

@@ -10,3 +10,5 @@ import { Item as Private } from "explicit";
 import { live as value } from "runtime";
 //       ^ jump live
 declare module "other" { interface C {} }
+import { kept } from "mixed";
+//       ^ jump kept

@@ -5490,3 +5490,21 @@ fn enum_type_references_exclude_calls_variables_and_other_languages() {
         );
     }
 }
+
+#[test]
+fn preloaded_enum_candidates_respect_shadowing_scope() {
+    let mut index = Index::default();
+    let source = "enum Color { Red }\nfunction a(Color: { Red: number }) { return Color.Red; }\nfunction b(Color: { Red: number }) { return Color.Red; }";
+    add(&mut index, "colors.ts", source, false);
+    let mut page = Candidates::default();
+    let mut reads = index
+        .identifiers("colors.ts", 0)
+        .filter(|n| matches!((n.span().line, n.span().columns[0]), (2, 51) | (3, 51)))
+        .map(|n| n.preload(&mut page).answer);
+    let (Some(Answer::Candidates { id: a }), Some(Answer::Candidates { id: b })) =
+        (reads.next(), reads.next())
+    else {
+        panic!("expected candidates for both reads");
+    };
+    assert_ne!(a, b);
+}

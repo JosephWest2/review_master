@@ -23,3 +23,8 @@ declare module "runtime" {
   //  ^ def live
   global { var live: number; }
 }
+declare module "mixed" {
+  export const kept: number;
+  //           ^ def kept
+  export {};
+}

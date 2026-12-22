@@ -2875,6 +2875,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                     symbols.uncertain_names.insert(n.name.clone());
                     break;
                 }
+                (Typescript, "nested_type_identifier", "module") => {
+                    n.kind = OccurrenceKind::TypeQualifier;
+                    break;
+                }
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
                 | (Go, "import_spec", _)
                 | (
@@ -3016,9 +3020,6 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let p = parent.node;
         let k = p.kind();
-        if k == "nested_type_identifier" && field == "module" {
-            n.qualified = true;
-        }
         if self.grammar == Grammar::CSharp {
             match (k, field) {
                 ("qualified_name" | "alias_qualified_name", "name") => {

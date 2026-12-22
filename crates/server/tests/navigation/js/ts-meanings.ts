@@ -15,3 +15,7 @@ function test<T>(arg: T) { return T; }
 //            ^ def generic
 //                    ^ jump generic
 //                                ^ jump value-t
+declare const Lib: Lib.Shape;
+//            ^ def merged
+//                 ^ jump merged
+declare namespace Lib { interface Shape {} }

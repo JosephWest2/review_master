@@ -18,8 +18,12 @@ pub(super) fn namespace_export(f: &File, d: &Definition) -> bool {
 
 // A type parameter has no value, even in a `typeof` query. Conversely
 // a parameter or variable cannot hide the type side of an enum.
-pub(super) fn binds(d: &Definition, n: &Occurrence) -> bool {
-    if n.role == Role::Type || n.qualified {
+pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
+    if n.role == Role::Type
+        || n.kind == OccurrenceKind::TypeQualifier
+            && f.named(&n.name)
+                .any(|e| e.kind == Kind::Type && e.visible_at(n))
+    {
         matches!(d.kind, Kind::Type | Kind::Module)
     } else {
         !d.type_parameter
@@ -35,7 +39,7 @@ impl Index {
         // may name something else.
         let mut unsure = false;
         let bound = (f.named(root))
-            .filter(|d| d.visible_at(n) && binds(d, n))
+            .filter(|d| d.visible_at(n) && binds(f, d, n))
             .min_by_key(|d| d.scope.len());
         let mut decls = match bound {
             Some(d) => vec![(f, d)],
