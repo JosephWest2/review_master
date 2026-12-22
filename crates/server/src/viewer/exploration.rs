@@ -421,7 +421,8 @@ impl Api {
         let anchor = tokio::task::spawn_blocking(move || {
             let mut anchor = code.anchor(&repo, Some(&rev), data)?;
             if let Some(submitted) = submitted {
-                if let Some(mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
+                if let Some(mut mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
+                    mapped.source = anchor.source;
                     return Ok(mapped);
                 }
                 if push {
