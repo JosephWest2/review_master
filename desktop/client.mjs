@@ -14,15 +14,32 @@ async function diffViews(page) {
     await page.locator(`.file[data-path="${path}"]`).click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
   };
+  const old = code.locator(".active .base.range .source").filter({ hasText: "Original line 400" });
+  await old.waitFor();
+  await pressed("Split");
+  await button("New only").click();
+  await code.locator(".base").first().waitFor({ state: "detached" });
+  await code.focus();
+  await page.keyboard.press("x");
+  await old.waitFor();
+  assert.equal(await page.locator('[data-item="jump"] input').isChecked(), false);
+  await page.locator('.file[data-path="emptied"]').click();
+  await page.getByText(/All lines removed/).waitFor();
   await file("extra");
   await pressed("New only");
   await pressed("Whole file");
   await code.locator(".head .word").first().waitFor();
   assert.equal(await code.locator(".source").count(), 16);
   assert.equal(await code.locator('[data-side="base"]').count(), 0);
+  await code.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  const removal = code.locator(".active .removed.before");
+  await removal.waitFor();
+  assert.equal(await removal.textContent(), "−2");
   await button("Changes only").click();
   await pressed("Changes only");
-  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 8);
+  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
+  await code.locator(".removed.before").waitFor();
   await button("Whole file").click();
   await button("Split").click();
   await code.locator(".base .word").first().waitFor();
@@ -42,8 +59,10 @@ async function diffViews(page) {
     assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
     assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
   }
+  await button("New only").click();
   await page.locator('[data-item="jump"] .itemLink').click();
-  await page.locator(".code.split .base.range").first().waitFor();
+  await old.waitFor();
+  await pressed("Split");
 }
 
 // Exercise the same packaged font files and preferences in both readers.
@@ -276,9 +295,10 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
   );
   put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
-  const context = "no change\n".repeat(14);
-  put("extra", `Before\n${context}Before\n`);
+  const context = "no change\n".repeat(7);
+  put("extra", `Before\n${context}check();\nstop();\n${context}Before\n`);
   put("keep", "Keep\n");
+  put("emptied", "check();\n");
   const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
   const newSide =
     "Added first\n" +
@@ -290,8 +310,9 @@ export async function exerciseClient(page, rvw, root, env, phase) {
   const base = commit();
   git("switch", "-qc", "change");
   unlinkSync(join(repo, "retired"));
+  put("emptied", "");
   put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
-  const extra = `After\n${context}After\n`;
+  const extra = `After\n${context}${context}After\n`;
   put("extra", extra);
   put("src/compare.txt", newSide);
   put(".review-master/rubric.md", "Check quantities");
@@ -732,11 +753,11 @@ Count all three.`,
   assert.equal(await find('.file[data-path="keep"]').count(), 0);
   // Keep both filters active as the comparison adds or removes a base-only file.
   const countLabel = find(".files .hint");
-  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
-  await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 8 files" }).waitFor();
+  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
   await toggleDiff();
   await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   await find(".filter b").waitFor({ state: "detached" });

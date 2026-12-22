@@ -181,6 +181,17 @@ export function Code(props: {
       props.source(page);
       props.ready();
       if (!page.total) {
+        if (
+          input.layout === "new" &&
+          page.base.lines &&
+          !page.head.lines &&
+          page.after?.size === 0
+        ) {
+          setMessage(
+            "All lines removed. Choose Unified or Split to see the old side.",
+          );
+          return;
+        }
         if (input.layout === "new" && !page.after) {
           setMessage(
             "Deleted file. Choose Unified or Split to see the old side.",

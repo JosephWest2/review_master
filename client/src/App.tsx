@@ -181,11 +181,21 @@ export function App() {
       !place()?.target?.missing &&
       painted() !== snapshot(),
   );
+  // A base destination overrides New only for this visit, not the next file.
+  const [baseVisit, setBaseVisit] = createSignal(false);
+  const showingNew = () => newOnly() && !baseVisit();
+  const showingSplit = () => (newOnly() ? baseVisit() : split());
+  function arrive(next: Place) {
+    const base = !!next.target?.base_lines?.length;
+    setBaseVisit(base);
+    if (base && (newOnly() || next.item)) setChanges(false);
+    setPlace(next);
+  }
   const layout = () => ({
     layout:
-      compared() && newOnly()
+      compared() && showingNew()
         ? ("new" as const)
-        : split()
+        : showingSplit()
           ? ("split" as const)
           : ("unified" as const),
     changes_only: compared() && changes(),
@@ -219,6 +229,10 @@ export function App() {
     () => active() || (!!view() && !review()),
     refresh,
     fail,
+    (path, lines) => {
+      if (newOnly() && compared() && snapshot().base_revision === undefined)
+        visit(snapshot(), { target: { path, base_lines: [lines] } });
+    },
   );
   function setting(event: Notice) {
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
@@ -399,11 +413,20 @@ export function App() {
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
       if (next.newOnly !== undefined) setNewOnly(next.newOnly);
-      setPlace(next);
+      arrive(next);
     });
     remember(next, initial);
   }
   function go(item: Item, itemJump = true) {
+    const { review_id, revision, base_revision } = snapshot();
+    if (
+      item.target.base_lines?.length &&
+      review_id &&
+      base_revision !== undefined
+    ) {
+      void open({ ...itemPlace({ review_id, revision }, item), itemJump });
+      return;
+    }
     move({ ...itemPlace(snapshot(), item), itemJump });
   }
   function file(path: string) {
@@ -413,6 +436,13 @@ export function App() {
     preserve(() => {
       setNewOnly(false);
       setSplit(splitView);
+    });
+  }
+  function showNew(value: boolean) {
+    preserve(() => {
+      if (showingSplit()) setSplit(true);
+      setBaseVisit(false);
+      setNewOnly(value);
     });
   }
   function preserve(action: () => void) {
@@ -517,7 +547,7 @@ export function App() {
         here &&
         scope() === data.entry?.review.scope;
       let keepFile: Place | undefined;
-      if (enteringReview && !route.target && here.target) {
+      if (enteringReview && !route.item && !route.target && here.target) {
         const target = { path: here.target.path };
         try {
           await openRows(
@@ -601,7 +631,7 @@ export function App() {
         setExpanded(false);
         setReady(false);
         if (seq === undefined) session.navigate(next);
-        setPlace(next);
+        arrive(next);
         setLauncher(false);
         setSummary(false);
         closePanel();
@@ -778,7 +808,7 @@ export function App() {
       target,
       position,
       split: split(),
-      newOnly: side === "head" && newOnly(),
+      newOnly: newOnly(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
@@ -835,7 +865,7 @@ export function App() {
     path,
     viewer,
     compared,
-    newOnly,
+    showingNew,
     locations,
     () => {
       setRendered(false);
@@ -854,10 +884,7 @@ export function App() {
     async ({ snapshot: shot, seq }, target) => {
       if (target) {
         setChanges(false);
-        await open(
-          { ...shot, target, newOnly: target.base_lines ? false : undefined },
-          { show: seq },
-        );
+        await open({ ...shot, target }, { show: seq });
       } else {
         lastScope = scope();
         lastComparison = compared() ? snapshot() : undefined;
@@ -888,6 +915,15 @@ export function App() {
   }
   async function check(item: Item, read: boolean, advance = false) {
     if (checking) return;
+    if (
+      read &&
+      item.target.base_lines?.length &&
+      !item.target.missing &&
+      (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
+    ) {
+      go(item);
+      return;
+    }
     const here = place();
     checking = true;
     try {
@@ -1027,13 +1063,13 @@ export function App() {
       {
         name: "Toggle split",
         key: "s",
-        run: () => showLayout(newOnly() || !split()),
+        run: () => showLayout(!showingSplit()),
         enabled: compareOn,
       },
       {
         name: "Toggle new side only",
         key: "u",
-        run: () => preserve(() => setNewOnly(!newOnly())),
+        run: () => showNew(!showingNew()),
         enabled: compareOn,
       },
       {
@@ -1443,16 +1479,16 @@ export function App() {
                       </button>
                       <button
                         type="button"
-                        aria-pressed={!newOnly() && split()}
+                        aria-pressed={showingSplit()}
                         onClick={() => showLayout(true)}
                       >
                         Split
                       </button>
                       <button
                         type="button"
-                        aria-pressed={newOnly()}
+                        aria-pressed={showingNew()}
                         title="New only (u)"
-                        onClick={() => preserve(() => setNewOnly(true))}
+                        onClick={() => showNew(true)}
                       >
                         New only
                       </button>
@@ -1670,7 +1706,9 @@ export function App() {
                         });
                     }}
                   >
-                    <Show when={!newOnly() && viewer()?.rows.page?.base.lines}>
+                    <Show
+                      when={!showingNew() && viewer()?.rows.page?.base.lines}
+                    >
                       <select name="side" aria-label="Line side">
                         <Show when={viewer()?.rows.page?.head.lines}>
                           <option value="head" selected>

@@ -1306,8 +1306,10 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
-    if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
-    await page.locator(".code.split").waitFor();
+    const split = page.getByRole("button", { name: "Split", exact: true });
+    if ((await split.getAttribute("aria-pressed")) !== "true") await press("s");
+    await page.getByRole("button", { name: "Split", exact: true, pressed: true }).waitFor();
+    await page.locator(path === "tall.ts" ? ".code:not(.split)" : ".code.split").waitFor();
     if ((await file.evaluate((e) => e.classList.contains("wrap"))) !== wrap) await press("y");
     await page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)").waitFor();
     await file.evaluate((e) => {

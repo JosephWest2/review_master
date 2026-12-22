@@ -267,7 +267,7 @@ impl Cache {
         let before = selection(base.lines, req.base_lines)?;
         let after = selection(head.lines, req.lines)?;
         let mut layout = match req.layout {
-            Layout::Split if file.comparison => data.split(),
+            Layout::Split | Layout::New if file.comparison => data.split(),
             _ => data
                 .rows
                 .iter()
@@ -293,17 +293,26 @@ impl Cache {
             let mut flags = keep.into_iter();
             layout.retain(|_| flags.next().unwrap());
         }
-        // Keep context around deletions, then page and mark only visible head rows.
-        if matches!(req.layout, Layout::New) && file.comparison {
-            layout.retain_mut(|row| {
-                row.left = None;
-                row.right.is_some()
+        // Keep the split pairs for word marks. Count unpaired deletions at
+        // the boundary between surviving rows, before slicing out a page.
+        let new_only = matches!(req.layout, Layout::New) && file.comparison;
+        let mut removed = HashMap::new();
+        if new_only {
+            let mut boundary = 0;
+            layout.retain(|row| {
+                if row.right.is_some() {
+                    boundary += 1;
+                    true
+                } else {
+                    *removed.entry(boundary).or_insert(0usize) += 1;
+                    false
+                }
             });
         }
         let total = layout.len();
         let selected = |r: &SplitRow| {
             (
-                r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
+                !new_only && r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
                 r.right.and_then(|v| v.head).is_some_and(|n| after[n]),
             )
         };
@@ -326,7 +335,10 @@ impl Cache {
                 if b {
                     mark(&mut marks.head, i);
                 }
-                if changed(row) {
+                if changed(row)
+                    || removed.contains_key(&i)
+                    || (i + 1 == total && removed.contains_key(&total))
+                {
                     mark(&mut marks.changes, i);
                 }
             }
@@ -340,7 +352,7 @@ impl Cache {
             .rev()
             .find_map(|r| r.right?.head)
             .unwrap_or(0);
-        for r in layout.iter().skip(offset).take(limit) {
+        for (i, r) in layout.iter().enumerate().skip(offset).take(limit) {
             if bytes >= 256 * 1024 {
                 break;
             }
@@ -348,20 +360,27 @@ impl Cache {
             if let Some(line) = r.right.and_then(|v| v.head) {
                 last_head = line;
             }
-            bytes += r.left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
+            let left = if new_only { None } else { r.left };
+            bytes += left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
             rows.push(DisplayRow {
                 changed: changed(r),
                 head_anchor: (r.right.is_none() && head.lines > 0)
                     .then_some((last_head + 1).min(head.lines)),
-                base: r.left.map(|v| base.cell(v, v.base.unwrap(), a)),
+                removed_before: removed.get(&i).copied(),
+                removed_after: if i + 1 == total {
+                    removed.get(&total).copied()
+                } else {
+                    None
+                },
+                base: left.map(|v| base.cell(v, v.base.unwrap(), a)),
                 head: r.right.map(|v| head.cell(v, v.head.unwrap(), b)),
             });
         }
         let next = offset + rows.len();
         if file.comparison && base.lines > 0 && head.lines > 0 && rows.iter().any(|r| r.changed) {
             match req.layout {
-                Layout::Split => mark_words(&mut rows, &layout[offset..next]),
-                Layout::Unified | Layout::New => mark_words(&mut rows, &data.split()),
+                Layout::Split | Layout::New => mark_words(&mut rows, &layout[offset..next]),
+                Layout::Unified => mark_words(&mut rows, &data.split()),
             }
         }
         let bytes = json(Page {
@@ -506,6 +525,10 @@ struct DisplayRow<'a> {
     changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_anchor: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed_before: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed_after: Option<usize>,
     base: Option<Cell<'a>>,
     head: Option<Cell<'a>>,
 }

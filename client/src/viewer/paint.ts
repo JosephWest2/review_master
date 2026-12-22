@@ -81,12 +81,34 @@ export function paintRow(
       element("span", "number", value ? String(value.line) : "");
     if (layout === "unified") box.append(number(row.base), number(row.head));
     else box.append(number(c));
+    const sign = element(
+      "span",
+      "sign",
+      changed ? (side === "head" ? "+" : "−") : "",
+    );
+    if (row.removed_before || row.removed_after) {
+      const count = (row.removed_before ?? 0) + (row.removed_after ?? 0);
+      const mark = element("span", "removed", "−" + count);
+      if (row.removed_before) mark.classList.add("before");
+      if (row.removed_after) mark.classList.add("after");
+      const where =
+        row.removed_before && row.removed_after
+          ? "before and after"
+          : row.removed_before
+            ? "before"
+            : "after";
+      mark.title =
+        count +
+        (count === 1 ? " line" : " lines") +
+        " removed " +
+        where +
+        " this line";
+      labels.push(mark.title);
+      sign.append(mark);
+    }
     const source = element("code", "source");
     highlight(source, c.text, c.tokens, c.words);
-    box.append(
-      element("span", "sign", changed ? (side === "head" ? "+" : "−") : ""),
-      source,
-    );
+    box.append(sign, source);
     labels.push(
       `${side} line ${c.line}${changed ? (side === "head" ? ", added" : ", removed") : ""}, ${c.text || "blank"}`,
     );

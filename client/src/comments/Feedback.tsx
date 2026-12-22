@@ -49,6 +49,7 @@ export function feedback(
   active: () => boolean,
   refresh: () => Promise<void>,
   fail: (error: unknown) => void,
+  visitBase: (path: string, lines: [number, number]) => void,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [pending, setPending] = createSignal(false);
@@ -207,7 +208,11 @@ export function feedback(
     const list = threads();
     const t =
       list[(list.findIndex((t) => t.id === open()?.thread) + 1) % list.length];
-    if (t) discussion(t);
+    if (!t) return;
+    const anchor = t.anchor.data;
+    if (!t.outdated && anchor?.side === "base" && anchor.lines)
+      visitBase(anchor.path, anchor.lines);
+    discussion(t);
   }
   async function update(action: Promise<unknown>, done?: () => void) {
     try {

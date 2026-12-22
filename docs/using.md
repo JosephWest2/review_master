@@ -72,8 +72,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   reviews waiting on the repository and any repository reading list.
 - **Unified** shows changes inline. **Split** (`s`) puts the sides next to each other and gives
   the full width to the side with text when the other is empty. **New only** (`u`) keeps the
-  new side with changes marked. Press `u` again to return. Set `viewer.default_layout` to
-  `new` to open comparisons this way.
+  new side. A red rule counts lines removed there. Press `u` again to return. Set
+  `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
+  target switches to **Split** for that visit without changing the default.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
 - Within changed lines, red underlines mark removed words and green underlines mark additions.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
