@@ -98,7 +98,12 @@ export interface Display {
   ranges: NonNullable<Place["range"]>[];
   current?: Place["range"];
   opening?: Row;
-  document?: { side: Side; first?: number; line: () => number | undefined };
+  document?: {
+    side: Side;
+    first?: number;
+    line: () => number | undefined;
+    rows: Rows;
+  };
 }
 
 export function Code(props: {
@@ -239,7 +244,9 @@ export function Code(props: {
       const display = { ranges, current, opening: page.rows[0] };
       props.display({
         ...display,
-        document: asDocument ? { side, first, line: documentLine } : undefined,
+        document: asDocument
+          ? { side, first, line: documentLine, rows: file }
+          : undefined,
       });
       if (asDocument) {
         try {

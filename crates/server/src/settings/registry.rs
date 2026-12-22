@@ -427,6 +427,17 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         );
     }
     add(
+        "viewer.reference_format",
+        "string",
+        json!("location"),
+        json!(["location", "with_text"]),
+        "Copy the path, line numbers and commit with the l key. Choose with_text to include the source lines.",
+        "clipboard",
+        "global",
+        false,
+        false,
+    );
+    add(
         "viewer.default_layout",
         "string",
         json!("unified"),

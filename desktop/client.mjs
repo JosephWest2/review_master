@@ -644,18 +644,26 @@ Count all three.`,
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
   await find(".split .base .word").filter({ hasText: "100" }).waitFor();
-  async function copied(value) {
+  async function copied(value, key = "Control+c") {
     await page.evaluate(() => {
       window.copied = undefined;
     });
-    await press("Control+c");
+    await press(key);
     await page.waitForFunction((expected) => window.copied === expected, value);
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  const plan = join(repo, "src/plan.rs");
+  await find(".toolbar .path").click();
+  await find(".toolbar .path").filter({ hasText: "Copied" }).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), plan);
+  // Moving away from the highlighted word must not change its side.
+  await copied(`${plan}:1 @ ${base}`, "l");
   await press("y");
   await find(".code.wrap.split .head .word").dblclick();
   await copied("200");
+  await press("Escape");
+  await copied(`${plan}:1 @ ${head}`, "l");
   await press("y");
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
@@ -789,6 +797,12 @@ Count all three.`,
   assert.equal(await find("#row-1199").getAttribute("aria-posinset"), "1200");
   assert.equal(await find("#row-1199").getAttribute("aria-setsize"), "1200");
   await copied(text);
+  run(rvw, ["config", "set", "viewer.reference_format=with_text"]);
+  try {
+    await copied(`${join(repo, "src/rows.txt")}:1-1200 @ ${head}\n${text}`, "l");
+  } finally {
+    run(rvw, ["config", "unset", "viewer.reference_format"]);
+  }
   await press("ArrowUp");
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
@@ -860,6 +874,8 @@ Count all three.`,
     await find(".code:visible, .document:visible").focus();
     await press("d");
   };
+  await include.press("l");
+  assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
   await contains.fill("E");
   await lacks.fill("aFtEr");
@@ -1007,7 +1023,7 @@ Count all three.`,
   await find(".messages > div")
     .filter({ hasText: /browser:.*review.undo_ms/ })
     .waitFor();
-  await button("Launcher").click();
+  await press("Shift+l");
   await find(".resolved").click();
   const reviewed = find(".entry").filter({ hasText: "Autumn harvest" });
   const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });
@@ -1419,6 +1435,7 @@ Count all three.`,
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await copyReferences(page, { repo, put, commit, agent });
   phase("files panel");
   await filesPanel(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {
@@ -1522,6 +1539,129 @@ Count all three.`,
   await press("Shift+j");
   await active(49);
   assert.deepEqual(errors, []);
+}
+
+export async function copyReferences(page, { repo, put, commit, agent }) {
+  put("old.ts", "export function price() { return 4; }\n\n// member pricing\n// regular pricing\n");
+  const base = commit();
+  unlinkSync(join(repo, "old.ts"));
+  put(
+    "price.ts",
+    "export function price() { return 5; }\n\n// member pricing\n// regular pricing\n",
+  );
+  put("call.ts", 'import { price } from "./price";\n\n// total\nprice();\n');
+  put("note.md", "# Plan\n\nFirst paragraph.\n\nNext paragraph.");
+  const head = commit();
+  const review = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Copy locations",
+    mode: "non_blocking",
+    items: [{ path: "call.ts" }, { path: "note.md" }, { path: "price.ts" }],
+  });
+  const check = async (path, lines, hash = head) => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await page.keyboard.press("l");
+    await page.waitForFunction(() => window.copied !== undefined);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      `${join(repo, path)}:${lines} @ ${hash}`,
+    );
+  };
+  await page.goto(review.items[0].url);
+  await page.locator(".code .source").first().waitFor();
+  await page.locator(".path").click();
+  const confirmation = page.locator(".path").getByText("Copied");
+  await confirmation.waitFor();
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.write;
+    clipboard.write = () => {
+      clipboard.write = write;
+      throw Error("Clipboard unavailable");
+    };
+  });
+  await page.keyboard.press("l");
+  await page.getByText("Clipboard unavailable").waitFor();
+  assert.equal(await confirmation.count(), 0);
+
+  await page.locator("#row-1 code").dblclick();
+  await point(page, "price();", "price");
+  await check("call.ts", 4);
+  await page.keyboard.press("Escape");
+  await point(page, "price();", "price");
+  await page.keyboard.press("v");
+  await page
+    .locator(".peek .excerpt code")
+    .first()
+    .evaluate((code) => {
+      getSelection().selectAllChildren(code);
+    });
+  await check("price.ts", 1);
+  const peek = page.locator(".peek .excerpt code");
+  async function drag(from, to, dx = 0, dy = 0) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    const start = await from.boundingBox();
+    const end = await to.boundingBox();
+    await page.mouse.move(start.x + 24, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + dx, end.y + end.height / 2 + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await drag(peek.nth(2), page.locator(".peek .locationHeader"), 60);
+  await check("price.ts", "1-3");
+  await drag(peek.nth(2), peek.nth(3), -60);
+  await check("price.ts", 3);
+  await drag(peek.nth(2), page.locator("footer"), 120);
+  await check("price.ts", "3-4");
+  await page
+    .locator(".peek .locationHeader strong")
+    .evaluate((title) => getSelection().selectAllChildren(title));
+  await page.keyboard.press("l");
+  await page.getByText("No source lines selected in this pane.").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), `${join(repo, "price.ts")}:3-4 @ ${head}`);
+  const third = page.locator("#row-2 code");
+  const fourth = page.locator("#row-3 code");
+  await drag(peek.nth(2), third, 5);
+  await check("price.ts", "1-3");
+  await drag(third, peek.nth(2), 150);
+  await check("call.ts", "3-4");
+  await drag(third, fourth);
+  await check("call.ts", 3);
+
+  await page.goto(review.items[1].url);
+  const paragraphs = page.locator(".document p");
+  await drag(paragraphs.first(), paragraphs.last());
+  await check("note.md", 3);
+  await paragraphs.first().evaluate((p) => getSelection().selectAllChildren(p));
+  await check("note.md", 3);
+  await paragraphs.evaluateAll(([first, last]) =>
+    getSelection().setBaseAndExtent(first, 0, last, 1),
+  );
+  await check("note.md", "3-5");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await paragraphs.last().hover();
+  await check("note.md", 5);
+  await page.goto(review.items[2].url);
+  await page.locator(".base .word").filter({ hasText: "4" }).dblclick();
+  await check("old.ts", 1, base);
+
+  put("price.ts", "export function price() { return 6; }\n");
+  agent("revise", {
+    review_id: review.review_id,
+    head: "WORKTREE",
+    base: null,
+    notes: "New price",
+  });
+  await page.getByText("newer revision 2", { exact: false }).click();
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await page.locator(".base .word").filter({ hasText: "5" }).dblclick();
+  await check("price.ts", 1, head);
+  await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
+  await check("price.ts", 1, "WORKTREE");
 }
 
 export async function filesPanel(page, repo, agent) {
