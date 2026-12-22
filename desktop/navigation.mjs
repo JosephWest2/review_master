@@ -1516,6 +1516,16 @@ function wordContrast() {
   return readings;
 }
 
+function wholeUses(panel) {
+  return panel.locator(".usageResults").evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return [...el.querySelectorAll("button")].filter((row) => {
+      const r = row.getBoundingClientRect();
+      return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+    }).length;
+  });
+}
+
 // Check the destination ink and the selected result separately. A logical
 // row can be active even when the followed name is hidden by the panel.
 export async function visibleDestinations(page, review, phase, window) {
@@ -1791,7 +1801,7 @@ export async function visibleDestinations(page, review, phase, window) {
   }
   // With ample room beside the code, the hover itself should become the
   // interactive list without jumping to another part of the window.
-  async function pin(key, release) {
+  async function pin(key, { release, rise = false } = {}) {
     const hover = await page.locator(".signature").elementHandle();
     const { x, y } = await hover.boundingBox();
     await press(key);
@@ -1801,7 +1811,16 @@ export async function visibleDestinations(page, review, phase, window) {
     assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
     assert.ok(await panel.evaluate((el, previous) => el === previous, hover));
     const box = await panel.boundingBox();
-    assert.deepEqual([box.x, box.y], [x, y]);
+    if (key === "w") {
+      const bottom = await file.evaluate((el) => el.getBoundingClientRect().top + el.clientHeight);
+      assert.equal(y + box.height > bottom, rise, JSON.stringify({ y, box, bottom }));
+      assert.ok(box.y + box.height <= bottom);
+      assert.equal(await wholeUses(panel), 8);
+    }
+    if (rise) {
+      assert.equal(box.x, x);
+      assert.ok(box.y < y);
+    } else assert.deepEqual([box.x, box.y], [x, y]);
     const anchor = await panel.evaluate((el) => {
       const box = el.getBoundingClientRect();
       const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
@@ -1880,9 +1899,17 @@ export async function visibleDestinations(page, review, phase, window) {
     await openFile(1440, 900, false, "uses.ts");
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
-    await point(page, "compute(1)", "compute", "head", file.locator('[data-row="9"]'));
-    await page.locator(".signature .documentation").waitFor();
-    await pin("w");
+    // The desktop can cap the requested height. Pick one call low enough
+    // that the eight uses must move up and one high enough to stay put.
+    const pinUses = async (row, rise) => {
+      await point(page, "compute(1)", "compute", "head", file.locator(`[data-row="${row}"]`));
+      await page.locator(".signature .documentation").waitFor();
+      await pin("w", { rise });
+    };
+    await pinUses(18, true);
+    await press("Escape");
+    await panel.waitFor({ state: "hidden" });
+    await pinUses(3, false);
     const more = panel.getByRole("button", { name: "More uses" });
     await more.waitFor();
     const position = () =>
@@ -2535,7 +2562,7 @@ export async function visibleDestinations(page, review, phase, window) {
       await showPick(1440, 900);
       await moveToName(page, "obj.pick", "pick", "head");
       await page.locator(".signature").filter({ hasText: "Resolving" }).waitFor();
-      await pin("g", release);
+      await pin("g", { release });
       assert.equal(await choices.count(), 7);
       await usable("obj.pick", "pick");
       await press("Shift+F8");
@@ -4103,17 +4130,7 @@ export async function pinnedLists(page, review, window) {
     await away();
     await press("Escape");
     await press("Escape");
-    const shown = () =>
-      panels
-        .last()
-        .locator(".usageResults")
-        .evaluate((el) => {
-          const box = el.getBoundingClientRect();
-          return [...el.querySelectorAll("button")].filter((row) => {
-            const r = row.getBoundingClientRect();
-            return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
-          }).length;
-        });
+    const shown = () => wholeUses(panels.last());
     // A short hover card can sit near the bottom. Its list needs the
     // space above it in the same column, on opening and as the name moves.
     const scrollTo = async (top) => {
