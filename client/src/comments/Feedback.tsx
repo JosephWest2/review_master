@@ -163,7 +163,16 @@ export function feedback(
     try {
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
-        create(result.anchor, result.row);
+        // A line can carry a draft on a selection or a reply. Resume it
+        // without requiring the reader to recreate the selection.
+        const draftsHere = marks().filter(
+          (m) =>
+            m.localDraft &&
+            m.side === result.anchor?.side &&
+            m.line === result.anchor.lines?.[0],
+        );
+        if (draftsHere.length === 1) draftsHere[0].open(result.row);
+        else create(result.anchor, result.row);
         return;
       }
       const { anchor, row } = await result;
@@ -244,7 +253,7 @@ export function feedback(
     const { base_revision, revision, review_id } = snapshot();
     const matches = (anchor: Anchor) =>
       anchor?.path === page.path || anchor?.path === page.previous;
-    const result: Marker[] = [];
+    const result: (Marker & { localDraft?: boolean })[] = [];
     function append(t: Thread, left = false) {
       const a = t.anchor.data;
       if (t.outdated || !a?.lines || !matches(a)) return;
@@ -267,6 +276,7 @@ export function feedback(
             : t.state === "resolved"
               ? "resolved"
               : "comment",
+        localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
@@ -299,6 +309,7 @@ export function feedback(
         side: left ? "base" : a.side,
         line: a.lines[0],
         kind: "draft",
+        localDraft: true,
         title: `Draft · ${d.body.split("\n")[0]}`,
         open: (row) => show(d, row),
       });
