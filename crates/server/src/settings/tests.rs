@@ -1410,21 +1410,26 @@ async fn settings_undo_requires_the_original_assignment_form() {
         assert_eq!(m.store.settings_changes().await.unwrap(), log);
     }
 
-    // The newline needed to append below a header belongs to the header.
-    fs::write(&file, "[review]").unwrap();
-    let id = call(
-        Action::Change,
-        json!({"changes":[{"key":"review.undo_ms","value":73}]}),
-    )
-    .await
-    .unwrap()["id"]
-        .clone();
-    replace_config(
-        &file,
-        &format!("{}claim_ms=42", fs::read_to_string(&file).unwrap()),
-    );
-    call(Action::Undo, json!({"id":id})).await.unwrap();
-    assert_eq!(fs::read_to_string(&file).unwrap(), "[review]\nclaim_ms=42");
+    // Only an unchanged header at EOF can lose the separator added by set.
+    for (header, tail, expected) in [
+        ("[review]\n", "", "[review]"),
+        ("[review]\n", "claim_ms=42", "[review]\nclaim_ms=42"),
+        ("[review] # new\n", "", "[review] # new\n"),
+    ] {
+        replace_config(&file, "[review]");
+        let id = call(
+            Action::Change,
+            json!({"changes":[{"key":"review.undo_ms","value":73}]}),
+        )
+        .await
+        .unwrap()["id"]
+            .clone();
+        let changed = fs::read_to_string(&file).unwrap();
+        let assignment = changed.strip_prefix("[review]\n").unwrap();
+        replace_config(&file, &format!("{header}{assignment}{tail}"));
+        call(Action::Undo, json!({"id":id})).await.unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+    }
 }
 
 #[test]
@@ -1570,4 +1575,88 @@ fn settings_undo_cannot_expand_inline_tables_from_an_older_record() {
         expected,
     );
     assert!(matches!(result, Err(Error::Invalid(msg)) if msg.contains("layout")));
+}
+
+#[tokio::test]
+async fn settings_section_replacement_tracks_the_parent_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    for (body, header, tail) in [
+        ("[review]\n[review.rubric]\na='x'", "[review]\n", ""),
+        ("[review.rubric]\na='x'\n[review]", "[review]\n", ""),
+        ("[review.rubric]\na='x'", "", ""),
+        (
+            "[review.rubric]\na='x'\n[review]\nclaim_ms=23 # example # keep",
+            "[review]\n",
+            "claim_ms=23 # example # keep",
+        ),
+    ] {
+        for bom in ["", "\u{feff}"] {
+            for end in ["", "\n"] {
+                let rest = if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!("{tail}{end}")
+                };
+                check_section_replacement(
+                    &m,
+                    &format!("{bom}{body}{end}"),
+                    &format!("{bom}{header}"),
+                    &rest,
+                )
+                .await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_section_replacement_after_bom_keeps_the_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    for (body, rest) in [
+        ("[review.rubric]\n# keep\na='x'\n", "# keep\n"),
+        ("# keep\n[review.rubric]\na='one'\n", "# keep\n"),
+        (
+            "review.rubric.a='x'\nreview.claim_ms=23\nreview.rubric.b='y'\n",
+            "review.claim_ms=23\n",
+        ),
+        (
+            "review.claim_ms=23\nreview.rubric.a='one'\n",
+            "review.claim_ms=23\n",
+        ),
+    ] {
+        check_section_replacement(&m, &format!("\u{feff}{body}"), "\u{feff}", rest).await;
+    }
+}
+
+async fn check_section_replacement(m: &Arc<Manager>, source: &str, prefix: &str, suffix: &str) {
+    let file = m.dir.join("config.toml");
+    replace_config(&file, source);
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    let change = call(
+        Action::Change,
+        json!({"changes":[{"key":RUBRIC,"value":{"new":"yes"}}]}),
+    )
+    .await
+    .unwrap();
+    let changed = std::fs::read_to_string(&file).unwrap();
+    let (line, rest) = changed
+        .strip_prefix(prefix)
+        .unwrap()
+        .split_once('\n')
+        .unwrap();
+    assert!(line.contains("rubric"), "{changed:?}");
+    assert_eq!(rest, suffix, "{source:?}");
+    let undo = call(Action::Undo, json!({"id":change["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+    if source.ends_with("[review]") {
+        // Restoring the assignment must also restore ownership of its separator.
+        let redo = call(Action::Undo, json!({"id":undo["id"]})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
+        call(Action::Undo, json!({"id":redo["id"]})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+    }
 }

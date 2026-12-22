@@ -174,6 +174,18 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
             assignment = Some((span, r));
             break;
         }
+        // Reclaim our separator only if the same unterminated header would be last.
+        if let Some(before) = restore["separator"].as_str()
+            && r.end == text.len()
+            && let Some(prefix) = text[..r.start].strip_suffix('\n')
+            && hash(prefix) == before
+        {
+            r.start = prefix.len();
+        }
+        // The parent header can follow the section we are replacing.
+        if r.end <= at {
+            at -= r.len();
+        }
         removed.push((r.start, text[r.clone()].to_owned()));
         text.replace_range(r, "");
     }
@@ -220,8 +232,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
                         "\n"
                     });
                 }
-                written.push(hash(&source));
-                text.insert_str(pos, &source);
+                written.push(insert_assignment(text, pos, &source, &mut old));
             }
             written.reverse();
         } else {
@@ -242,18 +253,25 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
                 let line = format!("{} = {value}", path.join("."));
                 let line = if inline {
                     format!("{line},")
-                } else if at > 0 && !text[..at].ends_with('\n') {
+                } else if at > bom && !text[..at].ends_with('\n') {
                     format!("\n{line}\n")
                 } else {
                     format!("{line}\n")
                 };
-                written.push(hash(line.trim_start_matches('\n')));
-                text.insert_str(at, &line);
+                written.push(insert_assignment(text, at, &line, &mut old));
             }
         }
     }
     old["exact"] = json!(written);
     Ok(old)
+}
+
+fn insert_assignment(text: &mut String, pos: usize, line: &str, old: &mut Value) -> String {
+    if line.starts_with('\n') {
+        old["separator"] = json!(hash(text));
+    }
+    text.insert_str(pos, line);
+    hash(line.trim_start_matches('\n'))
 }
 
 fn hash(text: &str) -> String {
