@@ -356,7 +356,9 @@ impl Operation<'_> {
                 size: 0,
             };
             if !skip && mode != 0o160000 {
-                let Some((_, _, stat)) = locate(dir, path)? else {
+                let Some((_, _, stat)) = locate(dir, path)
+                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                else {
                     continue;
                 };
                 if !verify::older(&stat, before) || !clean(&stat, cached, mode, index_time) {
