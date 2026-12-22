@@ -704,6 +704,26 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
 }
 
 #[tokio::test]
+async fn a_published_clarification_does_not_answer_a_push() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    let thread = db
+        .comment(on_review(id), json!("line"), "Why?".into(), false, true)
+        .await
+        .unwrap();
+    db.human_reply(thread, "I mean the early return.".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(db.threads(id).await.unwrap()[0].comments.len(), 2);
+    let pushes = poll(&db, id, Until::Push).await;
+    assert_eq!(names(&pushes), ["thread.created"]);
+    assert_eq!(
+        pushes.events[0].data["thread"]["id"],
+        thread_id::format(thread)
+    );
+}
+
+#[tokio::test]
 async fn push_pages_pass_a_busy_thread_then_recover_it_once_after_expiry() {
     let clock = Clock::default();
     let db = clock.memory().await;

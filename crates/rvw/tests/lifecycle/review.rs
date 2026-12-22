@@ -592,7 +592,12 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
             target["body"] = json!(question);
             h.owner("comment", target.clone())["thread_id"].clone()
         });
-        if !standalone {
+        if standalone {
+            h.owner(
+                "human_reply",
+                json!({"thread_id":c,"body":"I mean the early return."}),
+            );
+        } else {
             h.owner(
                 "human_reply",
                 json!({"thread_id":b,"body":"private follow-up"}),
