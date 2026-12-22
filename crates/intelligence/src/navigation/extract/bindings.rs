@@ -884,6 +884,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             _ => None,
         };
         // A primary-constructor parameter is in scope in its type, after its list.
+        let mut java_component = false;
+        let mut java_accessor = false;
         let primary = g == Grammar::CSharp
             && kind == Parameter
             && matches!(outer, [.., t, list]
@@ -933,6 +935,24 @@ impl<'t, 's> Site<'_, 't, 's> {
             let list = outer.last()?.node;
             let mut parts = (0..t.node.child_count()).filter_map(|c| t.node.child(c as u32));
             template_value = parts.all(|c| c == list || !c.has_error());
+        } else if kind == Parameter
+            && g == Grammar::Java
+            && !inside_fn
+            && let [.., record, list] = outer
+            && record.node.kind() == "record_declaration"
+            && list.field == "parameters"
+        {
+            // A record component is named in the record by its field, by
+            // the compact constructor's parameter and, unless the record
+            // declares that itself, by the call of its accessor.
+            let body = record.node.child_by_field_name("body");
+            java_component = true;
+            java_accessor = !body.is_some_and(|b| {
+                b.named_children(&mut b.walk()).any(|m| {
+                    m.kind() == "method_declaration"
+                        && field_text(m, "name", self.source) == Some(&*n.name)
+                })
+            });
         } else if kind == Parameter {
             local = true;
             if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
@@ -1085,6 +1105,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if kind == Field || kind == Method || write_key {
             local = false
         }
+        local |= java_component;
         let defined = g == Grammar::Php && self.node.kind() == "string_content";
         if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) || defined {
             local = false;
@@ -1358,6 +1379,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             } else {
                 None
             },
+            java_component,
+            java_accessor,
             js_value_name: private_name
                 || js
                     && matches!(

@@ -5,6 +5,7 @@ mod csharp;
 mod extract;
 mod imports;
 mod includes;
+mod jvm;
 mod python;
 mod resolve;
 use crate::Grammar;
@@ -173,6 +174,9 @@ struct Definition {
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
+    // A Java record component, and whether its call names an implicit accessor.
+    java_component: bool,
+    java_accessor: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
     type_parameter: bool,
@@ -301,6 +305,12 @@ pub struct Symbols {
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
     js_derived: HashSet<u32>,
+    // Java classes, including anonymous ones, with the supertypes they name
+    // (`Outer.Inner` without type arguments): an inherited member can hide
+    // a static import there.
+    java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
+    // Where a Java `case` label is a name, which can be an enum constant.
+    java_cases: Vec<u32>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -401,6 +411,12 @@ impl Symbols {
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8
+            + self
+                .java_derived
+                .iter()
+                .map(|(_, s)| 32 + s.capacity() * 16)
+                .sum::<usize>()
+            + self.java_cases.capacity() * 4
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -596,6 +612,12 @@ pub struct Index {
     php_namespaces: HashSet<String>,
     // Every name a PHP `define` declares, kept after its file goes.
     php_defined: HashSet<Name>,
+    // The Java packages that files declare, each also as the path its line
+    // spells, and the packages of Kotlin, Groovy and Scala files. A file of
+    // those that went unread or whose package could not be read can declare
+    // any package.
+    packages: HashSet<String>,
+    jvm_unread: bool,
     references: HashMap<Name, Vec<(u32, u32)>>,
     // Global usings by the namespace they are written in.
     globals: HashMap<String, Vec<(usize, usize)>>,
@@ -669,6 +691,16 @@ impl Index {
             (!d.is_empty()).then(|| resolve::directory(d))
         })
         .find(|d| self.rust_packages.contains(*d))
+    }
+
+    /// Records the package that the Kotlin, Groovy or Scala source at `path`
+    /// declares. Without `text`, the file went unread.
+    pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
+        let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
+        match text.and_then(|text| jvm::packages(text, nested)) {
+            Some(packages) => self.packages.extend(packages),
+            None => self.jvm_unread = true,
+        }
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
@@ -803,6 +835,9 @@ impl Index {
                     self.php_defined.insert(symbols.names[i].name.clone());
                 }
             }
+        }
+        if symbols.grammar == Grammar::Java {
+            self.packages.extend(jvm::path(&symbols.package, false));
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's

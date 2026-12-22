@@ -236,6 +236,7 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        let mut statics = false;
         let mut crossed = false;
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
@@ -373,6 +374,7 @@ impl Index {
                     continue;
                 }
                 found = true;
+                statics |= g == Grammar::Java && i.name == "static";
                 // The module the path names can also bind the name through a
                 // `use`, which is not followed, to an item in another
                 // namespace. A call, type or `name!` takes only one namespace.
@@ -426,15 +428,16 @@ impl Index {
                             && !i.module.is_empty()
                             && self.php_namespaces.contains(&i.module))
                     }
-                    Grammar::Java => true,
+                    Grammar::Java => !self.java_known(&i.module) && !self.java_binds_first(f, n),
                     _ => false,
                 };
                 if external
                     && !self.incomplete
-                    && (!self
-                        .definitions
-                        .get(&family(g))
-                        .is_some_and(|map| map.contains_key(wanted))
+                    && (g == Grammar::Java
+                        || !self
+                            .definitions
+                            .get(&family(g))
+                            .is_some_and(|map| map.contains_key(wanted))
                         || family(g) == Grammar::Typescript && i.name.is_empty()
                         || i.module.starts_with("node:")
                         || i.name != i.alias && !wild)
@@ -445,6 +448,15 @@ impl Index {
                         statement: &i.statement,
                         reference: self.statistics(origin, n, i),
                     });
+                }
+            }
+        }
+        // A member around the use, or an inherited one, hides a static import.
+        if statics {
+            for hit in self.java_hidden(f, n, true).into_iter().flatten() {
+                if !hits.iter().any(|&(_, d)| std::ptr::eq(d, hit.1)) {
+                    hits.push(hit);
+                    unresolved = true;
                 }
             }
         }
@@ -538,20 +550,17 @@ fn module_matches(
     let path = &*other.path;
     let dir = directory(&f.path);
     let stem = path.rsplit_once('.').map_or(path, |(s, _)| s);
-    if d.owner.is_some() && i.name != "static" {
+    // A Java import names a nested type, or a static member, by the path of
+    // the types around it.
+    if f.symbols.grammar == Java {
+        return java::imports(other, d, i);
+    }
+    if d.owner.is_some() {
         return false;
     }
     match family(f.symbols.grammar) {
         C | Php if i.alias == "*" => relative(dir, m).as_deref() == Some(path),
-        Java | Php => {
-            let namespace = &other.symbols.package;
-            if i.name == "static" {
-                m.rsplit_once('.')
-                    .is_some_and(|(ns, t)| namespace == ns && d.owner.as_deref() == Some(t))
-            } else {
-                namespace == m
-            }
-        }
+        Php => other.symbols.package == m,
 
         Python => {
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
