@@ -645,8 +645,7 @@ async function installed(t, phase) {
   await followNames(page);
   phase("desktop SCIP navigation");
   await attachedNavigation(page, code, cli, root);
-  phase("desktop destinations");
-  await visibleDestinations(page, code.review, window);
+  await visibleDestinations(page, code.review, phase, window);
   phase("desktop lists at the name");
   await listsAtTheName(page, code.review, window);
   phase("installed reference");
@@ -1170,8 +1169,7 @@ async function installed(t, phase) {
   await bundledReferences(tab, code);
   phase("browser startup documentation");
   await startupDocumentation(tab, code.review);
-  phase("browser destinations");
-  await visibleDestinations(tab, code.review);
+  await visibleDestinations(tab, code.review, phase);
   phase("browser lists at the name");
   await listsAtTheName(tab, code.review);
   phase("browser late answers");

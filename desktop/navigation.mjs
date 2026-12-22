@@ -1498,7 +1498,9 @@ function wordContrast() {
 
 // Check the destination ink and the selected result separately. A logical
 // row can be active even when the followed name is hidden by the panel.
-export async function visibleDestinations(page, review, window) {
+export async function visibleDestinations(page, review, phase, window) {
+  const client = window ? "desktop" : "browser";
+  phase(`${client} list placement`);
   const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
   const resize = (width, height) =>
     window
@@ -2005,6 +2007,8 @@ export async function visibleDestinations(page, review, window) {
     await landed();
     await placed("main.ts", "obj.pick", true);
     await press("Escape");
+
+    phase(`${client} compact lists`);
     // The destination is where the reader last went, not the line the
     // pointer rests on.
     for (const split of [true, false]) {
@@ -2209,6 +2213,7 @@ export async function visibleDestinations(page, review, window) {
       }
     }
 
+    phase(`${client} destinations`);
     await openFile(1280, 840, false, "contrast.ts");
     for (const [side, name] of [
       ["base", "itemPrice"],
