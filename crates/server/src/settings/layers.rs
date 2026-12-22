@@ -160,11 +160,26 @@ impl User {
     }
 }
 
-pub(super) fn source(dir: &Path) -> Result<Option<String>> {
+pub(super) fn target(dir: &Path) -> Result<PathBuf> {
     if dir.is_symlink() {
         return Err(invalid("Expected a settings directory, not a symlink"));
     }
-    match read(&dir.join("config.toml")) {
+    let path = dir.join("config.toml");
+    if !path.is_symlink() {
+        return Ok(path);
+    }
+    path.canonicalize()
+        .ok()
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            Error::SettingsConflict(
+                "Fix the config.toml link so it points to an existing regular file.".into(),
+            )
+        })
+}
+
+pub(super) fn source(dir: &Path) -> Result<Option<String>> {
+    match read(&target(dir)?) {
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         other => other.map(Some),
     }

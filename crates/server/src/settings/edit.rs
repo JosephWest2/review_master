@@ -2,8 +2,10 @@
 //! keys or change line endings when printed as a whole.
 use super::*;
 use serde::Serialize;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, fchown};
 use std::{fs, io::Write, ops::Range};
 use toml_edit::{Document, Item, Key, Table};
+use xattr::FileExt;
 
 fn end(text: &str, at: usize) -> usize {
     text[at..].find('\n').map_or(text.len(), |n| at + n + 1)
@@ -68,6 +70,9 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
     let mut remove = vec![];
     let mut replacement = None;
     if let Some((name, item)) = found {
+        if item.as_inline_table().is_some_and(|t| t.is_dotted()) {
+            return Err(layout());
+        }
         if let Some(t) = item.as_table() {
             lines(t, &mut remove);
             old["value"] = json!(t.clone().into_inline_table().to_string());
@@ -80,6 +85,13 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
                 remove.push(name.span().unwrap().start..span.end);
             }
         }
+    }
+    if let Some(written) = restore["written"].as_str()
+        && old["value"] != written
+    {
+        return Err(Error::SettingsConflict(format!(
+            "{key} changed in config.toml. Check the file before undoing."
+        )));
     }
     remove.sort_by_key(|r| r.start);
     for mut r in remove.into_iter().rev() {
@@ -96,24 +108,35 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         removed.push((r.start, text[r.clone()].to_owned()));
         text.replace_range(r, "");
     }
-    // Offsets belong only to this version of the surrounding source. After
-    // another edit use the live table and the saved spelling of the value.
-    let context = || blake3::hash(text.as_bytes()).to_hex().to_string();
-    if !removed.is_empty() {
+    // Keep offsets relative to the surviving lines around and between the
+    // deletions. Store their fingerprint, not another setting's source.
+    if let Some(&(first, _)) = removed.last() {
+        let last = removed[0].0 - removed.iter().skip(1).map(|(_, s)| s.len()).sum::<usize>();
+        let left = text[..first]
+            .trim_end_matches('\n')
+            .rfind('\n')
+            .map_or(0, |n| n + 1);
+        let right = end(text, last);
+        old["anchor"] = json!([first - left, right - left, hash(&text[left..right])]);
         old["lines"] = json!(removed);
-        old["context"] = json!(context());
+        old["context"] = json!(hash(text));
     }
     if !new.is_null() {
         if let Some(saved) = restore["lines"].as_array()
-            && restore["context"] == context()
+            && let Some(shift) = relocate(text, restore)
         {
+            old["written"] = restore["value"].clone();
             for line in saved.iter().rev() {
+                let pos = line[0].as_u64().unwrap() as usize;
                 text.insert_str(
-                    line[0].as_u64().unwrap() as usize,
+                    pos.checked_add_signed(shift).unwrap(),
                     line[1].as_str().unwrap(),
                 );
             }
         } else {
+            if restore["lines"].is_array() {
+                old["plain"] = json!(true);
+            }
             let value = match restore["value"].as_str() {
                 Some(v) => v.to_owned(),
                 None => new
@@ -121,6 +144,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
                     .map_err(|_| invalid("Cannot store these settings in TOML"))?
                     .to_string(),
             };
+            old["written"] = json!(value);
             if let Some(span) = replacement {
                 text.replace_range(span, &value);
             } else {
@@ -139,6 +163,38 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
     Ok(old)
 }
 
+fn hash(text: &str) -> String {
+    blake3::hash(text.as_bytes()).to_string()
+}
+
+fn relocate(text: &str, restore: &Value) -> Option<isize> {
+    if restore["context"] == hash(text) {
+        return Some(0);
+    }
+    let anchor = &restore["anchor"];
+    let offset = anchor[0].as_u64()? as usize;
+    let len = anchor[1].as_u64()? as usize;
+    if len == 0 {
+        return text
+            .lines()
+            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+            .then_some(text.len() as isize);
+    }
+    let mut matches = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .filter(|i| {
+            text.get(*i..*i + len)
+                .is_some_and(|slice| hash(slice) == anchor[2])
+        });
+    let original = restore["lines"].as_array()?.last()?[0].as_i64()?;
+    let shift = (matches.next()? + offset) as isize - original as isize;
+    matches.next().is_none().then_some(shift)
+}
+
+fn layout() -> Error {
+    invalid("Cannot change this layout in place. Please edit config.toml directly.")
+}
+
 fn conflict() -> Error {
     Error::SettingsConflict("config.toml changed. Check the file and retry.".into())
 }
@@ -147,6 +203,7 @@ pub(super) struct Staged {
     base: Option<String>,
     pub text: String,
     undo: Value,
+    target: PathBuf,
     tmp: tempfile::NamedTempFile,
 }
 
@@ -167,40 +224,74 @@ impl Staged {
             let scope = c["scope"].as_str().unwrap();
             let key = c["key"].as_str().unwrap();
             if key != SECRET {
-                undo[scope][key] = edit(&mut text, scope, key, &c["new"], &restore[scope][key])?;
+                let old = edit(&mut text, scope, key, &c["new"], &restore[scope][key])?;
+                if !restore.is_null()
+                    && !restore[scope][key]["value"]
+                        .as_str()
+                        .is_some_and(|v| v.starts_with('{'))
+                    && key.starts_with("guidance.")
+                    && old["value"].as_str().is_some_and(|v| v.starts_with('{'))
+                {
+                    return Err(invalid(
+                        "Undo would disconnect a Markdown reference. Edit the Markdown file directly.",
+                    ));
+                }
+                if old["plain"] == true {
+                    undo["plain"] = json!(true);
+                }
+                undo[scope][key] = old;
             }
         }
         if text.len() > 2 << 20 {
             return Err(invalid("Settings file exceeds 2 MiB"));
         }
         put(&mut expected, "", SECRET, Value::Null);
-        if User::parse(dir, &text)?.0 != expected {
-            return Err(conflict());
+        if User::parse(dir, &text).map_err(|_| layout())?.0 != expected {
+            return Err(layout());
         }
         fs::create_dir_all(dir)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        let target = layers::target(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
         tmp.write_all(text.as_bytes())?;
         tmp.as_file().sync_all()?;
         Ok(Self {
             base,
             text,
             undo,
+            target,
             tmp,
         })
     }
 
     pub fn publish(self, dir: &Path) -> Result<Value> {
-        if self.base.is_some() {
-            self.tmp
-                .as_file()
-                .set_permissions(dir.join("config.toml").symlink_metadata()?.permissions())?;
-        }
-        if layers::source(dir)? != self.base {
+        if layers::target(dir)? != self.target {
             return Err(conflict());
         }
-        self.tmp
-            .persist(dir.join("config.toml"))
-            .map_err(|e| e.error)?;
+        if self.base.is_some() {
+            let file = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&self.target)?;
+            let meta = file.metadata()?;
+            let tmp = self.tmp.as_file();
+            let owner = tmp.metadata()?;
+            if (meta.uid(), meta.gid()) != (owner.uid(), owner.gid()) {
+                fchown(tmp, Some(meta.uid()), Some(meta.gid()))?;
+            }
+            tmp.set_permissions(meta.permissions())?;
+            for name in file.list_xattr()? {
+                if let Some(value) = file.get_xattr(&name)?
+                    && tmp.get_xattr(&name)?.as_ref() != Some(&value)
+                {
+                    tmp.set_xattr(name, &value)?;
+                }
+            }
+        }
+        let current = layers::source(dir)?;
+        if current != self.base {
+            return Err(conflict());
+        }
+        self.tmp.persist(self.target).map_err(|e| e.error)?;
         Ok(self.undo)
     }
 }

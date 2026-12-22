@@ -73,6 +73,7 @@ fn old_snapshots_keep_the_value_when_the_source_is_ambiguous() {
 
 #[derive(Default)]
 struct MemoryVault {
+    edit: Mutex<Option<PathBuf>>,
     credential: Mutex<Option<(String, String)>>,
     unavailable: AtomicBool,
 }
@@ -80,13 +81,22 @@ impl Vault for MemoryVault {
     fn replace<'a>(
         &'a self,
         c: Option<(&'a str, &'a str)>,
-    ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+        _: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<vault::Rollback<'a>>> {
         Box::pin(async move {
             if self.unavailable.load(Ordering::Relaxed) {
                 return Err(invalid("Vault unavailable"));
             }
+            if let Some(file) = self.edit.lock().unwrap().take() {
+                let text = std::fs::read_to_string(&file).unwrap();
+                std::fs::write(file, format!("# mine\n{text}")).unwrap();
+            }
+            let previous = self.credential.lock().unwrap().clone();
             *self.credential.lock().unwrap() = c.map(|(address, key)| (address.into(), key.into()));
-            Ok(())
+            Ok(Box::pin(async move {
+                *self.credential.lock().unwrap() = previous;
+                Ok(())
+            }) as vault::Rollback<'a>)
         })
     }
 }
@@ -410,11 +420,12 @@ async fn unrelated_writes_survive_a_pending_mixed_batch() {
         fn replace<'a>(
             &'a self,
             _: Option<(&'a str, &'a str)>,
-        ) -> futures_util::future::BoxFuture<'a, Result<()>> {
+            _: bool,
+        ) -> futures_util::future::BoxFuture<'a, Result<vault::Rollback<'a>>> {
             Box::pin(async move {
                 self.started.notify_one();
                 self.resume.notified().await;
-                Ok(())
+                Ok(Box::pin(async { Ok(()) }) as vault::Rollback<'a>)
             })
         }
     }
@@ -666,7 +677,7 @@ fn settings_staging_rejects_stale_or_redirected_files() {
     let target = root.join("other");
     fs::rename(&file, &target).unwrap();
     symlink(&target, &file).unwrap();
-    assert!(User::read(root).is_err());
+    assert!(User::read(root).is_ok());
 }
 
 #[tokio::test]
@@ -677,6 +688,12 @@ async fn settings_round_trip_dotted_inline_and_table_assignments() {
     let call = |action, input| manager.execute(action, "command_line".into(), None, input);
     std::fs::write(dir.path().join("team.md"), "old").unwrap();
     for (text, key, value) in [
+        ("\u{feff}review.undo_ms = 42\n", "review.undo_ms", json!(12)),
+        (
+            "\u{feff}review.undo_ms = 42\n",
+            "review.undo_ms",
+            Value::Null,
+        ),
         ("'review.undo_ms' = 0x17", "review.undo_ms", json!(12)),
         (
             "# top\nreview.undo_ms=1_000\ngit.files=100\nreview.require_read=false",
@@ -711,7 +728,12 @@ async fn settings_round_trip_dotted_inline_and_table_assignments() {
         )
         .await
         .unwrap();
-        assert_ne!(std::fs::read_to_string(&file).unwrap(), text);
+        let changed = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(changed, text);
+        assert_eq!(
+            changed.starts_with('\u{feff}'),
+            text.starts_with('\u{feff}')
+        );
         call(Action::Undo, json!({})).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
@@ -755,4 +777,223 @@ async fn settings_restore_reference_when_file_or_surroundings_changed() {
         std::fs::read_to_string(&file).unwrap(),
         format!("# an unrelated comment\n{text}")
     );
+}
+
+#[tokio::test]
+async fn save_conflict_restores_the_previous_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let m = manager_with_vault(dir.path(), vault.clone()).await;
+    let set = |name: &str| {
+        m.execute(
+            Action::Change,
+            "cli".into(),
+            None,
+            json!({"changes":[
+                {"key": ADDRESS, "value": format!("https://{name}.invalid")},
+                {"key": SECRET, "value": name}
+            ]}),
+        )
+    };
+    set("old").await.unwrap();
+    let file = dir.path().join("config.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    *vault.edit.lock().unwrap() = Some(file.clone());
+    assert!(matches!(set("new").await, Err(Error::SettingsConflict(_))));
+    assert_eq!(
+        *vault.credential.lock().unwrap(),
+        Some(("https://old.invalid".into(), "old".into()))
+    );
+    assert_eq!(
+        std::fs::read_to_string(file).unwrap(),
+        format!("# mine\n{text}")
+    );
+    assert_eq!(at(&m.snapshot().0, "", ADDRESS), "https://old.invalid");
+    assert_eq!(m.store.settings_changes().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn save_follows_only_a_live_config_file_link() {
+    use std::{fs, os::unix::fs::symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let managed = tempfile::tempdir().unwrap();
+    let target = managed.path().join("dotfile");
+    symlink(&target, &config).unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let set = || {
+        m.execute(
+            Action::Change,
+            "cli".into(),
+            None,
+            json!({"changes":[{"key":"review.undo_ms","value":42}]}),
+        )
+    };
+    for _ in 0..2 {
+        assert!(set().await.unwrap_err().to_string().contains("config.toml"));
+        if !target.exists() {
+            fs::create_dir(&target).unwrap();
+        }
+    }
+    fs::remove_dir(&target).unwrap();
+    fs::write(&target, "[guidance]\ninstructions='managed'\n").unwrap();
+    m.reload().await.unwrap();
+    assert_eq!(m.snapshot().instructions(), "managed");
+    set().await.unwrap();
+    assert_eq!(fs::read_link(config).unwrap(), target);
+    assert!(fs::read_to_string(target).unwrap().contains("42"));
+}
+
+#[tokio::test]
+async fn save_undo_checks_reference_source_even_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = || manager_with_vault(dir.path(), Arc::new(MemoryVault::default()));
+    let manager = m().await;
+    std::fs::write(dir.path().join("team.md"), "old").unwrap();
+    let original = "[guidance]\ninstructions={markdown='team.md'}";
+    std::fs::write(&file, original).unwrap();
+    let id = manager
+        .execute(
+            Action::Change,
+            "cli".into(),
+            None,
+            json!({"changes":[{"key":"guidance.instructions","value":"replace"}]}),
+        )
+        .await
+        .unwrap()["id"]
+        .clone();
+    drop(manager);
+    let personal = dir.path().join("personal.md");
+    std::fs::write(&personal, "replace").unwrap();
+    let later = original.replace("team", "personal");
+    std::fs::write(&file, &later).unwrap();
+    let manager = m().await;
+    let undo = |input| manager.execute(Action::Undo, "cli".into(), None, input);
+    assert!(matches!(
+        undo(json!({"id":id})).await,
+        Err(Error::SettingsConflict(_))
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), later);
+    std::fs::write(personal, "updated").unwrap();
+    assert!(
+        undo(json!({}))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Markdown")
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), later);
+}
+
+#[tokio::test]
+async fn save_undo_relocates_removed_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| manager.execute(action, "cli".into(), None, input);
+    for (key, text) in [
+        ("review.undo_ms", "[review]\nundo_ms=23 # keep\n"),
+        (
+            RUBRIC,
+            "[review]\nrubric.a='old'\nrubric.b = 'two' # keep\n",
+        ),
+        (
+            "options.sets.mine",
+            "[options.sets.mine]\n[[options.sets.mine.options]]\nid='go'\nlabel = 'Go'\n",
+        ),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        call(Action::Unset, json!({"setting":key})).await.unwrap();
+        let rest = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("# elsewhere\n{rest}")).unwrap();
+        call(Action::Undo, json!({})).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("# elsewhere\n{text}")
+        );
+    }
+    std::fs::write(&file, "[server]\nwaits=23 # old\n").unwrap();
+    call(Action::Unset, json!({"setting":"server.waits"}))
+        .await
+        .unwrap();
+    std::fs::write(&file, "[server] # moved\n").unwrap();
+    let undo = call(Action::Undo, json!({})).await.unwrap();
+    assert!(undo["message"].as_str().unwrap().contains("position"));
+    assert!(undo["message"].as_str().unwrap().contains("restart"));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "[server] # moved\nwaits = 23\n"
+    );
+}
+
+#[tokio::test]
+async fn save_unsupported_layout_names_the_remedy() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("team.md"), "old").unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    for (text, key) in [
+        (
+            "guidance={instructions.markdown='team.md'}",
+            "guidance.instructions",
+        ),
+        (
+            "[guidance]\n'tools.submit_review'='old'",
+            "guidance.tools.submit_review",
+        ),
+        ("review={rubric.a='old', require_read=true}", RUBRIC),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let err = m
+            .execute(Action::Unset, "cli".into(), None, json!({"setting":key}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("edit config.toml"), "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn save_preserves_owner_group_and_mode() {
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt, chown},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, "review.undo_ms=19").unwrap();
+    let gid = fs::metadata(&file).unwrap().gid();
+    let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+    if let Some(group) = String::from_utf8(groups.stdout)
+        .unwrap()
+        .split_whitespace()
+        .filter_map(|s| s.parse().ok())
+        .find(|g: &u32| *g != gid)
+    {
+        chown(&file, None, Some(group)).unwrap();
+    }
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    let metadata = || {
+        let m = fs::metadata(&file).unwrap();
+        (m.uid(), m.gid(), m.mode())
+    };
+    let expected = metadata();
+    let attr = xattr::set(&file, "user.review-test", b"keep").is_ok();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    m.execute(
+        Action::Change,
+        "cli".into(),
+        None,
+        json!({"changes":[{"key":"review.undo_ms","value":42}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(metadata(), expected);
+    if attr {
+        assert_eq!(
+            xattr::get(&file, "user.review-test").unwrap().unwrap(),
+            b"keep"
+        );
+    }
 }

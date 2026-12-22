@@ -331,7 +331,7 @@ impl Manager {
         }
         lock.reserved.insert(SECRET.into());
         drop(lock);
-        let result = self.keyring.replace(None).await;
+        let result = self.keyring.replace(None, false).await.map(drop);
         let mut lock = self.writer.lock().await;
         lock.reserved.remove(SECRET);
         lock.cleanup = if result.is_ok() {
@@ -620,18 +620,36 @@ impl Manager {
             None
         };
         let mut merged = None;
+        let mut inverse = Value::Null;
         if keyring && !detached {
             lock.reserved = reserved;
             lock.staged = staged.take().map(|file| (changes.clone(), restore, file));
             drop(lock);
             let result = self
                 .keyring
-                .replace(secret.as_deref().map(|k| (address.as_str().unwrap(), k)))
+                .replace(
+                    secret.as_deref().map(|k| (address.as_str().unwrap(), k)),
+                    write_file,
+                )
                 .await;
             lock = self.writer.lock().await;
+            let staged = lock.staged.take();
             lock.reserved.clear();
-            staged = lock.staged.take().map(|(_, _, file)| file);
-            result?;
+            let rollback = result?;
+            if let Some((_, _, file)) = staged {
+                match file.publish(&self.dir) {
+                    Ok(saved) => inverse = saved,
+                    Err(error) => {
+                        lock.reserved.insert(SECRET.into());
+                        lock.reserved.insert(ADDRESS.into());
+                        drop(lock);
+                        let restored = rollback.await;
+                        self.writer.lock().await.reserved.clear();
+                        restored?;
+                        return Err(error);
+                    }
+                }
+            }
             lock.cleanup = Cleanup::None;
             // Preserve independent writes completed while the prompt was open.
             next = self.snapshot().0;
@@ -645,7 +663,6 @@ impl Manager {
                 .or_else(|| lock.source.clone());
             merged = Some(self.stage(base, pending, restore, combined).await?);
         }
-        let mut inverse = Value::Null;
         if let Some(file) = staged {
             inverse = file.publish(&self.dir)?;
         }
@@ -657,6 +674,12 @@ impl Manager {
         if pending {
             data["pending"] = json!(true);
             data["revisions"] = json!(revisions);
+        }
+        let mut messages = Vec::new();
+        if inverse["plain"] == true {
+            messages.push(
+                "The original position changed. Undo inserted the value with standard formatting.",
+            );
         }
         let mut event = data.clone();
         if !inverse.is_null() {
@@ -675,8 +698,11 @@ impl Manager {
             self.audit.send_replace(());
         }
         if restart {
-            data["message"] =
-                json!("Changes marked for restart take effect the next time the daemon starts.");
+            messages
+                .push("Changes marked for restart take effect the next time the daemon starts.");
+        }
+        if !messages.is_empty() {
+            data["message"] = json!(messages.join(" "));
         }
         data["id"] = json!(id);
         Ok(data)
@@ -707,7 +733,7 @@ impl Manager {
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))
             .ok_or_else(|| invalid("No such settings change"))?;
-        let restore = &log[index]["toml"];
+        let restore = log[index].get("toml").cloned().unwrap_or(json!({}));
         let mut scopes = BTreeSet::new();
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
@@ -742,12 +768,7 @@ impl Manager {
                 },
             );
         }
-        Ok((
-            log[index]["id"].as_i64().unwrap(),
-            next,
-            scopes,
-            restore.clone(),
-        ))
+        Ok((log[index]["id"].as_i64().unwrap(), next, scopes, restore))
     }
 
     async fn undo(&self, by: String, mut id: Option<i64>) -> Result<Value> {
