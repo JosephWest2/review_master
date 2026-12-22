@@ -85,7 +85,7 @@ export function Respond(props: {
   view: View;
   option?: Choice;
   close: () => void;
-  sent: () => void;
+  sent: (submitted: View) => void;
 }) {
   const [choice, setChoice] = createSignal(props.option);
   const [error, setError] = createSignal("");
@@ -115,14 +115,15 @@ export function Respond(props: {
     if (!option || busy()) return;
     setBusy(true);
     try {
+      const submitted = props.view;
       await request("respond", {
-        review_id: props.view.entry.review.id,
-        revision: props.view.revision.revision,
+        review_id: submitted.entry.review.id,
+        revision: submitted.revision.revision,
         option: option.id,
         displayed: option,
         note: note.value || null,
       });
-      props.sent();
+      props.sent(submitted);
     } catch (e) {
       setError(String(e));
     } finally {

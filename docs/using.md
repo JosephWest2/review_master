@@ -48,6 +48,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   agents can change the mode too.
 - The reading list keeps the author's sections and order. Each item shows its file, ranges, check
   and open threads, and its note above the code; the header counts what you have read.
+  Reopen a review from the launcher to go to the first unchecked item. If all or none are checked,
+  you start at the top. A link to a specific item still takes you there.
 - `x` checks the item off and moves to the next, and the eye hides checked items. A check means
   "read", not a verdict; the agent sees only counts.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
@@ -57,7 +59,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   on, every item needs a check first. You can always close without answering, or ask a coding
   agent to answer for you; the summary shows which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
-  its note and any held comments reach agents together.
+  its note and any held comments reach agents together. When your answer completes the review,
+  the launcher opens in the window where you answered, even if you reload or move around
+  the review during the undo window. If you undo, switch reviews or answer an older revision,
+  you stay in the reader.
 - *Revision* chooses the submission to read; a newer one arrives as a notice, and you can still
   answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
@@ -71,7 +76,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
-  reviews waiting on the repository and any repository reading list.
+  reviews waiting on the repository and any repository reading list. Opening a waiting review
+  here keeps your place if the file exists in the review.
 - A comparison shows the whole file with changes inline. By default, red underlines mark removed
   words and green underlines mark additions. You can split the view, show changes only, or
   wrap lines. Reviews open in `viewer.default_layout`.
