@@ -49,8 +49,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   at connect, before any repository is known, and an agent weighs repository text like a README.
 - An index build runs the repository's build scripts and macros, as building it would. It runs
   only when an agent or the person asks for it. The indexer runs as you, in the repository, with
-  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables, never the
-  daemon's own credentials; it can reach the network, for dependencies, and any file you can.
+  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
+  the network, for dependencies, and any file you can.
   What bounds it: its own process group, `index.memory_mb`, `index.timeout_minutes`, one build at
   a time, and the daemon stopping.
 - An indexer is fetched only at the version and SHA-256 its setting pins, and nothing from the

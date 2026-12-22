@@ -95,7 +95,8 @@ impl Api {
     ) -> Result<Value> {
         let permit = self.viewer.importing.clone().acquire_owned().await;
         let permit = permit.map_err(|_| Error::Panic)?;
-        self.import(permit, scope, "WORKTREE".into(), Some(file)).await
+        self.import(permit, scope, "WORKTREE".into(), Some(file))
+            .await
     }
 
     async fn import(

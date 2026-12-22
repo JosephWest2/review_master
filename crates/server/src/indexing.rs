@@ -93,14 +93,7 @@ pub(crate) static RECIPES: &[Recipe] = &[Recipe {
         ("macos", "x86_64", "x86_64-apple-darwin"),
         ("macos", "aarch64", "aarch64-apple-darwin"),
     ],
-    args: |root, output| {
-        vec![
-            "scip".into(),
-            root.into(),
-            "--output".into(),
-            output.into(),
-        ]
-    },
+    args: |root, output| vec!["scip".into(), root.into(), "--output".into(), output.into()],
     progress: &["rust-analyzer: ", "Generating SCIP"],
     needs: &[Need {
         program: "cargo",
@@ -211,15 +204,12 @@ pub(crate) fn valid_release(v: &Value) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         })
         && text("url").is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
-        && o.get("sha256")
-            .and_then(Value::as_object)
-            .is_some_and(|m| {
-                m.values().all(|h| {
-                    h.as_str().is_some_and(|h| {
-                        h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
-                    })
-                })
+        && o.get("sha256").and_then(Value::as_object).is_some_and(|m| {
+            m.values().all(|h| {
+                h.as_str()
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             })
+        })
 }
 
 /// One entry of list_indexers.
@@ -327,11 +317,15 @@ impl crate::Api {
         // since building can add files such as Cargo.lock. One already
         // attached to the tree as it is now is kept.
         let attached = {
-            let (code, directory, scope) = (self.code.clone(), self.directory.clone(), scope.clone());
+            let (code, directory, scope) =
+                (self.code.clone(), self.directory.clone(), scope.clone());
             tokio::task::spawn_blocking(move || {
                 let snapshot = code.reader(&scope)?.snapshot("WORKTREE")?;
                 let file = crate::scip::path(&directory, &scope, &snapshot);
-                anyhow::Ok(file.is_file().then(|| json!({"commit":"WORKTREE","tree":snapshot.tree()})))
+                anyhow::Ok(
+                    file.is_file()
+                        .then(|| json!({"commit":"WORKTREE","tree":snapshot.tree()})),
+                )
             })
             .await
             .map_err(|_| Error::Panic)?
@@ -365,11 +359,15 @@ impl crate::Api {
         };
         let api = self.clone();
         let id = build.id;
-        tokio::spawn(self.builds.clone().run(id, cancel, plan, move |file| async move {
-            api.attach_built(scope, file)
-                .await
-                .map_err(|e| e.to_string())
-        }));
+        tokio::spawn(
+            self.builds
+                .clone()
+                .run(id, cancel, plan, move |file| async move {
+                    api.attach_built(scope, file)
+                        .await
+                        .map_err(|e| e.to_string())
+                }),
+        );
         Ok(build)
     }
 }

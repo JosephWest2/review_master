@@ -42,11 +42,7 @@ pub(crate) struct Build {
 }
 
 impl Build {
-    pub(crate) fn new(
-        repo: String,
-        recipe: &'static Recipe,
-        version: String,
-    ) -> Self {
+    pub(crate) fn new(repo: String, recipe: &'static Recipe, version: String) -> Self {
         Self {
             id: 0,
             repo,
@@ -83,7 +79,7 @@ struct State {
     next: u64,
     /// The latest build for each repository.
     builds: Vec<Build>,
-    running: Option<(u64, Arc<Notify>, Option<i32>)>,
+    running: Option<(u64, Arc<Notify>)>,
 }
 
 pub(crate) struct Builds {
@@ -128,11 +124,6 @@ impl Builds {
             })
             .collect()
     }
-    pub(crate) fn running(&self) -> Option<Build> {
-        let state = self.state.lock().unwrap();
-        let (id, ..) = state.running.as_ref()?;
-        state.builds.iter().find(|b| b.id == *id).cloned()
-    }
     /// Wait until no build for these repositories is running, or the deadline.
     pub(crate) async fn settle(&self, repo: Option<&str>, limit: Duration) {
         let mut changed = self.changed.subscribe();
@@ -160,7 +151,7 @@ impl Builds {
         state.next += 1;
         build.id = state.next;
         let cancel = Arc::new(Notify::new());
-        state.running = Some((build.id, cancel.clone(), None));
+        state.running = Some((build.id, cancel.clone()));
         state.builds.retain(|b| b.repo != build.repo);
         state.builds.push(build.clone());
         drop(state);
@@ -193,31 +184,16 @@ impl Builds {
         self.changed.send_modify(|v| *v += 1);
     }
 
-    fn group(&self, id: u64, pgid: Option<i32>) {
-        if let Some((r, _, group)) = &mut self.state.lock().unwrap().running
-            && *r == id
-        {
-            *group = pgid;
-        }
-    }
-
     /// Cancel the running build for a repository. Returns it if there was one.
     pub(crate) fn cancel(&self, repo: &str) -> Option<Build> {
         let state = self.state.lock().unwrap();
-        let (id, cancel, _) = state.running.as_ref()?;
+        let (id, cancel) = state.running.as_ref()?;
         let build = state.builds.iter().find(|b| b.id == *id)?;
         if build.repo != repo {
             return None;
         }
         cancel.notify_one();
         Some(build.clone())
-    }
-
-    /// End the running indexer now. The daemon calls this when it stops.
-    pub(crate) fn stop(&self) {
-        if let Some((_, _, Some(group))) = self.state.lock().unwrap().running {
-            kill(group);
-        }
     }
 
     /// Install if needed, run the indexer, then hand its output to `attach`.
@@ -276,7 +252,17 @@ impl Builds {
         environment.retain(|(k, _)| k != "PATH");
         environment.push(("PATH".into(), path.to_string_lossy().into_owned()));
         let result = self
-            .index(id, &cancel, &program, recipe, &root, &output, &environment, memory, time)
+            .index(
+                id,
+                &cancel,
+                &program,
+                recipe,
+                &root,
+                &output,
+                &environment,
+                memory,
+                time,
+            )
             .await;
         let result = match result {
             Ok(warnings) => {
@@ -300,7 +286,10 @@ impl Builds {
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
-                b.error = Some(format!("{} The indexer said: {line}", b.error.take().unwrap_or_default()));
+                b.error = Some(format!(
+                    "{} The indexer said: {line}",
+                    b.error.take().unwrap_or_default()
+                ));
             }
         });
     }
@@ -334,14 +323,16 @@ impl Builds {
             .spawn()
             .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;
         let group = child.id().map(|p| p as i32);
-        self.group(id, group);
         let _guard = Group(group);
         let log = Arc::new(Mutex::new(Log {
             progress: recipe.progress,
             ..Log::default()
         }));
         for stream in [
-            child.stdout.take().map(|s| Box::new(s) as Box<dyn Unpin + Send + tokio::io::AsyncRead>),
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Unpin + Send + tokio::io::AsyncRead>),
             child.stderr.take().map(|s| Box::new(s) as _),
         ]
         .into_iter()
@@ -444,7 +435,11 @@ impl Log {
         causes
             .iter()
             .filter_map(|c| {
-                let line = self.head.iter().chain(&self.lines).find(|l| l.to_lowercase().contains(c.text))?;
+                let line = self
+                    .head
+                    .iter()
+                    .chain(&self.lines)
+                    .find(|l| l.to_lowercase().contains(c.text))?;
                 Some((c, line.trim().to_owned()))
             })
             .collect()

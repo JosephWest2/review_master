@@ -97,11 +97,6 @@ impl Api {
         self.settings.snapshot()
     }
 
-    /// End a running index build. It does not outlive the daemon.
-    pub fn stop_builds(&self) {
-        self.builds.stop();
-    }
-
     pub async fn shutdown(self) {
         let store = self.store.clone();
         drop(self);

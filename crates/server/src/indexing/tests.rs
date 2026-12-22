@@ -41,7 +41,9 @@ fn serve(body: Vec<u8>, announce: usize) -> String {
             let mut stream = stream.unwrap();
             let mut request = [0; 4096];
             let _ = stream.read(&mut request);
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {announce}\r\nConnection: close\r\n\r\n");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {announce}\r\nConnection: close\r\n\r\n"
+            );
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(&body);
         }
@@ -61,7 +63,10 @@ fn release(url: &str, body: &[u8]) -> Value {
 
 fn leftovers(home: &Path) -> Vec<String> {
     std::fs::read_dir(home)
-        .map(|d| d.map(|e| e.unwrap().file_name().into_string().unwrap()).collect())
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -72,8 +77,14 @@ fn install_keeps_only_a_verified_complete_download() {
     let body = gzip(b"#!/bin/sh\necho indexed\n");
     let good = release(&serve(body.clone(), body.len()), &body);
     let program = install(recipe, &good, data.path()).unwrap();
-    assert_eq!(std::fs::read(&program).unwrap(), b"#!/bin/sh\necho indexed\n");
-    assert_eq!(std::fs::metadata(&program).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(
+        std::fs::read(&program).unwrap(),
+        b"#!/bin/sh\necho indexed\n"
+    );
+    assert_eq!(
+        std::fs::metadata(&program).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
     assert!(remove(recipe, data.path()).unwrap());
 
     // A changed release and a short one each leave nothing behind.
@@ -109,7 +120,11 @@ fn install_refuses_an_archive_that_reaches_outside_its_directory() {
     };
     let archive = |entries: Vec<Vec<u8>>| gzip(&[entries.concat(), vec![0; 1024]].concat());
     let good = archive(vec![entry(b"indexer", tar::EntryType::Regular, b"ok")]);
-    let program = install(recipe, &release(&serve(good.clone(), good.len()), &good), data.path());
+    let program = install(
+        recipe,
+        &release(&serve(good.clone(), good.len()), &good),
+        data.path(),
+    );
     assert_eq!(std::fs::read(program.unwrap()).unwrap(), b"ok");
     remove(recipe, data.path()).unwrap();
     for bad in [
@@ -117,7 +132,11 @@ fn install_refuses_an_archive_that_reaches_outside_its_directory() {
         entry(b"link", tar::EntryType::Symlink, b""),
     ] {
         let body = archive(vec![bad, entry(b"indexer", tar::EntryType::Regular, b"ok")]);
-        let error = install(recipe, &release(&serve(body.clone(), body.len()), &body), data.path());
+        let error = install(
+            recipe,
+            &release(&serve(body.clone(), body.len()), &body),
+            data.path(),
+        );
         assert!(format!("{:#}", error.unwrap_err()).contains("outside plain files"));
         assert!(!recipe.home(data.path()).join("escaped").exists());
         assert!(leftovers(&recipe.home(data.path())).is_empty());
@@ -164,10 +183,15 @@ impl Run {
             memory,
             time,
         };
-        let task = tokio::spawn(self.builds.clone().run(build.id, cancel.unwrap(), plan, |file| async move {
-            let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
-            Ok(json!({"bytes":size}))
-        }));
+        let task = tokio::spawn(self.builds.clone().run(
+            build.id,
+            cancel.unwrap(),
+            plan,
+            |file| async move {
+                let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
+                Ok(json!({"bytes":size}))
+            },
+        ));
         if let Some(after) = cancel_after {
             tokio::time::sleep(after).await;
             assert!(self.builds.cancel("repo").is_some());
@@ -186,7 +210,11 @@ async fn a_finished_build_hands_its_output_to_attach() {
     let build = run.run(GIB, MINUTE, None).await;
     assert_eq!(build.state, "attached", "{:?}", build.error);
     assert_eq!(build.attached, Some(json!({"bytes":5})));
-    assert!(leftovers(&run.data.path().join("indexers")).iter().all(|f| f == "test"));
+    assert!(
+        leftovers(&run.data.path().join("indexers"))
+            .iter()
+            .all(|f| f == "test")
+    );
 }
 
 #[tokio::test]
@@ -194,7 +222,13 @@ async fn cancel_timeout_and_memory_each_end_the_whole_process_group() {
     let wait = "sleep 30 & echo $! > \"$(dirname \"$1\")/../pid\"; wait";
     let grow = "s=x; i=0; while [ $i -lt 26 ]; do s=$s$s; i=$((i+1)); done; sleep 30";
     for (script, memory, time, cancel, says) in [
-        (wait, GIB, MINUTE, Some(Duration::from_millis(500)), "cancelled"),
+        (
+            wait,
+            GIB,
+            MINUTE,
+            Some(Duration::from_millis(500)),
+            "cancelled",
+        ),
         (wait, GIB, Duration::from_secs(1), None, "ran longer than"),
         (grow, 32 << 20, MINUTE, None, "used more than 32 MB"),
     ] {
@@ -207,7 +241,10 @@ async fn cancel_timeout_and_memory_each_end_the_whole_process_group() {
             let start = std::time::Instant::now();
             // SAFETY: signal 0 only checks that the process exists.
             while unsafe { libc::kill(pid, 0) } == 0 {
-                assert!(start.elapsed() < Duration::from_secs(5), "the indexer's child outlived it");
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "the indexer's child outlived it"
+                );
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -224,15 +261,60 @@ async fn a_failed_build_names_what_is_missing() {
     }];
     let build = Run::new("exit 0", NEEDS).run(GIB, MINUTE, None).await;
     assert_eq!(
-        (build.state, build.missing.as_deref(), build.supply.as_deref()),
+        (
+            build.state,
+            build.missing.as_deref(),
+            build.supply.as_deref()
+        ),
         ("failed", Some("the toolchain"), Some("Install it."))
     );
     let run = Run::new("echo 'error: no default is configured' >&2\nexit 1", &[]);
     let build = run.run(GIB, MINUTE, None).await;
     assert_eq!(build.missing.as_deref(), Some("a default toolchain"));
     let error = build.error.unwrap();
-    assert!(error.contains("The indexer said: error: no default is configured"), "{error}");
-    let build = Run::new("echo unexpected; exit 3", &[]).run(GIB, MINUTE, None).await;
+    assert!(
+        error.contains("The indexer said: error: no default is configured"),
+        "{error}"
+    );
+    let build = Run::new("echo unexpected; exit 3", &[])
+        .run(GIB, MINUTE, None)
+        .await;
     let error = build.error.unwrap();
-    assert!(error.contains("exit status: 3") && error.contains("unexpected"), "{error}");
+    assert!(
+        error.contains("exit status: 3") && error.contains("unexpected"),
+        "{error}"
+    );
+}
+
+#[test]
+fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
+    let builds = Builds::default();
+    let recipe = recipe(Format::Gzip, &[]);
+    let first = builds
+        .start(Build::new("a".into(), recipe, "1".into()))
+        .ok()
+        .unwrap();
+    let again = builds
+        .start(Build::new("a".into(), recipe, "1".into()))
+        .ok()
+        .unwrap();
+    assert_eq!((again.0.id, again.1.is_none()), (first.0.id, true));
+    let other = builds.start(Build::new("b".into(), recipe, "1".into()));
+    assert_eq!(other.err().map(|b| b.repo), Some("a".into()));
+}
+
+#[test]
+fn a_release_setting_needs_a_version_a_url_and_checksums() {
+    let pinned = RECIPES[0].release();
+    assert!(valid_release(&pinned));
+    for (key, value) in [
+        ("version", json!("../up")),
+        ("url", json!("file:///tmp/x")),
+        ("sha256", json!({"here":"short"})),
+        ("extra", json!(1)),
+    ] {
+        let mut changed = pinned.clone();
+        changed[key] = value;
+        assert!(!valid_release(&changed), "{key}");
+    }
 }

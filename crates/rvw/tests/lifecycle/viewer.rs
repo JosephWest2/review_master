@@ -573,31 +573,78 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // The released "indexer" writes the attach test's SCIP to its output.
     let fixture = h.root.path().join("fixture.scip");
     fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
-    let script = format!("#!/bin/sh\n/bin/cp '{}' \"$4\"\n", fixture.display());
+    // With a file named slow in the repository it waits, leaving its pid.
+    let pid = h.root.path().join("pid");
+    let script = format!(
+        "#!/bin/sh\nif [ -e \"$2/slow\" ]; then /bin/sleep 30 & echo $! > '{}'; wait; fi\n/bin/cp '{}' \"$4\"\n",
+        pid.display(),
+        fixture.display()
+    );
     let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
     gzip.write_all(script.as_bytes()).unwrap();
     let body = gzip.finish().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/{{version}}/{{platform}}.gz", listener.local_addr().unwrap());
+    let url = format!(
+        "http://{}/{{version}}/{{platform}}.gz",
+        listener.local_addr().unwrap()
+    );
     let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (served, count) = (body.clone(), downloads.clone());
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {
             let _ = stream.read(&mut [0; 4096]);
             count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", served.len());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                served.len()
+            );
             let _ = stream.write_all(&[head.as_bytes(), &served].concat());
         }
     });
     let hash = format!("{:x}", sha2::Sha256::digest(&body));
-    let platforms = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"];
-    let sha256: serde_json::Map<_, _> = platforms.iter().map(|p| (p.to_string(), json!(hash))).collect();
+    let platforms = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ];
+    let sha256: serde_json::Map<_, _> = platforms
+        .iter()
+        .map(|p| (p.to_string(), json!(hash)))
+        .collect();
     let release = json!({"version":"test","url":url,"sha256":sha256});
-    let mut mcp = Agent { home: &h, mcp: Some(Mcp::new(&h)), pending: None };
-    let mut cli = Agent { home: &h, mcp: None, pending: None };
-    mcp.call("change_settings", json!({"changes":[{"key":"index.rust","value":release}]}));
+    // A daemon whose PATH holds only Git builds with the caller's PATH.
+    let git = h.root.path().join("git-only");
+    fs::create_dir(&git).unwrap();
+    let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    symlink(found, git.join("git")).unwrap();
+    success(
+        h.command()
+            .env("PATH", &git)
+            .args(["index", "list"])
+            .output()
+            .unwrap(),
+    );
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let mut cli = Agent {
+        home: &h,
+        mcp: None,
+        pending: None,
+    };
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":"index.rust","value":release}]}),
+    );
     let settle = |agent: &mut Agent| {
-        let builds = agent.call("list_indexers", json!({"repo":repo,"wait":true}))["builds"].clone();
+        let builds =
+            agent.call("list_indexers", json!({"repo":repo,"wait":true}))["builds"].clone();
         assert_eq!(builds.as_array().unwrap().len(), 1, "{builds}");
         builds[0].clone()
     };
@@ -606,20 +653,36 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // fetches the indexer, then says what is missing.
     let empty = h.root.path().join("empty");
     fs::create_dir(&empty).unwrap();
-    let started = mcp.call("build_index", json!({"repo":repo,"environment":{"PATH":empty}}));
+    let started = mcp.call(
+        "build_index",
+        json!({"repo":repo,"environment":{"PATH":empty}}),
+    );
     assert_eq!(started["build"]["language"], "rust");
     let failed = settle(&mut mcp);
-    assert_eq!((&failed["state"], &failed["missing"]), (&json!("failed"), &json!("cargo, from a Rust toolchain")));
+    assert_eq!(
+        (&failed["state"], &failed["missing"]),
+        (&json!("failed"), &json!("cargo, from a Rust toolchain"))
+    );
     assert!(failed["supply"].as_str().unwrap().contains("rustup"));
     let listed = cli.call("list_indexers", json!({}))["indexers"][0].clone();
-    assert_eq!((&listed["installed"], &listed["version"]), (&json!(true), &json!("test")));
+    assert_eq!(
+        (&listed["installed"], &listed["version"]),
+        (&json!(true), &json!("test"))
+    );
 
     // Supplied, the next build attaches to the working tree.
     let bin = h.root.path().join("bin");
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("cargo"), "#!/bin/sh\n").unwrap();
     fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
-    cli.call("build_index", json!({"repo":repo,"environment":{"PATH":bin}}));
+    // The command sends its own PATH.
+    success(
+        h.agent()
+            .env("PATH", &bin)
+            .args(["index", "build"])
+            .output()
+            .unwrap(),
+    );
     let built = settle(&mut cli);
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(built["attached"]["occurrences"], 2);
@@ -630,10 +693,48 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // Asking again keeps that index; installing again fetches nothing.
     let again = mcp.call("build_index", json!({"repo":repo}))["build"].clone();
     assert_eq!(again["state"], "attached");
-    assert_eq!(mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"], true);
+    assert_eq!(
+        mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
+        true
+    );
     assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A build does not outlive the daemon.
+    fs::write(repo.join("slow"), "").unwrap();
+    success(
+        h.agent()
+            .env("PATH", &bin)
+            .args(["index", "build"])
+            .output()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !pid.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(mcp);
+    h.stop();
+    let pid: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    while kill_process(Pid::from_raw(pid).unwrap(), Signal::CONT).is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the indexer outlived the daemon"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
     assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
-    assert!(h.refused(&["index", "cancel"])["message"].as_str().unwrap().contains("No index build"));
+    assert!(
+        h.refused(&["index", "cancel"])["message"]
+            .as_str()
+            .unwrap()
+            .contains("No index build")
+    );
 
     // A release that does not match its pin installs nothing.
     let mut changed = release.clone();
@@ -641,9 +742,18 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     changed["sha256"][platforms[2]] = json!("0".repeat(64));
     changed["sha256"][platforms[1]] = json!("0".repeat(64));
     changed["sha256"][platforms[3]] = json!("0".repeat(64));
-    mcp.call("change_settings", json!({"changes":[{"key":"index.rust","value":changed}]}));
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":"index.rust","value":changed}]}),
+    );
     let refused = h.refused(&["index", "install", "rust"]);
-    assert!(refused["message"].as_str().unwrap().contains("pinned checksum"), "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("pinned checksum"),
+        "{refused}"
+    );
     assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
 }
 
