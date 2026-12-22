@@ -374,6 +374,7 @@ pub(super) fn compile(
     // Build in a private scratch file. Only a completed transaction is published.
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
+        CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
         CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
         CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
@@ -438,7 +439,9 @@ pub(super) fn compile(
                 packages.entry(scheme).or_default().insert(package);
             }
         }
+        let mut save = transaction.prepare("INSERT INTO globals VALUES(?,?)")?;
         for (key, &id) in &import.globals {
+            save.execute(params![id, key])?;
             let symbol = &mut import.symbols[id];
             // A references-only export can still name the missing file.
             // Otherwise a matching declaration spelling alone is insufficient.

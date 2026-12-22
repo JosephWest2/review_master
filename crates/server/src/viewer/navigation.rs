@@ -22,9 +22,8 @@ struct Side {
 
 #[derive(Default)]
 struct Attached {
-    stale: AtomicBool,
-    head: Option<scip::Database>,
-    base: Option<scip::Database>,
+    head: Vec<scip::Database>,
+    base: Vec<scip::Database>,
 }
 
 pub(super) struct Subject {
@@ -194,8 +193,7 @@ impl Subject {
     // sent. Neither side waits for the parser queue or for the opposite
     // side to finish indexing.
     fn attached(&self) -> Arc<Attached> {
-        let attached = self
-            .attached
+        self.attached
             .lock()
             .unwrap()
             .get_or_insert_with(|| {
@@ -206,26 +204,27 @@ impl Subject {
                     return Arc::default();
                 };
                 Arc::new(Attached {
-                    stale: false.into(),
-                    head: scip::Database::open(&self.directory, &self.scope, &head, base.as_ref()),
-                    base: base.as_ref().and_then(|b| {
-                        scip::Database::open(&self.directory, &self.scope, b, Some(&head))
+                    head: scip::Database::all(&self.directory, &self.scope, &head, base.as_ref()),
+                    base: base.as_ref().map_or_else(Vec::new, |b| {
+                        scip::Database::all(&self.directory, &self.scope, b, Some(&head))
                     }),
                 })
             })
-            .clone();
-        let Some(viewer) = self.viewer.upgrade() else {
-            return Arc::default();
-        };
-        let stale = !attached
-            .head
-            .iter()
-            .chain(&attached.base)
-            .all(|db| db.current(&self.scope));
-        if attached.stale.swap(stale, Ordering::Relaxed) != stale {
-            viewer.index_changed(&self.scope);
-        }
-        if stale { Arc::default() } else { attached }
+            .clone()
+    }
+
+    fn current<'a>(&self, all: &'a [scip::Database]) -> Vec<&'a scip::Database> {
+        all.iter()
+            .filter(|db| {
+                let stale = !db.current(&self.scope);
+                if db.stale.swap(stale, Ordering::Relaxed) != stale
+                    && let Some(viewer) = self.viewer.upgrade()
+                {
+                    viewer.index_changed(&self.scope);
+                }
+                !stale
+            })
+            .collect()
     }
 
     fn build(&self, cache: &mut Blobs, side: &Side, base: bool) -> anyhow::Result<()> {
@@ -257,20 +256,21 @@ impl Subject {
             if self.revision.payload["base"].is_null() {
                 return Err(invalid("No base snapshot"));
             }
-            (&self.base, attached.base.as_ref())
+            (&self.base, &attached.base)
         } else {
-            (&self.head, attached.head.as_ref())
+            (&self.head, &attached.head)
         };
+        let db = self.current(db);
         if matches!(req.action, Action::Links) {
-            return links(side, db, &req.path, req.offset);
+            return links(side, &db, &req.path, req.offset);
         }
-        let attachment = db.map(|db| &db.id);
+        let attachment = identity(&db);
         let (Some(line @ 1..), Some(column @ 1..)) = (req.line, req.column) else {
             return Err(invalid("Expected a positive line and column"));
         };
         let pending = !side.done.load(Ordering::Acquire);
         let uses = matches!(req.action, Action::References);
-        let semantic = db.and_then(|db| db.file(&req.path, Some(line)).ok());
+        let semantic = scip::File::at(&db, &req.path, Some(line));
         let index = side.index.read().unwrap();
         let parser_response = |columns, answer| {
             json(serde_json::json!({
@@ -281,24 +281,23 @@ impl Subject {
                 "answer": answer,
             }))
         };
-        if let Some((span, mut answer)) = semantic
+        if let Some((span, mut answer, exact)) = semantic
             .as_ref()
-            .and_then(|file| file.lookup(line, column, uses, req.offset))
+            .and_then(|file| file.page(line, column, uses, req.offset))
         {
             // The export's uses are exact in the files it holds. Uses in the
             // others, such as skipped files, follow from the parser.
             let mut unchecked = false;
-            if let (Some(db), Some(file)) = (db, &semantic)
-                && let Answer::Matches {
-                    badge: Badge::ScipUses,
-                    targets,
-                    truncated,
-                } = &mut answer
+            if let Answer::Matches {
+                badge: Badge::ScipUses,
+                targets,
+                truncated,
+            } = &mut answer
                 && !*truncated
             {
-                let others = |path: &str| !db.covers(path);
+                let others = |path: &str| scip::owner(&db, path).is_none();
                 if targets.is_empty() && req.offset > 0 {
-                    let offset = req.offset.saturating_sub(file.use_count(line, column));
+                    let offset = req.offset.saturating_sub(exact);
                     let rest = index.references_in(&req.path, line, column, offset, others);
                     return parser_response(Some(span.columns), rest);
                 }
@@ -344,12 +343,12 @@ impl Subject {
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
         let mut bytes = b"{\"head\":".to_vec();
         let attached = self.attached();
-        bytes.extend(links(&self.head, attached.head.as_ref(), head, 0)?);
+        bytes.extend(links(&self.head, &self.current(&attached.head), head, 0)?);
         bytes.extend(b",\"base\":");
         if self.revision.payload["base"].is_null() {
             bytes.extend(b"null")
         } else {
-            bytes.extend(links(&self.base, attached.base.as_ref(), base, 0)?)
+            bytes.extend(links(&self.base, &self.current(&attached.base), base, 0)?)
         }
         bytes.extend(b"}\n");
         Ok(bytes)
@@ -437,11 +436,18 @@ fn merged<'a>(
 // The choices a hover card lists before its count.
 const PREVIEW: usize = 5;
 
-fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) -> Result<Vec<u8>> {
+fn identity(dbs: &[&scip::Database]) -> Option<String> {
+    (!dbs.is_empty()).then(|| {
+        dbs.iter()
+            .map(|db| db.id.as_str())
+            .collect::<Vec<_>>()
+            .join(":")
+    })
+}
+
+fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Result<Vec<u8>> {
     let pending = !side.done.load(Ordering::Acquire);
-    let semantic = db
-        .and_then(|db| db.file(path, None).ok())
-        .filter(|f| f.links().next().is_some());
+    let semantic = scip::File::at(db, path, None).filter(|f| f.links().next().is_some());
     let index = side.index.read().unwrap();
     let mut bytes = b"{\"links\":[".to_vec();
     let mut next = None;
@@ -535,7 +541,7 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
         format!(
             "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
             semantic.is_some(),
-            serde_json::json!(db.map(|db| &db.id)),
+            serde_json::json!(identity(db)),
             pending || index.incomplete,
             serde_json::json!(next)
         )

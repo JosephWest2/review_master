@@ -40,6 +40,7 @@ impl Fixture {
             &self.snapshot,
             Some(&file),
             None,
+            None,
         )
     }
     fn write_index(
@@ -623,6 +624,7 @@ impl Navigation {
                 repo.to_str().unwrap().into(),
                 at.into(),
                 Some(index.clone()),
+                None,
             )
             .await?;
         }
@@ -1213,6 +1215,7 @@ fn built_index_requires_the_original_sources_and_manifests() {
             snapshot,
             Some(&file),
             Some(inputs),
+            None,
         )
     };
     for (name, body) in [
@@ -1267,6 +1270,7 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
         &after,
         Some(&file),
         Some(&inputs),
+        None,
     )
     .unwrap();
     let db = Database::open(f.dir.path(), scope, &after, None).unwrap();
@@ -1392,6 +1396,7 @@ fn restored_during_indexing(ignored: bool) {
         &after,
         Some(&file),
         Some(&inputs),
+        None,
     );
     let open = || Database::open(f.dir.path(), scope, &after, None);
     if ignored {
@@ -1440,6 +1445,7 @@ fn changed_ignored_inputs_invalidate_script_and_go_exports() {
             &f.snapshot,
             Some(&file),
             Some(&before),
+            None,
         )
         .unwrap_err();
         assert!(error.to_string().contains("Build again"), "{error}");
@@ -1707,7 +1713,7 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
     assert!(error.to_string().contains("cancelled"), "{error}");
     check(&restarted).await?;
     let detached = restarted
-        .change_index(scope.into(), "WORKTREE".into(), None)
+        .change_index(scope.into(), "WORKTREE".into(), None, None)
         .await?;
     assert_eq!(detached["removed"], true);
     no_build(&restarted).await?;
@@ -1729,6 +1735,7 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
             scope.into(),
             "WORKTREE".into(),
             Some(data.join("prebuilt.scip")),
+            None,
         )
         .await?;
     let manual = restarted
@@ -1777,5 +1784,177 @@ fn unreadable_index_inputs_name_the_path() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> Result<()> {
+    let f = Fixture::new(&[
+        ("main.ts", "export function find() {}\nfind()\n"),
+        ("other.ts", "find()\n"),
+        ("extra.ts", "find()\n"),
+        ("shared.ts", "find()\n"),
+        ("lib.py", "def find(): pass\nfind()\n"),
+        ("client.py", &"find()\n".repeat(67)),
+    ]);
+    let key = "test npm example 1.0 find().";
+    let shared = || doc("shared.ts", vec![record(key, false, &[0, 0, 4])]);
+    let docs = [
+        doc(
+            "main.ts",
+            vec![
+                record(key, true, &[0, 16, 20]),
+                record(key, false, &[1, 0, 4]),
+            ],
+        ),
+        shared(),
+    ];
+    let mut nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    let root = f.dir.path().canonicalize()?.join("source");
+    let repo = root.to_str().unwrap();
+    let before = nav.refreshed("head").await?;
+    let other = [
+        doc(
+            "lib.py",
+            vec![
+                record("local 0", true, &[0, 4, 8]),
+                record("local 0", false, &[1, 0, 4]),
+            ],
+        ),
+        doc(
+            "client.py",
+            (0..67).map(|i| record(key, false, &[i, 0, 4])).collect(),
+        ),
+        doc(
+            "other.ts",
+            vec![record("test npm other 1.0 find().", true, &[0, 0, 4])],
+        ),
+        shared(),
+    ];
+    let file = f.write_index(&other, Some("scip-python"), &[])?;
+    nav.api
+        .change_index(repo.into(), "WORKTREE".into(), Some(file), None)
+        .await?;
+    let page = nav.refreshed("head").await?;
+    assert_ne!(page["attachment"], before["attachment"]);
+    assert_eq!(page["scip"], true);
+    let exact = nav.point("head", "references", 2, 1).await?;
+    assert_eq!(exact["answer"]["badge"], "scip_uses", "{exact}");
+    let rows = exact["answer"]["targets"].as_array().unwrap();
+    assert_eq!(rows.len(), 64);
+    assert_eq!(rows[2]["path"], "client.py");
+    let more = async |offset: usize| {
+        nav.read(
+            "navigation",
+            json!({"side":"head","action":"references","line":2,"column":1,"offset":offset}),
+        )
+        .await
+    };
+    let tail = more(64).await?;
+    assert_eq!(
+        tail["answer"]["targets"].as_array().unwrap().len(),
+        5,
+        "{tail}"
+    );
+    assert_eq!(tail["answer"]["truncated"], true);
+    let rest = more(69).await?;
+    assert_eq!(rest["answer"]["badge"], "syntactic", "{rest}");
+    assert_eq!(
+        rest["answer"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["extra.ts", "shared.ts"]
+    );
+    nav.path = "lib.py".into();
+    let def = nav.point("head", "definition", 2, 1).await?;
+    assert_eq!(def["answer"]["badge"], "scip", "{def}");
+    assert_eq!(def["answer"]["target"]["line"], 1);
+    nav.path = "shared.ts".into();
+    assert_eq!(nav.refreshed("head").await?["scip"], false);
+    assert_ne!(
+        nav.point("head", "definition", 1, 1).await?["answer"]["badge"],
+        "scip"
+    );
+    nav.api
+        .change_index(repo.into(), "WORKTREE".into(), None, Some("python"))
+        .await?;
+    assert_eq!(nav.refreshed("head").await?["scip"], true);
+    assert_eq!(
+        nav.point("head", "definition", 1, 1).await?["answer"]["target"]["path"],
+        "main.ts"
+    );
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
+    use crate::operations::Action;
+    let f = Fixture::new(&[
+        ("a.ts", "let x = 1;\nx\n"),
+        ("b.py", "x = 1\nx\n"),
+        ("pyproject.toml", ""),
+        ("package.json", "{}"),
+    ]);
+    let symbols = |name: &str, start| {
+        doc(
+            name,
+            vec![
+                record("local 0", true, &[0, start, start + 1]),
+                record("local 0", false, &[1, 0, 1]),
+            ],
+        )
+    };
+    let dir = f.dir.path().canonicalize()?;
+    let root = dir.join("source");
+    let scope = root.to_str().unwrap();
+    let mut nav = Navigation::attach(&f, &[symbols("a.ts", 4)], None, &[]).await?;
+    // The publication in #646 knew only the producer.
+    Connection::open(path(&dir, scope, &f.snapshot))?.execute_batch(
+        "DROP TABLE globals; UPDATE publication SET report=json_remove(report,'$.language')",
+    )?;
+    let env = dir.join("venv");
+    fs::create_dir_all(env.join("lib"))?;
+    let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
+    inputs.built.resolution.capture(
+        &root,
+        "python",
+        &[("VIRTUAL_ENV".into(), env.display().to_string())],
+    )?;
+    let file = f.write_index(&[symbols("b.py", 0)], Some("scip-python"), &[])?;
+    nav.api.attach_built(scope.into(), file, inputs).await?;
+    let open = nav.api.explore(json!({"path":root})).await?;
+    for entry in open["navigation"].as_array().unwrap() {
+        assert_eq!(entry["tree"], f.snapshot.tree());
+        assert_eq!(entry["attached"], true);
+    }
+    assert_eq!(open["navigation"][1]["settings"]["VIRTUAL_ENV"], json!(env));
+    nav.path = "b.py".into();
+    assert_eq!(nav.refreshed("head").await?["scip"], true);
+    fs::write(env.join("pyvenv.cfg"), "changed")?;
+    assert_eq!(nav.refreshed("head").await?["scip"], false);
+    nav.path = "a.ts".into();
+    assert_eq!(
+        nav.point("head", "definition", 2, 1).await?["answer"]["badge"],
+        "scip"
+    );
+    let list = nav
+        .api
+        .indexing(Action::ListIndexers, scope.into(), json!({}))
+        .await?;
+    assert_eq!(list["builds"][0]["language"], "typescript");
+    assert_eq!(list["builds"][1]["state"], "stale");
+    assert_eq!(list["parser"], json!([{"repo":scope,"language":"python"}]));
+    fs::remove_file(env.join("pyvenv.cfg"))?;
+    nav.path = "b.py".into();
+    assert_eq!(nav.refreshed("head").await?["scip"], true);
+    nav.api
+        .change_index(scope.into(), "WORKTREE".into(), None, None)
+        .await?;
+    assert!(nav.refreshed("head").await?["attachment"].is_null());
+    nav.api.shutdown().await;
     Ok(())
 }

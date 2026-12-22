@@ -528,6 +528,9 @@ async fn run() -> Result<ExitCode> {
                     .or_else(|| entry["reason"].as_str())
                     .unwrap_or("Precise index attached.")
             );
+            if let Some(tree) = entry["tree"].as_str() {
+                println!("Tree {tree}");
+            }
             if let Some(settings) = entry["settings"].as_object() {
                 println!("Built with {}", json!(settings));
             }
