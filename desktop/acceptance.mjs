@@ -443,6 +443,18 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Its own retry over the CLI must recover exactly the same receipt.
   options.cwd = repo;
   const viaMcp = { ...submission, key: "mcp-first" };
+  const launcher = button("Launcher");
+  const background = () => launcher.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await page.mouse.move(0, 0);
+  const resting = await background();
+  await launcher.hover();
+  assert.notEqual(await background(), resting);
+  await page.mouse.move(0, 0);
+  await launcher.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await launcher.evaluate((el) => el.matches(":focus-visible")));
+  assert.notEqual(await background(), resting);
   const fresh = submitMcp(server, env, viaMcp);
   assert.notEqual(fresh.review_id, review_id);
   assert.deepEqual(fresh.stats, receipt.stats);
@@ -452,6 +464,20 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     items.map((item) => `${fresh.url}/${item.id}`),
   );
   assert.deepEqual(agent("submit", viaMcp), fresh);
+  const count = launcher.locator(".arrivals");
+  await count.filter({ hasText: /^1$/ }).waitFor();
+  const reading = page.waitForResponse(
+    async (response) =>
+      response.url().includes("/owner/inbox/") && (await response.json()).arrivals === 2,
+  );
+  agent("submit", { ...submission, key: "another", mode: "non_blocking" });
+  assert.equal((await reading).request().method(), "GET");
+  await count.filter({ hasText: /^2$/ }).waitFor();
+  await launcher.click();
+  await find(".launcher").waitFor();
+  await page.keyboard.press("Escape");
+  await launcher.waitFor();
+  assert.equal(await count.count(), 0);
   assert.equal(app.windows().length, 1);
   assert.deepEqual(errors, []);
 });

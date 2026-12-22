@@ -29,6 +29,8 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## The launcher, queue and history
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
+- **rvw** counts new reviews since you last viewed the launcher in this window. Open the
+  launcher to clear the count. New revisions of existing reviews don’t add to it.
 - `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   filter by repository or blocking, and search; each entry shows who asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
