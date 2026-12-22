@@ -172,6 +172,28 @@ export async function testEditor(page, root, env, run, repo, path) {
   }
 }
 
+export async function explorationPush(page, repo, agent) {
+  const line = page.locator(".code .source").filter({ hasText: "second line" }).first();
+  await line.dblclick({ position: { x: 8, y: 8 } });
+  await page.keyboard.press("p");
+  const push = page.getByRole("checkbox", { name: "Push" });
+  assert.equal(await push.isChecked(), true);
+  await page.locator(".blurb textarea").press("Control+Enter");
+  await page.getByText("You · Push").waitFor();
+  const { events } = agent("wait", { repo, until: "push" });
+  const thread = events.at(-1).thread;
+  assert.equal(thread.original.quote, "second");
+  const { lines, columns, commit, content_id } = thread.original.source;
+  assert.deepEqual(lines, [2, 2]);
+  assert.deepEqual(columns, [1, 6]);
+  assert.equal(commit, null);
+  assert.match(content_id, /^[0-9a-f]{40,64}$/);
+  agent("reply", { thread_id: thread.id, claim: true, body: "From the saved file" });
+  await page.locator(".reply .markdown").filter({ hasText: "From the saved file" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+}
+
 export async function exploration(page, root, env, rvw, pair, { agent, path }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
@@ -190,6 +212,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  await explorationPush(page, repo, agent);
   await button("Settings").click();
   await page.getByRole("combobox", { name: "Code font", exact: true }).waitFor();
   assert.equal(await page.locator(".reviewPolicy").count(), 0);
@@ -211,7 +234,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   };
   await post("old column", "Explore base");
   await post("new value", "Explore head");
-  const threads = agent("list", { repo, open_threads: true }).threads.filter((t) => !t.review);
+  const threads = agent("list", { repo, open_threads: true }).threads.filter(
+    (t) => !t.review && !t.comments[0].push,
+  );
   assert.equal(threads.length, 2);
   for (const t of threads) {
     const side = t.comments[0].body.split(" ")[1];

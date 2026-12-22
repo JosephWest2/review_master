@@ -138,9 +138,6 @@ impl Store {
         if !push && body.trim().is_empty() {
             return Err(Error::Invalid("A comment needs a body".into()));
         }
-        if push && !matches!(target, Target::Review { .. }) {
-            return Err(Error::Invalid("Pushes need a review".into()));
-        }
         let plan = self
             .run(move |db| {
                 if let Writer::Agent(call) = &writer
@@ -175,14 +172,16 @@ impl Store {
             Continue(plan) => plan,
         };
         let (scope, name, original, n, mapped) = blocking(move || {
-            let original = match anchor {
+            let mut original = match anchor {
                 CommentAnchor::Request(data) => kind.anchor(&scope, revisions.first(), data)?,
                 CommentAnchor::Snapshot(data, revision) => {
                     kind.anchor(&scope, Some(&revision), data)?
                 }
                 CommentAnchor::Quoted(quoted) => quoted,
             };
-            if push && original.quote.is_none() {
+            if !push {
+                original.source = None;
+            } else if original.quote.is_none() {
                 return Err(Error::Invalid(
                     "Point at a line or select code to push".into(),
                 ));

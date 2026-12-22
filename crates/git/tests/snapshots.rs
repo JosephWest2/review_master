@@ -397,6 +397,7 @@ fn discussion_legacy_quote_at_the_size_limit_can_still_move() {
     let one = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
     let legacy = core::Anchor {
         summary: "f:1-2".into(),
+        source: None,
         quote: Some(format!("{first}\ny")),
         data: json!({"path":"f","lines":[1,2]}),
     };
@@ -441,6 +442,12 @@ fn discussion_base_path_follows_both_renames_and_rebased_lines() {
                 assert_eq!(mapped.data["side"], side);
                 assert_eq!(mapped.quote, anchor.quote);
                 if lines.is_array() {
+                    let source = anchor.source.unwrap();
+                    assert_eq!(
+                        source["path"],
+                        if side == "base" { "before" } else { "after" }
+                    );
+                    assert_eq!(source["commit"], one.payload[side]["commit"]);
                     assert_eq!(mapped.data["lines"], json!([3, 3]));
                     assert_eq!(mapped.quote.as_deref(), Some("selected"));
                 }

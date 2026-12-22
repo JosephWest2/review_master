@@ -45,9 +45,8 @@ export function Palette(props: { commands: Command[]; close: () => void }) {
         right-click or press w to find uses, and middle-click or press f to
         search this file. Ctrl-click (Cmd-click on macOS) also follows a name.
         Use v to peek. After a jump, arrows move by line or name. Press c to
-        comment, or p in a review to push code to a listening agent. In a
-        comment, Enter starts a line, Ctrl or Cmd + Enter posts and Escape keeps
-        a draft.
+        comment, or p to push code to a listening agent. In a comment, Enter
+        starts a line, Ctrl or Cmd + Enter posts and Escape keeps a draft.
       </p>
     </Overlay>
   );
