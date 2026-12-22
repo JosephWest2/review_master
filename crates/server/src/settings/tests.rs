@@ -297,6 +297,9 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         ("viewer.code_font", json!("Commit Mono")),
         ("viewer.color_scheme", json!("One Dark")),
         ("viewer.code_ligatures", json!(true)),
+        ("viewer.added_color", json!("Green")),
+        ("viewer.deleted_color", json!("Red")),
+        ("viewer.diff_signs", json!(true)),
     ] {
         let d = &REGISTRY[key];
         assert_eq!(d.default, default);
