@@ -773,6 +773,7 @@ mod tests {
                 Value::Null,
                 "test".into(),
                 false,
+                false,
             )
             .await
             .unwrap();

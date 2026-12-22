@@ -327,6 +327,24 @@ fn run(stdio: bool) {
     );
     let threads = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
     assert_eq!(threads["threads"][0]["id"], thread["thread_id"]);
+    agent.start("wait_for_feedback", json!({"reviews":[id],"until":"push"}));
+    let pushed = home.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"","push":true,
+        "anchor":{"path":"f","side":"base","lines":[1,1],"columns":[2,4]}}),
+    );
+    let pushes = agent.finish();
+    assert_eq!(pushes["events"].as_array().unwrap().len(), 1);
+    let t = &pushes["events"][0]["thread"];
+    assert_eq!(t["comments"][0]["push"], true);
+    assert_eq!(t["comments"][0]["body"], "");
+    assert_eq!(t["id"], pushed["thread_id"]);
+    assert_eq!(t["revision"], 1);
+    assert_eq!(t["original"]["quote"], "efo");
+    assert_eq!(
+        t["original"]["data"],
+        json!({"path":"f","side":"base","lines":[1,1],"columns":[2,4]})
+    );
     let answer = json!({"review_id":id,"revision":1,"option":"reject","note":"Change it"});
     home.owner("respond", answer);
     let response = agent.call(

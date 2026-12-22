@@ -28,6 +28,7 @@ interface Draft {
   destination: Comparison;
   anchor: Anchor;
   thread?: string;
+  push?: boolean;
 }
 interface Open extends Draft {
   rect?: DOMRect;
@@ -51,6 +52,7 @@ export function feedback(
   fail: (error: unknown) => void,
 ) {
   const [open, setOpen] = createSignal<Open>();
+  const [push, setPush] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [menu, setMenu] = createSignal(false);
   const [drafts, setDrafts] = createSignal<
@@ -94,13 +96,14 @@ export function feedback(
     });
   });
   createEffect(on(snapshot, () => setBefore([])));
-  function save(d: Draft, body: string) {
+  function save(d: Draft, body: string, pushing = push()) {
     const next = { ...saved };
-    if (body)
+    if (body || pushing)
       next[key(d)] = {
         destination: d.destination,
         anchor: d.anchor,
         thread: d.thread,
+        push: pushing,
         body,
       };
     else delete next[key(d)];
@@ -141,12 +144,13 @@ export function feedback(
   function show(d: Draft, row?: number) {
     setMenu(false);
     setDrafts(saved);
+    setPush(!!d.push);
     setOpen({
       ...d,
       rect: row === undefined ? undefined : viewer()?.rect(row),
     });
   }
-  function create(anchor: Anchor, row?: number) {
+  function create(anchor: Anchor, row?: number, push = false) {
     let dest = destination();
     const previous = snapshot().base_revision;
     // When comparing two revisions the left pane is the older head.
@@ -154,16 +158,16 @@ export function feedback(
       dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
-    show({ destination: dest, anchor }, row);
+    show({ destination: dest, anchor, push }, row);
   }
-  async function comment() {
+  async function comment(push = false) {
     const v = viewer();
     if (!v) return;
     const selection = v.selected();
     try {
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
-        create(result.anchor, result.row);
+        create(result.anchor, result.row, push);
         return;
       }
       const { anchor, row } = await result;
@@ -174,7 +178,7 @@ export function feedback(
         !open() &&
         !document.querySelector("dialog[open]")
       )
-        create(anchor, row);
+        create(anchor, row, push);
     } catch (e) {
       fail(e);
     }
@@ -200,28 +204,46 @@ export function feedback(
       list[(list.findIndex((t) => t.id === open()?.thread) + 1) % list.length];
     if (t) discussion(t);
   }
-  async function update(action: Promise<unknown>, done?: () => void) {
+  async function update(action: Promise<unknown>) {
     try {
       await action;
-      done?.();
       await refresh();
     } catch (e) {
       fail(e);
     }
   }
-  function send(d: Open, body: string) {
-    if (pending() || !body.trim()) return;
+  async function send(d: Open, body: string) {
+    const pushing = push();
+    if (pending() || (!pushing && !body.trim())) return;
     setPending(true);
-    update(
-      d.thread ? reply(d.thread, body) : post(d.destination, d.anchor, body),
-      () => {
-        if (saved[key(d)]?.body === body) {
-          save(d, "");
-          setDrafts(saved);
-        }
+    try {
+      const result = d.thread
+        ? await reply(d.thread, body)
+        : await post(d.destination, d.anchor, body, pushing);
+      if (saved[key(d)]?.body === body) {
+        save(d, "", false);
+        setDrafts(saved);
+      }
+      if (open() === d && !pushing) close();
+      try {
+        await refresh();
+      } catch (e) {
         if (open() === d) close();
-      },
-    ).finally(() => setPending(false));
+        throw e;
+      }
+      // A push invites a live answer. Keep the discussion beside the code
+      // only if the reader hasn't moved on while it was being sent.
+      if (pushing && open() === d) {
+        if (!result || !threads().some((t) => t.id === result.thread_id))
+          return close();
+        setPush(false);
+        setOpen({ ...d, thread: result.thread_id, push: false });
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setPending(false);
+    }
   }
   const changeState = (resolved: boolean) => {
     const t = current();
@@ -270,7 +292,7 @@ export function feedback(
         unread: unread(t),
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
-          : `${last?.draft ? "Held" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
+          : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
         open: (row) => discussion(t, row),
       });
     }
@@ -299,7 +321,7 @@ export function feedback(
         side: left ? "base" : a.side,
         line: a.lines[0],
         kind: "draft",
-        title: `Draft · ${d.body.split("\n")[0]}`,
+        title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
         open: (row) => show(d, row),
       });
     }
@@ -327,7 +349,7 @@ export function feedback(
       run: () => close(),
     },
     {
-      name: "Post comment or reply",
+      name: "Post comment, push or reply",
       key: "Ctrl-Enter",
       enabled: active() && !!open(),
       run: () => {
@@ -339,7 +361,13 @@ export function feedback(
       name: "Comment on target",
       key: "c",
       enabled: active() && !!viewer(),
-      run: comment,
+      run: () => comment(),
+    },
+    {
+      name: "Push target to agent",
+      key: "p",
+      enabled: active() && !!view()?.entry && !!viewer(),
+      run: () => comment(true),
     },
     { name: "Comment on file", enabled: active() && !!source(), run: file },
     {
@@ -380,7 +408,11 @@ export function feedback(
   ];
   const Controls = () => (
     <>
-      <button type="button" disabled={!active() || !viewer()} onClick={comment}>
+      <button
+        type="button"
+        disabled={!active() || !viewer()}
+        onClick={() => comment()}
+      >
         <kbd>c</kbd> Comment
       </button>
       <button
@@ -443,6 +475,12 @@ export function feedback(
           pending={pending()}
           active={active()}
           hold={hold()}
+          canPush={!!d.destination.review_id && !!d.anchor?.lines && !d.thread}
+          push={push()}
+          togglePush={(value, body) => {
+            setPush(value);
+            save(d, body);
+          }}
           next={threads().length > (d.thread ? 1 : 0) ? next : undefined}
           draft={untrack(() => drafts()[key(d)]?.body ?? "")}
           change={(body) => save(d, body)}

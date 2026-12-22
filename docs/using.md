@@ -1,7 +1,7 @@
 # Using Review Master
 
-What you can do today, by area. `?` in the app lists every command and its key; the few named
-here get you started. Work that is decided but not built is in [planned.md](planned.md).
+Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
+started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -121,6 +121,14 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 - Point at a line or select text, press `c` and write in your own words; closing the box keeps
   the draft. Comments can also go on a file or the review.
+- In a review, press `p` on a selection or pointed line to open the same box with **Push**
+  checked. With `c` it starts unchecked. Change it in the box or reopen a draft from its
+  marker to resume with the saved choice. In a custom comparison, push lines that map back
+  to the submitted review.
+- **Send now** (Ctrl or Cmd + Enter) publishes just that selection and any question immediately,
+  even while you hold other comments. Existing held comments stay held. The discussion stays
+  open for the reply. Ask a coding agent to listen for pushes on this review. If none is
+  listening, the next listener can still see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*

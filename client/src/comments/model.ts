@@ -13,6 +13,7 @@ export interface Comment {
   body: string;
   at: number;
   draft: boolean;
+  push: boolean;
 }
 interface Location {
   data: Anchor;
@@ -59,15 +60,21 @@ export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
   return { anchor, row };
 }
 
-export function post(destination: Comparison, anchor: Anchor, body: string) {
+export function post(
+  destination: Comparison,
+  anchor: Anchor,
+  body: string,
+  push: boolean,
+) {
   return request<{ thread_id: string }>("comment", {
     ...destination,
     anchor,
     body,
+    push,
   });
 }
 export function reply(thread_id: string, body: string) {
-  return request("human_reply", { thread_id, body });
+  return request<void>("human_reply", { thread_id, body });
 }
 export function resolve(thread_id: string, resolved: boolean) {
   return request("resolve", { thread_id, resolved });
