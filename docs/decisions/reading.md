@@ -61,10 +61,10 @@ counted in the header: the reader no longer sees the agent's chosen path.
 ## D26: A right panel that can be put away
 
 **Decision.** A right panel and a left panel, each of which can be put away. The right panel holds
-the chat with the assistant. The note for the open item is one line above the code that expands.
+the chat with the assistant. The open item’s note has its own space at the top right.
 The review's summary opens from a *Summary* button beside the options, as a box at the top right.
 
-**Status.** From the owner 2026-12-11; a working reference, not final. The left panel, note bar
+**Status.** From the owner 2026-12-11; a working reference, not final. The left panel, item note
 and summary are built. The right panel and the chat are not.
 
 **Reason.** The chat is also how a reading list gets written when there is none. A summary card

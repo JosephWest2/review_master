@@ -236,7 +236,6 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const omitted = find('.file[data-path="audit.ts"][data-status=Added]');
   await omitted.waitFor();
   assert.equal(await omitted.locator('[aria-label="On reading list"]').count(), 0);
-  await button("Expand").click();
   await find(".note.expanded").getByText("Compare with the sample.").waitFor();
   await button("Collapse").click();
   const line = "  return value + 2;";

@@ -403,7 +403,6 @@ Count all three.`,
     "rows.txt",
     "guide.md",
   ]);
-  await button("Expand").click();
   await find(".expanded li").waitFor();
   await button("Collapse").click();
   // Summary is a view toggle. A divider separates it from the offered
@@ -658,7 +657,7 @@ Count all three.`,
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Fresh harvest" });
-  await find(".top h1").filter({ hasText: "Fresh harvest" }).waitFor();
+  await find(".toolbar h1").filter({ hasText: "Fresh harvest" }).waitFor();
   assert.ok(currentScroll > 0);
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
@@ -799,7 +798,7 @@ Count all three.`,
   await note.fill("Ready to land.");
   const before = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Autumn harvest", mode: "non_blocking" });
-  await find(".top h1").filter({ hasText: "Autumn harvest" }).waitFor();
+  await find(".toolbar h1").filter({ hasText: "Autumn harvest" }).waitFor();
   assert.equal(await badge.count(), 0);
   assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
@@ -1043,7 +1042,7 @@ Count all three.`,
   for (const change of ["amend", "revise"]) {
     await button("Launcher").click();
     await entry("Plain snapshot").click();
-    await find(".top h1").filter({ hasText: "Plain snapshot" }).waitFor();
+    await find(".toolbar h1").filter({ hasText: "Plain snapshot" }).waitFor();
     await button("Launcher").click();
     const match = "**/owner/get_review";
     const pause = async (route) => {
@@ -1062,7 +1061,7 @@ Count all three.`,
     };
     await page.route(match, pause);
     await entry(change === "amend" ? "Fast keyboard selections" : "Amended selections").click();
-    await find(".top h1").filter({ hasText: "Amended selections" }).waitFor();
+    await find(".toolbar h1").filter({ hasText: "Amended selections" }).waitFor();
     await badge.waitFor();
     await page.unroute(match, pause);
   }
@@ -1093,7 +1092,7 @@ Count all three.`,
   });
   await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
   await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
-  assert.equal(await find(".top h1").textContent(), "Amended selections");
+  assert.equal(await find(".toolbar h1").textContent(), "Amended selections");
   await page.goto(required.url);
   await badge.waitFor();
   await button("Review warnings").click();

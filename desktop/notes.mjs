@@ -21,7 +21,7 @@ export function noteReview({ agent }, repo) {
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
-      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(11)}here.` },
+      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
     ],
   });
 }
@@ -52,6 +52,23 @@ export async function fileNotes(page, review, window) {
   try {
     await resize(1240);
     await page.goto(review.items[0].url);
+    await bar.locator("strong").waitFor();
+    assert.ok(
+      await bar.evaluate((note) => {
+        const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const path = bounds(".path");
+        return (
+          bounds(".toolbar h1").right <= path.left &&
+          bounds('[aria-label="Compare with"]').right <= path.left &&
+          note.getBoundingClientRect().left >= path.right &&
+          parseFloat(getComputedStyle(note).fontSize) >=
+            parseFloat(getComputedStyle(document.body).fontSize)
+        );
+      }),
+      "the title and commits precede the path, with a readable note on the right",
+    );
+    await expanded();
+    await toggle.click();
     await folded();
     await code.locator(".source").first().waitFor();
     await code.evaluate((el) => {
@@ -125,7 +142,7 @@ export async function fileNotes(page, review, window) {
     await bar.click(padding);
     assert.equal(await bar.evaluate((el) => el.classList.contains("expanded")), false);
     await open("long");
-    await folded();
+    await expanded();
     for (const [id, selector] of [
       ["quote", "blockquote h1"],
       ["small", "li h6"],
@@ -145,9 +162,9 @@ export async function fileNotes(page, review, window) {
       const [top, bottom, clip] = await bounds();
       assert.ok(bottom <= clip + 0.1, `${id} heading ends at ${bottom}, clipped at ${clip}`);
       if (id === "multi") {
-        await folded();
-        await toggle.click();
         await expanded();
+        await toggle.click();
+        await folded();
         assert.equal((await bounds())[0], top);
       } else {
         await fits();
@@ -175,8 +192,6 @@ export async function fileNotes(page, review, window) {
     await resize(1240);
     await open("rows");
     await table.locator("tr").nth(1).waitFor();
-    await folded();
-    await toggle.click();
     await expanded();
     await open("inline");
     const inline = bar.locator("li code");
@@ -209,7 +224,7 @@ export async function fileNotes(page, review, window) {
         ) + 8
       );
     });
-    await resize(400);
+    await resize(320);
     await folded();
     await resize(width);
     await fits();
@@ -225,7 +240,7 @@ export async function fileNotes(page, review, window) {
       document.documentElement.style.zoom = "";
     });
     await fits();
-    await resize(400);
+    await resize(320);
     await folded();
   } finally {
     await resize(...(window ? original : [original.width, original.height]));

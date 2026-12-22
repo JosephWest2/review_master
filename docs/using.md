@@ -42,12 +42,14 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 ## Reviewing
 
-- The header shows the title, a *Blocking* mark on blocking reviews only, *Summary* and the
+- The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows the agent's summary and, on the latest pending revision,
   *Make informational* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
-- The reading list keeps the author's sections and order. Each item shows its file, ranges, check
-  and open threads, and its note above the code; the header counts what you have read.
+- The review name and commit pickers sit to the left of the file path. The reading list keeps
+  the author's sections and order, with each file's ranges, check and open threads.
+- The current item's note opens at the top right, below the controls in a narrow window.
+  Scroll inside it to read a long note, or use *Collapse* to give the code more room.
 - `x` checks the item off and moves to the next, and the eye hides checked items. A check means
   "read", not a verdict; the agent sees only counts.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
