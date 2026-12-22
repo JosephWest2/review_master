@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 
@@ -125,6 +125,50 @@ async function branchMenus(page, repo, env) {
     );
     await field.press("Escape");
     await page.setViewportSize(viewport);
+  }
+}
+
+export async function testEditor(page, root, env, run, repo, path) {
+  const launch = join(env.HOME, "launch");
+  async function opened(expected) {
+    const until = Date.now() + 3000;
+    while (readFileSync(launch, "utf8") !== expected && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(readFileSync(launch, "utf8"), expected);
+  }
+  const button = page.getByRole("button", { name: "Open in editor" });
+  const opening = page.waitForRequest((r) => r.url().endsWith("/owner/open_editor"));
+  await button.click();
+  const request = await opening;
+  assert.equal(request.method(), "POST");
+  await opened(join(repo, path));
+  const command = [join(root, "open"), "{path}:{line}"];
+  run("config", "set", `editor.command=${JSON.stringify(command)}`);
+  try {
+    await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
+    await page.keyboard.press("o");
+    await opened(`${join(repo, path)}:3`);
+  } finally {
+    run("config", "unset", "editor.command");
+  }
+  // The live file can disappear after the snapshot was captured. Its new
+  // name on disk is not a file the page can open from that snapshot.
+  const moved = "after-capture.txt";
+  renameSync(join(repo, path), join(repo, moved));
+  try {
+    const status = await page.evaluate(
+      async (input) => {
+        window.dispatchEvent(new Event("focus"));
+        const { owner } = await import("/session.js");
+        return (await owner("open_editor", input)).status;
+      },
+      { ...request.postDataJSON(), path: moved },
+    );
+    assert.equal(status, 400);
+    await page.locator('[aria-label="Open in editor"]:disabled[title*="regular file"]').waitFor();
+  } finally {
+    renameSync(join(repo, moved), join(repo, path));
   }
 }
 
@@ -402,6 +446,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await pair();
   await source("new value").waitFor();
   await source("old column").waitFor();
+  await testEditor(page, root, env, run, repo, path);
   await button("At").click();
   await picker.fill("HEAD~1");
   await picker.press("Enter");
