@@ -40,6 +40,16 @@ use tokio::{
     task::JoinSet,
 };
 
+/// Leave the normal request budget for validation and unpacking in addition
+/// to the installer's download deadline. CLI and MCP share this budget.
+pub fn request_timeout(path: &str) -> Duration {
+    let normal = Duration::from_secs(90);
+    match path {
+        "/api/install_indexer" => normal + indexing::DOWNLOAD_TIMEOUT,
+        _ => normal,
+    }
+}
+
 pub fn address(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
 }
@@ -176,6 +186,7 @@ pub async fn serve(
                 "/owner/events" | "/owner/settings_events" | "/api/wait_for_feedback"
             );
             let mut closing = polls.clone();
+            let budget = request_timeout(request.uri().path());
             async move {
                 let mut response = match rejection {
                     Some(message) => {
@@ -189,7 +200,7 @@ pub async fn serve(
                             "stopped",
                             "The daemon is stopping",
                         ),
-                        _ = tokio::time::sleep(Duration::from_secs(90)) => api::failure(
+                        _ = tokio::time::sleep(budget) => api::failure(
                             StatusCode::REQUEST_TIMEOUT,
                             "timeout",
                             "Request timed out",

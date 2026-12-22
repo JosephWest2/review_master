@@ -36,22 +36,48 @@ fn fingerprint(program: &Path) -> Result<String> {
 }
 
 // Dropping a spawn_blocking task does not stop it. Close its sockets and
-// serialize cancellation with the one rename that publishes the executable.
+// serialize cancellation with publication of the executable and the index.
 #[derive(Default)]
 pub(crate) struct Transfer {
     pub(super) notify: tokio::sync::Notify,
-    state: std::sync::Mutex<(bool, Option<ureq::Agent>)>,
+    state: std::sync::Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    cancelled: bool,
+    attached: bool,
+    agent: Option<ureq::Agent>,
 }
 
 impl Transfer {
-    pub(super) fn cancel(&self) {
-        self.notify.notify_one();
+    pub(super) fn cancel(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.0 = true;
-        if let Some(agent) = state.1.take() {
+        if state.attached {
+            return false;
+        }
+        state.cancelled = true;
+        self.notify.notify_one();
+        if let Some(agent) = state.agent.take() {
             drop(state);
             agent.shutdown();
         }
+        true
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancelled
+    }
+
+    pub(crate) fn attach(&self, file: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!state.cancelled, "Build cancelled");
+        file.persist(path)?;
+        state.attached = true;
+        Ok(())
     }
 }
 
@@ -113,7 +139,7 @@ pub(crate) fn install(
         .state
         .lock()
         .map_err(|_| anyhow::anyhow!("Install stopped"))?;
-    ensure!(!state.0, "Install cancelled");
+    ensure!(!state.cancelled, "Install cancelled");
     // Another install of the same version may have finished first.
     if let Err(e) = fs::rename(&unpacked, &target)
         && installed(recipe, data, release).is_none()
@@ -182,7 +208,7 @@ fn download(
     let agent: ureq::Agent = config
         .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_global(Some(super::DOWNLOAD_TIMEOUT))
         .build()
         .into();
     {
@@ -190,8 +216,8 @@ fn download(
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("Install stopped"))?;
-        ensure!(!state.0, "Install cancelled");
-        state.1 = Some(agent.clone());
+        ensure!(!state.cancelled, "Install cancelled");
+        state.agent = Some(agent.clone());
     }
     let mut response = agent
         .get(url)

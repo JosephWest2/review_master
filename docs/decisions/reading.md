@@ -171,7 +171,8 @@ see. Calling `cargo metadata`: needs a toolchain and can run build code.
 URL and SHA-256 its `index.<language>` setting pins, into its data directory. Changing any
 part of the release selects a separate installation. For Rust the release is rust-analyzer's
 own binary. The daemon runs one build at a time with the caller's toolchain variables.
-Stopping the daemon ends the indexer's process group.
+Cancelling a build or stopping the daemon ends the indexer's process group and prevents
+publication of an index still being imported.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.

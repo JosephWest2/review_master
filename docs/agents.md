@@ -139,7 +139,8 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Limit | Value or setting | What happens |
 | --- | --- | --- |
 | A line to `rvw mcp`, a command's `--input` | 2 MiB | The line gets a parse error and the shim reads on; the command fails |
-| A call | 90 s | The call fails; a write that timed out has an unknown outcome, so retry it with its key |
+| An explicit indexer install | 10 min for the download plus the usual 90 s per call | `rvw index install` and `install_indexer` wait for the verified installation. A timed-out request cannot publish a release later. |
+| Other calls | 90 s | The call fails. A write that timed out has an unknown outcome, so retry it with its key |
 | A held wait | `server.wait_ms` | Returns `timed_out: true` with the same cursor |
 | Events per wait | 100 | `more: true`; wait again at once |
 | Every wait slot busy | `server.retry_ms` | The wait returns nothing new after that pause; wait again |

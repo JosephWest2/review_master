@@ -242,11 +242,8 @@ impl Builds {
         Ok(state
             .running
             .as_ref()
-            .filter(|(b, _)| b.repo == repo)
-            .map(|(build, cancel)| {
-                cancel.cancel();
-                build.clone()
-            }))
+            .filter(|(b, cancel)| b.repo == repo && cancel.cancel())
+            .map(|(build, _)| build.clone()))
     }
 
     /// Install if needed, run the indexer, then hand its output to `attach`.
@@ -277,7 +274,8 @@ impl Builds {
             let root = root.clone();
             move || {
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
-                let inputs = crate::scip::Inputs::capture(&root, reader.snapshot("WORKTREE")?)?;
+                let inputs =
+                    crate::scip::Inputs::capture(&root, reader.snapshot("WORKTREE")?, transfer)?;
                 anyhow::Ok((program, inputs))
             }
         });
@@ -333,9 +331,10 @@ impl Builds {
                     b.progress = "Attaching the index".into();
                     b.warnings.extend(warnings);
                 });
-                attach(output.clone(), inputs)
-                    .await
-                    .map_err(Outcome::Failed)
+                match attach(output.clone(), inputs).await {
+                    Err(_) if cancel.cancelled() => Err(Outcome::Cancelled),
+                    result => result.map_err(Outcome::Failed),
+                }
             }
             Err(outcome) => Err(outcome),
         };

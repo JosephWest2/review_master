@@ -148,7 +148,8 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     }
     .header("content-type", "application/json")
     .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
-    let mut value: Value = timeout(Duration::from_secs(95), async {
+    let budget = rvw_server::request_timeout(request.uri().path()) + Duration::from_secs(5);
+    let mut value: Value = timeout(budget, async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(connection);

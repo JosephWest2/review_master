@@ -8,12 +8,22 @@ mod install;
 mod tests;
 
 pub(crate) use build::Builds;
-pub(crate) use install::{install, installed, remove};
+pub(crate) use install::{Transfer, install, installed, remove};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+
+pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+// A dropped request must not leave its blocking worker free to publish.
+struct ExplicitInstall(std::sync::Arc<Transfer>);
+impl Drop for ExplicitInstall {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
 
 /// What a build takes from the caller's environment: where toolchains live
 /// and how to reach the network for dependencies.
@@ -306,7 +316,8 @@ impl crate::Api {
             InstallIndexer => {
                 let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
                 let release = release(recipe);
-                let transfer = self.builds.transfer()?;
+                let request = ExplicitInstall(self.builds.transfer()?);
+                let transfer = request.0.clone();
                 let program = {
                     let (release, data) = (release.clone(), data.clone());
                     tokio::task::spawn_blocking(move || {

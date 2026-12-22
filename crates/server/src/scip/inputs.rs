@@ -1,6 +1,7 @@
 //! The saved snapshot covers tracked and visible untracked files. A Rust
 //! export can also describe ignored sources that affect answers elsewhere.
 use super::*;
+use crate::indexing::Transfer;
 use anyhow::Context;
 use std::io::Read;
 
@@ -26,12 +27,13 @@ fn manifest(name: &str) -> bool {
 
 pub(crate) struct Inputs {
     saved: Snapshot,
+    pub(super) transfer: Arc<Transfer>,
     stamps: rvw_git::IndexStamps,
     ignored: Hashes,
 }
 
 impl Inputs {
-    pub(crate) fn capture(root: &Path, saved: Snapshot) -> Result<Self> {
+    pub(crate) fn capture(root: &Path, saved: Snapshot, transfer: Arc<Transfer>) -> Result<Self> {
         let mut ignored = Hashes::new();
         let mut dirs = vec![root.to_owned()];
         while let Some(dir) = dirs.pop() {
@@ -54,6 +56,7 @@ impl Inputs {
         Ok(Self {
             saved,
             stamps,
+            transfer,
             ignored,
         })
     }

@@ -73,7 +73,11 @@ pub(crate) fn change(
             inputs.verify(Path::new(scope), snapshot, &stats.paths, tmp.path())?;
         }
         tmp.as_file().sync_all()?;
-        tmp.persist(target)?;
+        if let Some(inputs) = inputs {
+            inputs.transfer.attach(tmp, &target)?;
+        } else {
+            tmp.persist(target)?;
+        }
         result["documents"] = json!(stats.documents);
         result["occurrences"] = json!(stats.occurrences);
         result["tool"] = json!(stats.tool);

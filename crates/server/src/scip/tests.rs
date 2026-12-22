@@ -1193,7 +1193,7 @@ fn built_index_requires_the_original_sources_and_manifests() {
     ]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
-    let capture = || Inputs::capture(&root, f.snapshot.clone()).unwrap();
+    let capture = || Inputs::capture(&root, f.snapshot.clone(), Default::default()).unwrap();
     let file = f
         .write_index(
             &[
@@ -1249,7 +1249,7 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
     ]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
-    let inputs = Inputs::capture(&root, f.snapshot.clone()).unwrap();
+    let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default()).unwrap();
     let file = f
         .write_index(
             &[doc("a.rs", vec![record("local 1", true, &[0, 0, 4])])],
@@ -1302,7 +1302,7 @@ fn changing_the_checkout_rejects_even_an_identical_tree() {
     git(&["add", "a.rs"]);
     git(&["commit", "-qm", "start"]);
     let before = f.reader.snapshot("WORKTREE").unwrap();
-    let inputs = Inputs::capture(&root, before.clone()).unwrap();
+    let inputs = Inputs::capture(&root, before.clone(), Default::default()).unwrap();
     git(&["switch", "-qc", "second"]);
     git(&["commit", "-q", "--allow-empty", "-m", "another checkout"]);
     let after = f.reader.snapshot("WORKTREE").unwrap();
@@ -1354,7 +1354,7 @@ fn restored_during_indexing(ignored: bool) {
     }
     let before = f.reader.snapshot("WORKTREE").unwrap();
     assert_eq!(before.files().contains_key("exports.rs"), !ignored);
-    let inputs = Inputs::capture(&root, before.clone()).unwrap();
+    let inputs = Inputs::capture(&root, before.clone(), Default::default()).unwrap();
     if ignored {
         fs::write(&source, right).unwrap();
     } else {

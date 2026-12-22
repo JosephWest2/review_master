@@ -197,10 +197,8 @@ impl Run {
         text.trim().parse().ok()
     }
 
-    async fn run(&self, memory: u64, time: Duration, cancel_after: Option<Duration>) -> Build {
-        let start = Build::new("repo".into(), self.recipe, "1".into());
-        let (build, cancel) = self.builds.start(start).ok().unwrap();
-        let plan = Plan {
+    fn plan(&self, memory: u64, time: Duration) -> Plan {
+        Plan {
             reader: rvw_git::Reader::new(
                 self.data.path(),
                 Arc::new(rvw_git::DirectoryStore::new(self.data.path()).unwrap()),
@@ -213,7 +211,13 @@ impl Run {
             environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
             memory,
             time,
-        };
+        }
+    }
+
+    async fn run(&self, memory: u64, time: Duration, cancel_after: Option<Duration>) -> Build {
+        let start = Build::new("repo".into(), self.recipe, "1".into());
+        let (build, cancel) = self.builds.start(start).ok().unwrap();
+        let plan = self.plan(memory, time);
         let task = tokio::spawn(self.builds.clone().run(
             build.id,
             cancel.unwrap(),
@@ -443,4 +447,132 @@ async fn linux_reads_the_group_without_ps() {
     let group = unsafe { libc::getpgrp() };
     assert!(build::resident(Some(group)).await.unwrap() > 0);
     assert!(build::resident(Some(-2)).await.is_none());
+}
+
+#[tokio::test]
+async fn slow_explicit_install_waits_for_the_verified_release() {
+    slow_install(false).await;
+    slow_install(true).await;
+}
+
+async fn slow_install(expire: bool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let data = tempfile::tempdir().unwrap();
+    let listener = crate::bind(0).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let api = crate::Api::open(data.path(), address.port(), "a".repeat(64))
+        .await
+        .unwrap();
+    let download = crate::bind(0).await.unwrap();
+    let body = gzip(b"#!/bin/sh\n");
+    let mut pin = RECIPES[0].release();
+    pin["url"] = json!(format!(
+        "http://{}/release.gz",
+        download.local_addr().unwrap()
+    ));
+    pin["sha256"][RECIPES[0].platform().unwrap()] = json!(format!("{:x}", Sha256::digest(&body)));
+    api.settings
+        .execute(
+            crate::operations::Action::Change,
+            "test".into(),
+            None,
+            json!({"changes":[{"key":"index.rust","value":pin}]}),
+        )
+        .await
+        .unwrap();
+    let (_, commands) = tokio::sync::mpsc::channel(1);
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(crate::serve(
+        listener,
+        api.clone(),
+        crate::Limits {
+            public: 2,
+            short: 2,
+            waits: 1,
+        },
+        commands,
+        async { stopped.await.unwrap() },
+    ));
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    let payload = r#"{"language":"rust"}"#;
+    client.write_all(format!(
+        "POST /api/install_indexer HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {}\r\nX-Rvw-Session: test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "a".repeat(64), payload.len()).as_bytes()).await.unwrap();
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), download.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    stream.read_exact(&mut [0; 4]).await.unwrap();
+    stream
+        .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes())
+        .await
+        .unwrap();
+    // Pass both the old handler deadline and the command's grace period.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(if expire { 700 } else { 96 })).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    if !expire {
+        stream.write_all(&body).await.unwrap();
+    }
+    let mut response = String::new();
+    client.read_to_string(&mut response).await.unwrap();
+    if expire {
+        assert!(response.contains("Request timed out"), "{response}");
+        // The server still holds the body. A detached worker would keep its
+        // connection open until the download deadline in real time.
+        tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut Vec::new()))
+            .await
+            .expect("the timed-out install kept downloading")
+            .unwrap();
+        assert!(installed(&RECIPES[0], data.path(), &pin).is_none());
+    } else {
+        assert!(response.contains(r#""installed":true"#), "{response}");
+    }
+    stop.send(()).unwrap();
+    server.await.unwrap().unwrap();
+    api.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancellation_and_shutdown_before_publication_discard_the_import() {
+    for shutdown in [false, true] {
+        let run = Run::new("cp fixture \"$1\"", &[]);
+        let root = run.data.path();
+        std::fs::write(root.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
+        std::fs::write(root.join("fixture"), b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
+        let plan = run.plan(GIB, MINUTE);
+        let reader = plan.reader.clone();
+        let (build, cancel) = run
+            .builds
+            .start(Build::new("repo".into(), run.recipe, "1".into()))
+            .unwrap();
+        let builds = &run.builds;
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path();
+        builds
+            .clone()
+            .run(build.id, cancel.unwrap(), plan, |file, inputs| async move {
+                assert_eq!(builds.list(None).unwrap()[0].state, "attaching");
+                let snapshot = reader.snapshot("WORKTREE").unwrap();
+                if shutdown {
+                    builds.stop();
+                } else {
+                    assert!(builds.cancel("repo").unwrap().is_some());
+                }
+                crate::scip::change(
+                    data,
+                    root.to_str().unwrap(),
+                    &reader,
+                    &snapshot,
+                    Some(&file),
+                    Some(&inputs),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await;
+        assert!(leftovers(&directory.path().join("scip")).is_empty());
+        let result = builds.list(None).unwrap();
+        assert_eq!(result[0].state, "cancelled", "{:?}", result[0].error);
+    }
 }
