@@ -684,6 +684,9 @@ main {
   text-align: center;
   color: var(--subtle);
 }
+:root[data-diff-signs="off"] .sign {
+  color: transparent;
+}
 .cell.range .sign {
   box-shadow: inset -2px 0 var(--amber);
 }
@@ -730,24 +733,17 @@ main {
   border-left: 2px solid var(--blue);
 }
 .head {
-  background: color-mix(in srgb, var(--green) 10%, var(--paper));
-}
-.head .number {
-  background: color-mix(in srgb, var(--green) 21%, var(--paper));
-  color: var(--green);
+  --change: var(--added, var(--green));
 }
 .base {
-  background: color-mix(in srgb, var(--red) 10%, var(--paper));
+  --change: var(--deleted, var(--red));
 }
-.base .number {
-  background: color-mix(in srgb, var(--red) 21%, var(--paper));
-  color: var(--red);
+:is(.head, .base) {
+  background: color-mix(in srgb, var(--change) 10%, var(--paper));
 }
-.head .word {
-  background: color-mix(in srgb, var(--green) 24%, var(--paper));
-}
-.base .word {
-  background: color-mix(in srgb, var(--red) 24%, var(--paper));
+:is(.head, .base) .number {
+  background: color-mix(in srgb, var(--change) 21%, var(--paper));
+  color: var(--change);
 }
 ::highlight(selection) {
   background: var(--selection);
@@ -796,7 +792,9 @@ main {
   color: var(--syntax);
 }
 :is(.head, .base) .word {
-  color: color-mix(in srgb, var(--syntax, var(--ink)) 35%, var(--strong));
+  color: color-mix(in srgb, var(--change) 65%, var(--strong));
+  background: color-mix(in srgb, var(--change) 20%, var(--paper));
+  box-shadow: inset 0 -1px var(--change);
 }
 .marks {
   position: relative;
@@ -1034,7 +1032,7 @@ dialog {
   font-size: 0.98rem;
   line-height: 1.56rem;
 }
-.appearance .ligatures {
+.appearance .appearanceToggle {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -1151,6 +1149,24 @@ textarea {
 .entry .badge {
   font-size: 0.72rem;
   background: transparent;
+}
+.entry:has(details) {
+  flex-wrap: wrap;
+}
+.entry details {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 0 0.55rem 0.45rem;
+}
+.entry summary {
+  width: fit-content;
+  color: var(--blue);
+  cursor: pointer;
+}
+.entry details p {
+  margin-top: 0.35rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .entry:hover {
   background: var(--raised);
