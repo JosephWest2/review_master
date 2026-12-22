@@ -696,6 +696,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     await page.keyboard.press("1");
     await page.locator("dialog button[type=submit]").click();
     await header.locator(".response").filter({ hasText: label }).waitFor();
+    assert.equal(await page.locator(".launcher").count(), 0);
     await back.waitFor();
     await newer.waitFor();
     assert.ok(

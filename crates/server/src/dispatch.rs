@@ -539,6 +539,10 @@ impl Api {
                     core::Watch::Scope(scope)
                 };
                 let until = match v["until"].as_str() {
+                    Some("push") if matches!(watch, core::Watch::Scope(_)) => {
+                        return Err(invalid("Watch reviews or a submitting session for pushes"));
+                    }
+                    Some("push") => core::Until::Push,
                     Some("response") => core::Until::Response,
                     Some("any") => core::Until::Any,
                     _ => core::Until::Actionable,
@@ -843,6 +847,7 @@ impl Api {
                         v["anchor"].take(),
                         decode(v["body"].take())?,
                         false,
+                        decode::<Option<bool>>(v["push"].take())?.unwrap_or(false),
                     )
                     .await?;
                 Ok(json!({"thread_id":core::thread_id::format(thread)}))

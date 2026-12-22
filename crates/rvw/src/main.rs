@@ -88,6 +88,9 @@ fn operation(
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
         }
+        if field == "until" {
+            arg = arg.value_name("actionable|push|response|any");
+        }
         if field == "state" {
             arg = arg.help("Set the state to addressed, declined, resolved or open (reopen)");
         }
@@ -144,7 +147,7 @@ fn operation(
             ]));
     }
     if op.action == Action::Wait {
-        cmd = cmd.arg(flag("response"));
+        cmd = cmd.arg(flag("response").conflicts_with("until"));
     }
     cmd
 }

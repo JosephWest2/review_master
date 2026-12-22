@@ -423,11 +423,17 @@ impl Api {
         };
         let code = self.code.clone();
         let data = v["anchor"].take();
+        let push = decode::<Option<bool>>(v["push"].take())?.unwrap_or(false);
         let anchor = tokio::task::spawn_blocking(move || {
             let mut anchor = code.anchor(&repo, Some(&rev), data)?;
             if let Some(submitted) = submitted {
                 if let Some(mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
                     return Ok(mapped);
+                }
+                if push {
+                    return Err(invalid(
+                        "Push lines from the submitted review. This selection is outside it.",
+                    ));
                 }
                 // An excursion may show text outside both submitted sides.
                 anchor.data["lines"] = Value::Null;
@@ -440,7 +446,7 @@ impl Api {
         .map_err(|_| Error::Panic)??;
         let thread = self
             .store
-            .comment_on_snapshot(target, anchor, decode(v["body"].take())?)
+            .comment_on_snapshot(target, anchor, decode(v["body"].take())?, push)
             .await?;
         Ok(json!({"thread_id":rvw_core::thread_id::format(thread)}))
     }

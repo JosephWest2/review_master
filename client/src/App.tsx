@@ -271,6 +271,32 @@ export function App() {
       };
     }
   }
+  // Only a response sent from this reader should take it back to the launcher.
+  const deliveryKey = "rvw.awaitingDelivery";
+  let awaitingDelivery = sessionStorage.getItem(deliveryKey);
+  // A newly opened tab can inherit a copy of its opener’s session storage.
+  const [pageLoad] = performance.getEntriesByType(
+    "navigation",
+  ) as PerformanceNavigationTiming[];
+  if (awaitingDelivery && pageLoad?.type !== "reload") trackDelivery(null);
+  function trackDelivery(answer: string | null) {
+    awaitingDelivery = answer;
+    try {
+      if (answer) sessionStorage.setItem(deliveryKey, answer);
+      else sessionStorage.removeItem(deliveryKey);
+    } catch {
+      // A full storage area still allows navigation in this document.
+    }
+  }
+  function completed(entry: Entry | undefined) {
+    if (!awaitingDelivery) return false;
+    const review = entry?.review;
+    const same =
+      review && awaitingDelivery === `${review.id}/${review.latest_revision}`;
+    if (same && entry?.held) return false;
+    trackDelivery(null);
+    return !!same && review.status === "responded" && !!review.response;
+  }
   let latestRefresh: Promise<void>;
   function refresh() {
     latestRefresh = loadState(++refreshId);
@@ -318,6 +344,7 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
+      if (completed(updated.view.entry)) setLauncher(true);
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -503,7 +530,13 @@ export function App() {
         here &&
         scope() === data.entry?.review.scope;
       let keepFile: Place | undefined;
-      if (enteringReview && !route.target && here.target) {
+      if (
+        enteringReview &&
+        !launcher() &&
+        !route.item &&
+        !route.target &&
+        here.target
+      ) {
         const target = { path: here.target.path };
         try {
           await openRows(
@@ -531,7 +564,10 @@ export function App() {
       const revision = data.revision;
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
-        : revision.items[0];
+        : route.review_id && !route.target
+          ? (revision.items.find((item) => !checked(data.checks, item)) ??
+            revision.items[0])
+          : revision.items[0];
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
       const next: Place =
@@ -585,7 +621,7 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         setPlace(next);
-        setLauncher(false);
+        setLauncher(completed(data.entry));
         setSummary(false);
         closePanel();
       });
@@ -1092,7 +1128,7 @@ export function App() {
       { name: "Focus code", key: "Escape", run: () => viewer()?.focus() },
       { name: "Back", key: "Alt-ArrowLeft", run: () => history.back() },
       { name: "Forward", key: "Alt-ArrowRight", run: () => history.forward() },
-      ...["?", "p", "Ctrl-Shift-p"].map((key) => ({
+      ...["?", "Ctrl-Shift-p"].map((key) => ({
         name: "Commands and keys",
         key,
         run: () => modal("commands"),
@@ -1632,7 +1668,15 @@ export function App() {
                   view={data() as View}
                   option={choice()}
                   close={closePanel}
-                  sent={() => {
+                  sent={(submitted) => {
+                    if (
+                      submitted.entry.review.id !== review()?.id ||
+                      submitted.revision.revision !== num()
+                    )
+                      return;
+                    trackDelivery(
+                      `${submitted.entry.review.id}/${submitted.revision.revision}`,
+                    );
                     closePanel();
                     refresh().catch(fail);
                   }}
