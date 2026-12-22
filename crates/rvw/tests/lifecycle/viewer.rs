@@ -583,6 +583,391 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
 }
 
 #[test]
+#[ignore = "Live test in an isolated environment with rustup and network access"]
+fn real_indexer_attaches_generated_sources() {
+    let h = Home::repo();
+    let root = h.root.path();
+    let repo = root.join("repo");
+    let build = |dir: &Path| {
+        let run = |args: &[&str]| {
+            let mut cmd = h.agent();
+            for key in ["RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+            cmd.env("CARGO_HOME", root.join("cargo")).current_dir(dir);
+            parse(&success(cmd.args(args).output().unwrap()))
+        };
+        let started = run(&["index", "build"]);
+        let listing = run(&["index", "list", "--wait"]);
+        let built = listing["builds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == started["build"]["id"])
+            .unwrap();
+        assert_eq!(built["state"], "attached", "{built}");
+        assert_eq!(built["attached"]["tool"], "rust-analyzer", "{built}");
+        assert!(built["attached"]["occurrences"].as_u64().unwrap() > 0);
+    };
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname='generated'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(repo.join(".gitignore"), "src/generated.rs\ntarget/\n").unwrap();
+    fs::write(
+        repo.join("src/lib.rs"),
+        "mod generated; pub use generated::pick;",
+    )
+    .unwrap();
+    let generated = repo.join("src/generated.rs");
+    fs::write(&generated, "pub fn pick() {}").unwrap();
+    fs::write(
+        repo.join("build.rs"),
+        r#"
+        fn main() {
+            println!("cargo:rerun-if-changed=always-missing");
+            std::fs::write("src/generated.rs", "pub fn pick() {}").unwrap();
+        }
+    "#,
+    )
+    .unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "Generated source"]);
+    for _ in 0..2 {
+        let before = fs::metadata(&generated).unwrap().modified().unwrap();
+        build(&repo);
+        assert_ne!(
+            before,
+            fs::metadata(&generated).unwrap().modified().unwrap()
+        );
+        assert_eq!(h.rvw(&["index", "detach", "WORKTREE"])["removed"], true);
+    }
+
+    h.git(&[
+        "clone",
+        "-q",
+        "--depth=1",
+        "--branch=2.0.17",
+        "--no-checkout",
+        "https://github.com/dtolnay/thiserror.git",
+        "../thiserror",
+    ]);
+    h.git(&[
+        "-C",
+        "../thiserror",
+        "checkout",
+        "-q",
+        "72ae716e6d6a7f7fdabdc394018c745b4d39ca45",
+    ]);
+    let project = root.join("thiserror");
+    build(&project);
+    let generated_module = |dir: PathBuf| {
+        fs::read_dir(dir.join("debug/build"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("thiserror-")
+                    && entry.path().join("out/private.rs").is_file()
+            })
+    };
+    assert!(
+        generated_module(project.join("target"))
+            || std::env::var_os("CARGO_BUILD_BUILD_DIR")
+                .is_some_and(|dir| generated_module(dir.into()))
+    );
+}
+
+#[test]
+fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
+    use sha2::Digest;
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+    fs::write(repo.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    fs::write(repo.join(".gitignore"), "generated.rs\n").unwrap();
+    fs::write(repo.join("generated.rs"), "pub use crate::a::pick;").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "Rust"]);
+    // The released "indexer" writes the attach test's SCIP to its output.
+    let fixture = h.root.path().join("fixture.scip");
+    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1\x12\x0e\x0a\x0cgenerated.rs").unwrap();
+    // With a file named slow in the repository it waits, leaving its pid.
+    let pid = h.root.path().join("pid");
+    let script = format!(
+        "#!/bin/sh\nif [ -e \"$2/slow\" ]; then /bin/sleep 30 & echo $! > '{}'; wait; fi\n/bin/cp '{}' \"$4\"\nif [ -e \"$2/edit\" ]; then printf 'fn add() {{}}\\nfn go() {{ add() }} // changed\\n' > \"$2/a.rs\"; fi\n",
+        pid.display(),
+        fixture.display()
+    );
+    let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    gzip.write_all(script.as_bytes()).unwrap();
+    let body = gzip.finish().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/{{version}}/{{platform}}.gz",
+        listener.local_addr().unwrap()
+    );
+    let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (served, count) = (body.clone(), downloads.clone());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                served.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &served].concat());
+        }
+    });
+    let hash = format!("{:x}", sha2::Sha256::digest(&body));
+    let platforms = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ];
+    let sha256: serde_json::Map<_, _> = platforms
+        .iter()
+        .map(|p| (p.to_string(), json!(hash)))
+        .collect();
+    let release = json!({"version":"test","url":url,"sha256":sha256});
+    // A daemon whose PATH holds only Git builds with the caller's PATH.
+    let git = h.root.path().join("git-only");
+    fs::create_dir(&git).unwrap();
+    let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    symlink(found, git.join("git")).unwrap();
+    success(
+        h.command()
+            .env("PATH", &git)
+            .args(["index", "list"])
+            .output()
+            .unwrap(),
+    );
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let mut cli = Agent {
+        home: &h,
+        mcp: None,
+        pending: None,
+    };
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":"index.rust","value":release}]}),
+    );
+    let settle = |agent: &mut Agent| {
+        let builds =
+            agent.call("list_indexers", json!({"repo":repo,"wait":true}))["builds"].clone();
+        assert_eq!(builds.as_array().unwrap().len(), 1, "{builds}");
+        builds[0].clone()
+    };
+
+    // With no cargo where the caller or rustup would put it, the build
+    // fetches the indexer, then says what is missing.
+    let empty = h.root.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    fs::write(empty.join("cargo"), "not executable").unwrap();
+    let started = mcp.call(
+        "build_index",
+        json!({"repo":repo,"environment":{"PATH":empty}}),
+    );
+    assert_eq!(started["build"]["language"], "rust");
+    let failed = settle(&mut mcp);
+    assert_eq!(
+        (&failed["state"], &failed["missing"]),
+        (&json!("failed"), &json!("cargo, from a Rust toolchain"))
+    );
+    assert!(failed["supply"].as_str().unwrap().contains("rustup"));
+    let listed = cli.call("list_indexers", json!({}))["indexers"][0].clone();
+    assert_eq!(
+        (&listed["installed"], &listed["version"]),
+        (&json!(true), &json!("test"))
+    );
+
+    // Supplied, the next build attaches to the working tree.
+    let bin = h.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("cargo"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    // Relative entries refer to the caller's working directory.
+    success(
+        h.agent()
+            .env("PATH", "../bin")
+            .args(["index", "build"])
+            .output()
+            .unwrap(),
+    );
+    let built = settle(&mut cli);
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(built["attached"]["occurrences"], 2);
+    let opener = git.join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    fs::write(&opener, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let open = || success(h.agent().env("PATH", &git).arg(".").output().unwrap());
+    let text = open();
+    assert!(text.contains("Precise index attached."), "{text}");
+    assert!(!text.contains("rustup"));
+    let review = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
+    assert_eq!(answer["answer"]["badge"], "scip", "{answer}");
+
+    // Asking again keeps that index; installing again fetches nothing.
+    let again = mcp.call("build_index", json!({"repo":repo}))["build"].clone();
+    assert_eq!(again["state"], "attached");
+    assert_eq!(
+        mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
+        true
+    );
+    assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A generated module is missing from the saved tree but can change
+    // the resolution of names in it. Even the reader's warm cache must yield.
+    fs::write(repo.join("generated.rs"), "pub use crate::b::pick;").unwrap();
+    assert!(open().contains("rvw index build"));
+    let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
+    assert_ne!(answer["answer"]["badge"], "scip", "{answer}");
+    let start_build = |agent: &mut Agent| {
+        agent.call(
+            "build_index",
+            json!({"repo":repo,"environment":{"PATH":bin}}),
+        )["build"]
+            .clone()
+    };
+    assert_eq!(start_build(&mut mcp)["state"], "installing");
+    assert_eq!(settle(&mut cli)["state"], "attached");
+
+    // The script changes a source after writing an otherwise usable export.
+    fs::write(repo.join("edit"), "").unwrap();
+    start_build(&mut cli);
+    let result = settle(&mut mcp);
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(result["error"].as_str().unwrap().contains("Build again"));
+    fs::remove_file(repo.join("edit")).unwrap();
+
+    // A build does not outlive the daemon.
+    fs::write(repo.join("slow"), "").unwrap();
+    success(
+        h.agent()
+            .env("PATH", &bin)
+            .args(["index", "build"])
+            .output()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !pid.exists() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(mcp);
+    h.stop();
+    let pid: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    while kill_process(Pid::from_raw(pid).unwrap(), Signal::CONT).is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the indexer outlived the daemon"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+
+    assert!(
+        h.refused(&["index", "cancel"])["message"]
+            .as_str()
+            .unwrap()
+            .contains("No index build")
+    );
+
+    // A release that does not match its pin installs nothing.
+    let mut changed = release.clone();
+    changed["sha256"][platforms[0]] = json!("0".repeat(64));
+    changed["sha256"][platforms[2]] = json!("0".repeat(64));
+    changed["sha256"][platforms[1]] = json!("0".repeat(64));
+    changed["sha256"][platforms[3]] = json!("0".repeat(64));
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":"index.rust","value":changed}]}),
+    );
+    let refused = h.refused(&["index", "install", "rust"]);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("pinned checksum"),
+        "{refused}"
+    );
+    assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+    start_build(&mut mcp);
+    let failed = settle(&mut cli);
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("pinned checksum"),
+        "{failed}"
+    );
+    assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
+    // Hold a valid release just after its headers. Cancellation and shutdown
+    // must close the socket even when the server never sends another byte.
+    drop(mcp);
+    for stop in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stalled = release.clone();
+        stalled["url"] = json!(format!(
+            "http://{}/{{version}}/{{platform}}.gz",
+            listener.local_addr().unwrap()
+        ));
+        cli.call(
+            "change_settings",
+            json!({"changes":[{"key":"index.rust","value":stalled}]}),
+        );
+        let (ready, pending) = std::sync::mpsc::channel();
+        let len = body.len();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = BufReader::new(&stream);
+            while request.read_line(&mut String::new()).unwrap() > 2 {}
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n").unwrap();
+            ready.send(()).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        assert_eq!(start_build(&mut cli)["state"], "installing");
+        pending.recv_timeout(Duration::from_secs(5)).unwrap();
+        if stop {
+            h.stop();
+        } else {
+            h.rvw(&["index", "cancel"]);
+            assert_eq!(settle(&mut cli)["state"], "cancelled");
+        }
+        server.join().unwrap();
+        assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+    }
+}
+
+#[test]
 fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
@@ -827,5 +1212,23 @@ async fn navigation_idle_memory() {
             println!("Idle after eviction: {idle} bytes resident");
             assert!(idle < 50_000_000);
         }
+    }
+}
+
+#[test]
+fn the_installed_binary_does_not_require_a_system_openssl() {
+    let (tool, option) = if cfg!(target_os = "macos") {
+        ("otool", "-L")
+    } else {
+        ("readelf", "-d")
+    };
+    let output = Command::new(tool)
+        .args([option, env!("CARGO_BIN_EXE_rvw")])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let libraries = String::from_utf8(output.stdout).unwrap();
+    for name in ["libssl.", "libcrypto."] {
+        assert!(!libraries.contains(name), "{libraries}");
     }
 }
