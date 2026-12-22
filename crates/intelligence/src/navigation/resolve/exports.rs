@@ -287,6 +287,61 @@ impl Index {
         self.spelled_unread(f.symbols.grammar, stem.unwrap_or("index"))
     }
 
+    /// Whether an unread file may use the declaration at `t` through a
+    /// default import or re-export. Such a use spells only a local name and
+    /// module names, so the check is whether an unread file spells the name
+    /// of a module whose default export it is.
+    pub(crate) fn unsure_default(&self, t: &Location) -> bool {
+        let Some(&id) = self.paths.get(t.path) else {
+            return false;
+        };
+        let g = self.files[id].symbols.grammar;
+        if family(g) != Grammar::Typescript || !self.unread.contains_key(&Grammar::Typescript) {
+            return false;
+        }
+        let defaults = self.js_defaults.get_or_init(|| {
+            let mut defaults = HashMap::<_, Vec<usize>>::new();
+            for (m, f) in self.files.iter().enumerate() {
+                if family(f.symbols.grammar) == Grammar::Typescript {
+                    let map = self.export_map(m, &mut Vec::new()).0;
+                    for &(file, pos) in &map.get("default").decls {
+                        let span = self.files[file as usize].symbols.names[pos as usize].span;
+                        defaults.entry((file as usize, span)).or_default().push(m);
+                    }
+                }
+            }
+            defaults
+        });
+        let module = |m: &usize| {
+            let mut parts = self.files[*m].path.rsplit('/');
+            let stem = parts.next().unwrap_or_default().split('.').next();
+            let dir = parts.next().filter(|_| stem == Some("index"));
+            stem.into_iter().chain(dir)
+        };
+        let Some(chain) = defaults.get(&(id, t.span)) else {
+            return false;
+        };
+        if chain
+            .iter()
+            .flat_map(module)
+            .any(|n| self.spelled_unread(g, n))
+        {
+            return true;
+        }
+        // A use found through a default import is kept only where it resolves
+        // to `t`, which an unread file can change.
+        let f = &self.files[id];
+        let name = self
+            .at(t.path, t.span.line, t.span.columns[0])
+            .map(|(_, n)| &n.name);
+        name.is_some_and(|name| {
+            super::super::unread::noting(|| {
+                [true, false].map(|changed| self.aliases(f, name, t, changed))
+            })
+            .1
+        })
+    }
+
     /// The declaration an export names, by its file and name position.
     pub(super) fn js_declaration(&self, (file, pos): (u32, u32)) -> Option<Hit<'_>> {
         let f = &self.files[file as usize];

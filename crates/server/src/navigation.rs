@@ -3818,6 +3818,72 @@ mod tests {
     }
 
     #[test]
+    fn uses_through_a_skipped_default_chain_are_marked() {
+        let files = [
+            (
+                "main.ts",
+                "import M from \"./menu\";\nM();\nimport D from \"./d1\";\nD();\n\
+                 import L from \"./lib\";\nL();\n",
+            ),
+            ("menu.ts", "export { default } from \"./impl\";\n"),
+            ("impl.ts", "export default function Shown() {}\n"),
+            ("d1.ts", "export { default } from \"./d2\";\n"),
+            ("d2.ts", "import Dee from \"./d3\";\nexport default Dee;\n"),
+            ("d3.ts", "export default function Dee() {}\n"),
+            ("lib/index.ts", "export default function Lib() {}\n"),
+        ];
+        // Where used on each declaration, and from each use.
+        let points = [
+            ("impl.ts", 1, 25),
+            ("d3.ts", 1, 25),
+            ("lib/index.ts", 1, 25),
+            ("main.ts", 2, 1),
+            ("main.ts", 4, 1),
+        ];
+        let mut blobs = blobs();
+        let mut full = Vec::new();
+        for skip in ["", "main.ts", "menu.ts", "d1.ts", "d2.ts"] {
+            let root = tempfile::tempdir().unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            for (path, text) in files {
+                let long = if path == skip {
+                    "x".repeat(16 << 10)
+                } else {
+                    String::new()
+                };
+                fs::create_dir_all(root.path().join("lib")).unwrap();
+                fs::write(root.path().join(path), format!("{text}// {long}\n")).unwrap();
+            }
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            let stats = blobs
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            assert_eq!(stats.skipped, usize::from(!skip.is_empty()));
+            let index = index.into_inner().unwrap();
+            for (k, &(path, line, column)) in points.iter().enumerate() {
+                if path == skip {
+                    continue;
+                }
+                let uses = format!("{:?}", index.references(path, line, column, 0));
+                let marked = index.unsure_at(path, line, column);
+                if skip.is_empty() {
+                    assert!(uses.contains("main.ts"), "{path}: {uses}");
+                    assert!(!marked, "{path}");
+                    full.push(uses);
+                } else if uses != full[k] {
+                    assert!(marked, "{skip} skipped: {path}:{line}:{column} {uses}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_skipped_file_in_a_reexport_chain_marks_the_answers_through_it() {
         let long = format!("\n// {}\n", "x".repeat(16 << 10));
         let main = "import { Card } from \"./barrel\";\nimport Menu from \"./menu\";\n\

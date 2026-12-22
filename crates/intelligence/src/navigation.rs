@@ -55,7 +55,7 @@ enum Role {
     Key,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct Span {
     pub line: u32,
     pub columns: [u32; 2],
@@ -614,6 +614,9 @@ pub struct Index {
     unread: HashMap<Grammar, unread::Unread>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
+    // The files whose default export each declaration is, by its file and
+    // position, built on first use.
+    js_defaults: std::sync::OnceLock<HashMap<(usize, Span), Vec<usize>>>,
     /// The whole side may be missing files, such as when the build stopped.
     pub incomplete: bool,
 }
@@ -767,6 +770,7 @@ impl Index {
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         self.js_exports.get_mut().unwrap().clear();
+        self.js_defaults.take();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path
@@ -910,8 +914,10 @@ impl Index {
     pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
         self.at(path, line, column)
             .map_or(self.incomplete, |(f, n)| {
-                let (_, unsure) = unread::noting(|| self.resolve(f, n, Expansion::Full));
-                unsure || self.unsure_spelled(f, &n.name)
+                let (answer, unsure) = unread::noting(|| self.resolve(f, n, Expansion::Full));
+                unsure
+                    || self.unsure_spelled(f, &n.name)
+                    || matches!(answer, Answer::Jump { target, .. } if self.unsure_default(&target))
             })
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
