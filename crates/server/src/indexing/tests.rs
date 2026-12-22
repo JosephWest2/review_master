@@ -773,9 +773,18 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
                 .await
                 .unwrap();
             assert_ne!(request["build"]["state"], "attached");
-            api.indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+            let result = api
+                .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
                 .await
                 .unwrap();
+            let failed = &result["builds"][0];
+            assert_eq!(failed["state"], "failed");
+            let message = failed["error"].as_str().unwrap();
+            assert!(
+                message.contains(env["VIRTUAL_ENV"].as_str().unwrap()),
+                "{message}"
+            );
+            assert!(message.contains("Activate or recreate"), "{message}");
         }
     }
     api.shutdown().await;
@@ -972,6 +981,10 @@ work)
         exit 1
     fi
     if test "$3" = -json; then
+        if test -e "${PATH%%:*}/missing"; then
+            echo '{"Use":[{"DiskPath":"./unavailable"}]}'
+            exit 0
+        fi
         test "$4" != "$PWD/go.work"
         echo '{"Use":[{"DiskPath":"."}],"Replace":[{"Old":{"Path":"example.org/other"},"New":{"Path":"../local path"}}]}'
     else
@@ -1031,6 +1044,16 @@ test -s "$GOWORK.sum"
     assert!(bad["error"].as_str().unwrap().contains("invalid workspace"));
     assert!(!data.path().join("list").exists());
     fs::remove_file(data.path().join("bad"))?;
+    fs::write(data.path().join("missing"), "")?;
+    let missing = run().await?;
+    assert_eq!(missing["state"], "failed");
+    let message = missing["error"].as_str().unwrap();
+    assert!(
+        message.contains("./unavailable") && message.contains("go.work"),
+        "{message}"
+    );
+    assert!(!data.path().join("list").exists());
+    fs::remove_file(data.path().join("missing"))?;
     fs::write(data.path().join("plain"), "")?;
     let missing = run().await?;
     assert!(

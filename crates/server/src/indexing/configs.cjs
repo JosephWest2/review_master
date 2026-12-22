@@ -20,6 +20,12 @@ function visit(name) {
   if (seen.has(name)) return;
   seen.add(name);
   const config = ts.getParsedCommandLineOfConfigFile(name, {}, host);
+  const missing = config?.errors.find((e) => e.code === 5083 || e.code === 6053);
+  if (missing) {
+    const message = ts.flattenDiagnosticMessageText(missing.messageText, " ");
+    console.error(`${name} extends an unavailable configuration. Error TS${missing.code}: ${message}`);
+    process.exit(1);
+  }
   for (const ref of config?.projectReferences ?? []) visit(ts.resolveProjectReferencePath(ref));
 }
 visit(path.resolve(fs.existsSync("tsconfig.json") ? "tsconfig.json" : "jsconfig.json"));

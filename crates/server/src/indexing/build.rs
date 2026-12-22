@@ -518,7 +518,7 @@ impl Builds {
                         std::os::unix::fs::symlink(vendor, work.path().join("vendor"))?;
                     }
                     let spec = go(&["work", "edit", "-json", dest]).await?;
-                    let edits = relocate(&spec, base)?;
+                    let edits = relocate(&spec, base, file)?;
                     if !edits.is_empty() {
                         let mut args = vec!["work", "edit"];
                         args.extend(edits.iter().map(String::as_str));
@@ -723,7 +723,7 @@ impl Builds {
 }
 
 // Let Go parse and rewrite the workspace, preserving its other directives.
-fn relocate(spec: &Value, base: &Path) -> std::io::Result<Vec<String>> {
+fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String>> {
     let mut edits = vec![];
     for entry in spec["Use"].as_array().into_iter().flatten() {
         if let Some(path) = entry["DiskPath"]
@@ -732,7 +732,9 @@ fn relocate(spec: &Value, base: &Path) -> std::io::Result<Vec<String>> {
         {
             edits.push(format!("-dropuse={path}"));
             // Go compares module roots literally, including a trailing "/.".
-            let absolute = base.join(path).canonicalize()?;
+            let absolute = base.join(path).canonicalize().map_err(|e| {
+                std::io::Error::other(format!("Cannot open workspace member {path} from {file}. Restore the member or update the workspace. {e}"))
+            })?;
             edits.push(format!("-use={}", absolute.display()));
         }
     }

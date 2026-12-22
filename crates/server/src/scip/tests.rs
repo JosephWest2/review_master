@@ -1497,6 +1497,17 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
         inputs.built.resolution.files = serde_json::from_slice(&fs::read(&report)?)?;
         Ok(inputs)
     };
+    fs::remove_file(&base)?;
+    let missing = capture().err().unwrap().to_string();
+    assert!(
+        missing.contains("tsconfig.json") && missing.contains("base.json"),
+        "{missing}"
+    );
+    assert!(
+        missing.contains("TS5083") || missing.contains("TS6053"),
+        "{missing}"
+    );
+    fs::write(&base, mapping("left"))?;
     let id = "scip-typescript npm . . `left.ts`/choose().";
     let docs = [
         doc("main.ts", vec![record(id, false, &[1, 0, 6])]),

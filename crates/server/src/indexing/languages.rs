@@ -21,6 +21,11 @@ pub(super) const TYPESCRIPT: Recipe = Recipe {
     needs: &[],
     causes: &[
         Cause {
+            text: "error ts5083",
+            missing: "the extended TypeScript configuration",
+            supply: "Restore the base configuration or update extends and build again.",
+        },
+        Cause {
             text: "error ts6053",
             missing: "a file referenced by the TypeScript configuration",
             supply: "Install project dependencies with the project's package manager or restore the referenced config, then build again.",
