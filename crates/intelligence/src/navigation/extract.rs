@@ -658,11 +658,7 @@ impl Grammar {
                             || tokens && next.starts_with("::") && !next.starts_with("::<"))
                     {
                         out.rust_paths.push(n.byte);
-                    } else if self == Grammar::Rust
-                        && (derive
-                            || parent == Some("attribute")
-                            || parent == Some("scoped_identifier") && above == Some("attribute"))
-                    {
+                    } else if self == Grammar::Rust && (derive || parent == Some("attribute")) {
                         out.rust_attributes.push(n.byte);
                     } else if self == Grammar::Rust
                         && (tokens && !next.starts_with(['!', '(']) && !next.starts_with("::")

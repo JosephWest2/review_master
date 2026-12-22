@@ -1119,7 +1119,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                     .take_while(|s| s.kind() == "attribute_item")
                     .any(|s| self.source[s.byte_range()].contains("macro_export"));
         let reach = match g {
-            Grammar::Rust if exported => Reach::Public,
             Grammar::Rust => Reach::of(p, self.source),
             _ => Reach::Module,
         };

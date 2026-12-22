@@ -283,7 +283,6 @@ impl Symbols {
                             // `a as b` binds only `b`.
                             if (flat.contains("self") || !after.starts_with("::"))
                                 && !after.starts_with(" as ")
-                                && w != "as"
                             {
                                 self.rust_unread.push((scope.clone(), w.into()));
                             }

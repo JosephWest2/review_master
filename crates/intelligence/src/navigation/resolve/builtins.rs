@@ -65,16 +65,12 @@ impl Index {
     fn rust_glob_may(&self, f: &File, n: &Occurrence, name: &str) -> bool {
         let s = &f.symbols;
         let own = s.imports.iter().any(|i| i.alias == "*" && i.visible_at(n));
-        let includes = s
-            .rust_methods
-            .as_ref()
-            .is_some_and(|m| !m.includes.is_empty());
         let unread = s
             .rust_unread
             .iter()
             .any(|(r, w)| &**w == "*" && r.contains(&n.byte));
         unread
-            || f.rust_at(n.byte).glob && (!own || includes)
+            || f.rust_at(n.byte).glob && !own
             || own && !(self.rust_globs(f, n, name)).is_some_and(|e| e.lacks(rust_modules::TYPES))
     }
 
@@ -145,9 +141,6 @@ impl Index {
                     RustString::Slice { .. } if self.rust_glob_may(f, at, "str") => {
                         return None;
                     }
-                    RustString::Owned if self.rust_glob_may(f, at, "String") => {
-                        return None;
-                    }
                     // A trait on String or &mut str can win before the
                     // receiver is dereferenced or reborrowed as &str.
                     RustString::Slice { mutable }
@@ -168,7 +161,6 @@ impl Index {
             RustReceiver::Chars(pos) => {
                 let chars = &symbols.names[pos as usize];
                 return (!scope.prelude_overridden
-                    && !self.rust_glob_may(f, n, "Iterator")
                     && !extension
                     && !shadowed("Iterator", n)
                     && matches!(

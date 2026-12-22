@@ -356,20 +356,11 @@ impl Index {
                     continue;
                 }
                 found = true;
-                let lib = (g == Grammar::Rust && crates)
-                    .then(|| {
-                        self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
-                    })
-                    .flatten();
-                if let Some(lib) = lib {
+                let first = i.module.split("::").next().unwrap_or_default();
+                if g == Grammar::Rust && crates && self.rust_crate(&f.path, first).is_some() {
                     // Where the module cannot be followed, its own `use` of
                     // the name, to an item in another namespace, keeps the list.
-                    let module = match d.kind {
-                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
-                        _ => Some(other),
-                    };
-                    unfollowed |=
-                        n.role == Role::Read && module.is_some_and(|m| rust_binds(m, wanted));
+                    unfollowed |= n.role == Role::Read && rust_binds(other, wanted);
                     crossed = true;
                 }
                 if !hits
@@ -394,15 +385,10 @@ impl Index {
                 // it settles the answer, or keeps the list when it cannot. An
                 // attribute names a macro.
                 let binds = |j: &Import| {
-                    !j.local
-                        && Self::rust_outside(module, j.byte)
-                        && (j.alias == wanted || j.alias == "*")
+                    Self::rust_outside(module, j.byte) && (j.alias == wanted || j.alias == "*")
                 };
                 let export = self.rust_export(module, wanted, origin);
-                let spaces = match attribute {
-                    true => rust_modules::MACROS,
-                    false => rust_modules::spaces(f, n, statement.is_some()),
-                };
+                let spaces = rust_modules::spaces(f, n, statement.is_some());
                 // Code that compiles has the macro an attribute names.
                 let macros = !attribute || export.hits.iter().any(|(_, d)| d.kind == Kind::Macro);
                 reexported |=
@@ -477,18 +463,13 @@ impl Index {
                 .any(|(s, w)| s.contains(&n.byte) && (&**w == name || &**w == "*"))
         };
         let textual = || {
-            n.role == Role::Macro
-                && (self.candidates(f, name)).any(|(o, d)| {
-                    d.kind == Kind::Macro
-                        && self.rust_package(&o.path) == self.rust_package(&f.path)
-                })
+            n.role == Role::Macro && (self.candidates(f, name)).any(|(_, d)| d.kind == Kind::Macro)
         };
         if globs
             && !vague
             && !attribute
             && !named
             && statement.is_none()
-            && hits.is_empty()
             && !grouped()
             && !textual()
             && receiver.is_none()
@@ -498,7 +479,7 @@ impl Index {
             let found = export
                 .hits
                 .into_iter()
-                .filter(|(_, d)| takes(d) && rust_modules::space(d) & spaces != 0)
+                .filter(|(_, d)| takes(d))
                 .collect::<Vec<_>>();
             if !found.is_empty() {
                 let one = found.len() == 1 && !self.incomplete;

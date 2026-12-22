@@ -31,10 +31,7 @@ pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
         .next()
         .filter(|p| p.kind() != "expression_statement")
         .or_else(|| up.next());
-    let module = parent.is_some_and(|p| {
-        p.kind() == "source_file"
-            || p.kind() == "declaration_list" && up.next().is_some_and(|m| m.kind() == "mod_item")
-    });
+    let module = parent.is_some_and(|p| p.kind() == "source_file");
     if !module || kind == "macro_invocation" {
         return if module { 15 } else { 0 };
     }
@@ -51,11 +48,7 @@ pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
             "proc_macro" | "proc_macro_attribute" | "proc_macro_derive",
             ..,
         ] => 4,
-        [head, ..]
-            if !has(MARKS, head) && !text.contains("clippy::") && !text.contains("rustfmt::") =>
-        {
-            7
-        }
+        [head, ..] if !has(MARKS, head) && !text.contains("rustfmt::") => 7,
         _ => 0,
     }
 }

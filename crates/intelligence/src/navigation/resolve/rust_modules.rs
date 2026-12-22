@@ -45,14 +45,12 @@ pub(super) fn spaces(f: &File, n: &Occurrence, statement: bool) -> u8 {
 /// they are the whole answer. In those in `absent` nothing visible supplies
 /// the name, which proves it absent only outside `open`: the namespaces a
 /// macro or attribute in it can add items in. In any other namespace a `use`
-/// that is not followed may supply it. In `named` a `use` of the name
-/// supplies an item that was not found.
+/// that is not followed may supply it.
 pub(super) struct Export<'a> {
     pub(super) hits: Vec<Hit<'a>>,
     pub(super) sure: u8,
     pub(super) absent: u8,
     pub(super) open: u8,
-    named: u8,
 }
 
 fn spaces_of(hits: &[Hit<'_>]) -> u8 {
@@ -65,16 +63,15 @@ impl<'a> Export<'a> {
         sure: 0,
         absent: 0,
         open: ALL,
-        named: 0,
     };
 
     /// Whether these declarations answer a name in the namespaces `wanted`.
-    /// A name in any namespace has each item of that name, so the items
-    /// found answer it unless a `use` names another.
+    /// A name in a `use` imports each item of that name, so any item known
+    /// to be there answers it.
     pub(super) fn settles(&self, wanted: u8) -> bool {
         let found = spaces_of(&self.hits);
         match wanted {
-            ALL => found != 0 && found & !self.sure == 0 && self.named & !found == 0,
+            ALL => found != 0 && found & !self.sure == 0,
             _ => wanted & !(self.sure | self.absent & !self.open) == 0,
         }
     }
@@ -98,7 +95,6 @@ impl<'a> Export<'a> {
             maybe |= ALL & !glob.absent & !all;
             unseen |= glob.open & !all;
             self.open |= glob.open;
-            self.named |= glob.named & !bound;
             for hit in glob.hits.into_iter().filter(|(_, d)| space(d) & found != 0) {
                 if !self.hits.iter().any(|(_, h)| std::ptr::eq(*h, hit.1)) {
                     self.hits.push(hit);
@@ -107,7 +103,7 @@ impl<'a> Export<'a> {
         }
         let free = ALL & !bound;
         self.sure |= free & once & !unsure & !maybe & !unseen;
-        self.absent &= !once & !maybe;
+        self.absent &= !once;
         self
     }
 }
@@ -122,10 +118,9 @@ impl Index {
         let mut at = match *parts.peek()? {
             "crate" => {
                 parts.next();
-                let (root, main, _) = crate_root(self, directory(&from.path));
+                let (root, ..) = crate_root(self, directory(&from.path));
                 let (lib, bin) = (format!("{root}/lib.rs"), format!("{root}/main.rs"));
                 match (file(&lib), file(&bin)) {
-                    (_, Some(b)) if main => Some(b),
                     (Some(l), None) => Some(l),
                     (None, Some(b)) => Some(b),
                     (Some(l), Some(b)) => [l, b].into_iter().find(|f| f.path == from.path),
@@ -170,12 +165,10 @@ impl Index {
     fn rust_declares(&self, module: &File, name: &str) -> bool {
         let s = &module.symbols;
         !s.rust_module_paths
-            && (module.named(name).any(|d| {
-                d.kind == Kind::Module
-                    && d.signature.trim_end().ends_with(';')
-                    && self.rust_top(module, d)
-            }) || (s.rust_open.iter())
-                .any(|&(b, open)| open & 8 != 0 && Self::rust_outside(module, b)))
+            && (module
+                .named(name)
+                .any(|d| d.kind == Kind::Module && Self::rust_top(d))
+                || (s.rust_open.iter()).any(|&(_, open)| open & 8 != 0))
     }
 
     /// The file of `mod name;` in a module's file.
@@ -213,13 +206,10 @@ impl Index {
         }
     }
 
-    /// Whether a declaration is an item of its file's own module, outside
-    /// any inline module.
-    fn rust_top(&self, file: &File, d: &Definition) -> bool {
-        !d.local
-            && !d.type_parameter
-            && d.owner.is_none()
-            && Self::rust_outside(file, file.symbols.names[d.pos as usize].byte)
+    /// Whether a declaration is an item of a module, not a local, a
+    /// parameter or a member.
+    fn rust_top(d: &Definition) -> bool {
+        !d.local && !d.type_parameter && d.owner.is_none()
     }
 
     pub(super) fn rust_outside(file: &File, byte: u32) -> bool {
@@ -266,7 +256,7 @@ impl Index {
     ) -> Export<'a> {
         let s = &m.symbols;
         let reach = self.rust_reach(from, m).max(need);
-        if hops == 0 || *visits == 0 || s.grammar != Grammar::Rust {
+        if hops == 0 || *visits == 0 {
             return Export::UNKNOWN;
         }
         *visits -= 1;
@@ -276,17 +266,14 @@ impl Index {
             sure: 0,
             absent: ALL,
             open: 0,
-            named: 0,
         };
         for d in m.named(name) {
-            if d.kind != Kind::Macro && d.reach >= reach && self.rust_top(m, d) {
+            if d.reach >= reach && Self::rust_top(d) {
                 own.hits.push((m, d));
             }
         }
         // A `#[macro_export]` macro is an item of its crate's root.
-        if matches!(m.path.rsplit('/').next(), Some("lib.rs" | "main.rs"))
-            && crate_root(self, directory(&m.path)).0 == directory(&m.path)
-        {
+        if crate_root(self, directory(&m.path)).0 == directory(&m.path) {
             let package = self.rust_package(&m.path);
             own.hits.extend((self.candidates(m, name)).filter(|(o, d)| {
                 d.kind == Kind::Macro && d.exported && self.rust_package(&o.path) == package
@@ -296,7 +283,7 @@ impl Index {
         let mut unsure = 0;
         for j in s.imports.iter().filter(top).filter(|j| j.alias == name) {
             // `use name;` can re-export this module's `macro_rules!`.
-            let local = |d: &&Definition| d.kind == Kind::Macro && self.rust_top(m, d);
+            let local = |d: &&Definition| d.kind == Kind::Macro && Self::rust_top(d);
             let macros = m.named(&j.name).filter(local).map(|d| (m, d));
             let found = match j.module.is_empty().then(|| macros.collect::<Vec<_>>()) {
                 Some(hits) if !hits.is_empty() => Export {
@@ -304,7 +291,6 @@ impl Index {
                     sure: MACROS,
                     absent: 0,
                     open: 0,
-                    named: 0,
                 },
                 _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
                     self.rust_supply(t, &j.name, m, reach, hops - 1, visits)
@@ -312,15 +298,10 @@ impl Index {
             };
             own.absent &= found.absent;
             own.open |= found.open;
-            own.named |= found.named;
-            if found.hits.is_empty() {
-                own.named |= found.open | ALL & !found.absent;
-            }
             unsure |= spaces_of(&found.hits) & !found.sure;
             own.hits.extend(found.hits);
         }
         own.sure = spaces_of(&own.hits) & !unsure;
-        own.absent &= !own.sure;
         // A nested group at module level, which is not read, may bind it.
         let unread = s.rust_unread.iter().filter(|(r, _)| r.start == 0);
         if unread.into_iter().any(|(_, w)| &**w == name || &**w == "*") {
@@ -329,7 +310,7 @@ impl Index {
         own.open |= if s.uncertain_bindings { ALL } else { 0 };
         for &(b, open) in &s.rust_open {
             if Self::rust_outside(m, b) {
-                own.open |= open & ALL;
+                own.open |= open;
             }
         }
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
@@ -370,7 +351,6 @@ impl Index {
             sure: 0,
             absent: ALL,
             open: 0,
-            named: 0,
         };
         Some(none.globs(globs))
     }
