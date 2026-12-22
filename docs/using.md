@@ -154,8 +154,14 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
-  edits apply at once. A repository can set review defaults in `.review-master/` on its default
-  branch.
+  edits apply at once. Review Master changes only the settings you ask it to change. If the file
+  is invalid or contains an unknown key, fix it before saving settings. If it changes during a
+  save, check your edits and retry.
+- Under `[guidance]`, `instructions = { markdown = "team.md" }` reads the file beside
+  `config.toml`. Changing the instructions replaces the reference with your new text and leaves
+  `team.md` alone. Undo restores the reference and reads the file as it is now.
+- A repository can set review defaults in `.review-master/` on its default branch. Changes made
+  with `--repo` go in your own settings file.
 
 ## Limits you can meet
 

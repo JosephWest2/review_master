@@ -4785,3 +4785,72 @@ fn owner_inbox_actions_and_removal_on_both_lists() {
     home.owner("close_review", json!({"review_id":id}));
     assert_eq!(inbox()["history"][0]["review"]["status"], "closed");
 }
+
+#[test]
+fn settings_preserve_source() {
+    let h = Home::repo();
+    let path = h.config_file();
+    h.rvw(&["config", "log"]);
+    assert!(!path.exists());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let md = path.with_file_name("team.md");
+    fs::write(&md, "Café").unwrap();
+    let src = "# café\r\n[viewer]\r\ncode_ligatures  =  true # focus\r\ncode_font='Fira Code'\r\n[review]\r\nundo_ms=1_000\r\n[guidance]\r\ninstructions = { markdown = 'team.md' }";
+    h.replace_config(src);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let read = || fs::read_to_string(&path).unwrap();
+    h.owner(
+        "change_settings",
+        json!({"changes":[{"key":"viewer.code_ligatures","value":false}]}),
+    );
+    let changed = src.replace("true", "false");
+    assert_eq!(read(), changed);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let id = h.rvw(&["config", "set", "review.undo_ms=42"])["id"].to_string();
+    assert_eq!(read(), changed.replace("1_000", "42"));
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    agent.call(
+        "change_settings",
+        json!({"changes":[{"key":"viewer.code_ligatures","value":true}]}),
+    );
+    assert_eq!(read(), src.replace("1_000", "42"));
+    h.rvw(&["config", "undo", &id]);
+    assert_eq!(read(), src);
+    h.rvw(&["config", "unset", "viewer.code_font"]);
+    assert_eq!(read(), src.replace("code_font='Fira Code'\r\n", ""));
+    h.rvw(&["config", "undo"]);
+    assert_eq!(read(), src);
+    fs::write(&md, "one\ntwo").unwrap();
+    assert_eq!(h.rvw(&["guidance", "show"])["instructions"], "one\ntwo");
+    let event = h.rvw(&["config", "set", "guidance.instructions=literal"]);
+    assert_eq!(
+        read(),
+        src.replace("{ markdown = 'team.md' }", "\"literal\"")
+    );
+    assert_eq!(fs::read_to_string(&md).unwrap(), "one\ntwo");
+    assert!(!h.rvw(&["config", "log"]).to_string().contains("team.md"));
+    assert!(
+        !h.owner("settings_events", json!({"after":0}))
+            .to_string()
+            .contains("team.md")
+    );
+    drop(agent);
+    h.stop();
+    fs::write(&md, "updated").unwrap();
+    let undo = h.rvw(&["config", "undo", &event["id"].to_string()]);
+    assert_eq!(undo["changes"][0]["after"], "updated");
+    assert_eq!(read(), src);
+    for bad in ["unknown = true\n", "[invalid\n"] {
+        let text = format!("{bad}{src}");
+        h.replace_config(&text);
+        h.refused(&["config", "set", "review.undo_ms=1"]);
+        assert_eq!(read(), text);
+    }
+}

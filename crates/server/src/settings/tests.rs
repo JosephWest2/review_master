@@ -562,7 +562,7 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
         ["viewer.fold_unchanged", "viewer.split.sync_scroll"]
     );
 
-    // The next write of the file leaves the retired lines out.
+    // Retired entries are still the user’s to remove.
     let changed = call(
         Action::Change,
         json!({"changes":[{"key":"review.undo_ms","value":88}]}),
@@ -570,13 +570,13 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     .await
     .unwrap();
     assert_eq!(changed["changes"].as_array().unwrap().len(), 1);
-    assert!(named(&changed).is_empty(), "{changed}");
+    assert_eq!(named(&changed).len(), 2);
     assert_eq!(manager.snapshot().number("review.undo_ms"), 88);
     let text = std::fs::read_to_string(&config).unwrap();
-    assert!(!text.contains("fold_unchanged") && !text.contains("sync_scroll"));
+    assert!(text.contains("fold_unchanged") && text.contains("sync_scroll"));
     assert!(text.contains("non_blocking = false"));
     let listed = call(Action::SettingsList, json!({})).await.unwrap();
-    assert!(named(&listed).is_empty() && listed.get("file_error").is_none());
+    assert_eq!(named(&listed), named(&changed));
 
     // Undo of the earlier batch restores the live key and skips the retired ones.
     let undone = call(Action::Undo, json!({"id":mixed})).await.unwrap();
@@ -585,7 +585,7 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     let user = manager.snapshot().0;
     assert!(at(&user, "", "notify.non_blocking").is_null());
     assert_eq!(at(&user, "", "review.undo_ms"), 88);
-    assert!(!std::fs::read_to_string(&config).unwrap().contains("viewer"));
+    assert!(std::fs::read_to_string(&config).unwrap().contains("viewer"));
 }
 
 #[test]
@@ -605,5 +605,151 @@ fn a_user_file_skips_retired_keys_and_still_refuses_unknown_ones() {
     assert_eq!(
         retired.into_iter().collect::<Vec<_>>(),
         ["viewer.fold_unchanged", "viewer.split.sync_scroll"]
+    );
+}
+
+#[test]
+fn settings_staging_rejects_stale_or_redirected_files() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("config.toml");
+    let text = "review.undo_ms=42\n";
+    fs::write(&file, text).unwrap();
+    let changes = [json!({"scope":"","key":"review.undo_ms","new":73})];
+    let stage = |user| {
+        edit::Staged::new(
+            root,
+            Some(text.into()),
+            changes.to_vec(),
+            &Value::Null,
+            user,
+        )
+    };
+    let mut expected = User::read(root).unwrap();
+    assert!(stage(expected.clone()).is_err());
+    put(&mut expected, "", "review.undo_ms", json!(73));
+    let staged = stage(expected).unwrap();
+    let later = format!("# mine\n{text}");
+    fs::write(&file, &later).unwrap();
+    assert!(matches!(
+        staged.publish(root),
+        Err(Error::SettingsConflict(_))
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), later);
+    let original = root.join("before");
+    fs::write(&original, text).unwrap();
+    let mut expected = User::read(root).unwrap();
+    put(&mut expected, "", "review.undo_ms", json!(73));
+    let staged = stage(expected).unwrap();
+    fs::rename(&original, &file).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+    staged.publish(root).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let link = root.join("link");
+    symlink(root, &link).unwrap();
+    assert!(User::read(&link).is_err());
+    fs::remove_file(&link).unwrap();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(matches!(User::read(root), Err(Error::Invalid(_))));
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, text).unwrap();
+    let target = root.join("other");
+    fs::rename(&file, &target).unwrap();
+    symlink(&target, &file).unwrap();
+    assert!(User::read(root).is_err());
+}
+
+#[tokio::test]
+async fn settings_round_trip_dotted_inline_and_table_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| manager.execute(action, "command_line".into(), None, input);
+    std::fs::write(dir.path().join("team.md"), "old").unwrap();
+    for (text, key, value) in [
+        ("'review.undo_ms' = 0x17", "review.undo_ms", json!(12)),
+        (
+            "# top\nreview.undo_ms=1_000\ngit.files=100\nreview.require_read=false",
+            "review.undo_ms",
+            json!(57),
+        ),
+        (
+            "review = { undo_ms = 23, require_read = false }\n",
+            "review.undo_ms",
+            Value::Null,
+        ),
+        (
+            "[review]\n# preserve\nundo_ms=23",
+            "review.undo_ms",
+            Value::Null,
+        ),
+        (
+            "[review.rubric]\n'café' = 'tests'\n[viewer]\ncode_ligatures=false",
+            RUBRIC,
+            json!({"a":"b"}),
+        ),
+        (
+            "[guidance.instructions]\nmarkdown='team.md'\n",
+            "guidance.instructions",
+            json!("new"),
+        ),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        call(
+            Action::Change,
+            json!({"changes":[{"key":key,"value":value}]}),
+        )
+        .await
+        .unwrap();
+        assert_ne!(std::fs::read_to_string(&file).unwrap(), text);
+        call(Action::Undo, json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+    let text = "review.undo_ms = 4_000 # A\nviewer.code_ligatures=true # B\n";
+    std::fs::write(&file, text).unwrap();
+    call(
+        Action::Change,
+        json!({"changes":[{"key":"review.undo_ms"},{"key":"viewer.code_ligatures"}]}),
+    )
+    .await
+    .unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[tokio::test]
+async fn settings_restore_reference_when_file_or_surroundings_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let team = dir.path().join("team.md");
+    let text = "[guidance]\ninstructions = { markdown = 'team.md' }\n";
+    std::fs::write(&team, "old").unwrap();
+    std::fs::write(&file, text).unwrap();
+    let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| manager.execute(action, "command_line".into(), None, input);
+    call(
+        Action::Change,
+        json!({"changes":[{"key":"guidance.instructions","value":"new"}]}),
+    )
+    .await
+    .unwrap();
+    std::fs::write(&team, "new").unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    call(Action::Unset, json!({"setting":"guidance.instructions"}))
+        .await
+        .unwrap();
+    std::fs::write(&file, "# an unrelated comment\n[guidance]\n").unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("# an unrelated comment\n{text}")
     );
 }
