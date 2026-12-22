@@ -403,20 +403,28 @@ impl crate::Api {
                     .iter()
                     .map(|r| describe(r, &release(r), &data))
                     .collect();
-                let builds = self.builds.clone();
-                tokio::task::spawn_blocking(move || builds.restore(&data))
-                    .await
-                    .map_err(|_| Error::Panic)?;
-                let mut builds = self.builds.list(repo)?;
-                for b in builds.iter_mut().filter(|b| b.attached.is_some()) {
-                    if let Some(reason) = b.resolution.changed() {
-                        b.state = "stale";
-                        b.attached = None;
-                        b.progress.clear();
-                        b.error = Some(reason);
-                        self.viewer.index_changed(&b.repo);
-                    }
-                }
+                let api = self.clone();
+                let builds = tokio::task::spawn_blocking(move || {
+                    let filter = (!scope.is_empty()).then_some(scope.as_str());
+                    let mut entries: Vec<_> = api
+                        .builds
+                        .list(filter)?
+                        .into_iter()
+                        .map(|b| json!(b))
+                        .collect();
+                    let repos = match filter {
+                        Some(repo) => [repo.to_owned()].into(),
+                        None => crate::scip::repositories(&data),
+                    };
+                    entries.extend(
+                        repos
+                            .into_iter()
+                            .filter_map(|repo| api.attached_index(repo)),
+                    );
+                    Ok::<_, Error>(entries)
+                })
+                .await
+                .map_err(|_| Error::Panic)??;
                 json!({"indexers":indexers,"builds":builds})
             }
             InstallIndexer => {
@@ -456,6 +464,39 @@ impl crate::Api {
         })
     }
 
+    fn attached_index(&self, repo: String) -> Option<Value> {
+        let path = Path::new(&repo);
+        if path.canonicalize().ok()? != path {
+            return None;
+        }
+        let reader = self.code.reader(&repo).ok()?;
+        let snapshot = reader.snapshot("WORKTREE").ok()?;
+        let db = crate::scip::Database::open(&self.directory, &repo, &snapshot, None)?;
+        let stale = db.changed(&repo);
+        let report = db
+            .report()
+            .unwrap_or_else(|| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+        let Some(built) = db.built else {
+            return Some(
+                json!({"repo":repo, "state":"attached", "indexer":report["tool"], "attached":report}),
+            );
+        };
+        let mut b = build::Build::new(repo, recipe(&built.language)?, built.version);
+        b.id = built.id;
+        b.seconds = built.seconds;
+        b.resolution = built.resolution;
+        b.warnings = built.warnings;
+        if let Some(reason) = stale {
+            b.state = "stale";
+            b.error = Some(reason);
+            self.viewer.index_changed(&b.repo);
+        } else {
+            b.state = "attached";
+            b.attached = Some(report);
+        }
+        Some(json!(b))
+    }
+
     async fn build(
         &self,
         scope: String,
@@ -484,11 +525,7 @@ impl crate::Api {
         // since building can add files such as Cargo.lock. One already
         // attached to the tree as it is now is kept.
         let identity = resolution::identity(recipe.language, &environment);
-        // Keep the chosen file in place through selection and recording, just
-        // as when publishing a new build. Detach and replacement use this permit.
-        let imports = self.viewer.importing.clone();
-        let permit = imports.acquire_owned().await.map_err(|_| Error::Panic)?;
-        let (reader, attached, _permit) = {
+        let (reader, attached) = {
             let (code, directory, scope) =
                 (self.code.clone(), self.directory.clone(), scope.clone());
             tokio::task::spawn_blocking(move || {
@@ -509,11 +546,7 @@ impl crate::Api {
                             json!({"commit":"WORKTREE","tree":snapshot.tree()}),
                         )
                     });
-                if attached.is_some() {
-                    let target = crate::scip::path(&directory, &scope, &snapshot);
-                    crate::scip::select(&directory, &scope, &target)?;
-                }
-                anyhow::Ok((reader, attached, permit))
+                anyhow::Ok((reader, attached))
             })
             .await
             .map_err(|_| Error::Panic)?
@@ -530,6 +563,7 @@ impl crate::Api {
             if let Some(built) = built
                 && let Some(existing) = crate::indexing::recipe(&built.language)
             {
+                build.id = built.id;
                 build.resolution = built.resolution;
                 build.version = built.version;
                 build.warnings.extend(built.warnings);
@@ -546,7 +580,7 @@ impl crate::Api {
             build.state = "attached";
             build.progress = "An index is already attached to the working tree as it is".into();
             build.attached = Some(attached);
-            self.builds.record(&build)?;
+            self.builds.reused(&scope)?;
             return Ok(build);
         }
         let (build, cancel) = self.builds.start(build)?;

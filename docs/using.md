@@ -214,6 +214,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
   The window sends no shell environment.
+  The list shows the current working tree's attachment separately from a running, failed
+  or cancelled attempt. Use `--repo` to check one working tree. Without it, list checks
+  each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.

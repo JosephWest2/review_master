@@ -86,7 +86,7 @@ struct State {
     next: u64,
     stopping: bool,
     downloads: Vec<std::sync::Weak<Transfer>>,
-    /// The latest build for each repository.
+    /// Failed or cancelled attempts. Successful builds live in the attachment.
     builds: Vec<Build>,
     running: Option<(Build, Arc<Transfer>)>,
 }
@@ -104,7 +104,6 @@ impl State {
 }
 
 pub(crate) struct Builds {
-    restored: std::sync::Once,
     state: Mutex<State>,
     changed: watch::Sender<u64>,
 }
@@ -113,7 +112,6 @@ impl Default for Builds {
     fn default() -> Self {
         Self {
             state: Default::default(),
-            restored: std::sync::Once::new(),
             changed: watch::channel(0).0,
         }
     }
@@ -133,29 +131,6 @@ pub(crate) struct Plan {
 }
 
 impl Builds {
-    pub(super) fn restore(&self, directory: &Path) {
-        self.restored.call_once(|| {
-            let saved = crate::scip::summaries(directory);
-            let mut state = self.state.lock().unwrap();
-            for (repo, tree, built) in saved {
-                let Some(recipe) = super::recipe(&built.language) else {
-                    continue;
-                };
-                if state.builds.iter().any(|b| b.repo == repo)
-                    || state.running.as_ref().is_some_and(|(b, _)| b.repo == repo)
-                {
-                    continue;
-                }
-                let mut b = Build::new(repo, recipe, built.version);
-                b.state = "attached";
-                b.resolution = built.resolution;
-                b.warnings = built.warnings;
-                b.attached = Some(serde_json::json!({"commit":"WORKTREE","tree":tree}));
-                state.builds.push(b);
-            }
-        });
-    }
-
     pub(super) fn transfer(&self) -> rvw_core::Result<Arc<Transfer>> {
         self.state
             .lock()
@@ -222,7 +197,11 @@ impl Builds {
                 )))
             };
         }
-        state.next += 1;
+        // Published ids outlive this daemon and can appear beside a newer attempt.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        state.next = (state.next + 1).max(now.as_micros() as u64);
         build.id = state.next;
         let cancel = state.transfer()?;
         state.running = Some((build.clone(), cancel.clone()));
@@ -232,17 +211,9 @@ impl Builds {
         Ok((build, Some(cancel)))
     }
 
-    /// Record a finished build that never ran, such as one already attached.
-    pub(crate) fn record(&self, build: &Build) -> rvw_core::Result<()> {
+    pub(super) fn reused(&self, repo: &str) -> rvw_core::Result<()> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        state.builds.retain(|b| b.repo != build.repo);
-        if state
-            .running
-            .as_ref()
-            .is_none_or(|(b, _)| b.repo != build.repo)
-        {
-            state.builds.push(build.clone());
-        }
+        state.builds.retain(|b| b.repo != repo);
         Ok(())
     }
 
@@ -259,7 +230,9 @@ impl Builds {
             }
             if build.finished() {
                 build.started = None;
-                if let Some((done, _)) = state.running.take() {
+                if let Some((done, _)) = state.running.take()
+                    && done.state != "attached"
+                {
                     state.builds.push(done);
                 }
             }
@@ -312,6 +285,7 @@ impl Builds {
                     transfer,
                     recipe.language,
                 )?;
+                inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
@@ -368,12 +342,13 @@ impl Builds {
             .await;
         let result = match result {
             Ok(warnings) => {
-                inputs.built.warnings = warnings.clone();
                 self.update(id, |b| {
                     b.resolution = inputs.built.resolution.clone();
                     b.state = "attaching";
                     b.progress = "Attaching the index".into();
                     b.warnings.extend(warnings);
+                    inputs.built.warnings = b.warnings.clone();
+                    inputs.built.seconds = b.started.map_or(0, |s| s.elapsed().as_secs());
                 });
                 match attach(output.clone(), inputs).await {
                     Err(_) if cancel.cancelled() => Err(Outcome::Cancelled),
@@ -385,11 +360,7 @@ impl Builds {
         let dir = output.parent().unwrap().display();
         let _ = std::fs::remove_file(&output);
         self.update(id, |b| match result {
-            Ok(attached) => {
-                b.state = "attached";
-                b.progress = String::new();
-                b.attached = Some(attached);
-            }
+            Ok(_) => b.state = "attached",
             Err(Outcome::Cancelled) => b.state = "cancelled",
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),

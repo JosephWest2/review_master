@@ -103,7 +103,7 @@ struct State {
 }
 
 impl Transfer {
-    pub(super) fn cancel(&self) -> bool {
+    pub(crate) fn cancel(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.attached {
             return false;

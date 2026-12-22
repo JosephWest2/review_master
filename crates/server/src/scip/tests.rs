@@ -1635,7 +1635,10 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
     assert_ne!(a.tree(), b.tree());
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
     fs::File::open(path(&data, scope, &a))?.set_modified(later)?;
-    assert_eq!(summaries(&data)[0].1, b.tree());
+    let active = api
+        .indexing(Action::ListIndexers, String::new(), json!({}))
+        .await?;
+    assert_eq!(active["builds"][0]["attached"]["tree"], b.tree());
     fs::write(root.join("main.go"), main)?;
     let selected = api
         .indexing(
@@ -1668,26 +1671,72 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
         Ok(())
     };
     check(&api).await?;
+    let no_build = async |api: &crate::Api| -> Result<()> {
+        for filter in [scope, ""] {
+            let status = api
+                .indexing(Action::ListIndexers, filter.into(), json!({}))
+                .await?;
+            assert_eq!(status["builds"], json!([]), "{}", status["builds"]);
+        }
+        Ok(())
+    };
     api.shutdown().await;
+    // Older built indexes have their repo in inputs only.
+    for tree in [&a, &b] {
+        Connection::open(path(&data, scope, tree))?.execute_batch("DROP TABLE publication")?;
+    }
     // A copy or restore can make B look newer than the selected file.
     fs::File::open(path(&data, scope, &b))?
         .set_modified(later + std::time::Duration::from_secs(60))?;
-    // A file removed since lookup cannot replace the durable selection.
-    let old = path(&data, scope, &b);
-    let backup = old.with_extension("backup");
-    fs::rename(&old, &backup)?;
-    assert!(select(&data, scope, &old).is_err());
-    fs::rename(backup, old)?;
     let restarted = crate::Api::open(&data, 0, "b".repeat(64)).await?;
+    let global = restarted
+        .indexing(Action::ListIndexers, String::new(), json!({}))
+        .await?;
+    assert_eq!(global["builds"][0]["settings"]["GOFLAGS"], flags);
     check(&restarted).await?;
-    restarted
+    // A replacement interrupted at the final publication step leaves A in force.
+    let transfer = Arc::new(crate::indexing::Transfer::default());
+    let mut replacement = Inputs::capture(&root, a.clone(), transfer.clone(), "go")?;
+    replacement.built.resolution.capture(&root, "go", &[])?;
+    replacement.built.resolution.settings = json!({"GOFLAGS":""});
+    assert!(transfer.cancel());
+    let error = restarted
+        .attach_built(scope.into(), data.join("prebuilt.scip"), replacement)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+    check(&restarted).await?;
+    let detached = restarted
         .change_index(scope.into(), "WORKTREE".into(), None)
         .await?;
+    assert_eq!(detached["removed"], true);
+    no_build(&restarted).await?;
+    let shot = restarted.explore(json!({"path":root})).await?;
+    assert_eq!(shot["navigation"][0]["attached"], false);
     assert!(path(&data, scope, &b).exists());
-    assert!(
-        summaries(&data).is_empty(),
-        "detaching A must not promote B"
-    );
+    // Reuse B, then replace it with a manual import in the same daemon.
+    fs::write(root.join("main.go"), format!("{main}// tree B\n"))?;
+    let reused = restarted
+        .indexing(
+            Action::BuildIndex,
+            scope.into(),
+            json!({"environment":{"GOFLAGS":""}}),
+        )
+        .await?;
+    assert_eq!(reused["build"]["attached"]["tree"], b.tree());
+    restarted
+        .change_index(
+            scope.into(),
+            "WORKTREE".into(),
+            Some(data.join("prebuilt.scip")),
+        )
+        .await?;
+    let manual = restarted
+        .indexing(Action::ListIndexers, String::new(), json!({}))
+        .await?;
+    assert_eq!(manual["builds"].as_array().unwrap().len(), 1);
+    assert_eq!(manual["builds"][0]["attached"]["tree"], b.tree());
+    assert!(manual["builds"][0]["settings"].is_null());
     restarted.shutdown().await;
     Ok(())
 }

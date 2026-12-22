@@ -218,13 +218,19 @@ impl Run {
         let start = Build::new("repo".into(), self.recipe, "1".into());
         let (build, cancel) = self.builds.start(start).ok().unwrap();
         let plan = self.plan(memory, time);
+        let (published, result) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(self.builds.clone().run(
             build.id,
             cancel.unwrap(),
             plan,
-            |file, _| async move {
+            move |file, inputs| async move {
                 let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
-                Ok(json!({"bytes":size}))
+                let mut report = build;
+                report.state = "attached";
+                report.warnings = inputs.built.warnings;
+                report.attached = Some(json!({"bytes":size}));
+                assert!(published.send(report).is_ok());
+                Ok(Value::Null)
             },
         ));
         if let Some(after) = cancel_after {
@@ -232,7 +238,12 @@ impl Run {
             assert!(self.builds.cancel("repo").unwrap().is_some());
         }
         task.await.unwrap();
-        self.builds.list(Some("repo")).unwrap().pop().unwrap()
+        let mut attempts = self.builds.list(Some("repo")).unwrap();
+        if let Ok(report) = result.await {
+            assert!(attempts.is_empty());
+            return report;
+        }
+        attempts.pop().unwrap()
     }
 }
 
@@ -368,9 +379,7 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     let builds = Builds::default();
     let request = || Build::new("repo".into(), &RECIPES[0], "1".into());
     let (running, _) = builds.start(request()).unwrap();
-    let mut cached = request();
-    cached.state = "attached";
-    builds.record(&cached).unwrap();
+    builds.reused("repo").unwrap();
     let (joined, cancel) = builds.start(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -659,6 +668,7 @@ async fn a_script_build_uses_private_node_and_keeps_the_first_language() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path().canonicalize().unwrap();
     let scope = root.to_str().unwrap().to_owned();
+    std::fs::write(root.join(".gitignore"), "base.json\n").unwrap();
     std::fs::write(root.join("package.json"), "{}").unwrap();
     std::fs::write(root.join("pyproject.toml"), "").unwrap();
     std::fs::write(root.join("a.js"), "fn add() {}\nfn go() { add() }\n").unwrap();
@@ -779,6 +789,8 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
                 .unwrap();
             let failed = &result["builds"][0];
             assert_eq!(failed["state"], "failed");
+            assert_eq!(result["builds"][1]["state"], "attached");
+            assert_eq!(result["builds"][1]["settings"], json!({"VIRTUAL_ENV":null}));
             let message = failed["error"].as_str().unwrap();
             assert!(
                 message.contains(env["VIRTUAL_ENV"].as_str().unwrap()),
@@ -981,6 +993,7 @@ async fn go_workspace_keeps_checksum_writes_out_of_the_checkout() -> anyhow::Res
     git(&["add", "custom.work.sum"]);
     git(&["add", "custom.work"]);
     git(&["commit", "-qm", "alternate workspace"]);
+    fs::write(root.join(".git/info/exclude"), "go.work.sum\n")?;
     // A local Go stand-in models offline package loading and its checksum
     // write. Both commands must see exactly the same relocated workspace.
     let go = data.path().join("go");
@@ -1116,13 +1129,6 @@ test -s "$GOWORK.sum"
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(git(&["status", "--porcelain"]), "");
     assert!(!Path::new(fs::read_to_string(data.path().join("work"))?.trim()).exists());
-    // A first list can arrive after a new build has already started.
-    let fresh = Builds::default();
-    let (running, _) = fresh.start(Build::new(repo.clone(), recipe, "2".into()))?;
-    fresh.restore(data.path());
-    let active = fresh.list(Some(&repo))?;
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].id, running.id);
     let list = async |api: &crate::Api, flags: &str, expected: &str| -> anyhow::Result<()> {
         let args = json!({"wait":true,"environment":{"PATH":data.path(),"GOFLAGS":flags}});
         let state = api
@@ -1165,14 +1171,29 @@ test -s "$GOWORK.sum"
     list(&api, flags, flags).await?;
     assert_eq!(git(&["status", "--porcelain"]), "");
     open(&api, flags).await?;
+    // A later failure leaves both its own diagnostic and the active settings visible.
+    api.indexing(
+        Action::BuildIndex,
+        repo.clone(),
+        json!({"environment":{"PATH":data.path(),"GOWORK":absent}}),
+    )
+    .await?;
+    let failed = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({"wait":true}))
+        .await?;
+    assert_eq!(failed["builds"][0]["state"], "failed");
+    assert_eq!(failed["builds"][1]["settings"]["GOFLAGS"], flags);
+    open(&api, flags).await?;
     let kept = api.indexing(Action::BuildIndex, repo.clone(), args).await?;
     assert_eq!(kept["build"]["state"], "attached");
     assert_eq!(kept["build"]["settings"]["GOFLAGS"], flags);
+    list(&api, flags, flags).await?;
     api.shutdown().await;
     let api = crate::Api::open(data.path(), 0, "c".repeat(64)).await?;
     open(&api, flags).await?;
     list(&api, "", flags).await?;
-    for path in [data.path().join("go.env"), root.join("custom.work")] {
+    {
+        let path = data.path().join("go.env");
         fs::write(&path, "changed")?;
         let stale = api
             .indexing(Action::ListIndexers, repo.clone(), json!({}))
@@ -1186,6 +1207,14 @@ test -s "$GOWORK.sum"
         );
         fs::remove_file(path)?;
     }
+    // A tracked workspace change selects a different tree entirely.
+    fs::write(root.join("custom.work"), "changed")?;
+    let changed = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({}))
+        .await?;
+    assert_eq!(changed["builds"], json!([]));
+    let opened = api.explore(json!({"path":root})).await?;
+    assert_eq!(opened["navigation"][0]["attached"], false);
     api.shutdown().await;
     Ok(())
 }

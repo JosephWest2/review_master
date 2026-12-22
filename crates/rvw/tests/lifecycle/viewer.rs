@@ -865,6 +865,23 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     );
     assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
 
+    // Detach through each interface and immediately ask both, without restarting.
+    for via_mcp in [false, true] {
+        let removed = if via_mcp {
+            mcp.call("detach_index", json!({"repo":repo,"commit":"WORKTREE"}))
+        } else {
+            index(&["detach", "WORKTREE"])
+        };
+        assert_eq!(removed["removed"], true);
+        assert_eq!(index(&["list"])["builds"], json!([]));
+        assert_eq!(
+            mcp.call("list_indexers", json!({"repo":repo}))["builds"],
+            json!([])
+        );
+        index(&["build"]);
+        assert_eq!(settle(&mut mcp)["state"], "attached");
+    }
+
     // The installed program belongs to the language, even across callers.
     assert_eq!(
         mcp.call("remove_indexer", json!({"language":"rust"}))["removed"],

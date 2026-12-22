@@ -27,6 +27,10 @@ fn manifest(name: &str) -> bool {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Built {
+    #[serde(default)]
+    pub id: u64,
+    #[serde(default)]
+    pub seconds: u64,
     pub language: String,
     pub version: String,
     pub warnings: Vec<String>,
@@ -198,6 +202,15 @@ impl Inputs {
 }
 
 impl Database {
+    pub(crate) fn report(&self) -> Option<Value> {
+        let reader = self.reader.lock().ok()?;
+        let text: String = reader
+            .conn
+            .query_row("SELECT report FROM publication", [], |r| r.get(0))
+            .ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
     pub(crate) fn current(&self, scope: &str) -> bool {
         self.changed(scope).is_none()
     }
@@ -248,33 +261,19 @@ impl Database {
     }
 }
 
-// Only repositories built before selections were recorded need the mtime fallback.
-// Never substitute another tree if the selected attachment has disappeared.
-pub(crate) fn summaries(directory: &Path) -> Vec<(String, String, Built)> {
-    let mut files: Vec<_> = fs::read_dir(directory.join("scip"))
+// Only discover repository names here. The current snapshot chooses the index.
+pub(crate) fn repositories(directory: &Path) -> std::collections::BTreeSet<String> {
+    fs::read_dir(directory.join("scip"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|s| s == "sqlite"))
-        .collect();
-    files.sort_by_cached_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
-    files
-        .into_iter()
         .filter_map(|path| {
             let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            let (repo, tree, build): (String, _, _) = conn
-                .query_row("SELECT repo, tree, build FROM inputs", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
-                })
-                .ok()?;
-            let latest = selection(directory, &repo);
-            if latest.try_exists().ok()?
-                && fs::read(latest).ok()? != path.file_name()?.as_encoded_bytes()
-            {
-                return None;
-            }
-            Some((repo, tree, serde_json::from_str(&build).ok()?))
+            conn.query_row("SELECT repo FROM publication", [], |r| r.get(0))
+                .or_else(|_| conn.query_row("SELECT repo FROM inputs", [], |r| r.get(0)))
+                .ok()
         })
         .collect()
 }

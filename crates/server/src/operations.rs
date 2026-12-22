@@ -146,7 +146,7 @@ operations! {
         &["repo","commit"], &[], &["commit","tree","removed"];
     BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. The indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
         &["repo"], &["language","environment"], &["build"];
-    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the latest index build for each repository. Set wait to hold until a running build finishes, for up to a minute.",
+    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the index attached to each current working tree. A running, failed or cancelled attempt is listed separately. Set wait to hold until a running build finishes, for up to a minute.",
         &[], &["repo","wait","environment"], &["indexers","builds"];
     CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository. Processes that leave the group can continue. The parser's answers stay.",
         &["repo"], &[], &["build"];

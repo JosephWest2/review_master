@@ -3,7 +3,7 @@
 mod display;
 mod import;
 mod inputs;
-pub(crate) use inputs::{Inputs, summaries};
+pub(crate) use inputs::{Inputs, repositories};
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -41,22 +41,6 @@ pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
         .join(format!("v1-{}.sqlite", key.finalize().to_hex()))
 }
 
-fn selection(root: &Path, scope: &str) -> PathBuf {
-    root.join("scip")
-        .join(format!("{}.latest", blake3::hash(scope.as_bytes())))
-}
-
-// A cache hit selects an immutable attachment without modifying its database.
-pub(crate) fn select(root: &Path, scope: &str, target: &Path) -> Result<()> {
-    let latest = selection(root, scope);
-    let tmp = tempfile::NamedTempFile::new_in(latest.parent().unwrap())?;
-    fs::write(tmp.path(), target.file_name().unwrap().as_encoded_bytes())?;
-    tmp.as_file().sync_all()?;
-    ensure!(target.is_file(), "Index was removed. Build again.");
-    tmp.persist(latest)?;
-    Ok(())
-}
-
 pub(crate) fn change(
     root: &Path,
     scope: &str,
@@ -80,6 +64,17 @@ pub(crate) fn change(
             inputs.check_saved(snapshot)?;
         }
         let stats = import::compile(input, reader, snapshot, tmp.path())?;
+        result["documents"] = json!(stats.documents);
+        result["occurrences"] = json!(stats.occurrences);
+        result["tool"] = json!(stats.tool);
+        // Each is "path: reason". Ten show the pattern; the count is exact.
+        result["skipped"] = json!(stats.skipped.len());
+        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+        // Save the report with the index. Publishing both takes one rename.
+        Connection::open(tmp.path())?.execute(
+            "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
+            params![scope, result.to_string()],
+        )?;
         if let Some(inputs) = inputs {
             let now = reader.snapshot("WORKTREE")?;
             ensure!(
@@ -91,16 +86,9 @@ pub(crate) fn change(
         tmp.as_file().sync_all()?;
         if let Some(inputs) = inputs {
             inputs.transfer.attach(tmp, &target)?;
-            select(root, scope, &target)?;
         } else {
             tmp.persist(target)?;
         }
-        result["documents"] = json!(stats.documents);
-        result["occurrences"] = json!(stats.occurrences);
-        result["tool"] = json!(stats.tool);
-        // Each is "path: reason". Ten show the pattern; the count is exact.
-        result["skipped"] = json!(stats.skipped.len());
-        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
     } else {
         result["removed"] = json!(match fs::remove_file(target) {
             Ok(()) => true,
