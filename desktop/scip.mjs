@@ -384,8 +384,10 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.doesNotMatch(await page.locator(".peek").textContent(), /\bSCIP\b/);
     await press("Escape");
     await page.locator(".peek").waitFor({ state: "hidden" });
+    const beforeHover = requests.length;
     await point(page, "remote()", "remote");
     await card.filter({ hasText: "Sends work to another process." }).waitFor();
+    assert.equal(requests.length, beforeHover, "cached hover made a navigation request");
     assert.equal(await card.locator(".provenance").textContent(), "External");
     assert.doesNotMatch(await card.textContent(), /\bSCIP\b/);
     const unrelated = await point(page, "obj.only", "only");

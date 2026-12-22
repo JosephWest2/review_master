@@ -880,7 +880,9 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // A generated module is missing from the saved tree but can change
     // the resolution of names in it. Even the reader's warm cache must yield.
     fs::write(repo.join("generated.rs"), "pub use crate::b::pick;").unwrap();
-    assert!(open().contains("rvw index build"));
+    let stale = open();
+    assert!(stale.contains("rvw index build"), "{stale}");
+    assert!(stale.contains("generated.rs"), "{stale}");
     let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
     assert_ne!(answer["answer"]["badge"], "scip", "{answer}");
     let start_build = |agent: &mut Agent| {

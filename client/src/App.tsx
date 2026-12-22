@@ -1419,6 +1419,15 @@ export function App() {
     window.addEventListener("focus", seenLauncher);
     document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
+    window.addEventListener(
+      "focus",
+      () => {
+        const links = viewer()?.rows.links;
+        if (links?.attachment("head") || links?.attachment("base"))
+          links.invalidate();
+      },
+      { signal: controller.signal },
+    );
     stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
       refreshIndexes(viewer(), !repo || repo === scope());
     });

@@ -1445,3 +1445,128 @@ fn changed_ignored_inputs_invalidate_script_and_go_exports() {
         assert!(error.to_string().contains("Build again"), "{error}");
     }
 }
+
+#[tokio::test]
+async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()> {
+    let f = Fixture::new(&[
+        (".gitignore", "node_modules\n"),
+        ("main.ts", "import { choose } from 'lib';\nchoose();\n"),
+        ("left.ts", "export function choose() {}\n"),
+        ("right.ts", "export function choose() {}\n"),
+        (
+            "tsconfig.json",
+            r#"{"extends":"./node_modules/config/base.json","references":[{"path":"../shared"}]}"#,
+        ),
+    ]);
+    let dir = f.dir.path().canonicalize()?;
+    let root = dir.join("source");
+    let scope = root.to_str().unwrap();
+    let base = root.join("node_modules/config/base.json");
+    let external = dir.join("base.json");
+    let reference = dir.join("shared/tsconfig.json");
+    fs::create_dir_all(base.parent().unwrap())?;
+    fs::create_dir_all(reference.parent().unwrap())?;
+    let mapping = |side: &str| {
+        json!({"compilerOptions":{"paths":{"lib":[format!("../../{side}.ts")]}}}).to_string()
+    };
+    fs::write(&base, mapping("left"))?;
+    fs::write(&reference, r#"{"extends":"../base.json"}"#)?;
+    fs::write(&external, "{}")?;
+    let script = dir.join("script.cjs");
+    fs::write(&script, "")?;
+    let report = dir.join("inputs");
+    // Use the same TypeScript API from make client, without downloading an indexer.
+    let server = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let capture = || -> Result<Inputs> {
+        let mut inputs =
+            Inputs::capture(&root, f.snapshot.clone(), Default::default(), "typescript")?;
+        inputs.built.resolution.capture(&root, "typescript", &[])?;
+        let result = std::process::Command::new("node")
+            .current_dir(&root)
+            .env("NODE_PATH", server.join("../../client/node_modules"))
+            .env("RVW_CONFIGS", &report)
+            .arg("--require")
+            .arg(server.join("src/indexing/configs.cjs"))
+            .arg(&script)
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        inputs.built.resolution.files = serde_json::from_slice(&fs::read(&report)?)?;
+        Ok(inputs)
+    };
+    let id = "scip-typescript npm . . `left.ts`/choose().";
+    let docs = [
+        doc("main.ts", vec![record(id, false, &[1, 0, 6])]),
+        doc("left.ts", vec![record(id, true, &[0, 16, 22])]),
+    ];
+    let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
+    let api = crate::Api::open(&dir, 0, "a".repeat(64)).await?;
+    let before = capture()?;
+    fs::write(&external, r#"{"compilerOptions":{"strict":true}}"#)?;
+    let err = api
+        .attach_built(scope.into(), file.clone(), before)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("changed while") && err.contains("base.json"),
+        "{err}"
+    );
+    api.attach_built(scope.into(), file, capture()?).await?;
+    let db = Database::open(&dir, scope, &f.snapshot, None).unwrap();
+    assert!(db.reusable(scope, &f.snapshot));
+    fs::write(&external, "{}")?;
+    assert!(!db.reusable(scope, &f.snapshot));
+    fs::write(&external, r#"{"compilerOptions":{"strict":true}}"#)?;
+    let mut legacy = Database::open(&dir, scope, &f.snapshot, None).unwrap();
+    legacy
+        .built
+        .as_mut()
+        .unwrap()
+        .resolution
+        .environment
+        .clear();
+    assert!(!legacy.current(scope));
+    let shot = api.explore(json!({"repo":root})).await?;
+    let nav = Navigation {
+        api,
+        exploration: shot["exploration_id"].clone(),
+        path: "main.ts".into(),
+    };
+    nav.refreshed("head").await?;
+    let first = nav.point("head", "definition", 2, 2).await?;
+    assert_eq!(first["answer"]["target"]["path"], "left.ts", "{first}");
+    assert_eq!(first["answer"]["badge"], "scip");
+    let event = |n| {
+        nav.api
+            .viewer_events(1, json!({"view":"test","version":0,"after":0,"indexes":n}))
+    };
+    let version = event(0).await?["indexes"].as_u64().unwrap();
+    fs::write(&base, mapping("right"))?;
+    let stale = nav.point("head", "definition", 2, 2).await?;
+    assert!(stale["attachment"].is_null(), "{stale}");
+    assert_eq!(
+        stale["answer"]["targets"].as_array().map(Vec::len),
+        Some(2),
+        "{stale}"
+    );
+    let changed = event(version).await?;
+    assert_eq!(changed["index_repo"], scope);
+    assert_eq!(changed["indexes"], version + 1);
+    assert!(nav.refreshed("head").await?["attachment"].is_null());
+    assert_eq!(event(version + 1).await?["indexes"], version + 1);
+    assert!(db.changed(scope, None).unwrap().contains("base.json"));
+    let opened = nav.api.explore(json!({"path":root})).await?;
+    assert_eq!(opened["navigation"][0]["attached"], false, "{opened}");
+    assert!(
+        opened["navigation"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("base.json")
+    );
+    nav.api.shutdown().await;
+    Ok(())
+}

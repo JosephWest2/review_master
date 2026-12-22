@@ -200,6 +200,17 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   to build again. Cargo can create a new lock file. An edit to an ignored source that is
   undone during indexing can still leave a wrong jump marked **SCIP**. If an indexed
   generated file outside the saved tree changes later, the reader falls back to the parser.
+- Review Master rechecks resolution inputs when it serves links, definitions or uses, reports
+  navigation or build status, and refreshes indexed links on window focus. Hover uses cached
+  links. An edit while a file stays open takes effect at the next check. An out-of-date index
+  gives way to the parser. Rebuild with `rvw index build`.
+- TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
+  manager install markers. Python checks the active virtual environment, interpreter, package
+  names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
+  manifest, toolchain and Go settings. Build and list compare the caller's environment, including
+  Go target and build flags. A browser cannot see changes in an unrelated shell.
+  A hand edit inside an unexported installed package or the Go module cache that leaves names,
+  versions and install markers unchanged can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.

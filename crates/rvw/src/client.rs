@@ -67,8 +67,10 @@ pub async fn call(
 ) -> Result<Value> {
     // The daemon keeps a short environment. A build uses the caller's
     // toolchain, the way a build in the caller's own shell would.
-    if matches!(op.action, Action::BuildIndex | Action::InstallIndexer)
-        && let Some(fields) = args.as_object_mut()
+    if matches!(
+        op.action,
+        Action::BuildIndex | Action::InstallIndexer | Action::ListIndexers
+    ) && let Some(fields) = args.as_object_mut()
         && !fields.contains_key("environment")
     {
         let mut found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT

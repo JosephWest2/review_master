@@ -30,7 +30,8 @@ pub(crate) struct Built {
     pub language: String,
     pub version: String,
     pub warnings: Vec<String>,
-    pub python_environment: Option<String>,
+    #[serde(default)]
+    pub resolution: crate::indexing::Resolution,
 }
 
 pub(crate) struct Inputs {
@@ -124,6 +125,9 @@ impl Inputs {
         docs: &[String],
         db: &Path,
     ) -> Result<()> {
+        if let Some(reason) = self.built.resolution.changed(None) {
+            anyhow::bail!("{CHANGED} {reason}");
+        }
         if self.built.language != "rust" {
             ensure!(
                 self.saved.tree() == snapshot.tree()
@@ -191,10 +195,24 @@ impl Inputs {
 
 impl Database {
     pub(crate) fn current(&self, scope: &str) -> bool {
+        self.changed(scope, None).is_none()
+    }
+
+    pub(crate) fn changed(&self, scope: &str, env: Option<&String>) -> Option<String> {
+        if let Some(built) = &self.built {
+            if built.language != "rust" && built.resolution.environment.is_empty() {
+                return Some("Index out of date. Rebuild to check dependencies.".into());
+            }
+            if let Some(reason) = built.resolution.changed(env) {
+                return Some(reason);
+            }
+        }
+        let root = Path::new(scope);
         self.extra
+            .as_ref()?
             .iter()
-            .flatten()
-            .all(|(name, expected)| digest(Path::new(scope), name).as_ref().ok() == Some(expected))
+            .find(|(name, expected)| digest(root, name).as_ref().ok() != Some(*expected))
+            .map(|(name, _)| format!("Index out of date. {name} changed. Rebuild."))
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {

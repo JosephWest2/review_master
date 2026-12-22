@@ -5,6 +5,8 @@
 mod build;
 mod install;
 mod languages;
+mod resolution;
+pub(crate) use resolution::Resolution;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +34,12 @@ pub const ENVIRONMENT: &[&str] = &[
     "PATH",
     "RUSTUP_HOME",
     "CARGO_HOME",
+    "GOARCH",
+    "GOOS",
+    "GOFLAGS",
+    "GOWORK",
+    "GOENV",
+    "CGO_ENABLED",
     "GOPATH",
     "GOMODCACHE",
     "GOROOT",
@@ -332,8 +340,11 @@ impl crate::Api {
             ..Default::default()
         };
         if let Ok((head, _)) = reader.saved(&revision) {
-            let db = crate::scip::Database::open(&self.directory, repo, &head, None)
-                .filter(|db| db.current(repo));
+            let db = crate::scip::Database::open(&self.directory, repo, &head, None);
+            let stale = db.as_ref().and_then(|db| self.viewer.stale(repo, db));
+            if stale.is_some() {
+                self.viewer.index_changed(repo);
+            }
             for r in RECIPES.iter().filter(|r| {
                 r.markers.iter().any(|m| head.files().contains_key(*m))
                     || (payload["head"]["live"] == true && r.present(Path::new(repo)))
@@ -342,7 +353,11 @@ impl crate::Api {
                     .as_ref()
                     .is_some_and(|db| db.built.as_ref().is_none_or(|b| b.language == r.language));
                 let mut entry = json!({"language":r.language,"attached":attached});
-                if db.is_none() {
+                if attached && let Some(reason) = &stale {
+                    entry["attached"] = json!(false);
+                    entry["reason"] = json!(reason);
+                }
+                if db.is_none() || (attached && stale.is_some()) {
                     entry["guidance"] = self.settings().value("guidance.navigation");
                 }
                 if !attached && db.is_some() {
@@ -385,7 +400,24 @@ impl crate::Api {
                     .iter()
                     .map(|r| describe(r, &release(r), &data))
                     .collect();
-                json!({"indexers":indexers,"builds":self.builds.list(repo)?})
+                let mut builds = self.builds.list(repo)?;
+                for b in builds.iter_mut().filter(|b| b.attached.is_some()) {
+                    let current = (v["environment"].is_object()
+                        && matches!(b.language, "go" | "python"))
+                    .then(|| resolution::identity(b.language, &environment));
+                    if let Some(env) = &current {
+                        let mut envs = self.viewer.environments.lock().unwrap();
+                        envs.insert(b.repo.clone(), env.clone());
+                    }
+                    if let Some(reason) = b.resolution.changed(current.as_ref()) {
+                        b.state = "stale";
+                        b.attached = None;
+                        b.progress.clear();
+                        b.error = Some(reason);
+                        self.viewer.index_changed(&b.repo);
+                    }
+                }
+                json!({"indexers":indexers,"builds":builds})
             }
             InstallIndexer => {
                 let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
@@ -451,7 +483,7 @@ impl crate::Api {
         // An index attaches to the working tree as it is when the build ends,
         // since building can add files such as Cargo.lock. One already
         // attached to the tree as it is now is kept.
-        let python = python_environment(&environment);
+        let identity = resolution::identity(recipe.language, &environment);
         let (reader, attached) = {
             let (code, directory, scope) =
                 (self.code.clone(), self.directory.clone(), scope.clone());
@@ -462,9 +494,9 @@ impl crate::Api {
                     .filter(|db| db.reusable(&scope, &snapshot))
                     .filter(|db| {
                         db.built.as_ref().is_none_or(|b| {
-                            b.language != "python"
-                                || recipe.language != "python"
-                                || b.python_environment == python
+                            b.language != recipe.language
+                                || b.language == "rust"
+                                || b.resolution.environment == identity
                         })
                     })
                     .map(|db| {
@@ -490,6 +522,7 @@ impl crate::Api {
             if let Some(built) = built
                 && let Some(existing) = crate::indexing::recipe(&built.language)
             {
+                build.resolution = built.resolution;
                 build.version = built.version;
                 build.warnings.extend(built.warnings);
                 if existing.language != recipe.language {
@@ -505,6 +538,7 @@ impl crate::Api {
             build.state = "attached";
             build.progress = "An index is already attached to the working tree as it is".into();
             build.attached = Some(attached);
+            self.viewer.environments.lock().unwrap().remove(&scope);
             self.builds.record(&build)?;
             return Ok(build);
         }

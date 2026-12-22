@@ -680,6 +680,11 @@ async fn a_script_build_uses_private_node_and_keeps_the_first_language() {
             "node/bin/node",
             br#"#!/bin/sh
 set -e
+if [ "$1" = --require ]; then
+    test -s "$2"
+    printf '{"%s/base.json":""}' "$PWD" > "$RVW_CONFIGS"
+    shift 2
+fi
 test -f "$1"
 test "$2" = index
 test "$3" = --output
@@ -727,7 +732,47 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
                 .unwrap();
             assert_eq!(kept["build"]["language"], "typescript");
             assert_eq!(kept["build"]["state"], "attached");
+            std::fs::write(root.join("base.json"), "{}").unwrap();
+            let stale = api
+                .indexing(Action::ListIndexers, scope.clone(), json!({}))
+                .await
+                .unwrap();
+            let stale = &stale["builds"][0];
+            assert_eq!(stale["state"], "stale", "{stale}");
+            assert!(stale["error"].as_str().unwrap().contains("base.json"));
+            assert!(stale["attached"].is_null());
             api.change_index(scope.clone(), "WORKTREE".into(), None)
+                .await
+                .unwrap();
+        } else {
+            let env = json!({"VIRTUAL_ENV":data.path().join("other")});
+            let stale = api
+                .indexing(
+                    Action::ListIndexers,
+                    scope.clone(),
+                    json!({"environment":env}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stale["builds"][0]["state"], "stale");
+            let opened = api.explore(json!({"path":root})).await.unwrap();
+            let python = opened["navigation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["language"] == "python")
+                .unwrap();
+            assert_eq!(python["attached"], false, "{python}");
+            let request = api
+                .indexing(
+                    Action::BuildIndex,
+                    scope.clone(),
+                    json!({"language":"python","environment":env}),
+                )
+                .await
+                .unwrap();
+            assert_ne!(request["build"]["state"], "attached");
+            api.indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
                 .await
                 .unwrap();
         }
@@ -791,8 +836,68 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
             "{build}"
         );
         let go = data.path().join("go");
-        std::fs::write(&go,"#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\necho 'module lookup disabled' >&2\nexit 1").unwrap();
+        std::fs::write(&go,"#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{}'; exit; fi\necho 'module lookup disabled' >&2\nexit 1").unwrap();
         std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     api.shutdown().await;
+}
+
+#[test]
+fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow::Result<()> {
+    use std::fs;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let bin = root.join("bin");
+    let packages = root.join("lib/python3.12/site-packages");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir_all(&packages)?;
+    fs::create_dir_all(root.join("node_modules"))?;
+    fs::create_dir_all(root.join("vendor"))?;
+    fs::create_dir(packages.join("sample-1.0.dist-info"))?;
+    let env = vec![
+        ("VIRTUAL_ENV".into(), root.to_str().unwrap().into()),
+        ("PATH".into(), bin.to_str().unwrap().into()),
+    ];
+    fs::write(bin.join("go"), "go executable")?;
+    fs::set_permissions(bin.join("go"), fs::Permissions::from_mode(0o755))?;
+    for (language, path) in [
+        ("typescript", "node_modules/.package-lock.json"),
+        ("typescript", "node_modules/.modules.yaml"),
+        ("typescript", "node_modules/.yarn-state.yml"),
+        ("typescript", "yarn.lock"),
+        ("python", "pyvenv.cfg"),
+        ("python", "bin/python"),
+        ("python", "lib/python3.12/site-packages/local.pth"),
+        ("go", "go.mod"),
+        ("go", "go.sum"),
+        ("go", "go.work"),
+        ("go", "vendor/modules.txt"),
+        ("go", "bin/go"),
+    ] {
+        fs::write(root.join(path), "before")?;
+        let mut inputs = Resolution::default();
+        inputs.capture(root, language, &env)?;
+        assert_eq!(inputs.changed(None), None);
+        fs::write(root.join(path), "updated")?;
+        assert!(inputs.changed(None).is_some(), "{path}");
+    }
+    let mut python = Resolution::default();
+    python.capture(root, "python", &env)?;
+    fs::rename(
+        packages.join("sample-1.0.dist-info"),
+        packages.join("sample-1.1.dist-info"),
+    )?;
+    assert!(python.changed(None).unwrap().contains("site-packages"));
+    let mut go = Resolution::default();
+    go.capture(root, "go", &env)?;
+    for name in ["GOOS", "GOARCH", "GOFLAGS", "GOWORK"] {
+        let mut other = env.clone();
+        other.push((name.into(), "-tags=other".into()));
+        assert!(
+            go.changed(Some(&resolution::identity("go", &other)))
+                .is_some(),
+            "{name}"
+        );
+    }
+    Ok(())
 }

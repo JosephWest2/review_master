@@ -38,6 +38,8 @@ pub(crate) struct Build {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attached: Option<Value>,
     #[serde(skip)]
+    pub(super) resolution: super::Resolution,
+    #[serde(skip)]
     started: Option<Instant>,
 }
 
@@ -57,6 +59,7 @@ impl Build {
             supply: None,
             warnings: vec![],
             attached: None,
+            resolution: Default::default(),
             started: Some(Instant::now()),
         }
     }
@@ -281,9 +284,10 @@ impl Builds {
                     recipe.language,
                 )?;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
-                if recipe.language == "python" {
-                    inputs.built.python_environment = super::python_environment(&env);
-                }
+                inputs
+                    .built
+                    .resolution
+                    .capture(&root, recipe.language, &env)?;
                 anyhow::Ok((program, inputs))
             }
         });
@@ -324,6 +328,7 @@ impl Builds {
                 id,
                 &cancel.notify,
                 &program,
+                &mut inputs.built.resolution,
                 recipe,
                 &root,
                 &output,
@@ -336,6 +341,7 @@ impl Builds {
             Ok(warnings) => {
                 inputs.built.warnings = warnings.clone();
                 self.update(id, |b| {
+                    b.resolution = inputs.built.resolution.clone();
                     b.state = "attaching";
                     b.progress = "Attaching the index".into();
                     b.warnings.extend(warnings);
@@ -387,6 +393,7 @@ impl Builds {
         id: u64,
         cancel: &Notify,
         program: &Path,
+        resolution: &mut super::Resolution,
         recipe: &'static Recipe,
         root: &Path,
         output: &Path,
@@ -398,6 +405,13 @@ impl Builds {
         let mut command = tokio::process::Command::new(program);
         let mut warnings = vec![];
         let mut configs = vec![];
+        let mut trace = None;
+        if recipe.language == "typescript" {
+            let hook = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+            std::fs::write(hook.path(), include_str!("configs.cjs"))?;
+            command.arg("--require").arg(hook.path());
+            configs.push(hook);
+        }
         let mut config = |value| {
             let file = private_config(output, value)?;
             let path = file.path().to_owned();
@@ -417,18 +431,42 @@ impl Builds {
             "go" => {
                 // scip-go can exit successfully with unresolved packages.
                 // Check the same package set, without fetching missing modules.
-                let mut check = tokio::process::Command::new("go");
-                configure(&mut check);
-                for cmd in [&mut check, &mut command] {
+                let remaining = || time.saturating_sub(start.elapsed());
+                let offline = |cmd: &mut tokio::process::Command| {
+                    configure(cmd);
                     cmd.env("GOPROXY", "off")
                         .env("GONOPROXY", "none")
                         .env("GOTOOLCHAIN", "local");
+                };
+                let go = async |args: &[&str]| -> Result<Value, Outcome> {
+                    let out = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+                    let mut cmd = tokio::process::Command::new("go");
+                    offline(&mut cmd);
+                    cmd.args(args).stdout(out.reopen()?);
+                    let (ok, log) = self
+                        .run_command(id, cancel, recipe, cmd, memory, remaining())
+                        .await?;
+                    if !ok {
+                        return Err(Outcome::Failed(format!("Go setup failed. {}", log.tail())));
+                    }
+                    serde_json::from_reader(out.reopen()?)
+                        .map_err(|e| Outcome::Failed(e.to_string()))
+                };
+                let info = go(&["env", "-json", "GOENV", "GOWORK", "GOFLAGS"]).await?;
+                for name in ["GOENV", "GOWORK"] {
+                    if let Some(file) = info[name].as_str().filter(|s| !s.is_empty() && *s != "off")
+                    {
+                        resolution.record(file.into())?;
+                    }
                 }
+                let mut check = tokio::process::Command::new("go");
+                offline(&mut check);
+                offline(&mut command);
                 check
                     .args(["list", "-deps", "-test", "./..."])
                     .stdout(Stdio::null());
                 let (ok, log) = self
-                    .run_command(id, cancel, recipe, check, memory, time)
+                    .run_command(id, cancel, recipe, check, memory, remaining())
                     .await?;
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
@@ -445,6 +483,9 @@ impl Builds {
                 }
             }
             "typescript" => {
+                let report = config(Value::Null)?;
+                command.env("RVW_CONFIGS", &report);
+                trace = Some(report);
                 if !root.join("node_modules").is_dir() && root.join("package.json").is_file() {
                     warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
                 }
@@ -485,6 +526,14 @@ impl Builds {
                 time.saturating_sub(start.elapsed()),
             )
             .await?;
+        if success && let Some(report) = trace {
+            let paths: std::collections::BTreeMap<PathBuf, String> =
+                serde_json::from_reader(std::fs::File::open(report)?)
+                    .map_err(|e| Outcome::Failed(e.to_string()))?;
+            for (path, hash) in paths {
+                resolution.files.entry(path).or_insert(hash);
+            }
+        }
         drop(configs);
         warnings.extend(
             log.causes(recipe.warnings)
@@ -606,6 +655,12 @@ fn private_config(output: &Path, value: Value) -> Result<tempfile::NamedTempFile
         .map_err(|e| Outcome::Failed(e.to_string()))?;
     serde_json::to_writer(&file, &value).map_err(|e| Outcome::Failed(e.to_string()))?;
     Ok(file)
+}
+
+impl From<std::io::Error> for Outcome {
+    fn from(e: std::io::Error) -> Self {
+        Self::Failed(e.to_string())
+    }
 }
 
 enum Outcome {

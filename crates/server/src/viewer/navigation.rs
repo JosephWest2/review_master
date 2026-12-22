@@ -22,11 +22,13 @@ struct Side {
 
 #[derive(Default)]
 struct Attached {
+    stale: AtomicBool,
     head: Option<scip::Database>,
     base: Option<scip::Database>,
 }
 
 pub(super) struct Subject {
+    viewer: Weak<Viewer>,
     scope: String,
     directory: std::path::PathBuf,
     attached: Mutex<Option<Arc<Attached>>>,
@@ -68,6 +70,7 @@ impl Background {
         rev: &Revision,
         base: bool,
         directory: std::path::PathBuf,
+        viewer: Weak<Viewer>,
     ) -> Result<Arc<Subject>> {
         let mut jobs = self.jobs.lock().unwrap();
         let payload = serde_json::json!({"head":{"manifest":rev.payload["head"]["manifest"]},"base":rev.payload["base"]["manifest"].as_str().map(|m|serde_json::json!({"manifest":m}))});
@@ -79,6 +82,7 @@ impl Background {
             jobs.remove(i).unwrap().0
         } else {
             Arc::new(Subject {
+                viewer,
                 scope,
                 directory,
                 attached: Default::default(),
@@ -202,6 +206,7 @@ impl Subject {
                     return Arc::default();
                 };
                 Arc::new(Attached {
+                    stale: false.into(),
                     head: scip::Database::open(&self.directory, &self.scope, &head, base.as_ref()),
                     base: base.as_ref().and_then(|b| {
                         scip::Database::open(&self.directory, &self.scope, b, Some(&head))
@@ -209,16 +214,18 @@ impl Subject {
                 })
             })
             .clone();
-        if attached
+        let Some(viewer) = self.viewer.upgrade() else {
+            return Arc::default();
+        };
+        let stale = !attached
             .head
             .iter()
             .chain(&attached.base)
-            .all(|db| db.current(&self.scope))
-        {
-            attached
-        } else {
-            Arc::default()
+            .all(|db| viewer.stale(&self.scope, db).is_none());
+        if attached.stale.swap(stale, Ordering::Relaxed) != stale {
+            viewer.index_changed(&self.scope);
         }
+        if stale { Arc::default() } else { attached }
     }
 
     fn build(&self, cache: &mut Blobs, side: &Side, base: bool) -> anyhow::Result<()> {
