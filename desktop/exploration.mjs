@@ -192,6 +192,15 @@ export async function explorationPush(page, repo, agent) {
   await page.locator(".reply .markdown").filter({ hasText: "From the saved file" }).waitFor();
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
+  await page.keyboard.press("t");
+  const row = page.getByRole("option").filter({ hasText: "second" });
+  await row.filter({ hasText: "Answered" }).click();
+  await page
+    .locator(".reply")
+    .filter({ hasText: "Answer" })
+    .filter({ hasText: "From the saved file" })
+    .waitFor();
+  await page.keyboard.press("Escape");
 }
 
 export async function exploration(page, root, env, rvw, pair, { agent, path }, phase) {
