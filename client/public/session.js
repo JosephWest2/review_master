@@ -22,15 +22,19 @@ export async function pair() {
 export async function owner(action, input, signal) {
   const session = localStorage.getItem(storageKey);
   if (!session) throw Error("Run rvw open --browser to pair this browser.");
-  const response = await fetch(`/owner/${encodeURIComponent(action)}`, {
+  const inbox = action === "inbox";
+  const path = inbox
+    ? `inbox/${encodeURIComponent(input.after)}`
+    : encodeURIComponent(action);
+  const response = await fetch(`/owner/${path}`, {
     signal,
     keepalive: action === "viewer_close",
-    method: "POST",
+    method: inbox ? "GET" : "POST",
     mode: "same-origin",
     credentials: "omit",
     redirect: "error",
     headers: { "X-Rvw-Browser": session, "Content-Type": "application/json" },
-    body: JSON.stringify(input),
+    body: inbox ? undefined : JSON.stringify(input),
   });
   if (response.status === 401 && localStorage.getItem(storageKey) === session)
     localStorage.removeItem(storageKey);
