@@ -176,6 +176,7 @@ struct Definition {
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
     js_inline_object: bool,
+    js_abstract_class: bool,
     // A Java record component, and whether its call names an implicit accessor.
     java_component: bool,
     java_accessor: bool,

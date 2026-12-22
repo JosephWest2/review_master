@@ -5508,3 +5508,26 @@ fn preloaded_enum_candidates_respect_shadowing_scope() {
     };
     assert_ne!(a, b);
 }
+
+#[test]
+fn preloaded_renamed_import_does_not_reuse_bare_candidates() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "other.ts",
+        "export abstract class Model {}",
+        false,
+    );
+    add(
+        &mut index,
+        "use.ts",
+        "Model;\nimport { Model as Alias } from 'pkg';",
+        false,
+    );
+    let mut page = Candidates::default();
+    let mut names = index
+        .identifiers("use.ts", 0)
+        .map(|n| n.preload(&mut page).answer);
+    assert!(matches!(names.next(), Some(Answer::Candidates { .. })));
+    assert!(matches!(names.next(), Some(Answer::None)));
+}

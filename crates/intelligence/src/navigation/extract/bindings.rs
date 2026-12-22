@@ -1430,6 +1430,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             },
             java_component,
             java_accessor,
+            js_abstract_class: k == "abstract_class_declaration",
             js_inline_object: js
                 && (p
                     .child_by_field_name("value")

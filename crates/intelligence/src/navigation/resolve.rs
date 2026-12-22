@@ -465,7 +465,9 @@ impl Index {
                 return result;
             }
             if family(g) == Typescript && receiver == "this" {
-                if let Some(identity) = f.symbols.js_this.get(&n.byte)
+                // A subclass instance inherits this method but has its own constructor.
+                if name != "constructor"
+                    && let Some(identity) = f.symbols.js_this.get(&n.byte)
                     && let Some(class) = identity.class
                 {
                     let hits = f
@@ -611,10 +613,9 @@ impl Index {
             if let Some(i) = spelled
                 && let Some(result) = self.resolve_imports(f, n, None, [(f, i)].into_iter(), vec![])
             {
-                // A renamed import binds the alias. An unplaced package
-                // gives no definition for the spelling before "as".
+                // A package alias may point into this tree through a path map.
                 if i.alias != i.name && matches!(result, Answer::Outside { .. }) {
-                    return Answer::None;
+                    return self.rank_candidates(f, n, known, expand, None, true);
                 }
                 return result;
             }
@@ -1122,6 +1123,18 @@ impl Index {
         expand: Expansion<'a, '_>,
         hint: Option<&'a str>,
     ) -> Answer<'a> {
+        self.rank_candidates(f, n, known, expand, hint, false)
+    }
+
+    fn rank_candidates<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        known: bool,
+        expand: Expansion<'a, '_>,
+        hint: Option<&'a str>,
+        unplaced_import: bool,
+    ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
         // Local method replacements aren't in the snapshot name index.
@@ -1195,9 +1208,11 @@ impl Index {
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
-                let scope =
-                    (g == Grammar::CSharp || shadow.is_some() || replacements.peek().is_some())
-                        .then_some(n.byte);
+                let scope = (unplaced_import
+                    || g == Grammar::CSharp
+                    || shadow.is_some()
+                    || replacements.peek().is_some())
+                .then_some(n.byte);
                 let key = RankKey {
                     path: &f.path,
                     name,
@@ -1218,6 +1233,9 @@ impl Index {
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts_use(g, n, d.kind)
+                    // An unrelated namespace or abstract class introduced by
+                    // TypeScript member lookup cannot establish a package export.
+                    && !(unplaced_import && (d.kind == Kind::Module || d.js_abstract_class))
                     && !bare_enum(d)
                     && !go_bare_field(f, n, d)
                     && !trait_type_hidden(f, n, other, d)
