@@ -643,6 +643,9 @@ impl Operation<'_> {
                             cache.discard(path);
                             attempt += 1;
                         }
+                        Err(e) if e.is::<rustix::io::Errno>() => {
+                            return Err(e).context(format!("Cannot read {}", diagnostic(path)));
+                        }
                         Err(e) => return Err(e),
                         Ok((entry, bytes)) => {
                             if freeze {

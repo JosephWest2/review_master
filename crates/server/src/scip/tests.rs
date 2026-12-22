@@ -1691,3 +1691,42 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
     restarted.shutdown().await;
     Ok(())
 }
+
+#[test]
+fn unreadable_index_inputs_name_the_path() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new(&[("tsconfig.json", "{}"), (".gitignore", "node_modules/\n")]);
+    let root = f.dir.path().join("source");
+    for args in [["init", "-q"], ["add", "."]] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .status()?
+                .success()
+        );
+    }
+    let modules = root.join("node_modules");
+    fs::create_dir(&modules)?;
+    let marker = modules.join(".package-lock.json");
+    fs::write(&marker, "{}")?;
+    let config = root.join("tsconfig.json");
+    for path in [&marker, &modules, &config] {
+        let permissions = path.metadata()?.permissions();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000))?;
+        let denied = fs::File::open(path).is_err();
+        let result = f
+            .reader
+            .snapshot("WORKTREE")
+            .and_then(|saved| Inputs::capture(&root, saved, Default::default(), "typescript"));
+        fs::set_permissions(path, permissions)?;
+        if denied {
+            let error = format!("{:#}", result.err().expect("unreadable input"));
+            assert!(
+                error.contains(path.file_name().unwrap().to_str().unwrap()),
+                "{error}"
+            );
+        }
+    }
+    Ok(())
+}

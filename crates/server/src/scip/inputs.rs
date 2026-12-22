@@ -65,10 +65,12 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
     let mut ignored = Hashes::new();
     let mut dirs = vec![root.to_owned()];
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
+        let listing = || format!("Cannot list index inputs in {dir:?}");
+        for entry in fs::read_dir(&dir).with_context(listing)? {
+            let entry = entry.with_context(listing)?;
             let path = entry.path();
-            let kind = entry.file_type()?;
+            let context = || format!("Cannot read index input {path:?}");
+            let kind = entry.file_type().with_context(context)?;
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
                 dirs.push(path);
             } else if kind.is_file()
@@ -76,7 +78,7 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
                 && !saved.files().contains_key(name)
                 && relevant(language, name)
             {
-                ignored.insert(name.to_owned(), digest(root, name)?);
+                ignored.insert(name.to_owned(), digest(root, name).with_context(context)?);
             }
         }
     }
