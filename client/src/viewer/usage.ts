@@ -216,9 +216,12 @@ export function placeNavigation(
       // A full list beside its name can move as one layer. Changing its
       // height on each frame lays out the rows again for no visible gain.
       if (beside && !definition) {
-        const x = left - Number.parseFloat(style.left);
-        const y = top - Number.parseFloat(style.top);
-        style.translate = `${x}px ${y}px`;
+        // The serialized CSS position has less precision than the box.
+        const shift = (at: number, css: string) => {
+          const delta = at - Number.parseFloat(css);
+          return Math.abs(delta) < 0.01 ? 0 : delta;
+        };
+        style.translate = `${shift(left, style.left)}px ${shift(top, style.top)}px`;
         return;
       }
       if (dx) style.left = `${left}px`;
