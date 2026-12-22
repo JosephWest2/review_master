@@ -8,6 +8,7 @@ pub mod component;
 mod error;
 pub use error::*;
 mod defaults;
+mod assets;
 pub use defaults::default;
 #[macro_export]
 macro_rules! mac {
