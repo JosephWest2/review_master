@@ -1,6 +1,7 @@
 //! Viewer reads resolve a saved review or exploration. Only explicit exploration
 //! actions capture new snapshots from paths or revision names.
 mod actions;
+mod editor;
 mod exploration;
 mod markdown;
 mod navigation;
@@ -135,6 +136,8 @@ impl Api {
         }
         let (scope, revision) = self.viewer_subject(fields).await?;
         let directory = self.directory.clone();
+        let editor = matches!(name, "editor_status" | "open_editor");
+        let command = (name == "open_editor").then(|| self.settings.snapshot().editor());
         let tree = name == "file_tree";
         let lookup = name == "navigation";
         let stream_rows = name == "file_rows"
@@ -143,6 +146,12 @@ impl Api {
         let viewer = self.viewer.clone();
         tokio::task::spawn_blocking(move || {
             let reader = code.reader(&scope).map_err(read_error)?;
+            if editor {
+                let _permit = permit;
+                let request: editor::Request = decode(input)?;
+                let path = viewer.cache.file_path(&reader, &revision, &request.path)?;
+                return editor::handle(&scope, &path, request.line, command).map(reply);
+            }
             if document {
                 let _permit = permit;
                 return viewer

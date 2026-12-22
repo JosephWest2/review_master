@@ -16,6 +16,9 @@ export function Blurb(props: {
   thread?: Thread;
   draft: string;
   hold: boolean;
+  canPush: boolean;
+  push: boolean;
+  togglePush: (value: boolean, body: string) => void;
   active: boolean;
   pending: boolean;
   close: () => void;
@@ -30,8 +33,9 @@ export function Blurb(props: {
   const published = () => props.thread?.comments.some((c) => !c.draft);
   const held = () => props.hold || (!!props.thread && !published());
   const label = () => describe(props.anchor);
+  const ready = () => !props.pending && (props.push || !!body().trim());
   const submit = () => {
-    if (!props.pending && body().trim()) props.send(body());
+    if (ready()) props.send(body());
   };
   onMount(() => {
     const point = props.rect;
@@ -152,10 +156,15 @@ export function Blurb(props: {
                   <div class="reply">
                     <b>
                       {comment().by === "agent" ? comment().session : "You"}
+                      {comment().push ? " · Push" : ""}
                       {comment().draft ? " · Held" : ""}
                     </b>
                     <Show
-                      when={i >= initial && comment().by === "agent"}
+                      when={
+                        !t().comments[0].push &&
+                        i >= initial &&
+                        comment().by === "agent"
+                      }
                       fallback={<Markdown text={comment().body} />}
                     >
                       <details>
@@ -175,7 +184,13 @@ export function Blurb(props: {
           ref={input}
           rows={props.thread ? 2 : 4}
           aria-label={props.thread ? "Reply" : "Comment"}
-          placeholder={props.thread ? "Write a reply…" : "Write a comment…"}
+          placeholder={
+            props.thread
+              ? "Write a reply…"
+              : props.push
+                ? "Ask a question (optional)…"
+                : "Write a comment…"
+          }
           value={body()}
           readOnly={props.pending}
           onInput={(e) => {
@@ -189,13 +204,32 @@ export function Blurb(props: {
             <kbd>Esc</kbd> Keep draft
           </span>
           <div class="spacer" />
+          <Show when={props.canPush}>
+            <label title="Send this code immediately, even while holding other comments">
+              <input
+                type="checkbox"
+                checked={props.push}
+                disabled={props.pending}
+                onChange={(e) =>
+                  props.togglePush(e.currentTarget.checked, body())
+                }
+              />{" "}
+              Push
+            </label>
+          </Show>
           <button
             type="button"
             class="btn primary"
-            disabled={!body().trim() || props.pending}
+            disabled={!ready()}
             onClick={submit}
           >
-            {held() ? "Hold" : props.thread ? "Reply" : "Post"}{" "}
+            {props.push
+              ? "Send now"
+              : held()
+                ? "Hold"
+                : props.thread
+                  ? "Reply"
+                  : "Post"}{" "}
             <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} Enter</kbd>
           </button>
         </div>

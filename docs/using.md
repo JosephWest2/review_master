@@ -1,7 +1,7 @@
 # Using Review Master
 
-What you can do today, by area. `?` in the app lists every command and its key; the few named
-here get you started. Work that is decided but not built is in [planned.md](planned.md).
+Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
+started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -75,6 +75,16 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - A comparison shows the whole file with changes inline. By default, red underlines mark removed
   words and green underlines mark additions. You can split the view, show changes only, or
   wrap lines. Reviews open in `viewer.default_layout`.
+- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+  a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
+  regular file at that path with no symlinks. The system opener gets just the path.
+  To jump to the line under the pointer or the active line, set an editor command, for example
+  `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
+  except for those two substitutions. In rendered Markdown the line is the start of the last
+  pointed block still visible, otherwise the first item or row starting in view. A paragraph
+  or code fence that fills the screen uses its first source line. The line defaults to 1
+  and the path is appended if omitted.
+  `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
@@ -125,6 +135,10 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - Find a file by fuzzy name, changed files first, or go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+- A chain of single directories such as `main/java/org/messaging` opens and closes as one row.
+  Scroll sideways in Files or the reading list, or pause over a cut-off name to see its full path.
+- Click *Filter* or press `Shift+E` to open the file filters. Click *Filter* again or press
+  `Esc` in a field to close them without clearing them.
 - *Filter* narrows the tree by Include and Exclude (regular expressions on the path), Contains
   and Lacks (text in the file) and, in a comparison, Changed only.
 - The location list shows definitions, uses, search results and agents' lists without moving the
@@ -133,11 +147,21 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## Commenting
 
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
-- Press Esc to close a comment or reply and keep the draft in this tab. Click its marker to
-  resume. With no text selected, `c` resumes the only draft marked on that side of the line,
-  including a reply or a comment on selected text. If several drafts share a marker, click it
-  to cycle through them. A new selection opens a comment for that selection.
-- Posting or holding the comment clears the draft. To discard it, erase the text and press Esc.
+- In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
+  file, side and lines. Check the location at the top of the editor before sending.
+- In a review, `p` opens the same box for the code with **Push** checked. A new comment with
+  `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
+  lines that map back to the submitted review.
+- Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
+  selection, `c` resumes the only draft marked on that side of the line, including a reply or
+  a comment on selected text. If several drafts share a marker, click it to cycle through them.
+  A new selection targets that selection. `p` leaves replies and held comments alone. If the
+  exact line or selection already has a comment draft, either key keeps its saved toggle.
+- Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
+- **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
+  even while you hold other comments. The discussion stays open for the reply. Ask a coding
+  agent to listen for pushes on this review. If none is listening, the next listener can still
+  see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*

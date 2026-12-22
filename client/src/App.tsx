@@ -919,6 +919,50 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  const [editorPath, setEditorPath] = createSignal<string>();
+  const [editorReason, setEditorReason] = createSignal("Select a file first");
+  createEffect(() => {
+    const file = editorPath();
+    setEditorReason(
+      file ? "Checking the working tree…" : "Select a file first",
+    );
+    if (!file) return;
+    const input = { ...snapshot(), path: file };
+    const controller = new AbortController();
+    const check = () => {
+      request<boolean>("editor_status", input, controller.signal)
+        .then((available) => {
+          if (!controller.signal.aborted)
+            setEditorReason(
+              available
+                ? ""
+                : "No regular file at this path in the working tree",
+            );
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) setEditorReason(String(error));
+        });
+    };
+    check();
+    window.addEventListener("focus", check);
+    onCleanup(() => {
+      controller.abort();
+      window.removeEventListener("focus", check);
+    });
+  });
+  let documentLine: (() => number | undefined) | undefined;
+  function openEditor() {
+    const v = viewer();
+    const position = v?.position();
+    const line =
+      v?.target()?.cell.line ??
+      position?.active?.line ??
+      position?.line ??
+      documentLine?.();
+    request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
+      fail,
+    );
+  }
   function commands(): Command[] {
     const compareOn = compared();
     return [
@@ -974,6 +1018,12 @@ export function App() {
           if (item) check(item, true, true);
         },
         enabled: !!current(),
+      },
+      {
+        name: "Open in editor",
+        key: "o",
+        run: openEditor,
+        enabled: !editorReason(),
       },
       { name: "Reveal file", key: "e", run: () => reveal() },
       { name: "Filter files", key: "Shift-e", run: () => reveal(true) },
@@ -1045,7 +1095,7 @@ export function App() {
       { name: "Focus code", key: "Escape", run: () => viewer()?.focus() },
       { name: "Back", key: "Alt-ArrowLeft", run: () => history.back() },
       { name: "Forward", key: "Alt-ArrowRight", run: () => history.forward() },
-      ...["?", "p", "Ctrl-Shift-p"].map((key) => ({
+      ...["?", "Ctrl-Shift-p"].map((key) => ({
         name: "Commands and keys",
         key,
         run: () => modal("commands"),
@@ -1435,6 +1485,17 @@ export function App() {
                   </Show>
                   <button
                     type="button"
+                    aria-label="Open in editor"
+                    title={
+                      editorReason() || "Open working-tree file in editor (O)"
+                    }
+                    disabled={!!editorReason()}
+                    onClick={openEditor}
+                  >
+                    <Icon name="editor" />
+                  </button>
+                  <button
+                    type="button"
                     aria-label="Wrap lines"
                     title="Wrap lines"
                     aria-pressed={wrap()}
@@ -1487,6 +1548,7 @@ export function App() {
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}
+                  editorPath={setEditorPath}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the
@@ -1506,7 +1568,10 @@ export function App() {
                     }
                   }}
                   report={setStatus}
-                  mode={setDocumentMode}
+                  mode={(rendered, line) => {
+                    documentLine = rendered ? line : undefined;
+                    setDocumentMode(rendered);
+                  }}
                   fail={fail}
                   ready={() => {
                     setReady(true);
