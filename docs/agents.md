@@ -29,6 +29,8 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
 | Attach or remove a prebuilt SCIP index for a snapshot | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
+| Build and attach an index; follow or stop a build | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
+| Fetch or delete a language's indexer | `install_indexer`, `remove_indexer` | `rvw index install`, `remove` |
 | Find settings; change or unset several in one batch | `find_settings`, `change_settings` | `rvw config search`, `set` |
 | Get one setting, list settings, unset one | none: use `find_settings` with `keys` or `modified`, and `change_settings` with no value | `rvw config get`, `list`, `unset` |
 | Settings registry, change log, undo; what agents are told | none | `rvw config schema`, `log`, `undo`; `rvw guidance show` |
@@ -37,6 +39,19 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Install, uninstall, browser sessions, serve, stop, open, the MCP server | none: done by a person or script | `rvw install`, `uninstall`, `sessions [revoke]`, `serve`, `stop`, `open`, `mcp` |
 
 A new operation goes into `crates/server/src/operations.rs` and into this table.
+
+Opening a path with `rvw .` reports navigation before the window or browser handoff.
+`get_context`, `show` and `annotate` return the same information in `navigation` on both
+interfaces. Each entry names a language with an indexer and says whether an index is attached
+to the displayed snapshot. Without one, `guidance.navigation` explains the working-tree
+build and its cost. A tool missing from the caller's path and its usual install directory
+appears in `missing` with its remedy in `supply`.
+
+A Rust build reuses an index only when its saved tree and the hashes of inputs outside the
+tree still match. If inputs change while indexing, `list_indexers` reports a failed build.
+Build again once the files settle. A cached result for the same repository leaves any running
+build visible to `list_indexers` and `cancel_index_build`. Both install and build use the
+caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CERT_FILE` when set.
 
 ## Rules across tools
 
@@ -131,7 +146,8 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Limit | Value or setting | What happens |
 | --- | --- | --- |
 | A line to `rvw mcp`, a command's `--input` | 2 MiB | The line gets a parse error and the shim reads on; the command fails |
-| A call | 90 s | The call fails; a write that timed out has an unknown outcome, so retry it with its key |
+| An explicit indexer install | 10 min for the download plus the usual 90 s per call | `rvw index install` and `install_indexer` wait for the verified installation. A timed-out request cannot publish a release later. |
+| Other calls | 90 s | The call fails. A write that timed out has an unknown outcome, so retry it with its key |
 | A held wait | `server.wait_ms` | Returns `timed_out: true` with the same cursor |
 | Events per wait | 100 | `more: true`; wait again at once |
 | Every wait slot busy | `server.retry_ms` | The wait returns nothing new after that pause; wait again |
@@ -144,3 +160,5 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
+| The indexer's process group | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
+| Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |

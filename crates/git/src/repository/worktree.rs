@@ -695,5 +695,35 @@ impl Operation<'_> {
     }
 }
 
+/// Compared only across a build, in the starting snapshot's path order.
+#[derive(PartialEq, Eq)]
+pub struct IndexStamps(Vec<Option<verify::Stamp>>);
+
+impl Reader {
+    /// A checkout and return can restore every byte that the indexer read.
+    /// Use the same no-follow lookup as the snapshot, including for symlinks.
+    pub fn index_stamps(root: &Path, saved: &Snapshot) -> Result<IndexStamps> {
+        let dir = fs::File::open(root)?;
+        let mut stamps = Vec::with_capacity(saved.files().len());
+        for path in saved.files().keys() {
+            path_ok(path)?;
+            // Sparse checkout entries and submodules need no file on disk.
+            stamps.push(locate(&dir, path)?.map(|(_, _, stat)| verify::Stamp::from(&stat)));
+        }
+        Ok(IndexStamps(stamps))
+    }
+
+    /// Open a local index input, including ignored sources. Never follow a
+    /// symlink or block on a pipe, even if a parent is replaced during lookup.
+    pub fn index_input(root: &Path, path: &str) -> Result<fs::File> {
+        path_ok(path)?;
+        let dir = fs::File::open(root)?;
+        let (parent, name, _) = locate(&dir, path)?.context("Missing index input")?;
+        let file = fs::File::from(openat(&parent, name, FLAGS, Mode::empty())?);
+        ensure!(file.metadata()?.is_file(), "Expected a regular index input");
+        Ok(file)
+    }
+}
+
 #[cfg(test)]
 mod tests;

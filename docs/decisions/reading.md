@@ -6,8 +6,9 @@
 an optional live language server. When the parser is unsure, it shows a ranked list instead of
 jumping.
 
-**Status.** Accepted 2026-12-19. The parser tier and an attached SCIP index are built. Building
-an index and the language-server tier are not (see [planned.md](../planned.md#precise-navigation)).
+**Status.** Accepted 2026-12-19. The parser tier, an attached SCIP index and building one for
+Rust (D38) are built. Other languages and the language-server tier are not (see
+[planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
 one snapshot, and may run code from the change under review. The parser alone has no types, so
@@ -164,3 +165,49 @@ and by hand where that check could not place it. Reading only these fields keeps
 Reading the workspace's member list as well: dependencies already name the crates a file can
 see. Calling `cargo metadata`: needs a toolchain and can run build code.
 
+## D38: Indexers are fetched, builds run in the daemon
+
+**Decision.** Each language's indexer is a release Review Master fetches itself, at the version,
+URL and SHA-256 its `index.<language>` setting pins, into its data directory. Changing any
+part of the release selects a separate installation. For Rust the release is rust-analyzer's
+own binary. The daemon runs one build at a time with the caller's toolchain variables.
+Cancelling a build or stopping the daemon ends the indexer's process group and prevents
+publication of an index still being imported.
+
+The path command and viewer tools report navigation for the displayed snapshot when a
+project opens. The caller checks for the toolchain in the same places a build would.
+Opening a window needs no build or paired browser to report this. The default guidance asks the
+agent to build on opening unless the person opts out, because people expect precise navigation.
+
+Before starting the indexer, capture the checkout and working tree, and hash ignored Rust
+sources, Cargo manifests, lock files and `rust-project.json` under the repository root.
+Check the checkout, existing saved Rust sources, existing manifests and locks, and every
+exported document against the end of the build. If an input differs or a document has no
+starting identity, discard the whole export and report that the agent should build again.
+A new `Cargo.lock` is allowed. Attach to the final snapshot, checking it again after import.
+
+Compare file metadata too for paths in the starting snapshot, so a checkout and return that
+rewrites a file invalidates the export. Ignored sources use content alone because build
+scripts can rewrite identical generated code on every run.
+Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
+created beside a manifest. Recheck them before reuse and on each navigation request.
+A prebuilt or older attachment without this evidence can still be read, but a build request
+builds afresh.
+
+**Status.** Proposed; built for Rust ([#491](https://github.com/JosephWest2/review_master/issues/491)).
+
+**Reason.** A pinned binary behaves the same on every machine and needs nothing from the person's
+toolchain, which Review Master never changes. The working tree is what the indexer can read
+without a second checkout and build. In the first trial `cargo metadata` created `Cargo.lock`.
+A changed import can redirect a name in an untouched file, even when the file containing
+the import is ignored by Git. The daemon's environment is kept short,
+so the caller sends where its toolchain lives. A build that outlived the daemon would have
+nobody bounding it.
+
+**What would change it.** An indexer the toolchain ships that release binaries cannot match, or
+measurements showing reviews need indexes of commits other than the one checked out.
+
+**Alternatives.** The rustup `rust-analyzer` component: its version follows the toolchain, it may
+be absent, and adding it changes the person's toolchain. Building at a commit in a temporary
+checkout: a second full build of every dependency for each commit. Several builds at once: each
+can take gigabytes.

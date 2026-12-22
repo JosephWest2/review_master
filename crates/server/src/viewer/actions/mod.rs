@@ -271,6 +271,15 @@ impl Api {
             .map_or_else(|| name(&rev.payload["base"]), Value::from);
         result["head_commit"] = rev.payload["head"]["commit"].clone();
         result["base_commit"] = rev.payload["base"]["commit"].clone();
+        let api = self.clone();
+        let scope = repo.clone();
+        let payload = rev.payload.clone();
+        result["navigation"] = tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&scope).map_err(read_error)?;
+            Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload))
+        })
+        .await
+        .map_err(|_| Error::Panic)??;
         let mut command = None;
         let agent = v["agent"].as_str().unwrap_or(&session).to_owned();
         if agent.trim().is_empty() {
