@@ -11,6 +11,7 @@ import {
   desktopOverlap,
   initialFeedback,
   openingShow,
+  previousRevisionPush,
   publishedDiscussions,
   viewerActions,
   viewerComparison,
@@ -1184,6 +1185,7 @@ async function installed(t, phase) {
   await browserSelections(tab, submission, phase);
   phase("browser comments");
   await browserComments(tab, submission);
+  await previousRevisionPush(tab, root, env, rvw, submission);
   phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();
