@@ -4,14 +4,21 @@ import { request } from "./api";
 const fontKey = "viewer.code_font";
 const themeKey = "viewer.color_scheme";
 const ligaturesKey = "viewer.code_ligatures";
-const fields = [fontKey, themeKey];
-const keys = [...fields, ligaturesKey];
-const label = (key: string) =>
-  key === fontKey
-    ? "Code font"
-    : key === themeKey
-      ? "Color scheme"
-      : "Ligatures and arrows";
+const addedKey = "viewer.added_color";
+const deletedKey = "viewer.deleted_color";
+const signsKey = "viewer.diff_signs";
+const fields = [fontKey, themeKey, addedKey, deletedKey];
+const toggles = [ligaturesKey, signsKey];
+const keys = [...fields, ...toggles];
+const labels: Record<string, string> = {
+  [fontKey]: "Code font",
+  [themeKey]: "Color scheme",
+  [ligaturesKey]: "Ligatures and arrows",
+  [addedKey]: "Added lines",
+  [deletedKey]: "Deleted lines",
+  [signsKey]: "Show + and − in comparisons",
+};
+const label = (key: string) => labels[key];
 
 interface Setting {
   key: string;
@@ -41,6 +48,16 @@ export function appearance() {
       setSettings(data.settings);
       setError(data.file_error ?? "");
       const root = document.documentElement;
+      for (const [key, property] of [
+        [addedKey, "--added"],
+        [deletedKey, "--deleted"],
+      ]) {
+        const color = setting(key)?.value;
+        if (typeof color === "string")
+          root.style.setProperty(property, `var(--${color.toLowerCase()})`);
+      }
+      root.dataset.diffSigns =
+        setting(signsKey)?.value === false ? "off" : "on";
       const theme = setting(themeKey)?.value;
       if (typeof theme === "string" && root.dataset.theme !== theme) {
         root.dataset.theme = theme;
@@ -135,17 +152,21 @@ export function appearance() {
             )}
           </For>
         </div>
-        <label class="ligatures">
-          <input
-            type="checkbox"
-            checked={setting(ligaturesKey)?.value === true}
-            disabled={!setting(ligaturesKey)}
-            onChange={(e) =>
-              save([{ key: ligaturesKey, value: e.currentTarget.checked }])
-            }
-          />
-          {label(ligaturesKey)}
-        </label>
+        <For each={toggles}>
+          {(key) => (
+            <label class="appearanceToggle">
+              <input
+                type="checkbox"
+                checked={setting(key)?.value === true}
+                disabled={!setting(key)}
+                onChange={(e) =>
+                  save([{ key, value: e.currentTarget.checked }])
+                }
+              />
+              {label(key)}
+            </label>
+          )}
+        </For>
         <pre class="appearancePreview">
           <code>
             <span class="t-comment">{"// Check the status"}</span>
