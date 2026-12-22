@@ -308,7 +308,8 @@ pub struct Symbols {
     // Java classes, including anonymous ones, with the supertypes they name
     // (`Outer.Inner` without type arguments): an inherited member can hide
     // a static import there.
-    java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
+    // And where each one's body starts.
+    java_derived: Vec<(std::ops::Range<u32>, u32, Vec<Name>)>,
     // Where a Java `case` label is a name, which can be an enum constant.
     java_cases: Vec<u32>,
     js_dynamic_methods: HashSet<JsThis>,
@@ -404,7 +405,7 @@ impl Symbols {
             + self
                 .java_derived
                 .iter()
-                .map(|(_, s)| 32 + s.capacity() * 16)
+                .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
             + self.js_dynamic_methods.capacity() * 16

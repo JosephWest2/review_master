@@ -519,7 +519,10 @@ impl Grammar {
                     .into_iter()
                     .map(|t| intern(&mut pool, t))
                     .collect();
-                out.java_derived.push((range(node), supertypes));
+                let body =
+                    (node.named_children(&mut node.walk())).find(|c| c.kind().ends_with("body"));
+                let body = body.map_or(node.end_byte(), |b| b.start_byte()) as u32;
+                out.java_derived.push((range(node), body, supertypes));
             }
             if self == Grammar::Java && node.kind() == "switch_label" {
                 let mut cursor = node.walk();
@@ -2187,9 +2190,6 @@ fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
                     types.push(t);
                 }
             }
-        }
-        if types.is_empty() {
-            return None;
         }
         types
     } else {

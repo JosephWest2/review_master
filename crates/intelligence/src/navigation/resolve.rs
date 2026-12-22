@@ -330,6 +330,14 @@ impl Index {
         if blank(f, n) {
             return Answer::None;
         }
+        // In Java a member type in scope comes before imports and the package.
+        if f.symbols.grammar == Java
+            && n.role == Role::Type
+            && n.receiver.is_none()
+            && let Some(hits) = self.java_member_type(f, n)
+        {
+            return answer(hits, Badge::Scoped);
+        }
         let g = f.symbols.grammar;
         let name = &*n.name;
         let known = self
