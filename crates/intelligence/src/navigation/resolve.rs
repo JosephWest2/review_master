@@ -2,6 +2,7 @@ mod builtins;
 mod cs;
 mod exports;
 mod go;
+mod java;
 mod modules;
 use super::*;
 use builtins::builtin;
@@ -255,7 +256,9 @@ fn trait_type_hidden(f: &File, n: &Occurrence, other: &File, d: &Definition) -> 
 /// there is a parameter constrained by the concept `C`.
 fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
     let g = f.symbols.grammar;
-    (accepts_use(g, n, d.kind) || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type)
+    (accepts_use(g, n, d.kind)
+        || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type
+        || d.java_accessor && n.role == Role::Call)
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
         // A qualified name, as in `ns::N<1>`, is never a template parameter,
         // nor a global where the file declares a type of that name in a
@@ -402,6 +405,9 @@ impl Index {
                 if !hits.is_empty() {
                     return answer(hits, Badge::Scoped);
                 }
+            }
+            if g == Java && n.qualified {
+                return self.java_qualified(f, n, receiver, known, expand);
             }
             if g == CSharp && (n.qualified || receiver == "this") {
                 return self
@@ -687,6 +693,16 @@ impl Index {
                 scoped.push((f, d))
             }
         }
+        // A record component's name is also its accessor's, and each
+        // declaration's own name names itself.
+        if g == Java
+            && scoped.iter().any(|(_, d)| d.java_component)
+            && let Some(&own) = scoped
+                .iter()
+                .find(|(_, d)| f.symbols.names[d.pos as usize].byte == n.byte)
+        {
+            scoped = vec![own];
+        }
         // A C++ namespace's or class's declaration names itself, never an
         // outer namesake that lookup reaches instead.
         if let Some(d) = own_declaration.filter(|d| {
@@ -909,10 +925,22 @@ impl Index {
         // without those visibility checks would resurrect deleted names. No
         // import is a label.
         if g == Python || n.role == Role::Label {
-            None
-        } else {
-            self.imported(f, n, None)
+            return None;
         }
+        let imported = self.imported(f, n, None);
+        // A Java declaration's own name, such as a for-each variable's
+        // before its scope, names that declaration and never an import.
+        if g == Java
+            && let Some(own) = f
+                .named(name)
+                .find(|d| f.symbols.names[d.pos as usize].byte == n.byte)
+            && let Some(other) = &imported
+            && !matches!(other, Answer::Jump { target, .. }
+                if target.path == f.path && target.span == f.location(own).span)
+        {
+            return Some(answer(vec![(f, own)], Badge::Scoped));
+        }
+        imported
     }
 
     /// The properties named like `n` in classes that extend `owner`, directly
