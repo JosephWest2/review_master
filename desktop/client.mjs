@@ -1216,5 +1216,68 @@ Count all three.`,
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
+  phase("deleted Markdown ranges");
+  unlinkSync(join(repo, "guide.md"));
+  const deleted = agent("submit", {
+    repo,
+    base: head,
+    head: commit(),
+    title: "Removed guide",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "guide.md",
+        base_lines: [
+          [3, 5],
+          [705, 707],
+        ],
+      },
+    ],
+  });
+  await page.goto(deleted.items[0].url);
+  await find(".code:focus .active .range").waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await press("Shift+k");
+  assert.ok(await find(".document h1").isVisible());
+  await press("Shift+j");
+  await find("#row-704.active .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+
+  phase("shortened reading list file");
+  run(rvw, [
+    "reading-list",
+    "set",
+    "--repo",
+    repo,
+    "--title",
+    "Shortened",
+    "--items",
+    JSON.stringify([
+      {
+        id: "short",
+        path: "src/rows.txt",
+        lines: [
+          [2, 3],
+          [50, 52],
+          [900, 903],
+        ],
+      },
+    ]),
+  ]);
+  put("src/rows.txt", rows.slice(0, 80).join("\n"));
+  const exploration = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    return (await (await owner("explore", { repo })).json()).exploration_id;
+  }, repo);
+  await page.goto(`${new URL(page.url()).origin}/#explore=${exploration}`);
+  await find('[data-item="short"] .itemLink').click();
+  await find(".code:focus .row").first().waitFor();
+  await press("Shift+j");
+  await active(49);
+  await find("#row-51 .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
+  await press("Shift+j");
+  await active(49);
   assert.deepEqual(errors, []);
 }

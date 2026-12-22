@@ -27,7 +27,7 @@ import {
   transient,
   type View,
 } from "./api";
-import { Code, markdown, openRows, refreshIndexes } from "./Code";
+import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { Explorer, type ExplorerActions } from "./Explorer";
@@ -118,7 +118,8 @@ export function App() {
     localStorage.getItem("rvw.wrap") === "true",
   );
   const [rendered, setRendered] = createSignal<boolean>();
-  const [documentMode, setDocumentMode] = createSignal(false);
+  const [display, setDisplay] = createSignal<Display>();
+  const documentMode = () => !!display()?.document;
   const [status, setStatus] = createSignal("");
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
@@ -388,7 +389,7 @@ export function App() {
     batch(() => {
       setExpanded(false);
       setRendered(undefined);
-      setDocumentMode(false);
+      setDisplay();
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
       setPlace(next);
@@ -854,7 +855,7 @@ export function App() {
   }
   const ranges = createMemo(() => {
     const target = current()?.target;
-    const file = input();
+    const file = display()?.file.input;
     if (!target || target.missing || !file) return [];
     return (["head", "base"] as const).flatMap((side) =>
       ((side === "head" ? file.lines : file.base_lines) ?? [])
@@ -866,6 +867,9 @@ export function App() {
     const range = place()?.range;
     if (!range || !current()) return;
     const { index, side, first, last } = range;
+    const shown = ranges()[index];
+    if (shown?.side !== side || shown.first !== first || shown.last !== last)
+      return;
     const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
     return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
   }
@@ -875,12 +879,13 @@ export function App() {
     if (!here || list.length < 2) return;
     // Opening an item selects the first visible requested row, which
     // can be a later range (or none at all) in changes-only mode.
-    const opening = viewer()?.rows.page?.rows[0];
+    const view = display();
+    const opening = view?.file.page?.rows[0];
     const previous =
       here.range?.index ??
       list.findIndex(({ side, first, last }) => {
-        if (documentMode())
-          return first === input()?.lines?.[0]?.[0] && side === "head";
+        if (view?.document)
+          return side === view.document.side && first === view.document.first;
         const cell = opening?.[side];
         return cell?.selected && first <= cell.line && cell.line <= last;
       });
@@ -1567,7 +1572,7 @@ export function App() {
                     }
                   }}
                   report={setStatus}
-                  mode={setDocumentMode}
+                  display={setDisplay}
                   fail={fail}
                   ready={() => {
                     setReady(true);
