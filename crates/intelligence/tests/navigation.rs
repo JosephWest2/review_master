@@ -959,6 +959,24 @@ fn incomplete_indices_list_a_go_key_field() {
 }
 
 #[test]
+fn incomplete_indices_list_a_cpp_namespace_member() {
+    // A skipped file can declare the name a second time.
+    let src = "#include \"b.hpp\"\nnamespace n { int f() { return helper(); } }";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "a.cpp", src, false);
+        add(&mut index, "b.hpp", "namespace n { int helper(); }", false);
+        let answer = lookup(&index, "a.cpp", src, "helper");
+        assert_eq!(
+            matches!(answer, Answer::Jump { .. }),
+            !incomplete,
+            "{answer:?}"
+        );
+    }
+}
+
+#[test]
 fn incomplete_indices_list_a_csharp_member_over_a_primary_constructor_parameter() {
     // The other part's member is looked up through the type, the parameter
     // is file-local.
@@ -1136,6 +1154,34 @@ namespace n { struct EXPORT Opt {}; void use(const Opt&); Opt make(); }";
         .map(|t| (t.span.line, t.span.columns[0]))
         .collect();
     assert_eq!(sites, [(2, 52), (2, 59)]);
+}
+
+#[test]
+fn cpp_namespace_member_references_are_the_same_from_every_use() {
+    // A use that jumps to a namespace member lists the uses its declaration
+    // lists, including one the parser reads as a type.
+    let mut index = Index::default();
+    let header = "namespace n { template <class T> constexpr bool flag_v = true; }";
+    add(&mut index, "w.hpp", header, false);
+    let src = "#include \"w.hpp\"
+bool a = n::flag_v<int>;
+static_assert(std::bool_constant<n::flag_v<int>>::value);
+namespace n { bool b = flag_v<char>; }";
+    add(&mut index, "u.cpp", src, false);
+    let uses = |path, line, column| {
+        let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+            panic!("no references");
+        };
+        let mut sites: Vec<_> = (targets.iter())
+            .map(|t| (t.path.to_owned(), t.span.line, t.span.columns[0]))
+            .collect();
+        sites.sort();
+        sites
+    };
+    let own = uses("w.hpp", 1, 49);
+    assert_eq!(own.len(), 3, "{own:?}");
+    assert_eq!(uses("u.cpp", 2, 13), own);
+    assert_eq!(uses("u.cpp", 4, 24), own);
 }
 
 #[test]
