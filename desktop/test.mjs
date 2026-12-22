@@ -34,6 +34,7 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  listsAtTheName,
   mouseNames,
   point,
   primaryPaste,
@@ -41,6 +42,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
@@ -629,12 +631,29 @@ async function installed(t, phase) {
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
+  if (process.env.RVW_PLACEMENT_PROBE) {
+    // Opening the review navigates the window. Let it finish first.
+    await page.waitForTimeout(3000);
+    const runs = [await placementProbe(page, code.review, window, phase, "desktop")];
+    // With the window closed, links open in the browser.
+    await app.close();
+    app = null;
+    installMain(original);
+    runs.push(await placementProbe(tab, code.review, undefined, phase, "browser", [1, 4, 6]));
+    const failures = runs.flatMap((run) => run.failures);
+    t.diagnostic(`placements checked: ${runs.map((run) => run.count).join(" + ")}`);
+    for (const line of runs.flatMap((run) => run.setups)) t.diagnostic(`not run: ${line}`);
+    for (const line of failures) t.diagnostic(`failed: ${line}`);
+    assert.deepEqual(failures, []);
+    return;
+  }
   if (process.env.RVW_TEST_XVFB === "1") await primaryPaste(page, app);
   await followNames(page);
   phase("desktop SCIP navigation");
   await attachedNavigation(page, code, cli, root);
-  phase("desktop destinations");
-  await visibleDestinations(page, code.review, window);
+  await visibleDestinations(page, code.review, phase, window);
+  phase("desktop lists at the name");
+  await listsAtTheName(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
@@ -1157,8 +1176,9 @@ async function installed(t, phase) {
   await bundledReferences(tab, code);
   phase("browser startup documentation");
   await startupDocumentation(tab, code.review);
-  phase("browser destinations");
-  await visibleDestinations(tab, code.review);
+  await visibleDestinations(tab, code.review, phase);
+  phase("browser lists at the name");
+  await listsAtTheName(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
   phase("browser reading-list placement");
