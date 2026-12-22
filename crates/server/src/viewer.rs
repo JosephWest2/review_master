@@ -18,7 +18,7 @@ use rvw_core::{Error, Result, Revision};
 use rvw_git::{Comparison, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +31,9 @@ pub(super) struct Viewer {
     actions: actions::Windows,
     searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
+    settles: Arc<tokio::sync::Semaphore>,
+    /// One lock per settle request being answered.
+    settling: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     cache: rows::Cache,
     background: navigation::Background,
     importing: Arc<tokio::sync::Semaphore>,
@@ -44,6 +47,8 @@ impl Default for Viewer {
             actions: Default::default(),
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
+            settles: Arc::new(tokio::sync::Semaphore::new(2)),
+            settling: Default::default(),
             cache: Default::default(),
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -109,14 +114,34 @@ impl Api {
     }
 
     pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
+        // A settle can take seconds. It waits for an identical settle to
+        // finish and reuses its answer, and it runs on permits of its own,
+        // so it holds up neither a first paint nor a settle of another file.
+        let settle = name == "file_rows" && input.get("settle") == Some(&Value::Bool(true));
+        let same = match settle {
+            true => {
+                let lock = {
+                    let mut busy = self
+                        .viewer
+                        .settling
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    busy.retain(|_, lock| Arc::strong_count(lock) > 1);
+                    busy.entry(input.to_string()).or_default().clone()
+                };
+                Some(lock.lock_owned().await)
+            }
+            false => None,
+        };
         // Keep the permit in the blocking task even on disconnect.
-        let permit = self
-            .viewer
-            .capacity
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("viewer remains open");
+        let permit = match settle {
+            true => &self.viewer.settles,
+            false => &self.viewer.capacity,
+        }
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("viewer remains open");
         let fields = input
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
@@ -142,6 +167,7 @@ impl Api {
         let code = self.code.clone();
         let viewer = self.viewer.clone();
         tokio::task::spawn_blocking(move || {
+            let _same = same;
             let reader = code.reader(&scope).map_err(read_error)?;
             if document {
                 let _permit = permit;

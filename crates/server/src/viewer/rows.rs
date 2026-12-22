@@ -113,7 +113,6 @@ pub(super) struct Cache {
     files: Lru<FileKey, File>,
     /// Blob, grammar from the path, whether it is a header, query version.
     tokens: Lru<(String, Grammar, bool, u32), Styles>,
-    settle: Mutex<()>,
 }
 
 impl Cache {
@@ -167,8 +166,6 @@ impl Cache {
         settle: bool,
     ) -> Result<Arc<File>> {
         let key = FileKey::new(reader, revision, path)?;
-        // A second request to settle the same file reuses the first answer.
-        let _settle = settle.then(|| self.settle.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(file) = self.files.get(&key)
             && !(settle && (file.base.settling || file.head.settling))
         {
