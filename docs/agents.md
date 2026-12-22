@@ -18,8 +18,8 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Send fixes as a new revision | `submit_revision` | `rvw revise` |
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
-| Listen for pushed code in reviews | `wait_for_feedback` with `until: "push"` | `rvw wait <review> --until push` |
-| Listen for pushed code during exploration | `wait_for_feedback` with `repo` and `until: "push"` | `rvw wait --repo <path> --until push` |
+| Listen for unanswered pushes in reviews | `wait_for_feedback` with `until: "push"` | `rvw wait <review> --until push` |
+| Listen for unanswered pushes during exploration | `wait_for_feedback` with `repo` and `until: "push"` | `rvw wait --repo <path> --until push` |
 | Take back a review | `withdraw_review` | `rvw withdraw` |
 | Record the reader's choice, close, or both | `record_review_decision` | `rvw decide` |
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
@@ -79,7 +79,7 @@ A request for `non_blocking` is then overridden on submit and revise, and refuse
 
 **The cursor.** Pass back the cursor from your last wait. It keeps a position per review and
 repository, because one position would lose events when the watched set changes: a review it has
-not seen starts from its beginning, a repeated cursor replays the same events, and it never expires.
+not seen starts from its beginning. Cursors never expire. Push waits replay only work still available.
 
 **Paths.** MCP needs absolute paths; the command line resolves relative ones from its
 directory. A directory inside a working tree selects that tree's root, and file paths are relative
@@ -115,10 +115,12 @@ directory has a null commit. The checkout may have changed since the reader open
 For a review, `thread.original.data` locates the same text on `thread.revision`, which
 can differ from the custom comparison the reader saw. Older pushes lack `source`.
 
-Keep listening after replies and timeouts with the returned cursor. A first wait includes
-earlier pushes, even ones sent while nobody was listening. Check for an existing answer
-on replay. Ordinary waits also include pushes. Keep a separate cursor for each filter so
-one wait never skips another's events. Push waits also report closure, withdrawal and removal.
+A fresh push wait offers unanswered pushes again, including after a disconnect or restart.
+A published agent reply answers a push. Another listener’s claim holds it until release or
+expiry. Only open discussions in active reviews or standalone exploration are available.
+The cursor continues the same listener until the daemon restarts. Ordinary waits still
+include answered pushes. Each filter has its own cursor. Push waits also report closure,
+withdrawal and removal.
 
 **What agents are told** is configuration
 ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Changed

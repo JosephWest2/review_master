@@ -649,6 +649,156 @@ fn exploration_pushes_quote_the_capture_and_stay_separate_from_review_pushes() {
     assert_eq!(source["columns"], json!([3, 7]));
 }
 
+// The double slash cannot occur in a canonical repository path.
+const HELD_COMMENT: &str = "reader-only//comment-c47e";
+const PRIVATE_REPLY: &str = "reader-only//reply-1b35";
+const DRAFT_REPLY: &str = "reader-only//draft-958d";
+const HELD_ANSWER: &str = "reader-only//answer-601a";
+
+fn hold_thread(home: &Home, id: &Value) {
+    home.owner("hold_comments", json!({"review_id":id,"hold":true}));
+    let held = home.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":HELD_COMMENT}),
+    );
+    home.owner(
+        "human_reply",
+        json!({"thread_id":held["thread_id"],"body":DRAFT_REPLY}),
+    );
+}
+
+fn assert_no_reader_text(page: &Value) {
+    let text = page.to_string();
+    for marker in [HELD_COMMENT, PRIVATE_REPLY, DRAFT_REPLY, HELD_ANSWER] {
+        assert!(!text.contains(marker), "exposed {marker}");
+    }
+}
+
+#[test]
+fn recover_pushes_after_a_listener_and_daemon_restart() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "server.wait_ms=75"]);
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = &review["review_id"];
+    let repo = h.root.path().join("repo");
+    let shot = h.owner("explore", json!({"repo":repo}));
+    let listener = |stdio: bool| {
+        let mcp = stdio.then(|| {
+            let mut cmd = h.agent();
+            cmd.env("RVW_SESSION", "helper");
+            Mcp::spawn(cmd)
+        });
+        Agent {
+            home: &h,
+            mcp,
+            pending: None,
+        }
+    };
+    let wait = |a: &mut Agent<'_>, args: &Value, cursor: &Value| {
+        let mut request = args.clone();
+        if !cursor.is_null() {
+            request["cursor"] = cursor.clone();
+        }
+        let page = a.call("wait_for_feedback", request);
+        assert_no_reader_text(&page);
+        let ids = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["thread"]["id"].clone())
+            .collect::<Vec<_>>();
+        (ids, page["cursor"].clone())
+    };
+    for standalone in [false, true] {
+        let (mut target, watch) = if standalone {
+            (
+                json!({"exploration_id":shot["exploration_id"]}),
+                json!({"repo":repo,"until":"push"}),
+            )
+        } else {
+            hold_thread(&h, id);
+            (
+                json!({"review_id":id,"revision":1}),
+                json!({"reviews":[id],"until":"push"}),
+            )
+        };
+        target["anchor"] = json!({"path":"f","side":"head","lines":[1,1]});
+        target["push"] = json!(true);
+        let [a, b, c] = ["first", "second", "third"].map(|question| {
+            target["body"] = json!(question);
+            h.owner("comment", target.clone())["thread_id"].clone()
+        });
+        if standalone {
+            h.owner(
+                "human_reply",
+                json!({"thread_id":c,"body":"I mean the early return."}),
+            );
+        } else {
+            h.owner("human_reply", json!({"thread_id":b,"body":PRIVATE_REPLY}));
+        }
+
+        // Both listeners start late. Swap the winning transport for the second feed.
+        let mut one = listener(standalone);
+        let mut two = listener(!standalone);
+        for agent in [&mut one, &mut two] {
+            let (batch, cursor) = wait(agent, &watch, &Value::Null);
+            assert_eq!(batch, [a.clone(), b.clone(), c.clone()]);
+            assert!(wait(agent, &watch, &cursor).0.is_empty());
+        }
+        let (_, saved) = wait(&mut one, &watch, &Value::Null);
+        one.call("reply_to_thread", json!({"thread_id":a,"claim":true}));
+        let answer = json!({"thread_id":b,"claim":true,"body":"Answer","key":b});
+        let posted = one.call("reply_to_thread", answer.clone());
+        assert_eq!(posted["thread"]["comments"].as_array().unwrap().len(), 2);
+        one.call("reply_to_thread", json!({"thread_id":b,"release":true}));
+        for thread in [&a, &b] {
+            two.start(
+                "reply_to_thread",
+                json!({"thread_id":thread,"claim":true,"body":"Too late"}),
+            );
+            let error = if let Some(m) = &mut two.mcp {
+                let result = m.receive();
+                assert_eq!(result["isError"], true);
+                parse(result["content"][0]["text"].as_str().unwrap())
+            } else {
+                let out = two.pending.take().unwrap().wait_with_output().unwrap();
+                assert_eq!(out.status.code(), Some(2));
+                parse(&String::from_utf8(out.stdout).unwrap())
+            };
+            assert_eq!(error["error"]["code"], "conflict", "{error}");
+        }
+        drop((one, two));
+        h.stop();
+        let mut one = listener(standalone);
+        let mut two = listener(!standalone);
+        assert_eq!(one.call("reply_to_thread", answer), posted);
+        assert_eq!(
+            wait(&mut one, &watch, &Value::Null).0,
+            [a.clone(), c.clone()]
+        );
+        let (restarted, resumed) = wait(&mut one, &watch, &saved);
+        assert_eq!(restarted, [a.clone(), c.clone()]);
+        assert!(wait(&mut one, &watch, &resumed).0.is_empty());
+        let (available, cursor) = wait(&mut two, &watch, &Value::Null);
+        assert_eq!(available, [c]);
+        one.call("reply_to_thread", json!({"thread_id":a,"release":true}));
+        let (recovered, cursor) = wait(&mut two, &watch, &cursor);
+        assert_eq!(recovered, [a]);
+        assert!(wait(&mut two, &watch, &cursor).0.is_empty());
+        for agent in [&mut one, &mut two] {
+            let all = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
+            assert_no_reader_text(&all);
+            let t = all["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == b)
+                .unwrap();
+            assert_eq!(t["comments"].as_array().unwrap().len(), 2);
+        }
+    }
+}
+
 #[test]
 fn thread_actions_share_claims_and_retries_between_cli_and_mcp() {
     let h = Home::repo();
