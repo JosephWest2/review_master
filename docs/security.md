@@ -35,6 +35,9 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 
 ## Repository content is untrusted
 
+- Only a paired browser can ask the daemon to open a file in the system opener or the global
+  `editor.command`. It resolves the saved snapshot entry and checks the regular file beneath
+  the working directory again at launch. It passes arguments directly, without a shell.
 - The parser reads files and never executes them.
 - Every Git call is hardened (`crates/git/src/command.rs`) so that it runs no program, because
   Git runs programs a repository's configuration names. A missing object is never fetched, even
