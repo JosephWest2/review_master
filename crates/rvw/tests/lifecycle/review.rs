@@ -2468,6 +2468,14 @@ impl Home {
             })
             .join("review-master/config.toml")
     }
+    // A truncate before the write would expose a valid reset to the
+    // daemon's file watcher, which records it as an edit of its own.
+    fn replace_config(&self, text: &str) {
+        let config = self.config_file();
+        let tmp = config.with_extension("tmp");
+        fs::write(&tmp, text).unwrap();
+        fs::rename(tmp, config).unwrap();
+    }
 }
 
 #[test]
@@ -2598,14 +2606,7 @@ fn settings_file_reload_and_authenticated_notices() {
         h.refused(&["config", "set", "review.undo_ms=1", "--caller", "another"])["code"],
         "invalid"
     );
-    // A truncate before the write would expose a valid reset to the watcher.
-    let replace_config = |text: &str| {
-        let config = h.config_file();
-        let tmp = config.with_extension("tmp");
-        fs::write(&tmp, text).unwrap();
-        fs::rename(tmp, config).unwrap();
-    };
-    replace_config("review.undo_ms=42");
+    h.replace_config("review.undo_ms=42");
     let events = h.owner("settings_events", json!({"after":owner["id"]}));
     assert_eq!(events["events"][0]["by"], "file");
     assert!(
@@ -2615,7 +2616,7 @@ fn settings_file_reload_and_authenticated_notices() {
             .iter()
             .any(|c| c["key"] == "review.undo_ms" && c["after"] == 42)
     );
-    replace_config("review.undo_ms=-1");
+    h.replace_config("review.undo_ms=-1");
     let retained = h.rvw(&["config", "get", "review.undo_ms"]);
     assert!(retained["file_error"].is_string());
     assert_eq!(retained["settings"][0]["value"], 42);
@@ -3519,9 +3520,9 @@ fn settings_history_keeps_missing_branches_and_marks_lost_commits() {
             .unwrap(),
     );
     fs::write(repo.join("hold"), "").unwrap();
-    fs::write(h.config_file(), format!(
+    h.replace_config(&format!(
         "repository.default_branch='topic'\n[repo.{repo:?}]\nrepository.default_branch='missing'\nreview.require_blocking=false\n"
-    )).unwrap();
+    ));
     h.rvw(&["config", "get", "server.waits"]);
     let start = Instant::now();
     while !repo.join("reads").exists() {
@@ -3597,7 +3598,7 @@ fn settings_scoped_file_edit_does_not_wait_for_git_at_startup() {
     ]);
 
     // A later file edit and command must survive the earlier comparison.
-    fs::write(h.config_file(), global).unwrap();
+    h.replace_config(global);
     let last = h.rvw(&["config", "set", "review.undo_ms=321"]);
     // A notice cursor cannot pass the unfinished batch. Restart during
     // the read and recover both edits, with the original ids and order.

@@ -120,16 +120,6 @@ async function checkJourneys(page, doc) {
     await figure.locator("summary").click();
     assert.equal(await figure.locator("pre").textContent(), source);
     await figure.locator("summary").click();
-    if (i === 1) {
-      const view = figure.locator(".diagram-view");
-      await view.evaluate((el) => {
-        el.style.width = "320px";
-      });
-      await figure.getByText("Fit width").click();
-      assert.ok(await view.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
-      await figure.getByText("Enlarge").click();
-      assert.ok(await view.evaluate((el) => el.scrollWidth > el.clientWidth));
-    }
   }
   await doc.getByText("After journey").scrollIntoViewIfNeeded();
   await doc.getByRole("img", { name: "Still working" }).waitFor();
@@ -137,6 +127,19 @@ async function checkJourneys(page, doc) {
     const fallback = doc.locator("article > pre").filter({ hasText: source.trim() });
     assert.equal(await fallback.textContent(), source);
   }
+  // Drawing a diagram can move the ones above it between the press and the
+  // release of a click. The last diagram is drawn, so nothing moves now.
+  const figure = doc
+    .locator("figure")
+    .filter({ has: page.locator("pre").filter({ hasText: journeys[1].source.trim() }) });
+  const view = figure.locator(".diagram-view");
+  await view.evaluate((el) => {
+    el.style.width = "320px";
+  });
+  await figure.getByText("Fit width").click();
+  assert.ok(await view.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await figure.getByText("Enlarge").click();
+  assert.ok(await view.evaluate((el) => el.scrollWidth > el.clientWidth));
 }
 
 const file = [
