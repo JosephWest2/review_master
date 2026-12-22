@@ -102,6 +102,13 @@ fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
     (!path.ends_with(".h")).then_some(grammar)
 }
 
+/// A Kotlin, Groovy or Scala source, which can declare a class that Java
+/// code imports.
+fn jvm_source(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map_or("", |(_, e)| e);
+    matches!(extension, "kt" | "kts" | "groovy" | "gvy" | "scala" | "sc")
+}
+
 fn cargo_file(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     match parts.next() {
@@ -1033,6 +1040,9 @@ impl Blobs {
                     if matches!(name, "go.mod" | "go.work") {
                         index.write().unwrap().add_go_mod(path, b"");
                     }
+                    if regular && jvm_source(path) {
+                        index.write().unwrap().add_jvm_packages(path, None);
+                    }
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
                         if name == "Cargo.toml" {
@@ -1089,6 +1099,13 @@ impl Blobs {
                     // An unread go.mod still starts a module.
                     let text = bytes.as_deref().unwrap_or_default();
                     index.write().unwrap().add_go_mod(path, text);
+                }
+                if jvm_source(path) {
+                    let text = bytes.as_deref().map(String::from_utf8_lossy);
+                    index
+                        .write()
+                        .unwrap()
+                        .add_jvm_packages(path, text.as_deref());
                 }
             }
             let cache = &self.parsed;
@@ -1215,6 +1232,37 @@ mod tests {
         let index = index.into_inner().unwrap();
         assert!(!index.incomplete);
         index
+    }
+
+    // A Kotlin file the index skips for its size could declare any package,
+    // so an import from a package no Java file declares is not outside.
+    #[test]
+    fn an_unread_kotlin_file_keeps_java_imports_from_outside() {
+        let java = "package app;\nimport greet.Greeter;\nclass Uses { Greeter g; }\n";
+        let namesake = "package other;\npublic class Greeter {}\n";
+        for (size, outside) in [(64, true), ((1 << 20) + 1, false)] {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir_all(root.path().join("app")).unwrap();
+            fs::write(root.path().join("app/Uses.java"), java).unwrap();
+            fs::write(root.path().join("Greeter.java"), namesake).unwrap();
+            fs::write(root.path().join("Big.kt"), "/".repeat(size)).unwrap();
+            // A link is not a source the index skips.
+            std::os::unix::fs::symlink("Big.kt", root.path().join("Link.kt")).unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs()
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            let answer = index.lookup("app/Uses.java", 3, 14);
+            assert_eq!(matches!(answer, Answer::Outside { .. }), outside, "{size}");
+        }
     }
 
     // Keep the consumer and both indexes alive, just as for a comparison
