@@ -157,7 +157,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   **Best matches** asks you to choose. A name from outside the repository shows its import.
 - Choices and *Where used* open beside the name, in place of its card, with an
   arrow at the name. Parser and index answers look the same. The pop-up scrolls with the code,
-  and opens above or below the name when the lines leave no room beside it. With its name out of
+  and opens above or below the name when the lines leave no room beside it. When you open a
+  list, resize the pane or change the layout, the list looks for room to show more rows.
+  As you scroll, it keeps its side of the name while its controls and first result fit there
+  and it leaves the name and your destination clear. With its name out of
   view, or no place by the name clear of where the reader just went, it docks in the corner of
   the pane. It stays inside the code pane wherever some place there shows its controls and first
   result without covering the name or that place. Only where none does, in very short windows,

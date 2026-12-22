@@ -3251,7 +3251,14 @@ async function followingLayouts(page) {
         el.scrollTop += 200;
       });
       await frames(page);
-      assert.equal(await panel.getAttribute("data-arrow"), "up");
+      // More rows would fit below, but the first use still fits above.
+      assert.equal(await panel.getAttribute("data-arrow"), "down");
+      assert.ok((await wholeUses(panel)) >= 1);
+      // Change wrapping at the original position so both runs open above.
+      await file.evaluate((el) => {
+        el.scrollTop -= 200;
+      });
+      await frames(page);
     }
     await page.keyboard.press("Escape");
     await page.keyboard.press("y");
@@ -3425,7 +3432,9 @@ export async function listsAtTheName(page, review, window) {
     // A list that took a card's place above or below the name keeps that
     // side through small scrolls while its first result still shows there.
     // Keep the toolbar on one line so there is room to scroll toward the list.
-    await resize(1280, 840);
+    // A taller pane can leave the scroll position too close to zero
+    // to move the name the full distance.
+    await resize(1280, 679);
     await page.waitForFunction(() => innerWidth === 1280);
     const long = file.locator("[data-side=head] .source").filter({ hasText: "tally(17)" });
     await long.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -3463,14 +3472,37 @@ export async function listsAtTheName(page, review, window) {
     const name = await nameBox(file, "tally(17)", "tally", "head");
     const past = Math.round(Math.abs(name.top - middle) + 40);
     assert.ok(past < opened.slack, JSON.stringify({ past, ...opened }));
+    const during = await file.evaluate(
+      async (code, by) => {
+        const start = code.scrollTop;
+        const panel = document.querySelector(".usagePanel");
+        const arrow = new Promise((resolve) => {
+          code.addEventListener(
+            "scroll",
+            () => requestAnimationFrame(() => resolve(panel.dataset.arrow)),
+            { once: true },
+          );
+        });
+        code.scrollTop += by;
+        return code.scrollTop === start + by ? arrow : "short scroll";
+      },
+      opened.arrow === "down" ? past : -past,
+    );
+    assert.equal(during, opened.arrow, `during ${past}px`);
+    await frames(page);
+    const settled = await side();
+    assert.equal(settled.arrow, opened.arrow, `after ${past}px`);
+    assert.ok(settled.slack >= 0, JSON.stringify(settled));
+    // Once the first use would be clipped, the list needs the other side.
     await file.evaluate(
       (code, by) => {
         code.scrollTop += by;
       },
-      opened.arrow === "down" ? past : -past,
+      (opened.arrow === "down" ? 1 : -1) * Math.ceil(settled.slack + 8),
     );
     await frames(page);
-    assert.equal((await side()).arrow, opened.arrow, `after ${past}px`);
+    await frames(page);
+    assert.equal((await side()).arrow, opened.arrow === "down" ? "up" : "down");
     await press("Escape");
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
@@ -3928,7 +3960,8 @@ async function sidewaysTarget(page, review, window) {
 async function smallPins(page, review, window) {
   const { pin, panels, resize, press, file } = await setupPins(page, review, window);
   await file.evaluate((el) => {
-    el.scrollTop = 230;
+    // Keep the lowest of the three calls on screen on a shorter desktop.
+    el.scrollTop = 230 + Math.max(0, 900 - innerHeight);
   });
   await frames(page);
   for (const n of [30, 35, 40]) await pin(`invoice(order${n})`, "invoice");
@@ -4013,18 +4046,29 @@ export async function pinnedLists(page, review, window) {
     assert.deepEqual(ok, [true, true, true]);
   }
   try {
+    // Leave room for the extra toolbar line at 620 px while keeping all
+    // three names visible even when the desktop limits the window height.
+    const offset = await file.evaluate((el) => {
+      const last = el.querySelector('.row[data-row="27"]').getBoundingClientRect();
+      el.scrollTop = Math.max(
+        0,
+        last.bottom - el.getBoundingClientRect().top - el.clientHeight + 40,
+      );
+      return el.scrollTop;
+    });
+    await frames(page);
     for (const name of names) await pin(...name);
     await away();
     await aimed();
     await file.evaluate((el) => {
-      el.scrollTop = 50;
+      el.scrollTop = Math.max(50, el.scrollTop + 30);
       el.scrollLeft = 75;
     });
     await aimed();
-    await file.evaluate((el) => {
+    await file.evaluate((el, top) => {
       el.scrollLeft = 0;
-      el.scrollTop = 0;
-    });
+      el.scrollTop = top;
+    }, offset);
     await aimed();
     // The button has a real hit target inside each card, clear of its
     // first result and of the arrow even with a wrapped heading.
@@ -4160,11 +4204,12 @@ export async function pinnedLists(page, review, window) {
     };
     for (const width of [1440, 900]) {
       await resize(width, 900);
+      const missing = await page.evaluate(() => Math.max(0, 900 - innerHeight));
       for (const count of [1, 3]) {
         await scrollTo(0);
         if (count === 3) for (const name of names.slice(0, 2)) await pin(...name);
         for (const top of [0, 50, 42, 90]) {
-          await scrollTo(top);
+          await scrollTo(top + missing);
           await pin("invoice(order30)", "invoice");
           assert.equal(await panels.count(), count);
           assert.equal(await shown(), 8, JSON.stringify({ width, count, top }));
@@ -4239,6 +4284,7 @@ export async function pinnedLists(page, review, window) {
     assert.deepEqual(await panels.locator(".candidateHeading code").allTextContents(), ["levy"]);
     await pinSettings(page, 3, 8);
     await press("Escape");
+    await scrollTo(offset);
     await pin(...names[2]);
     const row = panels.first().locator(".candidateRow").first();
     const pathName = await row.locator(".candidatePath bdi").textContent();

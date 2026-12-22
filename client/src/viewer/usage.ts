@@ -157,7 +157,7 @@ export function placeNavigation(
     const top = list.getBoundingClientRect().top - list.scrollTop;
     const end = row.getBoundingClientRect().bottom - top;
     const line = Number.parseFloat(getComputedStyle(row).lineHeight);
-    return { list, row, end: line ? Math.min(end, 3 * line) : end };
+    return { list, end: line ? Math.min(end, 3 * line) : end };
   };
   // UsageResults caps its height at the configured number of uses,
   // including their file headings, or all the rows for a shorter list.
@@ -211,7 +211,7 @@ export function placeNavigation(
       return false;
     const box = panel.getBoundingClientRect();
     const beside = keep.arrow === "left";
-    let above = keep.arrow === "down";
+    const above = keep.arrow === "down";
     const left = Math.max(
       pane.left,
       Math.min(keep.left + dx, pane.right - box.width),
@@ -220,9 +220,7 @@ export function placeNavigation(
     const top = beside
       ? Math.max(pane.top, Math.min(name.top + keep.dy, lowest))
       : name.bottom + 8;
-    const upper = name.top - 8 - pane.top;
-    const lower = pane.bottom - top;
-    let room = above ? upper : lower;
+    const room = above ? name.top - 8 - pane.top : pane.bottom - top;
     if (beside && (left <= name.right || room < 200)) return false;
     const at = first();
     // Each result list already reveals the chosen row on resize.
@@ -235,17 +233,9 @@ export function placeNavigation(
     let height = box.height;
     if (Math.min(room, height) < controls + rows) {
       if (definition || beside) return false;
-      // Above and below have the same width. Compare both heights without
-      // laying out the list again. Switch sides only to fit or gain a row.
-      const other = above ? lower : upper;
+      // Follow on the same side while the first use still fits. Only a
+      // fresh placement compares how many rows each side could show.
       height = controls + rows;
-      if (
-        room < height &&
-        other >= Math.min(height, room + at.row.offsetHeight)
-      ) {
-        above = !above;
-        room = other;
-      }
       if (room < controls + at.end + 1) return false;
     }
     // --room is inherited by every result. Only the declaration uses it
@@ -295,10 +285,6 @@ export function placeNavigation(
         return;
       }
       if (dx) style.left = `${left}px`;
-      if (!beside && above !== (keep.arrow === "down")) {
-        panel.dataset.arrow = keep.arrow = above ? "down" : "up";
-        style.top = style.bottom = "";
-      }
       if (above) style.bottom = `${bottom}px`;
       else style.top = `${top}px`;
       style.maxHeight = `${keep.fixed ?? room}px`;
