@@ -45,6 +45,8 @@ export function codeFixture(root, env, rvw) {
     "scroll.ts",
     [
       `// ${"details ".repeat(16)}`,
+      // Leave room for the arrow when the long comment scrolls off the top.
+      "",
       "const due = price();",
       "function price() { return 7; }",
       "\n".repeat(43),
