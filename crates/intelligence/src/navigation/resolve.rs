@@ -1333,25 +1333,33 @@ impl Index {
     }
 
     /// The uses of the declaration `t`, named `name`, through a renamed import
-    /// in the files whose `changed` matches. A use counts only where go to
-    /// definition jumps to `t`, so a shadowing or unrelated name stays out.
+    /// in the files whose `changed` matches. Include unresolved CommonJS
+    /// members under an exported key in the syntactic list.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
-        // A JavaScript default import names the default export, whatever its
-        // local name, when its module exports this declaration as `default`.
-        let js = family(from.symbols.grammar) == Grammar::Typescript;
-        let default = |f: &File, i: &Import| {
-            js && i.name == "default"
-                && (self.js_imported(f, &i.module, "default").decls.iter())
-                    .filter_map(|&d| self.js_declaration(d))
-                    .any(|(file, d)| {
-                        file.path == t.path && file.symbols.names[d.pos as usize].span == t.span
-                    })
-        };
-        // A `require` binding of the declaration under another name.
-        let required = |f: &File, i: &Import| {
-            js && matches!(self.required(f, i), Some(Answer::Jump { target, .. })
-                if target.path == t.path && target.span == t.span)
-        };
+        // An exported object key is also a spelling of its declaration.
+        // Like the declaration name, keep syntactic member uses where the
+        // receiver is unknown, but exclude jumps to a different declaration.
+        let mut keys = HashSet::new();
+        if family(from.symbols.grammar) == Grammar::Typescript {
+            for (id, f) in self.files.iter().enumerate() {
+                for e in &f.symbols.js_exports {
+                    if e.commonjs
+                        && &*e.name != name
+                        && &*e.name != "module.exports"
+                        && &*e.name != "*"
+                    {
+                        let exported = self.export_map(id, &mut Vec::new()).0.get(&e.name);
+                        if let [d] = exported.decls[..]
+                            && let Some((file, def)) = self.js_declaration(d)
+                            && file.path == t.path
+                            && file.symbols.names[def.pos as usize].span == t.span
+                        {
+                            keys.insert(&*e.name);
+                        }
+                    }
+                }
+            }
+        }
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1361,8 +1369,8 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
-                    || default(f, i)
-                    || i.commonjs && required(f, i)
+                    || family(f.symbols.grammar) == Grammar::Typescript
+                        && (i.commonjs || i.name == "default" || keys.contains(&*i.name))
                 {
                     bound.push((&*i.alias, id as u32));
                 }
@@ -1371,14 +1379,29 @@ impl Index {
         bound.sort_unstable();
         bound.dedup();
         let mut spellings = bound.iter().map(|&(alias, _)| alias).collect::<Vec<_>>();
+        spellings.extend(keys.iter().copied());
+        spellings.sort_unstable();
         spellings.dedup();
         let mut sites = Vec::new();
         for alias in spellings {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
-                if bound.binary_search(&(alias, id)).is_ok()
-                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names),
-                        Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
+                let site = &f.symbols.names[pos as usize];
+                let member = keys.contains(alias) && site.receiver.is_some();
+                if f.changed == changed
+                    && (member || bound.binary_search(&(alias, id)).is_ok())
+                    && match self.resolve(f, site, Expansion::Names) {
+                        Answer::Jump { target, .. } => {
+                            target.path == t.path && target.span == t.span
+                        }
+                        _ => {
+                            member
+                                && f.symbols
+                                    .imports
+                                    .iter()
+                                    .any(|i| Some(i.alias.as_str()) == site.receiver.as_deref())
+                        }
+                    }
                 {
                     sites.push((id, pos));
                 }

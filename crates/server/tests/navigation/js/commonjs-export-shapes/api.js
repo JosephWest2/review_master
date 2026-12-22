@@ -3,7 +3,7 @@ function render() {}
 const { parse } = require("./base");
 
 module.exports = {
-    ...require("./base"),
+    parse,
     // Drawing.
     render,
     parse2: parse,

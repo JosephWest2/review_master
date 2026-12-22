@@ -5352,3 +5352,314 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
         assert!(!tree.root_node().has_error(), "{path} has a parse error");
     }
 }
+
+#[test]
+fn commonjs_export_aliases_exclude_jumps_to_other_declarations() {
+    let mut index = Index::default();
+    let src = "function c() {}\nfunction d() {}\nmodule.exports = { b: c, other: d }";
+    add(&mut index, "dep.js", src, false);
+    add(
+        &mut index,
+        "other.js",
+        "function z() {}\nmodule.exports = { b: z, unrelated: z }",
+        false,
+    );
+    add(
+        &mut index,
+        "bridge.js",
+        "module.exports = require('./dep')",
+        false,
+    );
+    add(
+        &mut index,
+        "spread.js",
+        "module.exports = {...require('./dep')}",
+        false,
+    );
+    let app = "const m = require('./bridge')
+m.b()
+m.other()
+const n = require('./other')
+n.b()
+const {b: alias, other: different} = require('./dep')
+alias()
+different()
+const loose = require('./spread')
+loose.b()
+loose.other()
+loose.unrelated()
+unknown.b()";
+    add(
+        &mut index,
+        "es.mjs",
+        "import m from './dep.js';\nm.b()",
+        false,
+    );
+    add(&mut index, "app.js", app, true);
+    assert!(
+        matches!(index.lookup("app.js", 2, 3), Answer::Jump {target, ..} if target.path == "dep.js" && target.span.line == 1)
+    );
+    assert_eq!(
+        uses(&index, "dep.js", src, "c()"),
+        [
+            "app.js:10:7",
+            "app.js:2:3",
+            "app.js:7:1",
+            "dep.js:3:23",
+            "es.mjs:2:3"
+        ]
+    );
+}
+
+fn commonjs_target(source: &str, dependency: &str, expected: &str) {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "plain.js",
+        "function a() {}\nmodule.exports = {a}",
+        false,
+    );
+    add(&mut index, "dep.js", dependency, false);
+    add(&mut index, "app.js", source, false);
+    let result = lookup(&index, "app.js", source, "useMe");
+    assert!(
+        matches!(&result, Answer::Jump {target, ..} if target.path == expected),
+        "{source} / {dependency}: {result:?}"
+    );
+}
+
+#[test]
+fn commonjs_only_follows_an_unmodified_loader() {
+    let call = "const {a: useMe} = require('./dep'); useMe()";
+    let forward = "module.exports = require('./plain')";
+    commonjs_target(call, forward, "plain.js");
+    for prefix in [
+        "function require() {return {a: 2}}",
+        "require = () => ({a: 2});",
+    ] {
+        commonjs_target(&format!("{prefix}\n{call}"), forward, "app.js");
+        commonjs_target(call, &format!("{prefix}\n{forward}"), "app.js");
+        commonjs_target(
+            call,
+            &format!("{prefix}\nconst {{a}} = require('./plain'); module.exports = {{a}}"),
+            "app.js",
+        );
+    }
+    for other in [
+        "module.exports = load('./plain')",
+        "exports = require('./plain')",
+        "other.exports = require('./plain')",
+        "module.exportsMore = require('./plain')",
+        "const exports = {}; exports.a = () => {}",
+        "const {exports} = obj; exports.a = () => {}",
+        "const {module} = obj; module.exports = require('./plain')",
+    ] {
+        commonjs_target(call, other, "app.js");
+    }
+}
+
+#[test]
+fn commonjs_does_not_copy_a_function_or_ignore_an_overwrite() {
+    let call = "const {a: useMe} = require('./dep'); useMe()";
+    commonjs_target(call, "function a(){}; module.exports = {a}", "dep.js");
+    commonjs_target(
+        call,
+        "function a(){}; module.exports = {a, ...require('./plain')}",
+        "app.js",
+    );
+    let whole = "const useMe = require('./dep'); useMe()";
+    for rhs in ["class {}", "() => {}", "function() {}"] {
+        commonjs_target(whole, &format!("module.exports = {rhs}"), "dep.js");
+    }
+    let mut index = Index::default();
+    add(&mut index, "fn.js", "module.exports = () => {}", false);
+    add(
+        &mut index,
+        "dep.js",
+        "module.exports = {...require('./fn')}",
+        false,
+    );
+    add(&mut index, "app.js", whole, false);
+    assert!(
+        matches!(lookup(&index, "app.js", whole, "useMe"),Answer::Jump {target, ..} if target.path == "app.js")
+    );
+}
+
+#[test]
+fn commonjs_rejects_ambiguous_or_mutated_exports() {
+    let call = "const {a: useMe} = require('./dep'); useMe()";
+    for good in [
+        "const moduleName = 'dep'; exports.a = () => {}",
+        "module.exports.a = () => {}",
+        "function a(){}; module.exports = {a}",
+    ] {
+        commonjs_target(call, good, "dep.js");
+        for change in [
+            "delete module.exports.a",
+            "module.exports['a'] = 3",
+            "module.exports.a = () => {}",
+            "module.exports.a = null",
+            "if (ok) module.exports.extra = 2",
+            "Object.assign(module.exports, {a: 3})",
+            "module.exports.a++",
+            "module.exports.a += 1",
+            "module.exports.extra += 1",
+            "x = module.exports.extra",
+            "for (module.exports.extra = 1; ok;) {}",
+        ] {
+            commonjs_target(call, &format!("{good}; {change}"), "app.js");
+        }
+    }
+    for bad in [
+        "function a(){}; module.exports = {a, a: null}",
+        "function a(){}; module.exports = {a}; module.exports = null",
+        "function a(){}; module.exports = {}; module.exports = {a}",
+        "function a(){}; module.exports = {a}; exports.extra = 3",
+        "function a(){}; exports.extra = 3; module.exports = {a}",
+        "function a(){}; module.exports = {a}; Object.defineProperty(module.exports, 'a', {value: 3})",
+        "function a(){}; module.exports = {a}; mutate(module.exports, '__esModule')",
+        "function a(){}; module.exports = {a}; Object.defineProperty(other, '__esModule', module.exports)",
+        "function a(){}; module.exports = {a}; changed = module.exports",
+        "function a(){}; module.exports = {a}; x = module.exports.a",
+        "function a(){}; if (test) module.exports = {a}",
+        "function a(){}; module.exports = {a}; if (test) module.exports = {}",
+        "function a(){}; module.exports = {a}; if (test) { module.exports.b = 1 }",
+        "if (ok) exports.a = () => {}",
+        "function a(){}; module.exports = {a}; module['exports'] = {}",
+        "function a(){}; module.exports = {a}; Object.assign(module.exports, {a: 3, flag: \"__esModule\"})",
+    ] {
+        commonjs_target(call, bad, "app.js");
+    }
+}
+
+#[test]
+fn commonjs_multiple_declarations_are_not_a_jump() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "dep.js",
+        "function a(){}; function a(){}; module.exports = {a}",
+        false,
+    );
+    let app = "const {a} = require('./dep'); a()";
+    add(&mut index, "app.js", app, false);
+    assert!(
+        matches!(lookup(&index, "app.js", app, "a"),Answer::Matches {targets, ..} if targets.len() == 2)
+    );
+    let duplicate = "var run = require('./fn'); var run = local; run()";
+    add(&mut index, "fn.js", "module.exports = () => {}", false);
+    add(&mut index, "dub.js", duplicate, false);
+    assert!(matches!(
+        lookup(&index, "dub.js", duplicate, "run"),
+        Answer::Matches {targets, ..} if targets.len() == 2
+    ));
+}
+
+#[test]
+fn commonjs_incomplete_index_marks_anonymous_targets() {
+    let mut index = Index::default();
+    let app = "const make = require('./x'); make()";
+    add(&mut index, "x/index.js", "module.exports = () => 1", false);
+    add(&mut index, "app.js", app, false);
+    assert!(
+        matches!(lookup(&index, "app.js", app, "make"),Answer::Jump {target, ..} if target.path == "x/index.js")
+    );
+    index.incomplete = true;
+    assert!(matches!(
+        lookup(&index, "app.js", app, "make"),
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn commonjs_exact_path_wins_and_trailing_slash_requires_a_directory() {
+    let mut index = Index::default();
+    for path in ["x.js", "x.js.js", "x/index.js"] {
+        add(
+            &mut index,
+            path,
+            "function a(){}; module.exports = {a}",
+            false,
+        );
+    }
+    add(
+        &mut index,
+        "via.js",
+        "const {a} = require('./x'); module.exports = {a}",
+        false,
+    );
+    let app = "const {a: exact} = require('./x.js'); exact()\nconst {a: folder} = require('./x/'); folder()\nconst {a: forwarded} = require('./via'); forwarded()";
+    add(&mut index, "app.js", app, false);
+    for (name, expected) in [
+        ("exact", "x.js"),
+        ("folder", "x/index.js"),
+        ("forwarded", "x.js"),
+    ] {
+        assert!(
+            matches!(lookup(&index, "app.js", app, name),Answer::Jump {target, ..} if target.path == expected),
+            "{name}"
+        );
+    }
+    index.add_require_blocker("x");
+    assert!(
+        matches!(lookup(&index, "app.js", app, "forwarded"),Answer::Jump {target, ..} if target.path == "app.js")
+    );
+}
+
+#[test]
+fn commonjs_stops_before_an_index_when_a_non_source_file_wins() {
+    for blocker in ["x/package.json", "x.json", "x.node"] {
+        let mut index = Index::default();
+        index.add_require_blocker(blocker);
+        add(
+            &mut index,
+            "x/index.js",
+            "function a(){}; module.exports = {a}",
+            false,
+        );
+        add(
+            &mut index,
+            "via.js",
+            "module.exports = require('./x')",
+            false,
+        );
+        let app = "const {a} = require('./via'); a()";
+        add(&mut index, "app.js", app, false);
+        assert!(
+            matches!(lookup(&index, "app.js", app, "a"),Answer::Jump {target, ..} if target.path == "app.js"),
+            "{blocker}"
+        );
+    }
+}
+
+#[test]
+fn commonjs_member_writes_and_skipped_files_give_best_matches() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "dep.js",
+        "exports.a = () => {}; delete exports.a",
+        false,
+    );
+    add(&mut index, "x/index.js", "exports.a = () => {}", false);
+    let app = "const m = require('./dep'); m.a()\nconst {a: y} = require('./x'); y()";
+    add(&mut index, "app.js", app, false);
+    assert!(matches!(
+        index.lookup("app.js", 1, 31),
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            ..
+        }
+    ));
+    index.incomplete = true;
+    assert!(matches!(
+        lookup(&index, "app.js", app, "y"),
+        Answer::Matches {
+            badge: Badge::BestMatches,
+            ..
+        }
+    ));
+}

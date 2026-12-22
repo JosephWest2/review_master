@@ -298,6 +298,7 @@ impl Symbols {
                             && (node.parent().and_then(|d| d.child(0)))
                                 .is_some_and(|c| c.kind() == "const")
                         {
+                            receivers.insert("require");
                             // `const { a, b: c } = require("./m")`, not of a package or
                             // a binding that can be reassigned
                             for property in p.named_children(&mut p.walk()) {
@@ -502,6 +503,13 @@ impl Symbols {
         }
         if resolve::family(self.grammar) == Grammar::Typescript {
             self.read_commonjs(tree.root_node(), src);
+            if self
+                .js_exports
+                .iter()
+                .any(|e| e.commonjs && e.module.is_some())
+            {
+                receivers.insert("require");
+            }
         }
         Ok(receivers)
     }
@@ -531,6 +539,7 @@ impl Symbols {
                 return;
             }
             self.js_exports.push(JsExport {
+                commonjs: false,
                 name: name.into(),
                 local: local.into(),
                 module: module.map(Into::into),
@@ -590,15 +599,34 @@ impl Symbols {
     fn read_commonjs(&mut self, root: Node<'_>, src: &str) {
         let text = |n: Node<'_>| &src[n.byte_range()];
         let mut assigned = None;
-        let mut written = Vec::new();
+        let mut written = HashSet::new();
+        let top = |a: Node<'_>| {
+            a.kind() == "assignment_expression"
+                && a.parent().is_some_and(|s| {
+                    s.kind() == "expression_statement"
+                        && s.parent().is_some_and(|r| r.kind() == "program")
+                })
+        };
+        // Until every use checks out, even a previously seen property can be stale.
+        self.commonjs_cut = true;
+        for (at, _) in src.match_indices("module") {
+            if let Some(m) = root.descendant_for_byte_range(at, at + 6)
+                && m.kind() == "identifier"
+                && text(m) == "module"
+                && m.parent().is_none_or(|p| p.kind() != "member_expression")
+            {
+                return;
+            }
+        }
         for (at, _) in src.match_indices("exports") {
             let Some(mut e) = root.descendant_for_byte_range(at, at + 7) else {
                 continue;
             };
-            let bare = e.kind() == "identifier";
             if text(e) != "exports" {
                 continue;
-            } else if !bare {
+            }
+            let bare = e.kind() == "identifier";
+            if !bare {
                 let Some(p) = e.parent().filter(|p| {
                     p.kind() == "member_expression"
                         && p.child_by_field_name("object")
@@ -610,33 +638,35 @@ impl Symbols {
             }
             let Some(p) = e.parent() else { continue };
             match p.kind() {
-                // `exports.a = …`, `module.exports.a = …` or a read.
-                "member_expression" if p.child_by_field_name("object") == Some(e) => {
-                    if p.parent().is_some_and(|a| {
-                        a.kind() == "assignment_expression"
-                            && a.child_by_field_name("left") == Some(p)
-                    }) {
-                        written.push((p.start_byte(), bare));
+                "member_expression" => {
+                    let Some(key) = p.child_by_field_name("property") else {
+                        return;
+                    };
+                    if bare && assigned.is_some()
+                        || !p
+                            .parent()
+                            .is_some_and(|a| top(a) && a.child_by_field_name("left") == Some(p))
+                        || !written.insert(text(key))
+                    {
+                        return;
                     }
                 }
                 "assignment_expression"
-                    if !bare
-                        && assigned.is_none()
-                        && p.parent().is_some_and(|s| {
-                            s.kind() == "expression_statement"
-                                && s.parent().is_some_and(|r| r.kind() == "program")
-                        }) =>
+                    if !bare && assigned.is_none() && written.is_empty() && top(p) =>
                 {
                     assigned = Some(p)
                 }
-                // `Object.defineProperty(exports, "__esModule", …)`
-                "arguments" if text(p).contains("\"__esModule\"") => {}
-                _ => {
-                    self.commonjs_cut = true;
-                    return;
-                }
+                "arguments"
+                    if p.parent()
+                        .and_then(|n| n.child_by_field_name("function"))
+                        .is_some_and(|c| text(c) == "Object.defineProperty")
+                        && p.named_child(0) == Some(e)
+                        && p.named_child(1).and_then(|k| unquote(text(k)))
+                            == Some("__esModule") => {}
+                _ => return,
             }
         }
+        self.commonjs_cut = false;
         let require = |n: Node<'_>| {
             let call = (n.kind() == "call_expression")
                 .then(|| n.child_by_field_name("function"))
@@ -647,11 +677,8 @@ impl Symbols {
                 .flatten()
         };
         let Some(assigned) = assigned else { return };
-        // A reassignment drops what was written before it, and `exports`
-        // still names the object it replaced.
-        let start = assigned.start_byte();
-        let es = (root.named_children(&mut root.walk())).any(|n| n.kind() == "export_statement");
-        let mut cut = es || written.iter().any(|&(at, bare)| bare || at < start);
+        let mut cut =
+            (root.named_children(&mut root.walk())).any(|n| n.kind() == "export_statement");
         let mut entries = Vec::new();
         let rhs = assigned.child_by_field_name("right");
         match rhs.map(|r| (r, r.kind())) {
@@ -670,10 +697,6 @@ impl Symbols {
                         ("pair" | "method_definition", Some(k)) => {
                             entries.push((text(k), "", None, Some(k.start_byte() as u32)))
                         }
-                        ("spread_element", _) => match p.named_child(0).and_then(require) {
-                            Some(module) => entries.push(("*", "*", Some(module), None)),
-                            None => cut = true,
-                        },
                         ("comment", _) => {}
                         _ => cut = true,
                     }
@@ -690,12 +713,13 @@ impl Symbols {
             }
             _ => cut = true,
         }
-        if cut {
+        if cut || entries.iter().any(|(name, _, _, _)| !written.insert(*name)) {
             self.commonjs_cut = true;
             return;
         }
         for (name, local, module, declaration) in entries {
             self.js_exports.push(JsExport {
+                commonjs: true,
                 name: name.into(),
                 local: local.into(),
                 module: module.map(Into::into),

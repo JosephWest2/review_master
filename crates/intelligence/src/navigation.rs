@@ -251,6 +251,7 @@ impl Import {
 /// A top-level JavaScript or TypeScript export that no export keyword on a
 /// declaration states: an export list, a default export or a re-export.
 struct JsExport {
+    commonjs: bool,
     /// The name other modules import: `default`, or `*` for `export * from`.
     name: Box<str>,
     /// The local name, or the name in `module`. `*` is the whole module, and
@@ -619,6 +620,8 @@ fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
 pub struct Index {
     files: Vec<File>,
     paths: HashMap<String, usize>,
+    // Non-source files can win Node's search before an indexed module.
+    require_blockers: HashSet<String>,
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     // Go, Java and PHP files by their package name.
     package_files: HashMap<Grammar, HashMap<String, Vec<usize>>>,
@@ -668,6 +671,11 @@ pub struct Index {
 }
 
 impl Index {
+    pub fn add_require_blocker(&mut self, path: &str) {
+        self.js_exports.get_mut().unwrap().clear();
+        self.require_blockers.insert(path.to_owned());
+    }
+
     /// A module path from the root go.mod in the same snapshot.
     pub fn set_go_module(&mut self, module: &str) {
         if !module.is_empty() && module.len() <= 512 {

@@ -1943,6 +1943,11 @@ impl Symbols {
                 _ => {}
             }
         }
+        if shadowed_loader || definitions("require").any(|d| !d.local && !d.js_member) {
+            // A forwarded binding would otherwise look like a local declaration
+            // once the invalid imports below have been removed.
+            self.js_exports.retain(|e| !e.commonjs);
+        }
         self.imports.retain(|i| {
             if !i.commonjs {
                 return true;

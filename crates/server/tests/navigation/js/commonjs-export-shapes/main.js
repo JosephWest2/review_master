@@ -11,6 +11,8 @@ const { Widget: Gadget } = require("./tools");
 const factory = require("./factory");
 const { mark } = require("./flagged");
 const { ringA, ringB } = require("./ring-b");
+//      ^ def localA
+//             ^ def localB
 
 api.render();
 //  ^ jump render
@@ -30,7 +32,7 @@ factory();
 mark();
 // ^ jump mark
 
-// The modules re-export each other in a cycle, which ends.
+// Spreads can overwrite an earlier key. The whole object stays local.
 use(ringA, ringB);
-//  ^ jump ringA
-//         ^ jump ringB
+//  ^ jump localA
+//         ^ jump localB

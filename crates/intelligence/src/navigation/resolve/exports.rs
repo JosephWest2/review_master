@@ -13,7 +13,7 @@ pub(crate) struct Exported {
     pub(super) modules: Vec<u32>,
     pub(super) uncertain: bool,
     // A module on the way uses its CommonJS exports in a way not followed.
-    commonjs_cut: bool,
+    pub(super) commonjs_cut: bool,
     // Gathered through `export *` rather than named by the module.
     star: bool,
 }
@@ -51,7 +51,7 @@ pub(crate) struct ExportMap {
 impl ExportMap {
     /// What the module exports as `name`. Nothing is certain about a map
     /// that was cut short, so it answers nothing for any name.
-    fn get(&self, name: &str) -> Exported {
+    pub(super) fn get(&self, name: &str) -> Exported {
         if self.cut {
             return Exported {
                 uncertain: true,
@@ -75,10 +75,40 @@ impl Index {
     /// The files that relative module path `module` names from `f`: the path
     /// itself, with an extension, or its `index` file. `./x.js` also names
     /// `x.ts`, which compiles to it.
-    fn js_modules(&self, f: &File, module: &str) -> Vec<usize> {
+    fn js_modules(&self, f: &File, module: &str, commonjs: bool) -> Vec<usize> {
         let Some(target) = relative(directory(&f.path), module) else {
             return Vec::new();
         };
+        if commonjs {
+            // Node tries files first. JSON, native code and a package manifest
+            // can all preempt index.js, but we don't read their exports or main.
+            let mut path = target;
+            if !matches!(module.rsplit('/').next(), Some("" | "." | "..")) {
+                let stem = path.len();
+                for ext in ["", ".js", ".json", ".node"] {
+                    path.truncate(stem);
+                    path.push_str(ext);
+                    if self.require_blockers.contains(&path) {
+                        return vec![];
+                    }
+                    if let Some(&id) = self.paths.get(&path) {
+                        return vec![id];
+                    }
+                }
+                path.truncate(stem);
+            }
+            if !path.is_empty() {
+                path.push('/');
+            }
+            if self
+                .require_blockers
+                .contains(&format!("{path}package.json"))
+            {
+                return vec![];
+            }
+            path.push_str("index.js");
+            return self.paths.get(&path).copied().into_iter().collect();
+        }
         let mut files = Vec::new();
         let mut path = String::with_capacity(target.len() + 12);
         let mut add = |path: &str| {
@@ -108,10 +138,10 @@ impl Index {
     }
 
     /// What the modules `module` names from `f` export as `name`.
-    pub(super) fn js_imported(&self, f: &File, module: &str, name: &str) -> Exported {
+    pub(super) fn js_imported(&self, f: &File, i: &Import, name: &str) -> Exported {
         let mut found = Exported::default();
-        if module.starts_with('.') {
-            for id in self.js_modules(f, module) {
+        if i.module.starts_with('.') {
+            for id in self.js_modules(f, &i.module, i.commonjs) {
                 found.merge(&self.export_map(id, &mut Vec::new()).0.get(name));
             }
         }
@@ -124,7 +154,11 @@ impl Index {
     /// position of the earliest such map is returned with it. A map at the
     /// start of a cycle is kept only for lookups that start there, so that
     /// no answer depends on which module was looked up first.
-    fn export_map(&self, m: usize, building: &mut Vec<usize>) -> (Arc<ExportMap>, usize) {
+    pub(super) fn export_map(
+        &self,
+        m: usize,
+        building: &mut Vec<usize>,
+    ) -> (Arc<ExportMap>, usize) {
         if let Some(map) = self.js_exports.lock().unwrap().get(&m)
             && (building.is_empty() || !map.cyclic)
         {
@@ -192,12 +226,19 @@ impl Index {
                             } else {
                                 &i.name
                             };
-                            self.js_follow(f, &i.module, name, building, &mut low, &mut found);
+                            self.js_follow(
+                                f,
+                                &i.module,
+                                (name, i.commonjs),
+                                building,
+                                &mut low,
+                                &mut found,
+                            );
                         }
                     }
                 }
                 (Some(module), local) => {
-                    self.js_follow(f, module, local, building, &mut low, &mut found)
+                    self.js_follow(f, module, (local, false), building, &mut low, &mut found)
                 }
             }
             names.entry(e.name.clone()).or_default().merge(&found);
@@ -216,7 +257,7 @@ impl Index {
                 uncertain = true;
                 continue;
             };
-            let targets = self.js_modules(f, module);
+            let targets = self.js_modules(f, module, e.commonjs);
             uncertain |= targets.is_empty();
             for t in targets {
                 let (child, l) = self.export_map(t, building);
@@ -259,13 +300,13 @@ impl Index {
         &self,
         f: &File,
         module: &str,
-        name: &str,
+        (name, commonjs): (&str, bool),
         building: &mut Vec<usize>,
         low: &mut usize,
         out: &mut Exported,
     ) {
         let targets = if module.starts_with('.') {
-            self.js_modules(f, module)
+            self.js_modules(f, module, commonjs)
         } else {
             Vec::new()
         };
@@ -296,7 +337,7 @@ impl Index {
         } else {
             &i.name
         };
-        let exported = self.js_imported(f, &i.module, name);
+        let exported = self.js_imported(f, i, name);
         if i.local || exported.uncertain || exported.commonjs_cut {
             return None;
         }
@@ -304,11 +345,23 @@ impl Index {
             .filter_map(|&d| self.js_declaration(d))
             .collect::<Vec<_>>();
         match (&hits[..], &exported.modules[..]) {
+            ([], [module]) if self.incomplete => Some(Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: vec![self.files[*module as usize].start()],
+                truncated: false,
+            }),
             ([], [module]) => Some(Answer::Jump {
                 badge: Badge::Resolved,
                 target: self.files[*module as usize].start(),
             }),
-            ([_, ..], []) => Some(answer(hits, Badge::Resolved)),
+            ([_, ..], []) => Some(answer(
+                hits,
+                if self.incomplete {
+                    Badge::BestMatches
+                } else {
+                    Badge::Resolved
+                },
+            )),
             _ => None,
         }
     }

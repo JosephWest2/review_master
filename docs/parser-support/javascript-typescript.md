@@ -13,7 +13,14 @@ by `new Searcher()` does not. A member of a TypeScript namespace (`N.x`) gets no
 default and namespace imports from relative paths jump, through export lists and chains of
 re-exports. Package imports give an outside answer, or a list when the repository declares the
 name. `tsconfig` path aliases give a list, the name only or nothing. A relative `require` jumps
-through `exports.a =` and a single top-level `module.exports =`.
+through `exports.a =` and a single top-level `module.exports =`. It checks the exact file, then
+`.js`, `.json` and `.node` before a directory's `index.js`. A directory with a `package.json`
+keeps the local binding or a list because the parser does not read `main`. A skipped source
+file makes cross-file answers best matches.
+
+For `module.exports = {b: c}`, Where used on `c` includes calls through `m.b()` and renamed
+bindings. The list is syntactic. It includes unresolved members of imported modules spelled
+`b`, including calls through object spreads, and leaves out jumps to another declaration.
 
 Wrong today: Where used misses the uses through a renamed re-export.
 
@@ -80,8 +87,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Comments and mixed forms in an import | `import { a, // note`, `import x, * as ns from`, `import x = require()` | The affected names get a list or the name only. † | Gap, to fix | `js.imp.textual-clause-parsing` [#325](https://github.com/JosephWest2/review_master/issues/325) |
 | `require` bound to a name | `const api = require('./dep'); api.read()` | Jump to `exports.read`. An outside answer for a package. | Works | `js.imp.commonjs-require-binding` |
 | A `require` binding that changes | `let api = require('./dep'); api = o; api.read();` | A list. | List | `js.imp.require-binding-validity` |
-| Destructured `require` | `const {read, write: save} = require('./dep'); read()` | Jump to what `dep` exports, as for an ES import. The local line for a package, `let` or `var`, a `require` inside a function or block, and a default value. | Works | `js.imp.commonjs-destructured-require` |
-| CommonJS export forms | `module.exports = {a, b: c, m() {}, ...require('./x')}`, `= require('./x')`, `= fn`, `= class {}` | Jump through one top-level `module.exports =`. A module that uses its export object any other way (set twice or in a function, an alias, `Object.assign`, an ES `export` beside it, a local `module` or `exports`) gives the local line. | Works | `js.imp.commonjs-export-shapes` |
+| Destructured `require` | `const {read, write: save} = require('./dep'); read()` | Jump to what `dep` exports, as for an ES import. The local line for a package, `let` or `var`, a shadowed or reassigned loader, a `require` inside a function or block, and a default value. | Works | `js.imp.commonjs-destructured-require` |
+| CommonJS export forms | `module.exports = {a, b: c, m() {}}`, `= require('./x')`, `= fn`, `= class {}` | Jump through one top-level assignment of an object with plain keys, a name, a function, a class or a literal relative `require`. Top-level property assignments can add distinct keys once. Spreads, repeated or computed keys, conditional writes, deletion, aliases, `Object.assign` and shadowed exports leave the local binding or a list. | Works | `js.imp.commonjs-export-shapes` |
 | A CommonJS export of another name | `exports.a = b`, `exports.a = require('./x').b`, `defineProperty(exports, 'a', …)` | Jump to the `exports.a =` line, not to `b`. `defineProperty` is not read: the local line. † | Gap, to fix | `js.imp.commonjs-export-values` [#596](https://github.com/JosephWest2/review_master/issues/596) |
 
 ## Reference cards
