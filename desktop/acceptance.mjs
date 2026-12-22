@@ -470,7 +470,43 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Its own retry over the CLI must recover exactly the same receipt.
   options.cwd = repo;
   const viaMcp = { ...submission, key: "mcp-first" };
+  const launcher = button("Launcher");
+  const background = () => launcher.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await page.mouse.move(0, 0);
+  const resting = await background();
+  await launcher.hover();
+  assert.notEqual(await background(), resting);
+  await page.mouse.move(0, 0);
+  await launcher.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await launcher.evaluate((el) => el.matches(":focus-visible")));
+  assert.notEqual(await background(), resting);
+
+  // First visit. A clock behind every submission must not count old reviews.
+  await page.evaluate(() => sessionStorage.removeItem("rvw.launcher"));
+  await page.addInitScript(() => Object.defineProperty(performance, "timeOrigin", { value: 0 }));
+  const initial = page.waitForResponse("**/owner/inbox/0");
+  await page.goto(link);
+  assert.equal((await (await initial).json()).arrivals, 0);
+  await page.waitForFunction(() => sessionStorage.getItem("rvw.launcher"));
+
+  // Returning to this store, count arrivals even during a delayed read.
+  const release = Promise.withResolvers();
+  const firstRead = page.waitForRequest("**/owner/inbox/*");
+  await page.route(
+    "**/owner/inbox/*",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto(link);
+  await firstRead;
+  await source("return value + 3;").waitFor();
   const fresh = submitMcp(server, env, viaMcp);
+  release.resolve();
   assert.notEqual(fresh.review_id, review_id);
   assert.deepEqual(fresh.stats, receipt.stats);
   assert.deepEqual(fresh.warnings, receipt.warnings);
@@ -479,6 +515,47 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     items.map((item) => `${fresh.url}/${item.id}`),
   );
   assert.deepEqual(agent("submit", viaMcp), fresh);
+  const count = launcher.locator(".arrivals");
+  await count.filter({ hasText: /^1$/ }).waitFor();
+  // A revision of the review already counted must not add another arrival.
+  agent("revise", { review_id: fresh.review_id, head: revisedHead, items, notes: "Another pass." });
+  const reading = page.waitForResponse(
+    async (response) =>
+      response.url().includes("/owner/inbox/") &&
+      (await response.json()).queue.some((entry) => entry.review.title === "Another review"),
+  );
+  agent("submit", { ...submission, key: "another", title: "Another review", mode: "non_blocking" });
+  const inbox = await reading;
+  assert.equal(inbox.request().method(), "GET");
+  assert.equal((await inbox.json()).arrivals, 2);
+  await count.filter({ hasText: /^2$/ }).waitFor();
+
+  // A position from another store can still be in range.
+  await page.evaluate(() => {
+    sessionStorage["rvw.launcher"] = sessionStorage["rvw.launcher"].replace(/^.*:/, "other:");
+  });
+  const reset = page.waitForResponse("**/owner/inbox/*");
+  await page.reload();
+  assert.equal((await (await reset).json()).arrivals, 0);
+  await source("return value + 3;").waitFor();
+  assert.equal(await count.count(), 0);
+  agent("submit", { ...submission, key: "after-reset" });
+  await count.filter({ hasText: /^1$/ }).waitFor();
+
+  // A full storage area must not prevent an in-memory acknowledgement.
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "rvw.launcher") throw new DOMException("Full", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+  });
+  await launcher.click();
+  await find(".launcher").waitFor();
+  await page.keyboard.press("Escape");
+  await launcher.waitFor();
+  assert.equal(await count.count(), 0);
+
   assert.equal(app.windows().length, 1);
   assert.deepEqual(errors, []);
 });

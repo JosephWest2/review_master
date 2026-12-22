@@ -90,6 +90,24 @@ export function App() {
   const [launcher, setLauncher] = createSignal(
     !link().review_id && !link().exploration_id,
   );
+  let seen = sessionStorage.getItem("rvw.launcher") ?? "0";
+  let cursor = "";
+  const [arrivals, setArrivals] = createSignal(0);
+  function rememberSeen(position: string) {
+    seen = position;
+    try {
+      sessionStorage.setItem("rvw.launcher", position);
+    } catch {
+      // This window still tracks arrivals when storage is full.
+    }
+  }
+  function seenLauncher() {
+    if (!launcher() || !document.hasFocus() || document.hidden || !cursor)
+      return;
+    rememberSeen(cursor);
+    setArrivals(0);
+  }
+  createEffect(seenLauncher);
   const narrow = window.matchMedia("(max-width: 57rem)");
   let compact = narrow.matches;
   const [sidebar, setSidebar] = createSignal(!compact);
@@ -304,11 +322,17 @@ export function App() {
   }
   async function loadState(id: number): Promise<void> {
     const shown = place();
+    const after = seen;
     const [next, updated] = await Promise.all([
-      request<Inbox>("inbox"),
+      request<Inbox & { cursor: string; arrivals: number }>("inbox", { after }),
       shown ? loadView(shown) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
+    // The launcher may have been opened and closed during this request.
+    if (after !== seen) return refresh();
+    cursor = next.cursor;
+    if (!next.arrivals && cursor !== seen) rememberSeen(cursor);
+    setArrivals(next.arrivals);
     if (initialized)
       for (const item of next.queue) {
         const r = item.review;
@@ -329,6 +353,7 @@ export function App() {
       }
     initialized = true;
     setInbox(next);
+    seenLauncher();
     if (
       updated &&
       shown?.exploration_id === place()?.exploration_id &&
@@ -1194,6 +1219,8 @@ export function App() {
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
+    window.addEventListener("focus", seenLauncher);
+    document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
     stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
       refreshIndexes(viewer(), !repo || repo === scope());
@@ -1207,6 +1234,8 @@ export function App() {
       window.removeEventListener("keydown", resize, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
+      window.removeEventListener("focus", seenLauncher);
+      document.removeEventListener("visibilitychange", seenLauncher);
     });
   });
   const undo = (review_id: string) => act("undo_response", { review_id });
@@ -1238,9 +1267,17 @@ export function App() {
                 type="button"
                 class="brand btn"
                 aria-label="Launcher"
+                aria-description={
+                  arrivals()
+                    ? `${arrivals()} new ${arrivals() === 1 ? "review" : "reviews"}`
+                    : undefined
+                }
                 onClick={() => setLauncher(true)}
               >
-                rvw <Icon name="down" />
+                rvw
+                <Show when={arrivals()} fallback={<Icon name="down" />}>
+                  <span class="arrivals">{arrivals()}</span>
+                </Show>
               </button>
               <h1 class="cut" title={rev()?.title}>
                 {rev()?.title}
