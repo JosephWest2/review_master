@@ -17,6 +17,7 @@ import { Blurb } from "./Blurb";
 import {
   type Anchor,
   commentTarget,
+  peekAnchor,
   post,
   reply,
   resolve,
@@ -166,6 +167,8 @@ export function feedback(
     if (!v) return;
     const selection = v.selected();
     try {
+      const excerpt = peekAnchor();
+      if (excerpt) return create(excerpt, undefined, push);
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.

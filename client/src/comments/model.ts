@@ -34,6 +34,47 @@ export interface Thread {
   intent?: string; // Legacy display only.
 }
 
+// Peek uses a browser selection over syntax spans, separate from the viewer.
+// Read both ends in source columns, excluding the line numbers.
+export function peekAnchor(): Anchor {
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed) return null;
+  const peek = document.querySelector<HTMLElement>(".peek");
+  const range = selection.getRangeAt(0);
+  if (!peek || !range.intersectsNode(peek)) return null;
+  const { path, side } = peek.dataset;
+  function edge(node: Node, offset: number) {
+    const element = node instanceof Element ? node : node.parentElement;
+    const code = element?.closest(".excerpt code");
+    if (!code || !peek?.contains(code)) return;
+    const prefix = document.createRange();
+    prefix.setStart(code, 0);
+    prefix.setEnd(node, offset);
+    return {
+      line: Number(code.parentElement?.dataset.line),
+      length: [...prefix.toString()].length,
+    };
+  }
+  const first = edge(range.startContainer, range.startOffset);
+  const last = edge(range.endContainer, range.endOffset);
+  if (
+    !path ||
+    (side !== "base" && side !== "head") ||
+    !first?.line ||
+    !last?.line ||
+    !last.length
+  )
+    throw Error(
+      "Start and end the selection inside Peek’s code, away from the line numbers.",
+    );
+  return {
+    path,
+    side,
+    lines: [first.line, last.line],
+    columns: [first.length + 1, last.length],
+  };
+}
+
 export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
   const target = viewer.target();
   const page = viewer.rows.page;

@@ -121,6 +121,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 ## Commenting
 
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
+- In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
+  file, side and lines. Check the location at the top of the editor before sending.
 - In a review, `p` opens the same box for the code with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
   lines that map back to the submitted review.

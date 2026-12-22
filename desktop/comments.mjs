@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { point as pointAtName } from "./navigation.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -38,6 +39,12 @@ export function fixture(root, env, rvw) {
         Array.from({ length: 5000 }, (_, i) => `label ${i}\n`).join(""),
     );
     const files = selectionFiles(side);
+    if (side === "head")
+      files["selection-peek.js"] = [
+        "function twice(x) { return x * 2; }",
+        "",
+        "const result = twice(20);",
+      ];
     for (const [name, lines] of Object.entries(files)) {
       writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
     }
@@ -433,6 +440,44 @@ export async function browserComments(page, { agent, review, path, common, remov
     await press("y");
     await page.locator(".code:not(.wrap) .row").first().waitFor();
   }
+  // Peek has its own selection. Neither key should target the call underneath.
+  await page.goto(review.items.at(-1).url);
+  await pointAtName(page, "twice(20)", "twice");
+  await press("v");
+  const twice = page
+    .locator(".peek .excerpt code")
+    .filter({ hasText: "function twice" })
+    .getByText("twice", { exact: true });
+  for (const key of ["c", "p"]) {
+    await page.mouse.move(...(await boundary(twice, 0)));
+    await page.mouse.down();
+    await page.mouse.move(...(await boundary(twice, 5)), { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "twice");
+    await press(key);
+    assert.equal(
+      await page.locator(".blurbTitle b").textContent(),
+      "selection-peek.js · head line 1 · 10–14",
+    );
+    assert.equal(await push.isChecked(), key === "p");
+    if (key === "c") await field.press("Escape");
+  }
+  await field.press("Control+Enter");
+  await page.getByText("You · Push").waitFor();
+  const sent = agent("wait", { reviews: [review.review_id], until: "push" }).events.at(-1).thread;
+  assert.deepEqual(sent.original.data, {
+    path: "selection-peek.js",
+    side: "head",
+    lines: [1, 1],
+    columns: [10, 14],
+  });
+  assert.equal(sent.original.quote, "twice");
+  await press("Escape");
+  await twice.dblclick();
+  await source("twice(20)").dblclick({ position: { x: 8, y: 8 } });
+  await press("p");
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 3 · 1–5$/);
+  await field.press("Escape");
   assert.deepEqual(errors, []);
 }
 

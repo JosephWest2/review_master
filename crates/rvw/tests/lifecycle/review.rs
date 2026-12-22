@@ -450,6 +450,41 @@ fn run(stdio: bool) {
 }
 
 #[test]
+fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    let mut push = json!({"review_id":id,"revision":1,"body":"Why?","push":true,
+        "anchor":{"path":"f","side":"head"}});
+    h.owner_status("comment", push.clone(), 400);
+
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("f"), "only in the working tree").unwrap();
+    let shot = h.owner("explore", json!({"repo":repo,"compare":"HEAD"}));
+    push["exploration_id"] = shot["exploration_id"].clone();
+    push["anchor"]["lines"] = json!([1, 1]);
+    h.owner_status("comment", push.clone(), 400);
+    push["push"] = json!(false);
+    h.owner("comment", push); // Only ordinary comments can fall back to the file.
+
+    let error = h.refused(&["wait", "--repo", ".", "--until", "push"]);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("submitting session")
+    );
+    let conflict = h
+        .agent()
+        .args(["wait", id, "--until", "push", "--response"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+    let message = String::from_utf8(conflict.stderr).unwrap();
+    assert!(message.contains("--response") && message.contains("--until"));
+}
+
+#[test]
 fn thread_actions_share_claims_and_retries_between_cli_and_mcp() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
