@@ -378,6 +378,19 @@ impl<'t, 's> Site<'_, 't, 's> {
             p = self.ancestors[i].node;
         }
         let k = p.kind();
+        // Module directives look like declarations or labels, sometimes with the keyword in ERROR.
+        if g == Grammar::Cpp
+            && i + 1 == self.ancestors.len()
+            && matches!(k, "declaration" | "labeled_statement")
+            && (self.ancestors[..i].iter().skip(1)).all(|e| e.node.kind().starts_with("preproc_"))
+        {
+            let head = (p.named_children(&mut p.walk()))
+                .find(|c| c.kind() != "comment" && &self.source[c.byte_range()] != "export")?;
+            let word = head.child(0).filter(|_| head.is_error()).unwrap_or(head);
+            if matches!(&self.source[word.byte_range()], "import" | "module") {
+                return None;
+            }
+        }
         let kind = match (k, field) {
             // Also of an anonymous interface, which has no owner.
             ("method_elem", "name") => Method,
