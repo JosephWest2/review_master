@@ -302,9 +302,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.equal(result.status, allowed ? 0 : 1, result.stderr);
     assert.equal(JSON.parse(result.stdout).allowed, allowed);
   };
-  const respond = async (label, note) => {
+  const respond = async (label, note, flag = false) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
+    if (flag) await page.getByLabel("Flag this review").check();
     await button("Record response").click();
   };
   const delivered = (cursor, revision, id, note) => {
@@ -365,7 +366,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await check("offset");
   await progress(3);
   const message = "Ready. The offset is correct now.\nThe sample matches the new total.";
-  await respond("Approve", message);
+  await respond("Approve", message, true);
   await find(".top .hold").waitFor();
   await page.reload();
   delivered(cursor, 2, "ready", message);
@@ -375,7 +376,11 @@ test("Install, review and explore in one paired desktop window", async (t) => {
 
   // 7. Reopen the resolved entry and inspect the earlier code and check-offs.
   await find(".queue").getByText("No pending reviews").waitFor();
-  await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
+  await button("Flagged").click();
+  await button(`Remove flag from ${submission.title}`).click();
+  await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
+  await button("Flagged").click();
+  await find(".resolved").filter({ hasText: "Resolved · 1" }).waitFor();
   const mode = page.getByLabel("Blocking filter");
   await mode.selectOption({ label: "Non-blocking" });
   await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
