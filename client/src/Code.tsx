@@ -271,6 +271,23 @@ export function Code(props: {
       props.source(page);
       props.ready();
       if (!page.total) {
+        if (
+          input.layout === "new" &&
+          page.base.lines &&
+          !page.head.lines &&
+          page.after?.size === 0
+        ) {
+          setMessage(
+            "All lines removed. Choose Unified or Split to see the old side.",
+          );
+          return;
+        }
+        if (input.layout === "new" && !page.after) {
+          setMessage(
+            "Deleted file. Choose Unified or Split to see the old side.",
+          );
+          return;
+        }
         setMessage(
           page.notices.length
             ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
@@ -290,7 +307,7 @@ export function Code(props: {
       if (
         pos?.baseId !== undefined &&
         page.head.lines &&
-        pos.baseId !== page.before?.id
+        (input.layout === "new" || pos.baseId !== page.before?.id)
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.

@@ -471,3 +471,61 @@ exit 4"#,
     assert_eq!(context["file"], "f");
     assert_eq!(context["files"]["include"], "f");
 }
+
+#[test]
+fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
+    let h = launch_fixture("exit 0");
+    let repo = h.root.path().join("repo");
+    let open = || {
+        success(
+            h.agent()
+                .env("PATH", h.root.path())
+                .arg(".")
+                .output()
+                .unwrap(),
+        )
+    };
+    assert!(!open().contains("index build"));
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = 'example'\n").unwrap();
+    let text = open();
+    for expected in [
+        "rust navigation",
+        "approximate",
+        "build the index now",
+        "before browser pairing",
+        "rvw index build",
+        "build_index",
+        "minutes",
+        "cargo",
+        "rustup",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    let mut command = h.agent();
+    command.env("PATH", h.root.path());
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(command)),
+        pending: None,
+    };
+    let context = mcp.call("get_context", json!({"repo":repo}));
+    let entry = &context["navigation"][0];
+    assert_eq!(entry["attached"], false);
+    assert!(text.contains(entry["guidance"].as_str().unwrap()));
+    assert!(entry["missing"].as_str().unwrap().contains("cargo"));
+    assert!(entry["supply"].as_str().unwrap().contains("rustup"));
+    h.rvw(&["config", "set", "guidance.navigation=Custom"]);
+    let show = mcp.call("show", json!({"repo":repo,"at":"working-tree"}));
+    assert_eq!(show["navigation"][0]["guidance"], "Custom");
+    assert!(open().contains("Custom"));
+    for args in [
+        &["--help"][..],
+        &["index", "--help"],
+        &["index", "build", "--help"],
+        &["context", "--help"],
+        &["show", "--help"],
+    ] {
+        let help = success(h.command().args(args).output().unwrap());
+        assert!(help.contains(rvw_server::operations::INDEXING), "{help}");
+    }
+}

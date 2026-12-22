@@ -58,6 +58,12 @@ fn operation(
             }));
             continue;
         }
+        if matches!(op.action, Action::InstallIndexer | Action::RemoveIndexer)
+            && field == "language"
+        {
+            cmd = cmd.arg(Arg::new(field).help("Language, such as rust"));
+            continue;
+        }
         let long = match field {
             "session" if op.action == Action::Wait => "watch-session".into(),
             "session" => "session-label".into(),
@@ -225,7 +231,8 @@ fn cli() -> Command {
         .about("Manage the repository reading list");
     let mut index = Command::new("index")
         .subcommand_required(true)
-        .about("Attach or remove prebuilt SCIP navigation data");
+        .about("Build, attach or remove precise navigation indexes")
+        .after_help(settings.instructions());
     let mut config = Command::new("config")
         .subcommand_required(true)
         .about("Find and change settings");
@@ -329,6 +336,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "tour"
                 | "clear"
                 | "close"
+                | "wait"
         ) {
             json!(true)
         } else {
@@ -511,6 +519,21 @@ async fn run() -> Result<ExitCode> {
                 .unwrap_or("Cannot open this path")
                 .to_owned(),
         )?;
+        for entry in value["navigation"].as_array().into_iter().flatten() {
+            let language = entry["language"].as_str().unwrap_or_default();
+            println!(
+                "{language} navigation: {}",
+                entry["guidance"]
+                    .as_str()
+                    .unwrap_or("Precise index attached.")
+            );
+            if let Some(missing) = entry["missing"].as_str() {
+                println!(
+                    "Missing {missing}. {}",
+                    entry["supply"].as_str().unwrap_or_default()
+                );
+            }
+        }
         install::open(&format!("explore={id}"), matches.get_flag("browser")).await?;
         return Ok(ExitCode::SUCCESS);
     }

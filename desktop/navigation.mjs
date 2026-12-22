@@ -1171,15 +1171,15 @@ export async function followExploration(page, { repo, review }) {
   await page.locator(".code .base").first().waitFor();
   await peek("base", 1);
   await press("z");
-  await page.getByRole("button", { name: "Whole file" }).waitFor();
+  await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
   await point(page, "math.compute", "compute", "base");
   await press("g");
   await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=base]').waitFor();
   await page.goBack();
-  await page.getByRole("button", { name: "Whole file" }).waitFor();
+  await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
   await page.locator('.code[aria-label="main.ts"] .row.active[data-active=base]').waitFor();
   await press("z");
-  await page.getByRole("button", { name: "Changes only" }).waitFor();
+  await page.getByRole("button", { name: "Whole file", pressed: true }).waitFor();
   await press("d");
   await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
   await point(page, "math.compute", "compute");
@@ -1503,8 +1503,10 @@ export async function visibleDestinations(page, review, window) {
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
-    if (!(await file.evaluate((e) => e.classList.contains("split")))) await press("s");
-    await page.locator(".code.split").waitFor();
+    const split = page.getByRole("button", { name: "Split", exact: true });
+    if ((await split.getAttribute("aria-pressed")) !== "true") await press("s");
+    await page.getByRole("button", { name: "Split", exact: true, pressed: true }).waitFor();
+    await page.locator(path === "tall.ts" ? ".code:not(.split)" : ".code.split").waitFor();
     if ((await file.evaluate((e) => e.classList.contains("wrap"))) !== wrap) await press("y");
     await page.locator(wrap ? ".code.wrap" : ".code:not(.wrap)").waitFor();
     await file.evaluate((e) => {
