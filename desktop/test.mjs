@@ -918,7 +918,7 @@ async function installed(t, phase) {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
-  await page.locator(".top h1").filter({ hasText: "Read labels" }).waitFor();
+  await page.locator(".toolbar h1").filter({ hasText: "Read labels" }).waitFor();
   await reviewSettings(page);
   phase("desktop comment");
   await desktopComment(page);
@@ -949,7 +949,7 @@ async function installed(t, phase) {
   });
   await window.evaluate((w) => w.setContentSize(600, 520));
   await page.goto(queued.items[0].url);
-  await page.locator(".top h1").filter({ hasText: "Fix queue" }).waitFor();
+  await page.locator(".toolbar h1").filter({ hasText: "Fix queue" }).waitFor();
   submission.agent("revise", {
     review_id: queued.review_id,
     head: "HEAD",

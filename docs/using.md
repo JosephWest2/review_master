@@ -48,14 +48,17 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Reviewing
 
-- The header shows the title, a *Blocking* mark on blocking reviews only, *Summary* and the
+- The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows the agent's summary and, on the latest pending revision,
   *Make informational* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
-- The reading list keeps the author's sections and order. Each item shows its file, ranges, check
-  and open threads, and its note above the code; the header counts what you have read.
+- The review name and commit pickers sit to the left of the file path. The reading list keeps
+  the author's sections and order, with each file's ranges, check and open threads.
+  The header counts what you have read.
   Reopen a review from the launcher to go to the first unchecked item. If all or none are checked,
   you start at the top. A link to a specific item still takes you there.
+- The current item's note opens at the top right, below the controls in a narrow window.
+  Scroll inside it to read a long note, or use *Collapse* to give the code more room.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and

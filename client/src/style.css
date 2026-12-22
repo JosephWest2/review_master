@@ -573,15 +573,28 @@ main {
   flex: 1;
   min-width: 0;
 }
-.toolbar {
+.readerHead {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
   flex: none;
-  min-height: 2.95rem;
   background: color-mix(in srgb, var(--paper) 65%, var(--panel));
+}
+.toolbar {
+  flex: 1 1 34rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 2.95rem;
+  align-content: start;
   padding: 0.32rem 1rem;
   font-size: 0.93rem;
   color: var(--muted);
   overflow: auto;
   white-space: nowrap;
+}
+.toolbar h1 {
+  color: var(--ink);
+  max-width: min(18rem, 40%);
 }
 .toolbar select {
   padding: 0.2rem 0.45rem;
@@ -594,6 +607,9 @@ main {
   color: var(--ink);
 }
 .path {
+  flex: 1 1 8rem;
+  /* Keep the filename visible when a long directory is elided. */
+  direction: rtl;
   display: grid;
   padding: 0;
   min-width: 5rem;
@@ -621,7 +637,6 @@ main {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note,
 .banner {
   flex: none;
   background: var(--raised);
@@ -632,8 +647,18 @@ main {
   max-height: 32%;
 }
 .note {
+  flex: 1 1 26rem;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 46rem;
+  max-height: min(24vh, 11rem);
+  overflow: auto;
   align-items: start;
-  min-height: 2.3rem;
+  padding: 0.65rem 1rem;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 1.07rem;
+  line-height: 1.6;
 }
 .note.expandable {
   cursor: pointer;
@@ -1383,7 +1408,7 @@ textarea {
   }
 }
 @media (max-width: 34rem) {
-  /* Keep the answer above Undo when both would crowd out the title. */
+  /* Keep the answer above Undo on narrow screens. */
   .top .hold {
     flex-direction: column;
     align-items: flex-end;
@@ -1399,7 +1424,6 @@ textarea {
 @media (max-width: 74rem) {
   .toolbar {
     gap: 0.4rem;
-    flex-wrap: wrap;
   }
   .toolbar select {
     max-width: 9rem;
@@ -1425,12 +1449,6 @@ textarea {
   }
   .app {
     grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
-  }
-  .top h1 {
-    flex: 1 0 5rem;
-  }
-  .top .spacer {
-    display: none;
   }
   .top {
     padding: 0 0.5rem;
