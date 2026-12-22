@@ -184,7 +184,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   Where exactly one current index covers a file, it answers for the names it knows and
   the status line shows **SCIP**. Elsewhere, including files held by two indexes, the
-  parser answers. Definitions and *Where used* combine indexes only for identical global
+  parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files without a unique index.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python

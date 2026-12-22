@@ -255,7 +255,6 @@ struct Symbol {
     definitions: Vec<Definition>,
 }
 struct Definition {
-    source: Option<usize>,
     file: usize,
     span: Span,
     declaration: Option<Box<str>>,
@@ -408,20 +407,10 @@ impl Database {
             .is_ok_and(|i| !self.paths[i].2)
     }
 
-    fn key(&self, id: usize) -> Option<String> {
-        let reader = self.reader.lock().ok()?;
-        let sql = "SELECT symbol FROM globals WHERE id=?";
-        let mut q = reader.conn.prepare_cached(sql).ok()?;
-        let key: String = q.query_row([id], |r| r.get(0)).ok()?;
-        display::name(&key)?.qualified.then_some(key)
-    }
-    fn load(&self, path: &str, line: Option<u32>, dbs: &[&Self]) -> rusqlite::Result<File<'_>> {
-        // Source slots refer to this exact ordered set of current indexes.
-        let ids: String = dbs.iter().map(|db| db.id.as_str()).collect();
-        let cache = format!("{path}\0{ids}");
-        let reader = self.reader.lock().unwrap();
+    pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
+        let mut reader = self.reader.lock().unwrap();
         if let Some((cached, data)) = &reader.last
-            && cached == &cache
+            && cached == path
         {
             return Ok(File {
                 db: self,
@@ -429,39 +418,9 @@ impl Database {
                 data: data.clone(),
             });
         }
-        let mut data = reader.load(path, line)?;
-        drop(reader); // Never lock two index readers together.
-        let all = dbs.iter().enumerate();
-        for (slot, &db) in all.filter(|(_, d)| !std::ptr::eq(**d, self)) {
-            for (&id, info) in &mut data.symbols {
-                let Some(key) = self.key(id) else { continue };
-                let reader = db.reader.lock().unwrap();
-                let Ok(mut query) = reader.conn.prepare_cached(
-                    "SELECT max(line,1),col,last,file,coalesce(preview,'Defined in this file · too large to index')
-                     FROM sites LEFT JOIN excerpts USING(file,line)
-                     WHERE sym=(SELECT id FROM globals WHERE symbol=?) AND def=1 ORDER BY file,line,col LIMIT 65") else { continue };
-                let mut rows = query.query([key])?;
-                let defs = &mut info.definitions;
-                while defs.len() <= LIMIT
-                    && let Some(row) = rows.next()?
-                {
-                    let (file, span) = (row.get::<_, usize>(3)?, span(row)?);
-                    let source = |d: &Definition| d.source.map_or(self, |i| dbs[i]);
-                    let site = |d: &Definition| (&source(d).paths[d.file].0, d.span);
-                    if !defs.iter().any(|d| site(d) == (&db.paths[file].0, span)) {
-                        defs.push(Definition {
-                            source: Some(slot),
-                            file,
-                            span,
-                            declaration: row.get(4)?,
-                        });
-                    }
-                }
-            }
-        }
-        let data = Arc::new(data);
+        let data = Arc::new(reader.load(path, line)?);
         if line.is_none() && data.bytes() <= 8 << 20 {
-            self.reader.lock().unwrap().last = Some((cache, data.clone()));
+            reader.last = Some((path.to_owned(), data.clone()));
         }
         Ok(File {
             db: self,
@@ -548,7 +507,6 @@ impl ReaderState {
                 let mut definitions: Vec<_> = definitions
                     .query_map([site.sym], |row| {
                         Ok(Definition {
-                            source: None,
                             file: row.get(3)?,
                             span: span(row)?,
                             declaration: None,
@@ -611,7 +569,7 @@ pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Data
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
-        let mut file = owner(indexes, path)?.load(path, line, indexes).ok()?;
+        let mut file = owner(indexes, path)?.file(path, line).ok()?;
         file.indexes = indexes;
         Some(file)
     }
@@ -620,7 +578,6 @@ impl<'db> File<'db> {
         let help = site.note.as_deref().unwrap_or(&info.help);
         let documentation = (!help.is_empty()).then_some(help);
         let signature = (!info.signature.is_empty()).then_some(info.signature.as_str());
-        let source = |d: &Definition| d.source.map_or(self.db, |i| self.indexes[i]);
         match info.definitions.as_slice() {
             [] => (!info.origin.is_empty() || documentation.is_some() || signature.is_some())
                 .then_some(Answer::External {
@@ -634,7 +591,7 @@ impl<'db> File<'db> {
                     signature: place.declaration.as_deref().or(signature),
                     documentation,
                     container: info.owner.as_deref(),
-                    ..source(place).location((place.file, place.span))
+                    ..self.db.location((place.file, place.span))
                 },
             }),
             choices => Some(Answer::Matches {
@@ -643,8 +600,8 @@ impl<'db> File<'db> {
                     .iter()
                     .take(LIMIT)
                     .map(|p| Location {
-                        signature: p.declaration.as_deref().or(signature),
-                        ..source(p).location((p.file, p.span))
+                        signature: p.declaration.as_deref(),
+                        ..self.db.location((p.file, p.span))
                     })
                     .collect(),
                 truncated: choices.len() > LIMIT,
@@ -697,8 +654,20 @@ impl<'db> File<'db> {
             .unwrap_or(false)
     }
 
+    // Numeric IDs are private to one export. Only a full global SCIP symbol
+    // can link uses in another. Old exports and local symbols stand alone.
     fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
-        let key = self.db.key(site.sym);
+        let key: Option<String> = self
+            .db
+            .reader
+            .lock()
+            .ok()?
+            .conn
+            .query_row("SELECT symbol FROM globals WHERE id=?", [site.sym], |r| {
+                r.get(0)
+            })
+            .ok()
+            .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
         let mut targets = vec![];
         let mut count = 0;
         let mut incomplete = false;
