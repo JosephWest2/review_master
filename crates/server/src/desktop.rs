@@ -16,6 +16,55 @@ use tokio::{
     time::timeout,
 };
 
+pub const SYSTEM_OPENER: &str = if cfg!(target_os = "macos") {
+    "open"
+} else {
+    "xdg-open"
+};
+
+pub fn desktop_command(program: &str) -> std::process::Command {
+    use std::{env, process::Stdio};
+    let mut command = std::process::Command::new(program);
+    for (key, _) in env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"RVW_") {
+            command.env_remove(key);
+        }
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+// Keep agent credentials out of the detached daemon and editor. A foreground
+// daemon may have inherited the caller's full environment.
+pub fn desktop_environment(command: &mut std::process::Command) {
+    command.env_clear();
+    for key in [
+        "HOME",
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "TMPDIR",
+        "USER",
+        "LOGNAME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_CURRENT_DESKTOP",
+        "KDE_SESSION_VERSION",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+}
+
 type Request = (String, oneshot::Sender<()>);
 
 #[derive(Default, Clone)]
