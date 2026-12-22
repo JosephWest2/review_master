@@ -523,8 +523,19 @@ impl Store {
         note: Option<String>,
         data: Value,
     ) -> Result<()> {
-        self.respond_from(None, id, n, (option, None), note, data)
-            .await
+        self.respond_from(
+            None,
+            id,
+            n,
+            ReaderAnswer {
+                option,
+                displayed: None,
+                note,
+                flag: false,
+            },
+            data,
+        )
+        .await
     }
 
     pub async fn respond_from(
@@ -532,8 +543,12 @@ impl Store {
         browser: Option<Browser>,
         id: Id,
         n: u32,
-        (option, displayed): (String, Option<Choice>),
-        note: Option<String>,
+        ReaderAnswer {
+            option,
+            displayed,
+            note,
+            flag,
+        }: ReaderAnswer,
         data: Value,
     ) -> Result<()> {
         self.change_hold(id, "hold replaced", move |db| {
@@ -554,8 +569,30 @@ impl Store {
                     db.now + i64::from(db.settings.undo_ms)
                 ],
             )?;
+            // Tie a new flag to this response so Undo or replacement discards
+            // it. A flag from an earlier delivery belongs to the whole review.
+            if flag {
+                db.sql.execute(
+                    "INSERT INTO review_flags(review,revision) VALUES(?,?) ON CONFLICT(review) DO NOTHING",
+                    params![id, n],
+                )?;
+            }
             if db.settings.undo_ms == 0 {
                 db.deliver(id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn unflag(&self, id: Id) -> Result<()> {
+        self.run(move |db| {
+            if db
+                .sql
+                .execute("DELETE FROM review_flags WHERE review=?", [id])?
+                != 0
+            {
+                db.changed.set(true);
             }
             Ok(())
         })
@@ -1497,10 +1534,13 @@ impl Db {
 
     fn entry(&self, id: Id) -> Result<Entry> {
         let review = self.summary(id)?;
-        let (new_activity, hold_comments) = self.sql.query_row(
-            "SELECT new_activity,hold_comments FROM reviews WHERE id=?",
+        let (new_activity, hold_comments, flagged) = self.sql.query_row(
+            "SELECT new_activity,hold_comments,EXISTS(
+                SELECT 1 FROM review_flags JOIN responses USING(review,revision)
+                WHERE review=reviews.id AND state='delivered'
+             ) FROM reviews WHERE id=?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let held = self
             .sql
@@ -1514,6 +1554,7 @@ impl Db {
             .transpose()?;
         Ok(Entry {
             review,
+            flagged,
             new_activity,
             hold_comments,
             held,
