@@ -193,6 +193,15 @@ impl<'t, 's> Site<'_, 't, 's> {
         use Grammar::*;
         let up = |j: usize| self.ancestors.get(i.checked_sub(j)?).map(|e| e.node);
         match (self.grammar, up(0)?.kind()) {
+            (Typescript | Tsx, "mapped_type_clause") if self.field == "name" => up(1),
+            // Only the true branch sees a name introduced by `infer`.
+            (Typescript | Tsx, "infer_type") if up(0)?.named_child(0) == Some(self.node) => self
+                .ancestors[..i]
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "conditional_type")?
+                .node
+                .child_by_field_name("consequence"),
             (Java, "type_parameter") if self.node.kind() == "type_identifier" => up(2),
             // `class T`, `class... T` and `class T = int`, but not the default.
             (Cpp, "type_parameter_declaration" | "variadic_type_parameter_declaration")

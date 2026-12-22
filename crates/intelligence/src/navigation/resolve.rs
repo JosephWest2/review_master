@@ -673,7 +673,12 @@ impl Index {
                 continue;
             }
             // A Go case variable is declared before its scope begins.
-            if d.js_member || own && g == Go && !d.scope.contains(&n.byte) {
+            // An inferred type parameter is declared before its true branch.
+            if d.js_member
+                || own
+                    && (g == Go || d.type_parameter && family(g) == Typescript)
+                    && !d.scope.contains(&n.byte)
+            {
                 if own {
                     return Some(answer(vec![(f, d)], Badge::Scoped));
                 }
@@ -1293,10 +1298,13 @@ impl Index {
                 }
                 let site = &f.symbols.names[pos as usize];
                 if local.is_none()
-                    && target
-                        .as_ref()
-                        .and_then(|t| t.kind)
-                        .is_some_and(|kind| !accepts_use(f.symbols.grammar, site, kind))
+                    && target.as_ref().and_then(|t| t.kind).is_some_and(|kind| {
+                        // A TypeScript enum member is both a value and a type.
+                        !(accepts_use(f.symbols.grammar, site, kind)
+                            || kind == Kind::Constant
+                                && site.role == Role::Type
+                                && family(f.symbols.grammar) == Grammar::Typescript)
+                    })
                 {
                     continue;
                 }

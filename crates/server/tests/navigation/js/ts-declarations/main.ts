@@ -60,3 +60,7 @@ function own(Order: number) { return Order; }
 import { N as BN } from "./barrel";
 const bx = BN.x;
 //            ^ list x
+// A require in another function is out of scope.
+function load() { const lib = require("./n").Color; }
+const unrelated = lib.Red;
+//                    ^ list red

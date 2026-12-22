@@ -5405,3 +5405,26 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
         assert!(!tree.root_node().has_error(), "{path} has a parse error");
     }
 }
+
+#[test]
+fn references_include_enum_member_types() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "dir.ts",
+        "enum Dir { Up }\nlet t: Dir.Up = Dir.Up;",
+        false,
+    );
+    for (line, column) in [(1, 12), (2, 12), (2, 21)] {
+        let Answer::Matches { targets, .. } = index.references("dir.ts", line, column, 0) else {
+            panic!("expected enum references");
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.span.line, t.span.columns[0]))
+                .collect::<Vec<_>>(),
+            [(2, 12), (2, 21)]
+        );
+    }
+}

@@ -4,12 +4,15 @@ JavaScript, JSX, TypeScript and TSX are one family: a `.ts` file can import from
 Variables, functions, classes, parameters, catch parameters and destructuring patterns are
 recognised with their real scopes, and a use jumps to the visible declaration. TypeScript
 interfaces, type aliases, type parameters, abstract classes, enums and namespaces are recognised
-too.
+too. A mapped type binds its key inside the mapping. In `T extends Array<infer U> ? U : T`,
+the first `U` declares the name used in the true branch.
 
 `this.m()` inside a `class` declaration jumps to the member, unless something writes `this.m`
 or the member is inherited, which gives a list. Any other method call is a list. A TypeScript
 type annotation (`s: Searcher`, `s?: Searcher`) puts that class's methods first. A variable set
-by `new Searcher()` does not. `N.x` and `Color.Red` jump to the namespace or enum member. Named,
+by `new Searcher()` does not. `N.x` and `Color.Red` jump to the namespace or enum member. If a
+local hides the namespace or enum, the reader offers ordinary member candidates when available.
+Where used includes both occurrences of `Red` in `let c: Color.Red = Color.Red`. Named,
 default and namespace imports from relative paths jump, through export lists and chains of
 re-exports. Package imports give an outside answer, or a list when the repository declares the
 name. `tsconfig` path aliases give a list, the name only or nothing, and several CommonJS export

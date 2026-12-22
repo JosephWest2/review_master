@@ -67,8 +67,8 @@ impl Index {
             let names = &o.symbols.names;
             let container = &*names[d.pos as usize].name;
             // Declarations of the same name in the same scope merge. Each
-            // one's body is the last container of that name to start before
-            // its name.
+            // body contains its declaration name and starts in its scope.
+            // A shadowing local must not borrow an outer or earlier body.
             let entries = &o.symbols.containers;
             let bodies = (o.named(container))
                 .filter(|m| m.scope == d.scope)
@@ -78,6 +78,7 @@ impl Index {
                         .iter()
                         .rev())
                     .find(|(_, s)| **s == *container)
+                    .filter(|(r, _)| d.scope.start <= r.start && r.contains(&b))
                 })
                 .map(|(r, _)| r.end)
                 .collect::<Vec<_>>();
