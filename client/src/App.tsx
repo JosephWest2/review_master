@@ -853,23 +853,11 @@ export function App() {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
   }
-  const ranges = createMemo(() => {
-    const target = current()?.target;
-    const file = display()?.file.input;
-    if (!target || target.missing || !file) return [];
-    return (["head", "base"] as const).flatMap((side) =>
-      ((side === "head" ? file.lines : file.base_lines) ?? [])
-        .map(([first, last]) => ({ side, first, last }))
-        .sort((a, b) => a.first - b.first),
-    );
-  });
+  const ranges = () => (current() ? (display()?.ranges ?? []) : []);
   function rangeLabel() {
-    const range = place()?.range;
+    const range = display()?.current;
     if (!range || !current()) return;
     const { index, side, first, last } = range;
-    const shown = ranges()[index];
-    if (shown?.side !== side || shown.first !== first || shown.last !== last)
-      return;
     const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
     return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
   }
@@ -880,9 +868,9 @@ export function App() {
     // Opening an item selects the first visible requested row, which
     // can be a later range (or none at all) in changes-only mode.
     const view = display();
-    const opening = view?.file.page?.rows[0];
+    const opening = view?.opening;
     const previous =
-      here.range?.index ??
+      view?.current?.index ??
       list.findIndex(({ side, first, last }) => {
         if (view?.document)
           return side === view.document.side && first === view.document.first;
@@ -901,7 +889,7 @@ export function App() {
     batch(() => {
       move({
         ...here,
-        range: { ...range, index },
+        range,
         changes: false,
         split: split(),
         position: { side, line, active: { side, line, column: 1, offset: 0 } },

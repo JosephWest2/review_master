@@ -10,7 +10,13 @@ import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
 import { renderCode } from "./viewer/render";
-import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
+import {
+  type FileInfo,
+  type Page,
+  type Query,
+  type Row,
+  Rows,
+} from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
@@ -78,8 +84,19 @@ export function markdown(path?: string) {
   return /\.(md|markdown|mdown|mkd)$/i.test(path ?? "");
 }
 
+// File jumps may request line 1 on an empty side. The server accepts
+// that address, but it has no source row to visit or mark.
+function existingRanges(input: Query, page: Page) {
+  return {
+    lines: input.lines?.filter(([, end]) => end <= page.head.lines),
+    base_lines: input.base_lines?.filter(([, end]) => end <= page.base.lines),
+  };
+}
+
 export interface Display {
-  file: Rows;
+  ranges: NonNullable<Place["range"]>[];
+  current?: Place["range"];
+  opening?: Row;
   document?: { side: Side; first?: number };
 }
 
@@ -161,10 +178,25 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      const ranges = side === "head" ? file.input.lines : file.input.base_lines;
-      const first = ranges?.[0]?.[0];
+      const { lines, base_lines } = existingRanges(file.input, page);
+      const first = (side === "head" ? lines : base_lines)?.[0]?.[0];
+      const ranges = (["head", "base"] as const)
+        .flatMap((side) =>
+          ((side === "head" ? lines : base_lines) ?? [])
+            .map(([first, last]) => ({ side, first, last }))
+            .sort((a, b) => a.first - b.first),
+        )
+        .map((range, index) => ({ ...range, index }));
+      const current = ranges.find(
+        ({ index, side, first, last }) =>
+          index === place.range?.index &&
+          side === place.range.side &&
+          first === place.range.first &&
+          last === place.range.last,
+      );
+      const display = { ranges, current, opening: page.rows[0] };
       props.display({
-        file,
+        ...display,
         document: asDocument ? { side, first } : undefined,
       });
       if (asDocument) {
@@ -183,7 +215,7 @@ export function Code(props: {
           return;
         } catch (error) {
           if (abort.signal.aborted) return;
-          props.display({ file });
+          props.display(display);
           setNotices([...info, String(error)].join(" · "));
         }
       }
@@ -258,7 +290,7 @@ export function Code(props: {
         active: row,
         snippet:
           place.item && !pos ? firstSnippet(page, file.input) : undefined,
-        range: place.range,
+        range: current,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
@@ -288,12 +320,7 @@ export function Code(props: {
           });
           const page = await file.ready;
           if (abort.signal.aborted) return page;
-          const lines = input.lines?.filter(
-            ([, end]) => end <= page.head.lines,
-          );
-          const base_lines = input.base_lines?.filter(
-            ([, end]) => end <= page.base.lines,
-          );
+          const { lines, base_lines } = existingRanges(input, page);
           if (!lines?.length && !base_lines?.length) {
             props.fail(
               "This range is no longer in the file. Showing the whole file.",

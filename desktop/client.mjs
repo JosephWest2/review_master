@@ -1216,6 +1216,39 @@ Count all three.`,
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
+  phase("empty working tree side");
+  const emptySide = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Empty side",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "src/compare.txt",
+        lines: [[1, 1]],
+        base_lines: [
+          [100, 102],
+          [700, 702],
+        ],
+      },
+    ],
+  });
+  put("src/compare.txt", "");
+  await page.goto(emptySide.items[0].url);
+  await find(".code .source").filter({ hasText: "Added first" }).waitFor();
+  await button("At").click();
+  await find(".picker .choices button").filter({ hasText: "Working tree" }).click();
+  await find("#row-99 .base .source").filter({ hasText: "Original line 100" }).waitFor();
+  await press("Shift+j");
+  await find("#row-699.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find("#row-99.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find(".banner").filter({ hasText: "Range 1 of 2 · base lines 100–102" }).waitFor();
+  assert.equal(await find(".currentRange").count(), 3);
+  put("src/compare.txt", newSide);
+
   phase("deleted Markdown ranges");
   unlinkSync(join(repo, "guide.md"));
   const deleted = agent("submit", {
