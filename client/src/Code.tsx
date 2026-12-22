@@ -86,6 +86,7 @@ export function Code(props: {
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
+  editorPath: (path?: string) => void;
   source: (info?: FileInfo) => void;
   report: (status: string) => void;
   mode: (rendered: boolean) => void;
@@ -116,6 +117,7 @@ export function Code(props: {
       viewer?.destroy();
       // The first tree selection replaces a placeholder, not an open file.
       if (input) props.viewer();
+      props.editorPath();
       props.source();
     });
     setDoc(undefined);
@@ -135,6 +137,7 @@ export function Code(props: {
     let droppedRange = false;
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
+      props.editorPath(input.path);
       const language = page.head.language ?? page.base.language ?? "Text";
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),

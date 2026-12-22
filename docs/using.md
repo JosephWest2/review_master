@@ -72,6 +72,13 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   reviews waiting on the repository and any repository reading list.
 - A comparison shows the whole file with changes inline and changed words marked; it can also be
   split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
+- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+  a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
+  regular file at that path with no symlinks. The system opener gets just the path.
+  To jump to the line under the pointer or the active line, set an editor command, for example
+  `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
+  except for those two substitutions. The line defaults to 1 and the path is appended if omitted.
+  `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
