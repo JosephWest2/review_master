@@ -675,6 +675,40 @@ async function installed(t, phase) {
   assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 6\b/);
   await page.keyboard.press("Escape");
 
+  // Leaving the divider for a floating list must protect its source through
+  // zoom. Leaving it for the side panel should keep the same cursor line.
+  await window.evaluate((w) => w.setContentSize(1280, 800));
+  for (const heading of [true, false]) {
+    await page.goto(code.review.items[0].url);
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.locator(".code.split .row").first().waitFor();
+    if (await page.locator(".code.wrap").count()) {
+      await page.locator(".code").focus();
+      await page.keyboard.press("y");
+      await page.locator(".code:not(.wrap)").waitFor();
+    }
+    const [, pickY] = await point(page, "obj.pick", "pick");
+    if (heading) {
+      await page.keyboard.press("g");
+      await page.locator(".locations .candidateRow").first().waitFor();
+    }
+    const handle = await page.locator(".splitTrack .divider").boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, pickY);
+    const destination = page.locator(heading ? ".locations .candidateHeading" : "aside");
+    await destination.hover({ position: { x: 32, y: 8 } });
+    await zoom("=", 1.1);
+    await zoom("=", 1.25);
+    if (heading) {
+      await page.keyboard.press("Escape");
+      await closeLocations.waitFor({ state: "hidden" });
+    }
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 7\b/);
+    await page.keyboard.press("Escape");
+    await zoom("0", 1);
+  }
+
   // A keyboard step opens a new file. It remains a destination, including
   // when Forward restores the item before it has a saved scroll position.
   await window.evaluate((w) => w.setContentSize(1280, 840));

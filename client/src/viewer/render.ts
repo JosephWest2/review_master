@@ -980,22 +980,28 @@ export function renderCode(
       point(pointer.x, pointer.y);
     }
   }
+  // A pointer can leave the code for a list via the split handle. Track
+  // both exits, including a leave caused by releasing pointer capture.
+  function noteCover(e: PointerEvent) {
+    const next = e.relatedTarget;
+    const box = host.getBoundingClientRect();
+    covered =
+      !(
+        next instanceof Node &&
+        (track.contains(next) || host.contains(next))
+      ) &&
+      e.clientX >= box.left &&
+      e.clientX < box.right &&
+      e.clientY >= box.top &&
+      e.clientY < box.bottom;
+  }
+  track.addEventListener("pointerleave", noteCover, { signal });
   host.addEventListener(
     "pointerleave",
     (e) => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
-        const box = host.getBoundingClientRect();
-        // Releasing capture can send a second leave onto the split handle.
-        // Unlike a floating list, it should let zoom retarget exposed code.
-        covered =
-          !(
-            e.relatedTarget instanceof Node && track.contains(e.relatedTarget)
-          ) &&
-          e.clientX >= box.left &&
-          e.clientX < box.right &&
-          e.clientY >= box.top &&
-          e.clientY < box.bottom;
+        noteCover(e);
         // A floating panel can move under a stationary pointer during F8.
         // The keyboard destination is still the active name.
         dismiss(!!pinned);

@@ -15,8 +15,15 @@ export async function resizePanes(page, review) {
     ["Left diff width", ".split .cell:first-child", ".split .cell:last-child", "width"],
   ]) {
     const edge = page.getByRole("separator", { name });
-    const measure = async (target = selector) =>
-      (await page.locator(target).first().boundingBox())[axis];
+    // A resize replaces virtual rows. Find and measure the current cell in
+    // one browser task so the row cannot detach between the two operations.
+    async function measure(target = selector) {
+      const size = await page.waitForFunction(
+        ([target, axis]) => document.querySelector(target)?.getBoundingClientRect()[axis],
+        [target, axis],
+      );
+      return size.jsonValue();
+    }
     const across = axis === "width";
     async function change(action) {
       const response = page.waitForResponse("**/owner/change_settings");
@@ -66,18 +73,14 @@ export async function resizePanes(page, review) {
         const viewport = page.viewportSize();
         const split = page.getByRole("separator", { name: "Left diff width" });
         const usable = async () => {
-          const widths = await page
-            .locator(".split .row")
-            .first()
-            .locator(".source")
-            .evaluateAll((cells) =>
-              cells.map((cell) => {
-                const style = getComputedStyle(cell);
-                return (
-                  cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-                );
-              }),
-            );
+          const widths = await page.locator(".code.split").evaluate((code) =>
+            Array.from(code.querySelectorAll(".row:first-child .source"), (cell) => {
+              const style = getComputedStyle(cell);
+              return (
+                cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+              );
+            }),
+          );
           assert.equal(widths.length, 2);
           assert.ok(Math.min(...widths) >= 60, widths.join(", "));
         };
