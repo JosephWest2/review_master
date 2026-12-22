@@ -72,9 +72,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list.
-- A comparison shows the whole file with changes inline. Within changed lines, red underlines
-  mark removed words and green underlines mark additions. You can split the view, show changes
-  only, or wrap lines. Reviews open in `viewer.default_layout`.
+- A comparison shows the whole file with changes inline. By default, red underlines mark removed
+  words and green underlines mark additions. You can split the view, show changes only, or
+  wrap lines. Reviews open in `viewer.default_layout`.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
@@ -161,8 +161,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 ## Settings
 
 - The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
-  open window. In a review, *Rubric and policy* shows the rules saved with the revision; the gear
-  turns amber for a policy change or a review warning.
+  open window. Choose colours for added and deleted lines and their changed words, and show or
+  hide the `+` and `−` signs. In a review, *Rubric and policy* shows the rules saved with the
+  revision. The gear turns amber for a policy change or a review warning.
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
