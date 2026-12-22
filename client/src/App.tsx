@@ -47,6 +47,7 @@ import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
+import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
 type Panel =
@@ -1026,6 +1027,35 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  const [copied, setCopied] = createSignal<string>();
+  let copyId = 0;
+  let copyTimer: number | undefined;
+  onCleanup(() => clearTimeout(copyTimer));
+  const showCopied = () => copied() === fullPath(scope(), path() ?? "");
+  function copyLocation(withReference: boolean) {
+    const file = path();
+    if (!file) return reveal();
+    const full = fullPath(scope(), file);
+    const id = ++copyId;
+    setCopied();
+    let text: Promise<string>;
+    if (withReference) {
+      const v = viewer();
+      const data = payload();
+      const doc = display()?.document;
+      const rows = v?.rows ?? doc?.rows;
+      if (!rows || !data) return;
+      text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
+    } else text = Promise.resolve(full);
+    writeClipboard(text)
+      .then(() => {
+        if (id !== copyId) return;
+        setCopied(full);
+        clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => setCopied(), 1500);
+      })
+      .catch(fail);
+  }
   const [editorPath, setEditorPath] = createSignal<string>();
   const [editorReason, setEditorReason] = createSignal("Select a file first");
   createEffect(() => {
@@ -1079,8 +1109,14 @@ export function App() {
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
       {
-        name: "Reviews and repositories",
+        name: "Copy line reference",
         key: "l",
+        enabled: !!viewer() || documentMode(),
+        run: () => copyLocation(true),
+      },
+      {
+        name: "Reviews and repositories",
+        key: "Shift-l",
         run: () => setLauncher(true),
       },
       {
@@ -1524,9 +1560,15 @@ export function App() {
                     type="button"
                     class="path cut"
                     title={path()}
-                    onClick={() => reveal()}
+                    aria-live="polite"
+                    onClick={() => copyLocation(false)}
                   >
-                    {path()?.split("/").join(" / ") ?? "Files"}
+                    <span class="cut" classList={{ concealed: showCopied() }}>
+                      {path()?.split("/").join(" / ") ?? "Files"}
+                    </span>
+                    <Show when={showCopied()}>
+                      <span>Copied</span>
+                    </Show>
                   </button>
                   <Show when={review()}>
                     <select
