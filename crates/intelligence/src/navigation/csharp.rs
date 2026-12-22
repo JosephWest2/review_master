@@ -141,6 +141,8 @@ pub(super) struct Facts {
     methods: HashMap<u32, Method>,
     this_calls: HashMap<u32, u32>,
     derived: Vec<u32>,
+    // A class's first base entry, the only one that can name a class.
+    bases: HashMap<u32, Option<String>>,
     // A join source and its right key run outside the preceding range variables.
     join_gaps: Vec<(Range<u32>, Range<u32>)>,
     // Uses of implicit accessor bindings in source order.
@@ -266,6 +268,11 @@ impl Facts {
         self.derived.iter().map(|byte| &self.scopes[byte])
     }
 
+    // None for a type that names no class it derives from.
+    pub fn base(&self, byte: u32) -> Option<Option<&str>> {
+        self.bases.get(&byte).map(Option::as_deref)
+    }
+
     pub fn namespaces(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .values()
@@ -277,6 +284,9 @@ impl Facts {
         (self.arities.capacity() + self.static_imports.capacity() + self.this_calls.capacity()) * 16
             + self.methods.capacity() * 24
             + self.join_gaps.capacity() * 16
+            + (self.bases.values().flatten())
+                .map(|b| 40 + b.len())
+                .sum::<usize>()
             + (self.derived.capacity()
                 + self.implicit_accessors.capacity()
                 + self.outside_primary.capacity())
@@ -527,11 +537,19 @@ impl Facts {
             if inner.owner.len() > 512 {
                 return Err(Limit::Captures);
             }
-            if node
-                .named_children(&mut node.walk())
-                .any(|n| n.kind() == "base_list")
-            {
+            let list = (node.named_children(&mut node.walk())).find(|n| n.kind() == "base_list");
+            if let Some(list) = list {
                 self.derived.push(name.end_byte() as u32);
+                let mut cursor = node.walk();
+                let mut parts = node.children(&mut cursor);
+                if kind == "class_declaration"
+                    || kind == "record_declaration" && !parts.any(|c| c.kind() == "struct")
+                {
+                    let first = list.named_child(0);
+                    let first = first.map(|t| t.child_by_field_name("type").unwrap_or(t));
+                    let base = first.and_then(|t| path(t, src));
+                    self.bases.insert(name.start_byte() as u32, base);
+                }
             }
             // Type parameters belong to the type too. Its own name is
             // declared in the enclosing scope.

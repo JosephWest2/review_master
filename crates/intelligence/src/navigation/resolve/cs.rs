@@ -231,13 +231,18 @@ impl Index {
         if types.iter().any(|h| h.0.symbols.parse_error || skipped(h)) {
             return None;
         }
-        let scope = Binding::Definitions(types).container()?;
+        let scope = Binding::Definitions(types.clone()).container()?;
         let count = f.symbols.csharp.arity(n.byte);
         let Some(Binding::Definitions(mut hits)) =
             lookup.member(site, &scope, &n.name, count, n.role)
         else {
             return None;
         };
+        // A call may bind to an overload of a base class that was not read.
+        let method = hits.iter().any(|(_, d)| d.kind == Kind::Method);
+        if method && !lookup.bases_read(&types, 32) {
+            return None;
+        }
         // Doubt about the qualifier or the member leaves other candidates.
         if lookup.uncertain {
             return None;
@@ -527,6 +532,39 @@ impl<'a> Lookup<'a> {
             }
         }
         Some(binding)
+    }
+
+    // No skipped file names the type, so none holds a part of it.
+    fn read(&self, f: &File, d: &Definition) -> bool {
+        !(self.index.cs_unread_words).contains(&*f.symbols.names[d.pos as usize].name)
+    }
+
+    // Every class the types derive from, all the way up, is in the snapshot
+    // and read whole. Any method of the name such a class declares already
+    // raises doubt in `member`. Later base entries can only be interfaces,
+    // whose static members a class's name does not reach.
+    fn bases_read(&mut self, types: &[Hit<'a>], depth: u32) -> bool {
+        types.iter().all(|&(file, d)| {
+            let byte = file.symbols.names[d.pos as usize].byte;
+            let Some(base) = file.symbols.csharp.base(byte) else {
+                return true;
+            };
+            let site = Site {
+                file,
+                byte,
+                in_using: false,
+                definition: false,
+            };
+            match base.and_then(|b| self.path(site, b)) {
+                Some(Binding::Definitions(h)) => {
+                    depth > 0
+                        && h.iter()
+                            .all(|&(f, d)| !f.symbols.parse_error && self.read(f, d))
+                        && self.bases_read(&h, depth - 1)
+                }
+                _ => false,
+            }
+        })
     }
 
     fn this_member(

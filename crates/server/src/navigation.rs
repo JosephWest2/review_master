@@ -3763,13 +3763,25 @@ mod tests {
         // Too long a line: skipped, but read.
         let long = format!("\n//{}\n", "x".repeat(17 * 1024));
         fs::write(root.path().join("app.min.js"), &long).unwrap();
+        // A skipped part of a base class names the method, not the type.
+        let sub = "namespace N; class Sub : Base { public static void Show(double x) {} }";
+        let sub_call = "namespace N; class UseSub { void Run(){ Sub.Show(3); } }";
+        fs::write(root.path().join("Sub.cs"), sub).unwrap();
+        fs::write(root.path().join("UseSub.cs"), sub_call).unwrap();
+        fs::write(
+            root.path().join("Base.cs"),
+            "namespace N; partial class Base {}",
+        )
+        .unwrap();
         let more = "namespace N; partial class Widget { public static void Print(int x) {} }";
         let far = "namespace N; class Far { void Q() {} }";
-        for (text, file_bytes, jump) in [
-            (None, 1 << 20, true),
-            (Some(more), 1 << 20, false),
-            (Some(far), 1 << 20, true),
-            (Some(far), 128, false),
+        let base = "namespace N; partial class Base { public static void Show(int x) {} }";
+        for (text, file_bytes, jump, sub_jump) in [
+            (None, 1 << 20, true, true),
+            (Some(more), 1 << 20, false, true),
+            (Some(far), 1 << 20, true, true),
+            (Some(far), 128, false, false),
+            (Some(base), 1 << 20, true, false),
         ] {
             let _ = fs::remove_file(root.path().join("More.cs"));
             if let Some(text) = text {
@@ -3786,7 +3798,10 @@ mod tests {
                 .unwrap();
             let index = index.into_inner().unwrap();
             assert!(index.incomplete);
-            for (path, line, column) in [("Run.cs", 1, column), ("Alias.cs", 2, 31)] {
+            let calls = [("Run.cs", 1, column, jump), ("Alias.cs", 2, 31, jump)];
+            for (path, line, column, jump) in
+                calls.into_iter().chain([("UseSub.cs", 1, 45, sub_jump)])
+            {
                 let answer = index.lookup(path, line, column);
                 assert_eq!(
                     matches!(answer, Answer::Jump { .. }),
