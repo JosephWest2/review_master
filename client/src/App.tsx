@@ -466,7 +466,7 @@ export function App() {
     }
     focusNext = !initial;
     batch(() => {
-      setExpanded(false);
+      setExpanded(true);
       setRendered(undefined);
       setDisplay();
       setReady(false);
@@ -696,7 +696,7 @@ export function App() {
         setWatchError("");
         setView(data);
         setRendered(initial?.lines || initial?.base_lines ? false : undefined);
-        setExpanded(false);
+        setExpanded(true);
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
@@ -1441,9 +1441,6 @@ export function App() {
                   <span class="arrivals">{arrivals()}</span>
                 </Show>
               </button>
-              <h1 class="cut" title={rev()?.title}>
-                {rev()?.title}
-              </h1>
               <Show when={review()?.mode === "blocking"}>
                 <span class="badge">Blocking</span>
               </Show>
@@ -1620,143 +1617,158 @@ export function App() {
                 />
               </aside>
               <main>
-                <div class="toolbar">
-                  <button
-                    type="button"
-                    class="path cut"
-                    title={path()}
-                    aria-live="polite"
-                    onClick={() => copyLocation(false)}
-                  >
-                    <span class="cut" classList={{ concealed: showCopied() }}>
-                      {path()?.split("/").join(" / ") ?? "Files"}
-                    </span>
-                    <Show when={showCopied()}>
-                      <span>Copied</span>
-                    </Show>
-                  </button>
-                  <Show when={review()}>
-                    <select
-                      aria-label="Revision"
-                      value={num()}
-                      onChange={(e) => switchTo(Number(e.currentTarget.value))}
-                    >
-                      <For
-                        each={Array.from(
-                          { length: latest() },
-                          (_, i) => latest() - i,
-                        )}
+                <div class="readerHead">
+                  <div class="toolbar">
+                    <h1 class="cut" title={rev()?.title}>
+                      {rev()?.title}
+                    </h1>
+                    <Show when={review()}>
+                      <select
+                        aria-label="Revision"
+                        value={num()}
+                        onChange={(e) =>
+                          switchTo(Number(e.currentTarget.value))
+                        }
                       >
-                        {(n) => (
-                          <option value={n} selected={n === num()}>
-                            r{n}
-                          </option>
-                        )}
-                      </For>
-                    </select>
-                    <Show when={num() > 1}>
+                        <For
+                          each={Array.from(
+                            { length: latest() },
+                            (_, i) => latest() - i,
+                          )}
+                        >
+                          {(n) => (
+                            <option value={n} selected={n === num()}>
+                              r{n}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                      <Show when={num() > 1}>
+                        <button
+                          type="button"
+                          onClick={() => comparison(num() - 1)}
+                        >
+                          Previous revision
+                        </button>
+                      </Show>
+                    </Show>
+                    <Selectors
+                      snapshot={snapshot()}
+                      payload={payload() as View["revision"]["payload"]}
+                      git={git()}
+                      base={base()}
+                      choose={choose}
+                      revision={comparison}
+                      focus={() => viewer()?.focus()}
+                      bind={(fn) => {
+                        compare = fn;
+                      }}
+                    />
+                    <Show
+                      when={
+                        review() &&
+                        (shot() || place()?.base_revision !== undefined)
+                      }
+                    >
                       <button
                         type="button"
-                        onClick={() => comparison(num() - 1)}
+                        class="link"
+                        onClick={() => comparison()}
                       >
-                        Previous revision
+                        Submitted
                       </button>
                     </Show>
-                  </Show>
-                  <Selectors
-                    snapshot={snapshot()}
-                    payload={payload() as View["revision"]["payload"]}
-                    git={git()}
-                    base={base()}
-                    choose={choose}
-                    revision={comparison}
-                    focus={() => viewer()?.focus()}
-                    bind={(fn) => {
-                      compare = fn;
-                    }}
-                  />
-                  <Show
-                    when={
-                      review() &&
-                      (shot() || place()?.base_revision !== undefined)
-                    }
-                  >
                     <button
                       type="button"
-                      class="link"
-                      onClick={() => comparison()}
+                      class="path cut"
+                      title={path()}
+                      aria-live="polite"
+                      onClick={() => copyLocation(false)}
                     >
-                      Submitted
+                      <span class="cut" classList={{ concealed: showCopied() }}>
+                        <bdi dir="ltr">
+                          {path()?.split("/").join(" / ") ?? "Files"}
+                        </bdi>
+                      </span>
+                      <Show when={showCopied()}>
+                        <span>Copied</span>
+                      </Show>
                     </button>
-                  </Show>
-                  <div class="spacer" />
-                  <Show when={markdown(path())}>
-                    <button type="button" onClick={toggleDocument}>
-                      {documentMode() ? "Source" : "Rendered"}
+                    <Show when={markdown(path())}>
+                      <button type="button" onClick={toggleDocument}>
+                        {documentMode() ? "Source" : "Rendered"}
+                      </button>
+                    </Show>
+                    <Show when={compared() && !documentMode()}>
+                      <div class="segment">
+                        <button
+                          type="button"
+                          aria-pressed={!newOnly() && !split()}
+                          onClick={() => showLayout(false)}
+                        >
+                          Unified
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={showingSplit()}
+                          onClick={() => showLayout(true)}
+                        >
+                          Split
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={showingNew()}
+                          title="New only (u)"
+                          onClick={() => showNew(true)}
+                        >
+                          New only
+                        </button>
+                      </div>
+                      <div class="segment">
+                        <button
+                          type="button"
+                          aria-pressed={!changes()}
+                          onClick={() => preserve(() => setChanges(false))}
+                        >
+                          Whole file
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={changes()}
+                          onClick={() => preserve(() => setChanges(true))}
+                        >
+                          Changes only
+                        </button>
+                      </div>
+                    </Show>
+                    <button
+                      type="button"
+                      aria-label="Open in editor"
+                      title={
+                        editorReason() || "Open working-tree file in editor (O)"
+                      }
+                      disabled={!!editorReason()}
+                      onClick={openEditor}
+                    >
+                      <Icon name="editor" />
                     </button>
+                    <button
+                      type="button"
+                      aria-label="Wrap lines"
+                      title="Wrap lines"
+                      aria-pressed={wrap()}
+                      onClick={toggleWrap}
+                    >
+                      <Icon name="wrap" />
+                    </button>
+                  </div>
+                  <Show when={current()?.note} keyed>
+                    <Note
+                      text={current()?.note ?? ""}
+                      expanded={expanded()}
+                      expand={setExpanded}
+                    />
                   </Show>
-                  <Show when={compared() && !documentMode()}>
-                    <div class="segment">
-                      <button
-                        type="button"
-                        aria-pressed={!newOnly() && !split()}
-                        onClick={() => showLayout(false)}
-                      >
-                        Unified
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={showingSplit()}
-                        onClick={() => showLayout(true)}
-                      >
-                        Split
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={showingNew()}
-                        title="New only (u)"
-                        onClick={() => showNew(true)}
-                      >
-                        New only
-                      </button>
-                    </div>
-                    <div class="segment">
-                      <button
-                        type="button"
-                        aria-pressed={!changes()}
-                        onClick={() => preserve(() => setChanges(false))}
-                      >
-                        Whole file
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={changes()}
-                        onClick={() => preserve(() => setChanges(true))}
-                      >
-                        Changes only
-                      </button>
-                    </div>
-                  </Show>
-                  <button
-                    type="button"
-                    aria-label="Open in editor"
-                    title={
-                      editorReason() || "Open working-tree file in editor (O)"
-                    }
-                    disabled={!!editorReason()}
-                    onClick={openEditor}
-                  >
-                    <Icon name="editor" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Wrap lines"
-                    title="Wrap lines"
-                    aria-pressed={wrap()}
-                    onClick={toggleWrap}
-                  >
-                    <Icon name="wrap" />
-                  </button>
                 </div>
                 <Show
                   when={
@@ -1766,13 +1778,6 @@ export function App() {
                   }
                 >
                   <div class="banner">The submitted base also changed.</div>
-                </Show>
-                <Show when={current()?.note}>
-                  <Note
-                    text={current()?.note ?? ""}
-                    expanded={expanded()}
-                    expand={setExpanded}
-                  />
                 </Show>
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>

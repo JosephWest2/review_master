@@ -28,11 +28,8 @@
 .window-controls .top > .link {
   flex: none;
 }
-.window-controls .top h1 {
-  min-width: min(3rem, 10vw);
-}
 .window-controls .top .answers {
-  /* Let the answers scroll in the space left by the title and links.
+  /* Let the answers scroll in the space left by the controls and links.
      A second scrollbar pushes the labels into the window resize area. */
   flex-shrink: 1;
   min-width: 8rem;
