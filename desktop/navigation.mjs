@@ -1346,6 +1346,13 @@ function wordContrast() {
       for (const side of ["head", "base"]) {
         const token = document.querySelector(`.${side} .t-property.word`);
         const word = getComputedStyle(token).backgroundColor;
+        // The changed property should read as added or removed even without Find.
+        luminance(getComputedStyle(token).color);
+        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+        if (side === "head" ? g <= Math.max(r, b) : r <= Math.max(g, b))
+          throw Error(
+            `${theme} ${side} changed word has neutral or wrong-side ink: ${r},${g},${b}`,
+          );
         for (const highlight of ["", "::highlight(found)", "::highlight(current-match)"]) {
           const style = getComputedStyle(token, highlight);
           luminance(word);
@@ -1768,6 +1775,12 @@ export async function visibleDestinations(page, review, window) {
     }
 
     await openFile(1280, 840, false, "contrast.ts");
+    for (const [side, name] of [
+      ["base", "itemPrice"],
+      ["head", "unitPrice"],
+    ]) {
+      assert.deepEqual(await file.locator(`.${side} .word`).allTextContents(), [name, name]);
+    }
     await press("Control+f");
     const price = page.getByLabel("Search in the file", { exact: true });
     await price.fill("Price");
