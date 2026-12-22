@@ -788,6 +788,15 @@ mod tests {
             std::future::pending(),
         ));
         let stream = wait_request(port).await;
+        // Claim only once the server has registered the waiter. Claiming
+        // first lets a slow server miss the first expiry.
+        timeout(Duration::from_secs(10), async {
+            while !store.waiting("listener".into()).await.unwrap() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("waiter registered");
         store
             .reply(
                 "listener".into(),
