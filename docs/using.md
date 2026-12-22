@@ -38,6 +38,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Expand *Message* to read the note sent with an answer without reopening the review.
   You can also reopen a review or close one yourself.
+- Select *Flag this review* when answering to mark it for later. The flag appears on delivery
+  and stays through new revisions. Choose *Flagged* in the launcher to see only marked reviews.
+  Click a review’s flag to remove it. Agents cannot see your flags.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
@@ -121,6 +124,16 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   over the code stays inactive until it moves, even when a zoom uncovers code under it.
 - `g` goes to the definition; *Peek definition* opens it below the line and *Where used* lists
   uses, changed files first. They work in a review and while exploring.
+- Click a name to follow it like `g`. The first click acts immediately, even in a double-click.
+  A missing definition leaves you in place. Drag to select instead.
+- Right-click a name for *Where used* (`w`), even if there are no uses. On a selection or
+  outside a name, the usual menu stays available. Clicking a selection clears it.
+- Middle-click a name to search this file (`f`) without pasting or starting autoscroll.
+  In Peek only middle-click search works.
+- Modifiers keep their usual actions, including Shift to extend a selection and Ctrl or Cmd
+  to follow. Alt-double-click selects a word without following it.
+- Set `viewer.left_click`, `viewer.right_click` or `viewer.middle_click` to `definition`,
+  `references`, `search` or `none`. With left click off, double-click selects a word.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.

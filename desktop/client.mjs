@@ -1303,6 +1303,7 @@ Count all three.`,
     assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
     await button("Keep left").click();
+    await page.getByLabel("Flag this review").check();
     await button("Record response").click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
     await find(".top .hold button").click();

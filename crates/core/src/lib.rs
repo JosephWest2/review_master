@@ -335,6 +335,9 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS review_flags(
+           review INTEGER PRIMARY KEY, revision INTEGER NOT NULL,
+           FOREIGN KEY(review,revision) REFERENCES responses ON DELETE CASCADE);
          CREATE TABLE IF NOT EXISTS browsers(
            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
            paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);

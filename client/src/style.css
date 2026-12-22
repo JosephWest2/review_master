@@ -1205,6 +1205,12 @@ textarea {
 .entry:hover {
   background: var(--raised);
 }
+.reviewFlag {
+  color: var(--amber);
+}
+.entry button.reviewFlag svg {
+  fill: currentColor;
+}
 .resolve {
   color: var(--muted);
 }

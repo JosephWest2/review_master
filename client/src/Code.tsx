@@ -9,6 +9,7 @@ import { request, type Side } from "./api";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
+import type { NameAction } from "./viewer/mouse";
 import { renderCode } from "./viewer/render";
 import {
   type FileInfo,
@@ -119,7 +120,7 @@ export function Code(props: {
   display: (display?: Display) => void;
   fail: (error: unknown) => void;
   ready: () => void;
-  follow: () => void;
+  follow: (action: NameAction) => void;
   moved: () => void;
   beginJump: () => () => void;
 }) {
