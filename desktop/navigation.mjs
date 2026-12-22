@@ -1748,7 +1748,9 @@ export async function visibleDestinations(page, review, phase, window) {
           r.right <= bounds.right + 1 &&
           r.top >= bounds.top - 1 &&
           r.bottom <= bounds.bottom + 1 &&
-          [r.top + 1, r.bottom - 1].every((y) =>
+          // Probe the last whole pixel. A fractional hit can also pick up
+          // the next file's sticky heading, even when the boxes just touch.
+          [r.top + 1, Math.floor(r.bottom) - 1].every((y) =>
             node.contains(document.elementFromPoint(r.left + r.width / 2, y)),
           )
         );
