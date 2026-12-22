@@ -128,7 +128,7 @@ impl Symbols {
                 if !field("value").is_some_and(|v| v.starts_with("require("))
                     || node
                         .child_by_field_name("name")
-                        .is_none_or(|n| n.kind() != "identifier")
+                        .is_none_or(|n| !matches!(n.kind(), "identifier" | "object_pattern"))
                 {
                     continue;
                 }
@@ -148,6 +148,8 @@ impl Symbols {
                     continue;
                 }
                 scope = node.end_byte() as u32..list.end_byte() as u32;
+                // Inside a block or function, it may not run.
+                local = list.kind() != "program";
                 parent = None;
             }
             while let Some(p) = parent {
@@ -286,7 +288,24 @@ impl Symbols {
                         continue;
                     }
                     if k == "variable_declarator" {
-                        if let (Some(local), Some(v)) = (field("name"), field("value"))
+                        let pattern = node.child_by_field_name("name");
+                        if let Some(p) = pattern.filter(|p| p.kind() == "object_pattern")
+                            && let Some(module) = (field("value")).and_then(|v| {
+                                unquote(v.strip_prefix("require(")?.strip_suffix(')')?)
+                            })
+                            && module.starts_with('.')
+                            && (node.parent().and_then(|d| d.child(0)))
+                                .is_some_and(|c| c.kind() == "const")
+                        {
+                            // `const { a, b: c } = require("./m")`, not of a package or
+                            // a binding that can be reassigned
+                            for property in p.named_children(&mut p.walk()) {
+                                let key = property.child_by_field_name("key").unwrap_or(property);
+                                let value = property.child_by_field_name("value").unwrap_or(key);
+                                imported.set(value.start_byte() as u32..value.end_byte() as u32);
+                                add(module, &src[key.byte_range()], &src[value.byte_range()]);
+                            }
+                        } else if let (Some(local), Some(v)) = (field("name"), field("value"))
                             && let Some(rest) = v.strip_prefix("require(")
                             && let Some((path, prop)) = rest.split_once(')')
                             && let Some(module) = unquote(path)
@@ -474,6 +493,9 @@ impl Symbols {
         if self.imports.len() >= 1024 || cursor.did_exceed_match_limit() {
             return Err(Limit::Captures);
         }
+        if resolve::family(self.grammar) == Grammar::Typescript {
+            self.read_commonjs(tree.root_node(), src);
+        }
         Ok(receivers)
     }
 }
@@ -550,6 +572,128 @@ impl Symbols {
         }
         if module.is_some() && node.children(&mut node.walk()).any(|c| c.kind() == "*") {
             add("*", "*", None)
+        }
+    }
+}
+
+impl Symbols {
+    /// Read the CommonJS exports one top-level `module.exports = …` writes,
+    /// when the source spells their shape. Any other use of the export
+    /// object that could change it leaves every export uncertain.
+    fn read_commonjs(&mut self, root: Node<'_>, src: &str) {
+        let text = |n: Node<'_>| &src[n.byte_range()];
+        let mut assigned = None;
+        let mut written = Vec::new();
+        for (at, _) in src.match_indices("exports") {
+            let Some(mut e) = root.descendant_for_byte_range(at, at + 7) else {
+                continue;
+            };
+            let bare = e.kind() == "identifier";
+            if text(e) != "exports" {
+                continue;
+            } else if !bare {
+                let Some(p) = e.parent().filter(|p| {
+                    p.kind() == "member_expression"
+                        && p.child_by_field_name("object")
+                            .is_some_and(|o| text(o) == "module")
+                }) else {
+                    continue;
+                };
+                e = p;
+            }
+            let Some(p) = e.parent() else { continue };
+            match p.kind() {
+                // `exports.a = …`, `module.exports.a = …` or a read.
+                "member_expression" if p.child_by_field_name("object") == Some(e) => {
+                    if p.parent().is_some_and(|a| {
+                        a.kind() == "assignment_expression"
+                            && a.child_by_field_name("left") == Some(p)
+                    }) {
+                        written.push((p.start_byte(), bare));
+                    }
+                }
+                "assignment_expression"
+                    if !bare
+                        && assigned.is_none()
+                        && p.parent().is_some_and(|s| {
+                            s.kind() == "expression_statement"
+                                && s.parent().is_some_and(|r| r.kind() == "program")
+                        }) =>
+                {
+                    assigned = Some(p)
+                }
+                // `Object.defineProperty(exports, "__esModule", …)`
+                "arguments" if text(p).contains("\"__esModule\"") => {}
+                _ => {
+                    self.commonjs_cut = true;
+                    return;
+                }
+            }
+        }
+        let require = |n: Node<'_>| {
+            let call = (n.kind() == "call_expression")
+                .then(|| n.child_by_field_name("function"))
+                .flatten()?;
+            let args = text(n.child_by_field_name("arguments")?);
+            (text(call) == "require")
+                .then(|| unquote(args.strip_prefix('(')?.strip_suffix(')')?))
+                .flatten()
+        };
+        let Some(assigned) = assigned else { return };
+        // A reassignment drops what was written before it, and `exports`
+        // still names the object it replaced.
+        let start = assigned.start_byte();
+        let es = (root.named_children(&mut root.walk())).any(|n| n.kind() == "export_statement");
+        let mut cut = es || written.iter().any(|&(at, bare)| bare || at < start);
+        let mut entries = Vec::new();
+        let rhs = assigned.child_by_field_name("right");
+        match rhs.map(|r| (r, r.kind())) {
+            Some((object, "object")) => {
+                for p in object.named_children(&mut object.walk()) {
+                    let key =
+                        p.child_by_field_name(if p.kind() == "pair" { "key" } else { "name" });
+                    let value = p.child_by_field_name("value");
+                    match (p.kind(), key.filter(|k| k.kind() == "property_identifier")) {
+                        ("shorthand_property_identifier", _) => {
+                            entries.push((text(p), text(p), None, None))
+                        }
+                        ("pair", Some(k)) if value.is_some_and(|v| v.kind() == "identifier") => {
+                            entries.push((text(k), value.map_or("", text), None, None))
+                        }
+                        ("pair" | "method_definition", Some(k)) => {
+                            entries.push((text(k), "", None, Some(k.start_byte() as u32)))
+                        }
+                        ("spread_element", _) => match p.named_child(0).and_then(require) {
+                            Some(module) => entries.push(("*", "*", Some(module), None)),
+                            None => cut = true,
+                        },
+                        ("comment", _) => {}
+                        _ => cut = true,
+                    }
+                }
+            }
+            Some((_, "identifier")) => {
+                entries.push(("module.exports", rhs.map_or("", text), None, None))
+            }
+            Some((_, "function_expression" | "arrow_function" | "class")) => {
+                entries.push(("module.exports", "", None, None))
+            }
+            Some((call, _)) if let Some(module) = require(call) => {
+                entries.push(("*", "*", Some(module), None))
+            }
+            _ => cut = true,
+        }
+        if cut {
+            self.commonjs_cut = true;
+            return;
+        }
+        for (name, local, module, declaration) in entries {
+            self.js_exports.push(JsExport {
+                name: name.into(),
+                local: local.into(),
+                module: module.map(Into::into),
+                declaration,
+            });
         }
     }
 }

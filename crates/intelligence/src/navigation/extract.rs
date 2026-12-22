@@ -357,6 +357,7 @@ impl Grammar {
             imports: vec![],
             js_exports: vec![],
             js_exports_cut: false,
+            commonjs_cut: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
@@ -1945,8 +1946,9 @@ impl Symbols {
             {
                 return false;
             }
+            let at = |d: &&Definition| self.names[d.pos as usize].byte;
             let Some(binding) =
-                definitions(&i.alias).find(|d| self.names[d.pos as usize].byte == i.byte)
+                definitions(&i.alias).find(|d| at(d) == i.byte || at(d) == i.imported.start)
             else {
                 return false;
             };

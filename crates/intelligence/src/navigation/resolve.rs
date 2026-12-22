@@ -89,10 +89,12 @@ impl File {
             return None;
         }
         let byte = self.symbols.names[d.pos as usize].byte;
-        self.symbols
-            .imports
-            .iter()
-            .find(|i| i.commonjs && i.byte == byte && i.alias == alias && i.visible_at(n))
+        self.symbols.imports.iter().find(|i| {
+            i.commonjs
+                && (i.byte == byte || i.imported.start == byte)
+                && i.alias == alias
+                && i.visible_at(n)
+        })
     }
 
     fn owner(&self, n: &Occurrence) -> Option<&str> {
@@ -760,6 +762,13 @@ impl Index {
         {
             return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
         }
+        if family(g) == Typescript
+            && let [(_, d)] = scoped[..]
+            && let Some(i) = f.require_binding(d, name, n)
+            && let Some(result) = self.required(f, i)
+        {
+            return Some(result);
+        }
         let conditional = scoped
             .iter()
             .any(|(_, d)| class.conditional(d.class, f.symbols.names[d.pos as usize].byte, n));
@@ -1306,6 +1315,11 @@ impl Index {
                         file.path == t.path && file.symbols.names[d.pos as usize].span == t.span
                     })
         };
+        // A `require` binding of the declaration under another name.
+        let required = |f: &File, i: &Import| {
+            js && matches!(self.required(f, i), Some(Answer::Jump { target, .. })
+                if target.path == t.path && target.span == t.span)
+        };
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1316,6 +1330,7 @@ impl Index {
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
                     || default(f, i)
+                    || i.commonjs && required(f, i)
                 {
                     bound.push((&*i.alias, id as u32));
                 }

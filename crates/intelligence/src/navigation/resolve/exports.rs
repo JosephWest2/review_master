@@ -12,6 +12,8 @@ pub(crate) struct Exported {
     pub(super) decls: Vec<(u32, u32)>,
     pub(super) modules: Vec<u32>,
     pub(super) uncertain: bool,
+    // A module on the way uses its CommonJS exports in a way not followed.
+    commonjs_cut: bool,
     // Gathered through `export *` rather than named by the module.
     star: bool,
 }
@@ -29,6 +31,7 @@ impl Exported {
             }
         }
         self.uncertain |= other.uncertain;
+        self.commonjs_cut |= other.commonjs_cut;
     }
 }
 
@@ -39,6 +42,7 @@ pub(crate) struct ExportMap {
     // Names may be missing: the module's exports were cut short when read,
     // or the map met a limit.
     cut: bool,
+    commonjs_cut: bool,
     // The map met a module still being built: itself, in a cycle, or the
     // depth limit. It is kept only for lookups that start at this module.
     cyclic: bool,
@@ -54,7 +58,9 @@ impl ExportMap {
                 ..Default::default()
             };
         }
-        self.names.get(name).cloned().unwrap_or_default()
+        let mut x = self.names.get(name).cloned().unwrap_or_default();
+        x.commonjs_cut |= self.commonjs_cut;
+        x
     }
 }
 
@@ -129,9 +135,9 @@ impl Index {
         }
         if building.len() >= JS_DEPTH {
             let cut = ExportMap {
-                names: HashMap::new(),
                 cut: true,
                 cyclic: true,
+                ..Default::default()
             };
             return (Arc::new(cut), 0);
         }
@@ -160,15 +166,33 @@ impl Index {
         for e in symbols.js_exports.iter().filter(|e| &*e.name != "*") {
             let mut found = Exported::default();
             match (&e.module, &*e.local) {
+                // A key of an object that `module.exports` is set to.
+                (None, "") if let Some(at) = e.declaration => {
+                    let declared = f.named(&e.name).find(|d| byte(d) == at);
+                    found.decls.extend(declared.map(|d| (id, d.pos)));
+                }
                 (None, "") => found.modules.push(id),
                 (None, local) => {
+                    let imports = || symbols.imports.iter().filter(|i| *i.alias == *local);
+                    // `const { a } = require("./a")` binds what it requires.
+                    let required = |d: &&Definition| {
+                        imports()
+                            .any(|i| i.commonjs && [i.byte, i.imported.start].contains(&byte(d)))
+                    };
                     // A declaration of the module, not an object's member.
                     let declared = f.named(local).filter(top).filter(|d| !d.js_member);
-                    found.decls.extend(declared.map(|d| (id, d.pos)));
+                    found
+                        .decls
+                        .extend(declared.filter(|d| !required(d)).map(|d| (id, d.pos)));
                     // `import { a } from "./a"; export { a };`
                     if found.decls.is_empty() {
-                        for i in symbols.imports.iter().filter(|i| *i.alias == *local) {
-                            self.js_follow(f, &i.module, &i.name, building, &mut low, &mut found);
+                        for i in imports() {
+                            let name = if i.name.is_empty() {
+                                "module.exports"
+                            } else {
+                                &i.name
+                            };
+                            self.js_follow(f, &i.module, name, building, &mut low, &mut found);
                         }
                     }
                 }
@@ -181,6 +205,10 @@ impl Index {
         // `export *` adds what the module does not export itself, and never
         // a default.
         let mut cut = symbols.js_exports_cut;
+        // A `module` or `exports` the file declares is not Node's.
+        let node =
+            |n| (f.named(n).filter(top)).any(|d| matches!(d.kind, Kind::Variable | Kind::Function));
+        let mut commonjs_cut = symbols.commonjs_cut || node("module") || node("exports");
         let mut star = HashMap::<Box<str>, Exported>::new();
         let mut uncertain = false;
         for e in symbols.js_exports.iter().filter(|e| &*e.name == "*") {
@@ -194,6 +222,7 @@ impl Index {
                 let (child, l) = self.export_map(t, building);
                 low = low.min(l);
                 cut |= child.cut;
+                commonjs_cut |= child.commonjs_cut;
                 for (name, x) in &child.names {
                     if &**name != "default" && !names.contains_key(name) {
                         star.entry(name.clone()).or_default().merge(x);
@@ -214,6 +243,7 @@ impl Index {
         let map = Arc::new(ExportMap {
             names,
             cut,
+            commonjs_cut,
             cyclic: low <= k,
         });
         if low < k {
@@ -255,6 +285,31 @@ impl Index {
                 x.uncertain |= l != usize::MAX && map.names.get(name).is_none_or(|e| e.star);
                 out.merge(&x);
             }
+        }
+    }
+
+    /// What a relative `require` binds: the export it names, or the whole
+    /// `module.exports`. None where the module's exports are unsure.
+    pub(super) fn required<'a>(&'a self, f: &File, i: &Import) -> Option<Answer<'a>> {
+        let name = if i.name.is_empty() {
+            "module.exports"
+        } else {
+            &i.name
+        };
+        let exported = self.js_imported(f, &i.module, name);
+        if i.local || exported.uncertain || exported.commonjs_cut {
+            return None;
+        }
+        let hits = (exported.decls.iter())
+            .filter_map(|&d| self.js_declaration(d))
+            .collect::<Vec<_>>();
+        match (&hits[..], &exported.modules[..]) {
+            ([], [module]) => Some(Answer::Jump {
+                badge: Badge::Resolved,
+                target: self.files[*module as usize].start(),
+            }),
+            ([_, ..], []) => Some(answer(hits, Badge::Resolved)),
+            _ => None,
         }
     }
 

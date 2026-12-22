@@ -5154,6 +5154,23 @@ fn references_follow_renamed_imports_through_a_barrel() {
     );
 }
 
+// A `require` binding under another name is a use of what it requires
+// (#314), as `check` is of `ok` here.
+#[test]
+fn references_follow_renamed_requires() {
+    let ok = "function ok(){}\nmodule.exports = ok;";
+    let mut index = Index::default();
+    add(&mut index, "ok.js", ok, false);
+    add(
+        &mut index,
+        "a.js",
+        "const check = require('./ok');\ncheck()",
+        false,
+    );
+    add(&mut index, "u.js", "function check(){}\ncheck()", false);
+    assert_eq!(uses(&index, "ok.js", ok, "ok"), ["a.js:2:1", "ok.js:2:18"]);
+}
+
 // A chain of re-exports is followed to its end, up to a length no real
 // project reaches. A longer chain gives a list, never a jump.
 #[test]

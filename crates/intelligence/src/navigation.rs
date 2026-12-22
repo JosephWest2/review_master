@@ -284,6 +284,8 @@ pub struct Symbols {
     js_exports: Vec<JsExport>,
     // A limit dropped part of the module's exports when it was read.
     js_exports_cut: bool,
+    // A use of the CommonJS export object that the reader does not follow.
+    commonjs_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
