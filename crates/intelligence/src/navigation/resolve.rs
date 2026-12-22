@@ -696,22 +696,42 @@ impl Index {
             (o.symbols.php_defines.iter())
                 .find_map(|(b, r)| (*b == byte).then(|| (byte, r.clone())))
         };
-        let here = &*f.symbols.package;
-        let mut hits = Vec::new();
-        for (o, d) in self.candidates(f, &n.name) {
-            if d.kind != Kind::Constant || d.owner.is_some() {
-                continue;
-            }
-            let namespace = match block(o, d) {
-                Some(_) => "",
-                None => &*o.symbols.package,
-            };
-            if namespace.is_empty() {
-                hits.push((o, d));
-            } else if namespace == here {
-                return None;
-            }
+        let namespace_at = |o: &'a File, byte: u32| {
+            (o.symbols.php_namespaces.iter())
+                .find(|(r, _)| r.contains(&byte))
+                .map_or("", |(_, name)| &**name)
+        };
+        // A `define` is global. A `const` is in the namespace around it.
+        let found = (self.candidates(f, &n.name))
+            .filter(|(_, d)| d.kind == Kind::Constant && d.owner.is_none())
+            .map(|(o, d)| match block(o, d) {
+                Some(_) => (o, d, ""),
+                None => (o, d, namespace_at(o, o.symbols.names[d.pos as usize].byte)),
+            })
+            .collect::<Vec<_>>();
+        // A `use const`, then a `const` in the use's own namespace, come
+        // before the global lookup.
+        let imported = (f.symbols.php_const_imports.iter()).find(|(a, _)| **a == *n.name);
+        let imported = imported.map(|(_, path)| path.rsplit_once('\\').map_or("", |(ns, _)| ns));
+        let first = imported.unwrap_or(namespace_at(f, n.byte));
+        let hits = |namespace: &str| {
+            (found.iter())
+                .filter(|(_, _, ns)| *ns == namespace)
+                .map(|&(o, d, _)| (o, d))
+                .collect::<Vec<_>>()
+        };
+        let badge = match self.incomplete {
+            true => Badge::BestMatches,
+            false => Badge::Resolved,
+        };
+        let named = hits(first);
+        if !first.is_empty() && (imported.is_some() || !named.is_empty()) {
+            return Some(match named.is_empty() {
+                true => Answer::None,
+                false => answer(named, badge),
+            });
         }
+        let hits = hits("");
         if hits.len() < 2 {
             return None;
         }
@@ -723,10 +743,6 @@ impl Index {
         {
             return Some(answer(vec![(o, d)], Badge::Scoped));
         }
-        let badge = match self.incomplete {
-            true => Badge::BestMatches,
-            false => Badge::Resolved,
-        };
         Some(answer(hits, badge))
     }
 

@@ -376,6 +376,8 @@ impl Grammar {
             class_deletions: HashMap::new(),
             php_defines: vec![],
             php_closures: vec![],
+            php_namespaces: vec![],
+            php_const_imports: vec![],
             php_captured_names: Default::default(),
             declared_imports: Vec::new(),
             python_defaults: Vec::new(),
@@ -451,6 +453,17 @@ impl Grammar {
                     methods.includes.push((rust::scope(&stack), path));
                 }
                 rust::record_root(&mut out, node, &stack, source);
+            }
+            // A namespace runs to the next one: PHP allows no code between
+            // or after braced blocks.
+            if self == Grammar::Php && kind == "namespace_definition" {
+                let name = node.child_by_field_name("name");
+                let name = name.map_or("", |name| &source[name.byte_range()]).into();
+                let start = node.start_byte() as u32;
+                if let Some((open, _)) = out.php_namespaces.last_mut() {
+                    open.end = start;
+                }
+                out.php_namespaces.push((start..u32::MAX, name));
             }
             if self == Grammar::Php
                 && matches!(

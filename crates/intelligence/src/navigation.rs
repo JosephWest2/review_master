@@ -310,6 +310,10 @@ pub struct Symbols {
     php_closures: Vec<(std::ops::Range<u32>, Vec<u32>)>,
     // The names those `use ($x)` capture.
     php_captured_names: HashSet<Box<str>>,
+    // Each PHP namespace with the bytes it covers.
+    php_namespaces: Vec<(std::ops::Range<u32>, Box<str>)>,
+    // The name each PHP `use const` binds and the path it names.
+    php_const_imports: Vec<(Box<str>, Box<str>)>,
 }
 
 // What a C++ file that parsed cleanly says about the classes and namespaces

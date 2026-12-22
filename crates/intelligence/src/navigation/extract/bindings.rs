@@ -1093,6 +1093,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         if defined {
             owner = None;
         }
+        // A `const` outside a class is global, in a braced namespace too.
+        if g == Grammar::Php && k == "const_element" && owner.is_none() {
+            local = false;
+            scope = 0..u32::MAX
+        }
         // A trait's associated type is named at its own declaration or
         // through `Self::`, never by its bare name, so no lexical lookup
         // finds it. An extern block's `type` stays undeclared.
