@@ -5,6 +5,7 @@ use rustix::fs::{Mode, OFlags};
 use std::io::ErrorKind;
 
 mod worktree;
+pub use worktree::IndexStamps;
 
 pub(super) fn path_ok(path: &str) -> Result<()> {
     ensure!(

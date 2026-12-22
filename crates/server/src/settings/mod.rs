@@ -61,6 +61,9 @@ impl Snapshot {
     pub(crate) fn builtin_mode() -> Value {
         REGISTRY["review.default_mode"].default.clone()
     }
+    pub(crate) fn value(&self, key: &str) -> Value {
+        self.view().value(key)
+    }
     pub fn instructions(&self) -> String {
         self.text("guidance.instructions")
     }

@@ -24,7 +24,17 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
         })
         .or_else(|| (op.action == Action::Gate).then_some("gate"))
         .or_else(|| {
-            matches!(op.action, Action::AttachIndex | Action::DetachIndex).then_some("index")
+            matches!(
+                op.action,
+                Action::AttachIndex
+                    | Action::DetachIndex
+                    | Action::BuildIndex
+                    | Action::ListIndexers
+                    | Action::CancelBuild
+                    | Action::InstallIndexer
+                    | Action::RemoveIndexer
+            )
+            .then_some("index")
         })
         .context("Supply RVW_SESSION, --session or caller to identify this session")?;
     ensure!(
@@ -36,7 +46,28 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
     Ok(caller.to_owned())
 }
 
-pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<Value> {
+pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Result<Value> {
+    // The daemon keeps a short environment. A build uses the caller's
+    // toolchain, the way a build in the caller's own shell would.
+    if matches!(op.action, Action::BuildIndex | Action::InstallIndexer)
+        && let Some(fields) = args.as_object_mut()
+        && !fields.contains_key("environment")
+    {
+        let mut found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT
+            .iter()
+            .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?.into())))
+            .collect();
+        // The detached daemon starts in its data directory.
+        if let Some(path) = found.get("PATH").and_then(Value::as_str) {
+            let cwd = std::env::current_dir()?;
+            let dirs = std::env::split_paths(path).map(|dir| cwd.join(dir));
+            found.insert(
+                "PATH".into(),
+                std::env::join_paths(dirs)?.to_string_lossy().into(),
+            );
+        }
+        fields.insert("environment".into(), found.into());
+    }
     let session = match identify(op, &args, caller) {
         Ok(name) => name,
         Err(e) => {
@@ -117,7 +148,8 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     }
     .header("content-type", "application/json")
     .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
-    let value: Value = timeout(Duration::from_secs(95), async {
+    let budget = rvw_server::request_timeout(request.uri().path()) + Duration::from_secs(5);
+    let mut value: Value = timeout(budget, async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(connection);
@@ -131,5 +163,10 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     })
     .await
     .context("Daemon request timed out")??;
+    if matches!(name, "explore" | "get_context" | "show" | "annotate")
+        && let Some(status) = value.get_mut("navigation")
+    {
+        rvw_server::navigation_requirements(status);
+    }
     Ok(value)
 }

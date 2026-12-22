@@ -309,6 +309,7 @@ impl Import {
 }
 
 pub(super) struct Stats {
+    pub paths: Vec<String>,
     pub tool: String,
     pub documents: usize,
     pub occurrences: usize,
@@ -341,6 +342,11 @@ pub(super) fn compile(
     let index = wire::read(Bytes::from(bytes)).context("Cannot read SCIP")?;
     let mut input = BTreeMap::new();
     let mut skipped = Vec::new();
+    let paths = index
+        .documents
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
     for (path, data) in index.documents {
         ensure!(
             !path.is_empty()
@@ -489,6 +495,7 @@ pub(super) fn compile(
     ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
     transaction.commit()?;
     Ok(Stats {
+        paths,
         tool: clipped(&index.tool, 128).into(),
         documents: documents - skipped.len(),
         occurrences,

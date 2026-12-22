@@ -106,9 +106,13 @@ this refines them
 indexes and repository code are in [security.md](security.md#repository-content-is-untrusted).
 
 - A `tags` file adds name matches only, so its answers are lists.
-- **Building an index** with a tool on the machine is a one-click offer beside a best match, then
-  kept current in the background. Not automatic, because it can take minutes and gigabytes and run
-  project code; a setting makes it so. Survey toolchains and measure indexers before building it.
+- **Building an index**
+  ([#491](https://github.com/JosephWest2/review_master/issues/491)): an agent can build and
+  attach one for Rust ([D38](decisions/reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon)).
+  Next: TypeScript, Python and Go; several indexes per snapshot and indexes over the size limit;
+  a panel in the window that shows a repository's index and offers install, build, rebuild and
+  remove (it offers a build and never starts one; a setting can make building automatic); then
+  Java, C# and C++. Keeping an index current as the tree changes is open.
 - Precise answers are marked precise; the window promotes these tiers only through the offer.
 - **Go to implementation** finds implementing types, methods and subclasses. Structural
   interfaces (Go, TypeScript) need separate evidence.
