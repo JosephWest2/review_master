@@ -9,7 +9,6 @@ use std::{
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Stdio,
 };
 use tempfile::NamedTempFile;
 
@@ -520,11 +519,7 @@ pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"
     );
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
+    let opener = rvw_server::SYSTEM_OPENER;
     let path = dir.join(file);
     if announce {
         println!(
@@ -532,17 +527,8 @@ pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
             path.display()
         );
     }
-    let mut command = std::process::Command::new(opener);
-    for (key, _) in env::vars_os() {
-        if key.as_encoded_bytes().starts_with(b"RVW_") {
-            command.env_remove(key);
-        }
-    }
-    let status = command
+    let status = rvw_server::desktop_command(opener)
         .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .with_context(|| format!("Could not run {opener}"))?;
     ensure!(status.success(), "{opener} failed with {status}");

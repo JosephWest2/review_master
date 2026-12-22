@@ -872,7 +872,16 @@ impl Store {
 
     /// Human queue and history. A hold moves only its own latest revision.
     pub async fn inbox(&self) -> Result<(Vec<Entry>, Vec<Entry>)> {
-        self.run(|db| {
+        let (queue, history, ..) = self.inbox_since(String::new()).await?;
+        Ok((queue, history))
+    }
+
+    /// Count submissions in the same snapshot as the list.
+    pub async fn inbox_since(
+        &self,
+        after: String,
+    ) -> Result<(Vec<Entry>, Vec<Entry>, String, i64)> {
+        self.run(move |db| {
             let mut stmt = db
                 .sql
                 .prepare("SELECT id FROM reviews ORDER BY updated DESC,id DESC")?;
@@ -899,7 +908,21 @@ impl Store {
                         .map_or(e.review.updated, |h| h.response.at),
                 )
             });
-            Ok((queue, history))
+            let (store, cursor): (Option<String>, i64) = db.sql.query_row(
+                "SELECT (SELECT data->>'nonce' FROM events WHERE review IS NULL AND scope=''
+                         AND name='browser.paired' ORDER BY seq LIMIT 1), coalesce(max(seq),0) FROM events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let prefix = format!("{}:", store.unwrap_or_default());
+            let baseline = after.strip_prefix(&prefix).and_then(|s| s.parse::<u64>().ok())
+                .filter(|&seq| seq <= cursor as u64);
+            let arrivals = db.sql.query_row(
+                "SELECT count(*) FROM events WHERE seq>? AND name='review.submitted'",
+                [baseline],
+                |r| r.get(0),
+            )?;
+            Ok((queue, history, format!("{prefix}{cursor}"), arrivals))
         })
         .await
     }

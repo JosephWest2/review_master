@@ -1,5 +1,5 @@
 import type { Interval, Side } from "../api";
-import type { Position } from "../navigation";
+import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
@@ -50,6 +50,7 @@ interface Options {
   position?: Position;
   active?: number;
   snippet?: { side: Side; last: number };
+  range?: Place["range"];
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
@@ -596,7 +597,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, total, rowLayout);
+        node = paintRow(row, i, total, rowLayout, options.range);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -725,7 +726,14 @@ export function renderCode(
     }
     announce();
   }
+  // The viewer draws its own selection, so the browser won't clear Peek's.
+  function clearPeekSelection() {
+    const text = document.getSelection();
+    if (text?.anchorNode?.parentElement?.closest(".peek"))
+      text.removeAllRanges();
+  }
   function selectLines(anchor: Point, end: number) {
+    clearPeekSelection();
     openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
@@ -982,6 +990,7 @@ export function renderCode(
       pinned = false;
       blank = false;
       e.preventDefault();
+      clearPeekSelection();
       focus();
       host.setPointerCapture(e.pointerId);
       active = p.row;

@@ -156,6 +156,15 @@ impl Cache {
         f(&self.file(reader, revision, path)?.data.rows)
     }
 
+    pub(super) fn file_path(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+    ) -> Result<String> {
+        Ok(self.file(reader, revision, path)?.path.clone())
+    }
+
     fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
         let key = FileKey::new(reader, revision, path)?;
         if let Some(file) = self.files.get(&key) {

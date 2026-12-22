@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
@@ -289,7 +289,7 @@ export async function reviewSettings(page) {
   await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
   await check();
   for (const name of ["Settings", "Rubric and policy"]) {
-    await page.keyboard.press("p");
+    await page.keyboard.press("?");
     const search = page.getByRole("searchbox", { name: "Find a command" });
     await search.fill(name);
     const result = page.locator("dialog .option").filter({ hasText: name });
@@ -299,6 +299,58 @@ export async function reviewSettings(page) {
     await check();
   }
   await appearance(page, dialog);
+}
+
+export async function markdownEditor(page, root, env, repo, configure) {
+  const launch = join(env.HOME, "launch");
+  configure("set", `editor.command=${JSON.stringify([join(root, "open"), "{path}:{line}"])}`);
+  try {
+    await page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
+    async function check(line, key = true) {
+      writeFileSync(launch, "");
+      if (key) await page.keyboard.press("o");
+      else await page.getByRole("button", { name: "Open in editor" }).click();
+      const until = Date.now() + 3000;
+      while (!readFileSync(launch, "utf8") && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(readFileSync(launch, "utf8"), `${join(repo, "guide.md")}:${line}`);
+    }
+
+    const doc = page.locator(".document");
+    await doc.focus();
+    for (const selector of ["article > ul > li", "li ul li", "tr.md-row", "pre"]) {
+      const rows = doc.locator(selector);
+      await rows.first().evaluate((row) => row.scrollIntoView());
+      await doc.evaluate(() => new Promise(requestAnimationFrame));
+      await doc.evaluate((el) => {
+        window.scrolled = false;
+        el.addEventListener(
+          "scrollend",
+          () => {
+            window.scrolled = true;
+          },
+          { once: true },
+        );
+      });
+      await page.keyboard.press("PageDown");
+      await page.waitForFunction(() => window.scrolled);
+      const expected = await rows.evaluateAll((rows) => {
+        const { top, bottom } = document.querySelector(".document").getBoundingClientRect();
+        const row = rows.find((r) => r.getBoundingClientRect().top >= top);
+        if (row && row.getBoundingClientRect().top < bottom) return Number(row.textContent);
+        if (rows[0].matches("pre") && rows[0].getBoundingClientRect().bottom > bottom)
+          return Number(rows[0].dataset.lines.split("-")[0]);
+      });
+      assert.ok(expected, selector);
+      await check(expected);
+    }
+    for (const key of [true, false]) {
+      await doc.locator("h2").hover();
+      await check(2001, key);
+    }
+  } finally {
+    configure("unset", "editor.command");
+  }
 }
 
 // A real paired Chromium page, the packaged binary and an isolated repository.
@@ -366,7 +418,18 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     .map((row, i) => row + (i === rows.length - 1 ? "" : i % 2 ? "\r\n" : "\n"))
     .join("");
   put("src/rows.txt", text);
-  put("guide.md", `# Fruit\r\n\r\n${"**Pears** 🍐\n\n".repeat(999)}## End`);
+  // Each list item and table row displays its own source line.
+  const guide = ["# Fruit\r", "\r"];
+  for (const prefix of ["- ", "  - ", "| "]) {
+    if (prefix === "  - ") guide.push("- Nested");
+    if (prefix === "| ") guide.push("| Line |", "| --- |");
+    for (let i = 0; i < 150; i++) guide.push(prefix + (guide.length + 1));
+    guide.push("");
+  }
+  guide.push("```", ...Array(150).fill("Pears"), "```", "");
+  while (guide.length < 2000) guide.push("**Pears** 🍐", "");
+  guide[2000] = "## End";
+  put("guide.md", guide.join("\n"));
   const head = commit();
   const items = [
     {
@@ -652,6 +715,18 @@ Count all three.`,
   await page.goto(receipt.items[1].url);
   await active(1);
   const code = find(".code");
+  await press("Shift+k");
+  await active(1);
+  await press("Shift+j");
+  await active(1189);
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 1190–1191" }).waitFor();
+  assert.equal(await code.locator(".currentRange").count(), 2);
+  await press("Shift+j");
+  await active(1189);
+  await press("Shift+k");
+  await active(1);
+  await find("#row-3 .currentRange").waitFor();
+  await find('[data-item="rows"].current').waitFor();
   // The second range is far outside the first file_rows response. Click
   // the actual amber pixel, independent of scale and viewport height.
   const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
@@ -724,9 +799,11 @@ Count all three.`,
   assert.ok(currentScroll > 0);
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
+  await page.mouse.move(0, 0);
   await press("x");
   await find(".document h1").waitFor();
   assert.equal(await find(".document h2").textContent(), "End");
+  await markdownEditor(page, root, env, repo, (...args) => run(rvw, ["config", ...args]));
   phase("client document loading");
   // Opening a long document cold only needs the first source page.
   const requests = [];
@@ -919,6 +996,8 @@ Count all three.`,
   await button("Record response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(await find(".top .answerDivider").count(), 0);
+  await find(".launcher").waitFor();
+  await press("Escape");
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
   await button("Summary").click();
@@ -1105,6 +1184,46 @@ Count all three.`,
     await page.waitForFunction(() => typeof window.copied === "string");
     assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
   }
+  await press("Shift+j");
+  assert.equal(await find(".currentRange").count(), 0);
+  agent("amend", {
+    review_id: comparison.review_id,
+    revision: 1,
+    items: [
+      {
+        id: "jump",
+        path: "src/compare.txt",
+        lines: [[1200, 1200]],
+        base_lines: [
+          [400, 400],
+          [900, 902],
+        ],
+      },
+    ],
+  });
+  await page.goto(comparison.url);
+  await find(".code:focus .active .base.range").waitFor();
+  await press("s");
+  await find(".code.split:focus").waitFor();
+  await press("z");
+  await button("Whole file").waitFor();
+  await find(".code.split:focus .active .base.range").waitFor();
+  await press("Shift+j");
+  await button("Changes only").waitFor();
+  await find('.split .active [data-side="base"].currentRange').waitFor();
+  await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
+  // New only borrows Split for a base range. The last head line carries both
+  // the current range and the count of lines removed after it.
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("Shift+k");
+  await find(".split .active .base.currentRange").waitFor();
+  await press("Shift+k");
+  await find(".code:not(.split) .active .currentRange .removed.after").waitFor();
+  await find(".banner").filter({ hasText: "Range 1 of 3 · head line 1200" }).waitFor();
+  await press("Shift+j");
+  await find(".split .active .base.currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 3 · base line 400" }).waitFor();
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
@@ -1175,7 +1294,8 @@ Count all three.`,
   phase("client large documents");
   // A changed Markdown file opens as paged source. Only ask the parser on M,
   // and keep the source readable when the event limit prevents rendering.
-  put("guide.md", `# Revised\n\n${"# Example\n\n".repeat(11000)}`);
+  // Keep the original guide so deleted rows cannot push Revised off the first page.
+  put("guide.md", `# Revised\n\n${guide.join("\n")}\n\n${"# Example\n\n".repeat(11000)}`);
   const large = agent("submit", {
     repo,
     base: revision,
@@ -1287,9 +1407,190 @@ Count all three.`,
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+  phase("files panel");
+  await filesPanel(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
+  phase("empty working tree side");
+  const emptySide = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Empty side",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "src/compare.txt",
+        lines: [[1, 1]],
+        base_lines: [
+          [100, 102],
+          [700, 702],
+        ],
+      },
+    ],
+  });
+  put("src/compare.txt", "");
+  await page.goto(emptySide.items[0].url);
+  await find(".code .source").filter({ hasText: "Added first" }).waitFor();
+  await button("At").click();
+  await find(".picker .choices button").filter({ hasText: "Working tree" }).click();
+  await find("#row-99 .base .source").filter({ hasText: "Original line 100" }).waitFor();
+  await press("Shift+j");
+  await find("#row-699.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find("#row-99.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find(".banner").filter({ hasText: "Range 1 of 2 · base lines 100–102" }).waitFor();
+  assert.equal(await find(".currentRange").count(), 3);
+  put("src/compare.txt", newSide);
+
+  phase("deleted Markdown ranges");
+  unlinkSync(join(repo, "guide.md"));
+  const deleted = agent("submit", {
+    repo,
+    base: head,
+    head: commit(),
+    title: "Removed guide",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "guide.md",
+        base_lines: [
+          [3, 5],
+          [705, 707],
+        ],
+      },
+    ],
+  });
+  await page.goto(deleted.items[0].url);
+  await find(".code:focus .active .range").waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await press("Shift+k");
+  assert.ok(await find(".document h1").isVisible());
+  await press("Shift+j");
+  await find("#row-704.active .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+
+  phase("shortened reading list file");
+  run(rvw, [
+    "reading-list",
+    "set",
+    "--repo",
+    repo,
+    "--title",
+    "Shortened",
+    "--items",
+    JSON.stringify([
+      {
+        id: "short",
+        path: "src/rows.txt",
+        lines: [
+          [2, 3],
+          [50, 52],
+          [900, 903],
+        ],
+      },
+    ]),
+  ]);
+  put("src/rows.txt", rows.slice(0, 80).join("\n"));
+  const exploration = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    return (await (await owner("explore", { repo })).json()).exploration_id;
+  }, repo);
+  await page.goto(`${new URL(page.url()).origin}/#explore=${exploration}`);
+  await find('[data-item="short"] .itemLink').click();
+  await find(".code:focus .row").first().waitFor();
+  await press("Shift+j");
+  await active(49);
+  await find("#row-51 .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
+  await press("Shift+j");
+  await active(49);
   assert.deepEqual(errors, []);
+}
+
+export async function filesPanel(page, repo, agent) {
+  const folder = "main/java/org/messaging";
+  const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
+  const short = "QueueDeliveryNotice.java";
+  mkdirSync(join(repo, folder), { recursive: true });
+  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {}\n");
+  const review = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    title: "Message delivery",
+    mode: "non_blocking",
+    items: [long, short].map((name) => ({ path: `${folder}/${name}` })),
+  });
+  await page.goto(review.items[0].url);
+  const tree = page.locator(".tree");
+  const directory = tree.locator(`[data-path="${folder}"]`);
+  await tree.locator(".current").waitFor();
+  assert.equal(await directory.locator(".cut").textContent(), folder);
+  await directory.click();
+  await tree.locator(".current").waitFor({ state: "detached" });
+  await tree.press("ArrowRight");
+  await tree.locator(".current").waitFor();
+  assert.equal(await tree.locator(".current").getAttribute("aria-level"), "3");
+  for (const panel of [tree, page.locator(".items")]) {
+    const tip = async (name) => {
+      const label = panel.getByText(name, { exact: true });
+      await label.hover({ position: { x: 5, y: 5 } });
+      return label.evaluate((n) => n.closest("[title]")?.title);
+    };
+    assert.equal(await tip(short), undefined);
+    // Keep the pointer on the same name while either end crosses the panel edge.
+    const label = panel.getByText(short, { exact: true });
+    const left = (await label.boundingBox()).x - (await panel.boundingBox()).x;
+    const check = async (clipped) => {
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      assert.ok(await label.evaluate((el) => el.matches(":hover")));
+      assert.equal(await label.getAttribute("title"), clipped ? `${folder}/${short}` : null);
+    };
+    await panel.evaluate((el, x) => {
+      el.scrollLeft = x;
+    }, left + 5);
+    await check(true);
+    await panel.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+    await check(false);
+    await panel.evaluate((el) => {
+      el.style.maxWidth = "150px";
+    });
+    await check(true);
+    await panel.evaluate((el) => {
+      el.style.maxWidth = "";
+    });
+    await check(false);
+    assert.equal(await tip(long), `${folder}/${long}`);
+    const end = await panel.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+      return el.scrollLeft > 0 && el.getBoundingClientRect().right;
+    });
+    const box = await panel.getByText(long, { exact: true }).boundingBox();
+    assert.ok(end && box.x + box.width <= end + 1);
+    await panel.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+  }
+  const button = page.locator(".cap .filter");
+  const box = await button.boundingBox();
+  assert.ok(box.width >= 80 && box.height >= 30);
+  const include = page.getByLabel("Include", { exact: true });
+  await button.click();
+  await include.fill("Queue");
+  await button.click();
+  await include.waitFor({ state: "hidden" });
+  await page.keyboard.press("Shift+e");
+  await include.waitFor();
+  assert.equal(await include.inputValue(), "Queue");
+  await page.keyboard.press("Escape");
+  await include.waitFor({ state: "hidden" });
+  await page.locator(".filter:focus").waitFor();
 }
