@@ -5,6 +5,7 @@ import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
+import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word } from "./selection";
 import {
@@ -1483,35 +1484,12 @@ export function renderCode(
       if (row === undefined) return;
       const node = lines.get(row);
       const cell = rows.data.get(row)?.[which];
-      const ink =
+      const range =
         node &&
         cell &&
-        sourceRange(
-          node,
-          which,
-          cell.text,
-          columns[0],
-          columns[1] + 1,
-        )?.getBoundingClientRect();
-      if (ink?.height) {
-        if (wrap) return ink;
-        // Split lines have their own horizontal viewport, inside the gutter.
-        const view = host.getBoundingClientRect();
-        const lineView = split
-          ? node
-              ?.querySelector(`[data-side=${which}] .source`)
-              ?.getBoundingClientRect()
-          : undefined;
-        const left = Math.max(ink.left, view.left, lineView?.left ?? 0);
-        const right = Math.min(
-          ink.right,
-          view.left + host.clientWidth,
-          lineView?.right ?? innerWidth,
-          innerWidth,
-        );
-        if (right <= left) return;
-        return new DOMRect(left, ink.top, right - left, ink.height);
-      }
+        sourceRange(node, which, cell.text, columns[0], columns[1] + 1);
+      const ink = range && visibleInk(host, range);
+      if (ink?.height) return ink.width ? ink : undefined;
       const box = host.getBoundingClientRect();
       const top = box.top + heights.top(row) - host.scrollTop;
       return new DOMRect(box.left, top, 0, heights.line);

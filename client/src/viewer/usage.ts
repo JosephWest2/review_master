@@ -45,6 +45,7 @@ export function placeNavigation(
           fixed: definition ? pinned.height : undefined,
         }
       : undefined;
+  let lastX = opening?.left;
   let docked = "";
   // Only a place the reader went after the list opened is kept clear.
   const key = (at?: Source) => JSON.stringify(at ?? null);
@@ -131,7 +132,8 @@ export function placeNavigation(
     const room = above ? name.top - 8 - pane.top : pane.bottom - top;
     if (beside && (keep.left <= name.right || room < 200)) return false;
     const at = first();
-    if (!at || panel.querySelector(".chosen")) return false;
+    // Each result list already reveals the chosen row on resize.
+    if (!at) return false;
     const controls = box.height - at.list.clientHeight;
     if (Math.min(room, box.height) < controls + at.end + 1) return false;
     // --room is inherited by every result. Only the declaration uses it
@@ -160,13 +162,13 @@ export function placeNavigation(
       ? (name.top + name.bottom) / 2 - top
       : (name.left + name.right) / 2 - box.left;
     const limit = beside ? Math.min(room, box.height) : box.width;
-    if (tip > limit - 12) return false;
+    if (tip < 12 || tip > limit - 12) return false;
     const style = panel.style;
     if (above)
       style.bottom = `${document.documentElement.clientHeight - name.top + 8}px`;
     else style.top = `${top}px`;
     style.maxHeight = `${room}px`;
-    style.setProperty("--tip", `${Math.max(12, tip)}px`);
+    style.setProperty("--tip", `${tip}px`);
     return true;
   };
   const atName = (name: DOMRect, pane: Pane) => {
@@ -267,6 +269,12 @@ export function placeNavigation(
     // A short reader leaves no room to read results under a declaration.
     panel.classList.toggle("short", pane.bottom - pane.top < 360);
     const name = viewer()?.nameRect(source);
+    // Reposition on horizontal movement. An unpainted row has no ink
+    // and tells us nothing about the name's horizontal position.
+    if (name?.width && name.left !== lastX) {
+      kept = undefined;
+      lastX = name.left;
+    }
     const shown = name && name.bottom > pane.top && name.top < pane.bottom;
     if (shown && kept && follow(name, pane, kept)) return;
     const seen = visible()(name);

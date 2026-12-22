@@ -22,6 +22,7 @@ export function codeFixture(root, env, rvw) {
     file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
+  calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
   file("uses.ts", `import { compute } from './lib';\n${"compute(1);\n".repeat(67)}`);
   file(
@@ -277,7 +278,13 @@ async function nameBox(scope, line, name, side) {
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
+      return {
+        x: box.left + box.width / 2,
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: box.bottom,
+      };
     }
     throw Error("No such name in source");
   }, name);
@@ -1881,6 +1888,8 @@ export async function visibleDestinations(page, review, window) {
     await press("s");
     await page.locator(".code:not(.split) .source").first().waitFor();
     await horizontalLists(page, false);
+    await openFile(1280, 900, false, "locations.ts");
+    await sideways(page);
     // Opened in a short pane, the list stays inside it.
     await open(520, 300, false);
     await placed("locations.ts", "tally(2)");
@@ -2520,6 +2529,87 @@ export async function horizontalLists(page, split) {
   }
 }
 
+// Keep the name in view while moving it past both edges of the original card.
+async function sideways(page) {
+  const file = page.locator(".code");
+  const line = "tally(36)";
+  const panel = page.locator(".usagePanel");
+  const hover = page.locator(".signature");
+  for (const side of ["unified", "head", "base"]) {
+    const split = side !== "unified";
+    const column = split ? side : "head";
+    if ((await file.evaluate((el) => el.classList.contains("split"))) !== split)
+      await page.keyboard.press("s");
+    await page.locator(split ? ".code.split" : ".code:not(.split)").waitFor();
+    await file.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.scrollLeft = 0;
+    });
+    const source = file.locator(`[data-side=${column}] .source`).filter({ hasText: line }).first();
+    await source.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const scroller = split ? source : file;
+    const scroll = async (x) => {
+      await scroller.evaluate((el, x) => {
+        el.scrollLeft = x;
+      }, x);
+      await frames(page);
+    };
+    const name = () => nameBox(file, line, "tally", column);
+    await scroll(0);
+    const view = await scroller.boundingBox();
+    const original = await name();
+    const start = split ? original.x - view.x - view.width + 60 : 0;
+    const end = split ? original.x - view.x - 60 : 885;
+    const aimed = async (card) => {
+      const ink = await name();
+      const arrow = await card.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const tip = getComputedStyle(el, "::before");
+        return {
+          side: el.dataset.arrow,
+          x: box.left + el.clientLeft + parseFloat(tip.left) + parseFloat(tip.width) / 2,
+        };
+      });
+      assert.match(arrow.side, /^(up|down)$/);
+      assert.ok(
+        arrow.x >= Math.max(ink.left, view.x) &&
+          arrow.x <= Math.min(ink.right, view.x + view.width),
+        JSON.stringify({ side, arrow, ink }),
+      );
+    };
+    await scroll(start);
+    await point(page, line, "tally", column);
+    await aimed(hover);
+    await page.keyboard.press("w");
+    await panel.locator(".results button").first().waitFor();
+    await page.mouse.move(10, 10);
+    await scroll(end);
+    await aimed(panel);
+    await scroll(start);
+    await aimed(panel);
+    // A sliver at the outer edge is narrower than the arrow's corner inset.
+    await scroll(split ? original.left - view.x - view.width + 7 : original.right - view.x - 7);
+    assert.equal(await panel.getAttribute("data-arrow"), "");
+    await page.keyboard.press("Escape");
+    const near = await name();
+    await page.mouse.move(view.x + (split ? view.width - 4 : 4), (near.top + near.bottom) / 2);
+    assert.equal(await hover.getAttribute("data-arrow"), "");
+    await page.mouse.move(10, 10);
+    if (split) {
+      // At the inner edge the gutter leaves room to point at the visible letters.
+      await scroll(original.right - view.x - 10);
+      const ink = await name();
+      await page.mouse.move(view.x + 5, (ink.top + ink.bottom) / 2);
+      await aimed(hover);
+      await page.mouse.move(10, 10);
+    }
+    await scroll(end);
+    await point(page, line, "tally", column);
+    await aimed(hover);
+    await page.mouse.move(10, 10);
+  }
+}
+
 // In Chrome, compare the same scroll with and without a following list.
 // Allow one layout for the resized list per frame and rounding at the ends.
 async function followingLayouts(page) {
@@ -2553,6 +2643,18 @@ async function followingLayouts(page) {
     const following = await scroll();
     assert.ok(await panel.getAttribute("data-arrow"));
     assert.ok(following <= baseline + 42, JSON.stringify({ following, baseline }));
+    await page.keyboard.press("F8");
+    await panel.locator(".chosen").waitFor();
+    const stepped = await scroll();
+    assert.ok(await panel.getAttribute("data-arrow"));
+    assert.ok(stepped <= following + 2, JSON.stringify({ stepped, following }));
+    assert.ok(
+      await panel.locator(".chosen").evaluate((el) => {
+        const row = el.getBoundingClientRect();
+        const view = el.closest(".results").getBoundingClientRect();
+        return row.top >= view.top && row.bottom <= view.bottom;
+      }),
+    );
     await page.keyboard.press("Escape");
   } finally {
     await cdp.detach();

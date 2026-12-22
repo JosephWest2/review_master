@@ -58,6 +58,27 @@ export function paneOf(code: HTMLElement, side: string): Pane {
   };
 }
 
+// Clip both the hover and the pinned list to the same horizontal viewport.
+// In split view each unwrapped source line scrolls inside its own gutter.
+export function visibleInk(host: HTMLElement, range: Range) {
+  const ink = range.getBoundingClientRect();
+  if (host.classList.contains("wrap")) return ink;
+  const view = host.getBoundingClientRect();
+  const line = host.classList.contains("split")
+    ? range.startContainer.parentElement
+        ?.closest(".source")
+        ?.getBoundingClientRect()
+    : undefined;
+  const left = Math.max(ink.left, view.left, line?.left ?? 0);
+  const right = Math.min(
+    ink.right,
+    view.left + host.clientWidth,
+    line?.right ?? innerWidth,
+    innerWidth,
+  );
+  return new DOMRect(left, ink.top, Math.max(0, right - left), ink.height);
+}
+
 // The right edge of the source text on painted rows between two heights.
 // Rows are measured once, on the first call.
 export function inkEdge(code: HTMLElement, side: string) {
@@ -115,7 +136,13 @@ export function placeCard(
   const y = (name.top + name.bottom) / 2;
   const shown = name.bottom > pane.top && name.top < pane.bottom;
   const arrow = (side: string, tip: number) => {
-    card.dataset.arrow = shown ? side : "";
+    // The corner inset can put a clamped tip beyond the visible ink.
+    const beside = side === "left";
+    const at = Number.parseFloat(beside ? style.top : style.left) + tip;
+    const aimed = beside
+      ? at >= name.top && at <= name.bottom
+      : at >= name.left && at <= name.right;
+    card.dataset.arrow = shown && name.width && aimed ? side : "";
     style.setProperty("--tip", `${tip}px`);
   };
   // A hover card pinned above or below the name keeps its box.

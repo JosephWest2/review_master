@@ -3,7 +3,7 @@ import { reference } from "../reference";
 import { candidateContent } from "./candidate";
 import { type Answer, badges, type Link } from "./links";
 import { element } from "./paint";
-import { inkEdge, paneOf, placeCard } from "./popover";
+import { inkEdge, paneOf, placeCard, visibleInk } from "./popover";
 import type { Rows } from "./rows";
 import { sourceRange } from "./selection";
 import { signatureCard } from "./signature";
@@ -24,7 +24,7 @@ function place(hint: HTMLElement, range: Range) {
   const at = () =>
     placeCard(
       hint,
-      range.getBoundingClientRect(),
+      visibleInk(host, range),
       paneOf(host, side),
       inkEdge(host, side),
       {
