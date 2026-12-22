@@ -181,7 +181,8 @@ export function placeCard(
     ) {
       style.maxWidth = `${pane.right - keep.left}px`;
       style.left = `${keep.left}px`;
-      // Shorten a long list rather than move it, while a few rows fit.
+      // A definition list can stay put while a few rows fit. Keep the
+      // new offset when a list of uses moves up to make room.
       let h = card.offsetHeight;
       let top = Math.max(pane.top, name.top + keep.dy);
       if (!fullHeight && pane.bottom - top >= Math.min(h, 200)) {
@@ -190,7 +191,7 @@ export function placeCard(
       } else top = clamp(top, pane.top, pane.bottom - h);
       style.top = `${top}px`;
       arrow("left", clamp(y - top, 12, h - 12));
-      return keep;
+      return fullHeight ? { ...keep, dy: top - name.top } : keep;
     }
     const tries: [number, number, number][] = [24, height / 2, height - 24].map(
       (offset) => {

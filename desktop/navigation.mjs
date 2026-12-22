@@ -3695,7 +3695,10 @@ export async function pinnedLists(page, review, window) {
           assert.equal(await panels.count(), count);
           assert.equal(await shown(), 8, JSON.stringify({ width, count, top }));
           assert.ok(await panels.last().getAttribute("data-arrow"));
+          const before = await panels.last().boundingBox();
           await scrollTo(top + 30);
+          const after = await panels.last().boundingBox();
+          assert.ok(Math.abs(before.y - after.y - 30) < 1, JSON.stringify({ before, after }));
           assert.equal(await shown(), 8, JSON.stringify({ width, count, top, moved: true }));
           await press("Escape");
         }
