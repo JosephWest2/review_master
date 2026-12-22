@@ -1696,9 +1696,74 @@ async function amber(page) {
   await page.locator(".marks").click({ position: point });
 }
 
+// A single-row range can fit entirely under a comment or note at either end.
+async function overlappingMarks(page, agent, repo) {
+  const path = "ranges.txt";
+  const text = (line) => `Line ${line}.`;
+  writeFileSync(join(repo, path), Array.from({ length: 1200 }, (_, i) => text(i + 1)).join("\n"));
+  const lines = [
+    [1, 1],
+    [1200, 1200],
+  ];
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path, lines }],
+  });
+  unlinkSync(join(repo, path));
+  await page.goto(url);
+  await page.locator(".code .range").first().waitFor();
+  const strip = page.locator(".marks");
+  const height = await strip.evaluate((el) => el.clientHeight);
+  const code = page.locator(".code");
+  for (const [line] of lines) {
+    await code.press(line === 1 ? "Home" : "End");
+    await page.locator(`#row-${line - 1}.active`).waitFor();
+    await code.press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(`Comment ${line}.`);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  agent("annotate", {
+    review_id,
+    set: "Ranges",
+    notes: lines.map(([line]) => ({
+      path,
+      lines: [line, line],
+      quote: text(line),
+      body: `Note ${line}.`,
+    })),
+  });
+  for (const [line] of lines) {
+    const comment = strip.locator(`.marker[aria-label*="Comment ${line}."]`);
+    const note = strip.locator(`.annotation[aria-label*="Note ${line}."]`);
+    await comment.waitFor();
+    await note.waitFor();
+    await strip.click({ position: { x: 7, y: line === 1 ? 2 : height - 2 } });
+    await page.locator(`#row-${line - 1}.active`).waitFor();
+    assert.equal(await page.locator(".blurb, .annotationBox").count(), 0);
+    await comment.click();
+    await page
+      .locator(".reply")
+      .filter({ hasText: `Comment ${line}.` })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    await note.click();
+    await page
+      .locator(".annotationBox")
+      .filter({ hasText: `Note ${line}.` })
+      .waitFor();
+    await page.keyboard.press("Escape");
+  }
+  agent("withdraw", { review_id });
+}
+
 export async function checkedRanges(page, root, env, rvw, { agent }) {
   const { repo, mcp } = tools(root, env, rvw);
   const path = "selection-offset.txt";
+  await overlappingMarks(page, agent, repo);
   const file = join(repo, path);
   const earlier = readFileSync(file, "utf8").replace("stable 800", "total = net");
   writeFileSync(file, earlier);
