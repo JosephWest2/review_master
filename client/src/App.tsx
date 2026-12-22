@@ -947,11 +947,15 @@ export function App() {
       window.removeEventListener("focus", check);
     });
   });
+  let documentLine: (() => number | undefined) | undefined;
   function openEditor() {
     const v = viewer();
     const position = v?.position();
     const line =
-      v?.target()?.cell.line ?? position?.active?.line ?? position?.line;
+      v?.target()?.cell.line ??
+      position?.active?.line ??
+      position?.line ??
+      documentLine?.();
     request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
       fail,
     );
@@ -1560,7 +1564,10 @@ export function App() {
                     }
                   }}
                   report={setStatus}
-                  mode={setDocumentMode}
+                  mode={(rendered, line) => {
+                    documentLine = rendered ? line : undefined;
+                    setDocumentMode(rendered);
+                  }}
                   fail={fail}
                   ready={() => {
                     setReady(true);

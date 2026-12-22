@@ -89,7 +89,7 @@ export function Code(props: {
   editorPath: (path?: string) => void;
   source: (info?: FileInfo) => void;
   report: (status: string) => void;
-  mode: (rendered: boolean) => void;
+  mode: (rendered: boolean, line?: () => number | undefined) => void;
   fail: (error: unknown) => void;
   ready: () => void;
   follow: () => void;
@@ -97,6 +97,24 @@ export function Code(props: {
   beginJump: () => () => void;
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
+  let surface!: HTMLDivElement;
+  let pointed: HTMLElement | null = null;
+  function documentLine() {
+    const doc = surface.querySelector(".document");
+    if (!doc) return;
+    const { top, bottom } = doc.getBoundingClientRect();
+    const visible = (node: HTMLElement) => {
+      const box = node.getBoundingClientRect();
+      return box.bottom > top && box.top < bottom;
+    };
+    // Moving to the toolbar leaves the last visible block as the target.
+    if (pointed && doc.contains(pointed) && visible(pointed))
+      return Number(pointed.dataset.lines?.split("-")[0]);
+    for (const block of doc.querySelectorAll<HTMLElement>(
+      "article > [data-lines]",
+    ))
+      if (visible(block)) return Number(block.dataset.lines?.split("-")[0]);
+  }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
   const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
@@ -117,6 +135,7 @@ export function Code(props: {
       viewer?.destroy();
       // The first tree selection replaces a placeholder, not an open file.
       if (input) props.viewer();
+      pointed = null;
       props.editorPath();
       props.source();
     });
@@ -158,7 +177,7 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      props.mode(asDocument);
+      props.mode(asDocument, documentLine);
       if (asDocument) {
         try {
           const { events } = await request<{ events: MarkdownEvent[] }>(
@@ -298,7 +317,13 @@ export function Code(props: {
       <Show when={banner()}>
         <div class="banner">{banner()}</div>
       </Show>
-      <div class="readingSurface">
+      <div
+        class="readingSurface"
+        ref={surface}
+        onPointerOver={(event) => {
+          if (doc()) pointed = event.target.closest(".document [data-lines]");
+        }}
+      >
         <Show when={message()}>
           <div class="empty" role="status">
             {message()}

@@ -77,7 +77,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   regular file at that path with no symlinks. The system opener gets just the path.
   To jump to the line under the pointer or the active line, set an editor command, for example
   `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
-  except for those two substitutions. The line defaults to 1 and the path is appended if omitted.
+  except for those two substitutions. In rendered Markdown the line is the start of the last
+  pointed block still visible, otherwise the first visible block. The line defaults to 1 and
+  the path is appended if omitted.
   `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.

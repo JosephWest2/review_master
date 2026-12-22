@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
@@ -195,6 +195,27 @@ export async function reviewSettings(page) {
     await check();
   }
   await appearance(page, dialog);
+}
+
+export async function markdownEditor(page, root, env, repo, configure) {
+  const launch = join(env.HOME, "launch");
+  configure("set", `editor.command=${JSON.stringify([join(root, "open"), "{path}:{line}"])}`);
+  try {
+    await page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
+    const heading = page.locator('.document h2[data-lines="2001-2001"]');
+    for (const key of [true, false]) {
+      writeFileSync(launch, "");
+      await heading.hover();
+      if (key) await page.keyboard.press("o");
+      else await page.getByRole("button", { name: "Open in editor" }).click();
+      const until = Date.now() + 3000;
+      while (!readFileSync(launch, "utf8") && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(readFileSync(launch, "utf8"), `${join(repo, "guide.md")}:2001`);
+    }
+  } finally {
+    configure("unset", "editor.command");
+  }
 }
 
 // A real paired Chromium page, the packaged binary and an isolated repository.
@@ -620,6 +641,7 @@ Count all three.`,
   await press("x");
   await find(".document h1").waitFor();
   assert.equal(await find(".document h2").textContent(), "End");
+  await markdownEditor(page, root, env, repo, (...args) => run(rvw, ["config", ...args]));
   phase("client document loading");
   // Opening a long document cold only needs the first source page.
   const requests = [];
