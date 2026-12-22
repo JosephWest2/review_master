@@ -56,4 +56,10 @@ mod orders_use;
 mod visible;
 mod timed;
 mod timed_use;
+mod strays;
+// `stray` is this inline module; `src/stray.rs` is declared by no `mod`.
+mod stray {
+    pub fn s() {}
+//         ^ def inline-s
+}
 mod io_glob;

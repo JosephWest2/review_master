@@ -165,10 +165,9 @@ impl Index {
     fn rust_declares(&self, module: &File, name: &str) -> bool {
         let s = &module.symbols;
         !s.rust_module_paths
-            && (module
-                .named(name)
-                .any(|d| d.kind == Kind::Module && Self::rust_top(d))
-                || s.rust_open & 8 != 0)
+            && (module.named(name).any(|d| {
+                d.kind == Kind::Module && d.signature.trim_end().ends_with(';') && Self::rust_top(d)
+            }) || s.rust_open & 8 != 0)
     }
 
     /// The file of `mod name;` in a module's file.
