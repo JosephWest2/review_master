@@ -19,6 +19,7 @@ import {
 import type { Thread } from "./comments/model";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
+import { nameTip } from "./nameTip";
 import { Overlay } from "./Overlay";
 
 // A caret can snap to the end of a line even far into empty space.
@@ -301,13 +302,19 @@ export function Reading(props: {
                   <button
                     type="button"
                     class="itemLink"
-                    title={`${target()?.path} ${range()}`}
                     onClick={(event) => {
                       const value = item();
                       if (value) props.open(value, event.detail === 0);
                     }}
                   >
-                    <span class="cut">{basename(target()?.path ?? "")}</span>
+                    <span
+                      class="cut"
+                      onPointerEnter={(e) =>
+                        nameTip(e.currentTarget, target()?.path ?? "")
+                      }
+                    >
+                      {basename(target()?.path ?? "")}
+                    </span>
                     <small class="cut">{range()}</small>
                     <Show when={openThreads()}>
                       <small class="warning" title="Open threads">

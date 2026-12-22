@@ -327,6 +327,24 @@ fn run(stdio: bool) {
     );
     let threads = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
     assert_eq!(threads["threads"][0]["id"], thread["thread_id"]);
+    agent.start("wait_for_feedback", json!({"reviews":[id],"until":"push"}));
+    let pushed = home.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"","push":true,
+        "anchor":{"path":"f","side":"base","lines":[1,1],"columns":[2,4]}}),
+    );
+    let pushes = agent.finish();
+    assert_eq!(pushes["events"].as_array().unwrap().len(), 1);
+    let t = &pushes["events"][0]["thread"];
+    assert_eq!(t["comments"][0]["push"], true);
+    assert_eq!(t["comments"][0]["body"], "");
+    assert_eq!(t["id"], pushed["thread_id"]);
+    assert_eq!(t["revision"], 1);
+    assert_eq!(t["original"]["quote"], "efo");
+    assert_eq!(
+        t["original"]["data"],
+        json!({"path":"f","side":"base","lines":[1,1],"columns":[2,4]})
+    );
     let answer = json!({"review_id":id,"revision":1,"option":"reject","note":"Change it"});
     home.owner("respond", answer);
     let response = agent.call(
@@ -429,6 +447,41 @@ fn run(stdio: bool) {
     home.gate(id.as_str().unwrap(), 2, "approve", true);
     home.change("unreviewed");
     home.gate(id.as_str().unwrap(), 2, "approve", false);
+}
+
+#[test]
+fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    let mut push = json!({"review_id":id,"revision":1,"body":"Why?","push":true,
+        "anchor":{"path":"f","side":"head"}});
+    h.owner_status("comment", push.clone(), 400);
+
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("f"), "only in the working tree").unwrap();
+    let shot = h.owner("explore", json!({"repo":repo,"compare":"HEAD"}));
+    push["exploration_id"] = shot["exploration_id"].clone();
+    push["anchor"]["lines"] = json!([1, 1]);
+    h.owner_status("comment", push.clone(), 400);
+    push["push"] = json!(false);
+    h.owner("comment", push); // Only ordinary comments can fall back to the file.
+
+    let error = h.refused(&["wait", "--repo", ".", "--until", "push"]);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("submitting session")
+    );
+    let conflict = h
+        .agent()
+        .args(["wait", id, "--until", "push", "--response"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+    let message = String::from_utf8(conflict.stderr).unwrap();
+    assert!(message.contains("--response") && message.contains("--until"));
 }
 
 #[test]
