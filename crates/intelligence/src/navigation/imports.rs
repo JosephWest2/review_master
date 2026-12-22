@@ -369,14 +369,28 @@ impl Symbols {
                     let mut walk = node.walk();
                     let mut parts = node.named_children(&mut walk).filter(|n| !n.is_extra());
                     let Some(path) = parts.next() else { continue };
+                    // `import static a.b.C.m;` imports the member `m` of the
+                    // type `a.b.C`, under the name `static` that C#'s
+                    // `using static` also takes.
+                    let member = node
+                        .children(&mut node.walk())
+                        .any(|n| n.kind() == "static");
                     if parts.next().is_some_and(|n| n.kind() == "asterisk") {
-                        add(&src[path.byte_range()], "*", "*")
+                        add(
+                            &src[path.byte_range()],
+                            if member { "static" } else { "*" },
+                            "*",
+                        )
                     } else if let (Some(package), Some(name)) = (
                         path.child_by_field_name("scope"),
                         path.child_by_field_name("name"),
                     ) {
                         let name = &src[name.byte_range()];
-                        add(&src[package.byte_range()], name, name)
+                        add(
+                            &src[package.byte_range()],
+                            if member { "static" } else { name },
+                            name,
+                        )
                     }
                 }
                 CSharp => {
