@@ -500,13 +500,13 @@ impl crate::Api {
         b.seconds = built.seconds;
         b.resolution = built.resolution;
         b.warnings = built.warnings;
+        b.attached = Some(report);
         if let Some(reason) = stale {
             b.state = "stale";
             b.error = Some(reason);
             self.viewer.index_changed(&b.repo);
         } else {
             b.state = "attached";
-            b.attached = Some(report);
         }
         json!(b)
     }

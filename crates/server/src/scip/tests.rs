@@ -1919,7 +1919,10 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
         "DROP TABLE globals; UPDATE publication SET report=json_remove(report,'$.language')",
     )?;
     let env = dir.join("venv");
-    fs::create_dir_all(env.join("lib"))?;
+    let packages = env.join("lib/python3.12/site-packages");
+    fs::create_dir_all(&packages)?;
+    let pth = packages.join("library.pth");
+    fs::write(&pth, "original")?;
     let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
     inputs.built.resolution.capture(
         &root,
@@ -1936,7 +1939,7 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
     assert_eq!(open["navigation"][1]["settings"]["VIRTUAL_ENV"], json!(env));
     nav.path = "b.py".into();
     assert_eq!(nav.refreshed("head").await?["scip"], true);
-    fs::write(env.join("pyvenv.cfg"), "changed")?;
+    fs::write(&pth, "changed")?;
     assert_eq!(nav.refreshed("head").await?["scip"], false);
     nav.path = "a.ts".into();
     assert_eq!(
@@ -1949,8 +1952,9 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
         .await?;
     assert_eq!(list["builds"][0]["language"], "typescript");
     assert_eq!(list["builds"][1]["state"], "stale");
+    assert_eq!(list["builds"][1]["attached"]["tree"], f.snapshot.tree());
     assert_eq!(list["parser"], json!([{"repo":scope,"language":"python"}]));
-    fs::remove_file(env.join("pyvenv.cfg"))?;
+    fs::write(&pth, "original")?;
     nav.path = "b.py".into();
     assert_eq!(nav.refreshed("head").await?["scip"], true);
     nav.api
@@ -1966,7 +1970,7 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
     let f = Fixture::new(&[
         ("lib.ts", "export function find() {}\n"),
         ("main.ts", "find()\n"),
-        ("a.py", "def find(): pass\nfind()\n"),
+        ("a.py", "def skip(): pass\ndef find(): pass\nfind()\n"),
     ]);
     for (key, shared) in [
         ("find", false),
@@ -1988,15 +1992,17 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
             &[doc(
                 "a.py",
                 vec![
-                    record(key, true, &[0, 4, 8]),
-                    record(key, false, &[1, 0, 4]),
+                    // Force find to have a different numeric ID in each export.
+                    record("scip pip other 1 skip().", true, &[0, 4, 8]),
+                    record(key, true, &[1, 4, 8]),
+                    record(key, false, &[2, 0, 4]),
                 ],
             )],
             Some("scip-python"),
         )?;
         let indexes = Database::all(f.dir.path(), "project", &f.snapshot, None);
         let indexes: Vec<_> = indexes.iter().collect();
-        for (path, line, definition) in [("main.ts", 1, "lib.ts"), ("a.py", 2, "a.py")] {
+        for (path, line, definition) in [("main.ts", 1, "lib.ts"), ("a.py", 3, "a.py")] {
             let file = File::at(&indexes, path, Some(line)).unwrap();
             let (_, Answer::Jump { target, .. }) = file.lookup(line, 1, false, 0).unwrap() else {
                 panic!("missing definition for {key} in {path}");
@@ -2049,4 +2055,29 @@ fn qualification_requires_the_whole_global_symbol() {
     ] {
         assert!(display::name(key).unwrap().qualified, "{key}");
     }
+}
+
+#[test]
+fn suffixed_prebuilt_is_discovered_beside_a_known_producer() -> Result<()> {
+    let f = Fixture::new(&[("t.ts", "x\n"), ("p.lua", "y\ny\n")]);
+    f.export(
+        &[doc("t.ts", vec![record("local 1", true, &[0, 0, 1])])],
+        Some("scip-typescript"),
+    )?;
+    f.attach(&[doc(
+        "p.lua",
+        vec![
+            record("local 1", true, &[0, 0, 1]),
+            record("local 1", false, &[1, 0, 1]),
+        ],
+    )])?;
+    let indexes = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let dbs: Vec<_> = indexes.iter().collect();
+    assert_eq!(dbs.len(), 2);
+    let file = File::at(&dbs, "p.lua", Some(2)).unwrap();
+    let (_, Answer::Jump { target, .. }) = file.lookup(2, 1, false, 0).unwrap() else {
+        panic!("missing prebuilt definition")
+    };
+    assert_eq!(target.path, "p.lua");
+    Ok(())
 }
