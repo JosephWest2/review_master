@@ -974,6 +974,8 @@ export function renderCode(
       blank = false;
       e.preventDefault();
       focus();
+      // A custom source drag replaces any native selection left in Peek.
+      window.getSelection()?.removeAllRanges();
       host.setPointerCapture(e.pointerId);
       active = p.row;
       side = p.side;

@@ -1257,8 +1257,41 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
       getSelection().selectAllChildren(code);
     });
   await check("price.ts", 1);
+  const peek = page.locator(".peek .excerpt code");
+  async function drag(from, to, dx = 0, dy = 0) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    const start = await from.boundingBox();
+    const end = await to.boundingBox();
+    await page.mouse.move(start.x + 24, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + dx, end.y + end.height / 2 + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await drag(peek.nth(2), page.locator(".peek .locationHeader"), 60);
+  await check("price.ts", "1-3");
+  await drag(peek.nth(2), peek.nth(3), -60);
+  await check("price.ts", 3);
+  await drag(peek.nth(2), page.locator("footer"), 120);
+  await check("price.ts", "3-4");
+  await page
+    .locator(".peek .locationHeader strong")
+    .evaluate((title) => getSelection().selectAllChildren(title));
+  await page.keyboard.press("l");
+  await page.getByText("No source lines selected in this pane.").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), `${join(repo, "price.ts")}:3-4 @ ${head}`);
+  const third = page.locator("#row-2 code");
+  const fourth = page.locator("#row-3 code");
+  await drag(peek.nth(2), third, 5);
+  await check("price.ts", "1-3");
+  await drag(third, peek.nth(2), 150);
+  await check("call.ts", "3-4");
+  await drag(third, fourth);
+  await check("call.ts", 3);
+
   await page.goto(review.items[1].url);
   const paragraphs = page.locator(".document p");
+  await drag(paragraphs.first(), paragraphs.last());
+  await check("note.md", 3);
   await paragraphs.first().evaluate((p) => getSelection().selectAllChildren(p));
   await check("note.md", 3);
   await paragraphs.evaluateAll(([first, last]) =>

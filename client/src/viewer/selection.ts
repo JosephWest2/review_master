@@ -7,6 +7,7 @@ import {
 } from "../api";
 import { Rows } from "./rows";
 import {
+  coveredRows,
   type Point,
   rangeText,
   type Selection,
@@ -118,23 +119,46 @@ export function fullPath(root: string, path: string) {
   return `${root.replace(/\/$/, "")}/${path}`;
 }
 
-// Peek and rendered Markdown use native selections. A Range orders the
-// endpoints even when the selection was made from bottom to top.
+// A drag can leave the pane or end in its gutter. Intersect the ordered
+// browser range with source text only, ignoring headers and row numbers.
 function selectedLines(root: Element, selector: string): Interval | undefined {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed) return;
   const range = selection.getRangeAt(0);
-  function edge(node: Node, end: boolean) {
-    const el = node instanceof Element ? node : node.parentElement;
-    const block = el?.closest<HTMLElement>(selector);
-    if (!block || !root.contains(block)) return;
-    return Number(
-      block.dataset.line ?? block.dataset.lines?.split("-")[end ? 1 : 0],
-    );
+  const nodes = document.createTreeWalker(
+    root,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+        return node instanceof Text
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
+    },
+  );
+  const blocks: HTMLElement[] = [];
+  let endOffset = 0;
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (
+      !length ||
+      (node === range.startContainer && range.startOffset === length)
+    )
+      continue;
+    const block = node.parentElement?.closest<HTMLElement>(selector);
+    if (!block) continue;
+    blocks.push(block.closest<HTMLElement>("[data-line]") ?? block);
+    endOffset = node === range.endContainer ? range.endOffset : length;
   }
-  const first = edge(range.startContainer, false);
-  const last = edge(range.endContainer, true);
-  if (first && last) return [first, last];
+  const [start, end] = coveredRows(0, blocks.length - 1, endOffset);
+  if (end < start) throw Error("No source lines selected in this pane.");
+  const first = blocks[start].dataset;
+  const last = blocks[end].dataset;
+  return [
+    Number(first.line ?? first.lines?.split("-")[0]),
+    Number(last.line ?? last.lines?.split("-")[1]),
+  ];
 }
 
 async function sourceRangeForCopy(
@@ -144,7 +168,7 @@ async function sourceRangeForCopy(
 ) {
   const peek = document.querySelector<HTMLElement>(".peek");
   if (peek) {
-    const selected = selectedLines(peek, "[data-line]");
+    const selected = selectedLines(peek, "[data-line] > code");
     const line = Number(
       peek.querySelector<HTMLElement>("[data-line]:hover")?.dataset.line,
     );
