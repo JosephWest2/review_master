@@ -153,6 +153,15 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
+- Choices and *Where used* open in one pop-up beside the name, in place of its card, with an
+  arrow at the name. Parser and index answers look the same. The pop-up scrolls with the code,
+  and opens above or below the name when the lines leave no room beside it. With its name out of
+  view, or no place by the name clear of where the reader just went, it docks in the corner of
+  the pane. It stays inside the code pane wherever some place there shows its controls and first
+  result without covering the name or that place. Only where none does, in very short windows,
+  it extends above the pane, over the toolbar, by no more than those need, counting at most three
+  lines of the first result; the other rows scroll. Over a row, `g` opens that row and `v` shows
+  it in Peek, replacing any open Peek.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or

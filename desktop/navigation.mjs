@@ -22,6 +22,7 @@ export function codeFixture(root, env, rvw) {
     file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
+  calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
   file("uses.ts", `import { compute } from './lib';\n${"compute(1);\n".repeat(67)}`);
   file(
@@ -44,6 +45,8 @@ export function codeFixture(root, env, rvw) {
     "scroll.ts",
     [
       `// ${"details ".repeat(16)}`,
+      // Leave room for the arrow when the long comment scrolls off the top.
+      "",
       "const due = price();",
       "function price() { return 7; }",
       "\n".repeat(43),
@@ -277,7 +280,13 @@ async function nameBox(scope, line, name, side) {
       range.setStart(text, i);
       range.setEnd(text, i + name.length);
       const box = range.getBoundingClientRect();
-      return { x: box.left + box.width / 2, top: box.top, bottom: box.bottom };
+      return {
+        x: box.left + box.width / 2,
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: box.bottom,
+      };
     }
     throw Error("No such name in source");
   }, name);
@@ -828,6 +837,11 @@ export async function followNames(page) {
         const rect = element.getBoundingClientRect();
         const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
         return {
+          clear:
+            rect.left > name.right ||
+            rect.right < name.left ||
+            rect.top > name.bottom ||
+            rect.bottom < name.top,
           beside: rect.left > name.right && rect.top <= name.bottom && rect.bottom >= name.top,
           above: rect.bottom < name.top,
           fits:
@@ -863,7 +877,8 @@ export async function followNames(page) {
     await point(page, "math.compute", "compute", "base");
     assert.equal(await docs.textContent(), "Adds 1 to <value> 🍐");
     const split = await geometry();
-    assert.ok(split.fits && (split.above || split.beside));
+    // A card that doesn't fit beside or above opens below, never on the name.
+    assert.ok(split.fits && split.clear, JSON.stringify(split));
     await page.locator(".signature").filter({ hasText: "function compute" }).waitFor();
     await press("v");
     await page.locator(".peek").filter({ hasText: "return value + 1" }).waitFor();
@@ -1483,7 +1498,9 @@ function wordContrast() {
 
 // Check the destination ink and the selected result separately. A logical
 // row can be active even when the followed name is hidden by the panel.
-export async function visibleDestinations(page, review, window) {
+export async function visibleDestinations(page, review, phase, window) {
+  const client = window ? "desktop" : "browser";
+  phase(`${client} list placement`);
   const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
   const resize = (width, height) =>
     window
@@ -1562,6 +1579,109 @@ export async function visibleDestinations(page, review, window) {
   }
   const painted = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // A list is at its name, with an arrow, only while the name shows, and
+  // docked otherwise. It stays inside its code pane unless no band of the
+  // pane clear of the name and the destination holds its controls and
+  // first result (at most three lines of it). Then it extends above the
+  // pane by no more than those need. Strictly, it stays inside.
+  async function placed(path, line, strict = false) {
+    await painted();
+    const state = await panel.evaluate(
+      (el, { path, line, strict }) => {
+        const code = document.querySelector(".code");
+        const view = code.getBoundingClientRect();
+        const top = view.top;
+        const bottom = Math.min(view.top + code.clientHeight, innerHeight);
+        const box = el.getBoundingClientRect();
+        let name;
+        if (code.getAttribute("aria-label") === path)
+          for (const source of code.querySelectorAll("[data-side=head] .source")) {
+            if (!source.textContent.includes(line)) continue;
+            const r = source.getBoundingClientRect();
+            if (r.bottom > top && r.top < bottom) name = r;
+            break;
+          }
+        const list = el.querySelector(".results");
+        const max = el.style.maxHeight;
+        el.style.maxHeight = "none";
+        const row = list.querySelector("button");
+        const start = list.getBoundingClientRect().top - list.scrollTop;
+        const first = row
+          ? Math.min(
+              row.getBoundingClientRect().bottom - start,
+              3 * parseFloat(getComputedStyle(row).lineHeight),
+            )
+          : 0;
+        const need = el.offsetHeight - list.clientHeight + first;
+        el.style.maxHeight = max;
+        const marks = ["follow", "current-match"].flatMap((h) =>
+          [...(CSS.highlights.get(h)?.values() ?? [])].map((r) => r.getBoundingClientRect()),
+        );
+        const avoid = [name, ...marks]
+          .filter((r) => r?.height && r.bottom > top && r.top < bottom)
+          .sort((a, b) => a.top - b.top);
+        let band = 0;
+        let from = top;
+        for (const r of [...avoid, { top: bottom + 4, bottom: bottom + 4 }]) {
+          band = Math.max(band, Math.min(r.top - 4, bottom) - from);
+          from = Math.max(from, r.bottom + 4);
+        }
+        const sides =
+          box.left >= view.left - 1 &&
+          box.right <= Math.min(view.left + code.clientWidth, innerWidth) + 1 &&
+          box.bottom <= bottom + 1;
+        return {
+          inside:
+            sides &&
+            (box.top >= top - 1 ||
+              (!strict &&
+                // The list keeps 2 px of its own and a 4 px margin.
+                band < need + 2 &&
+                box.top >= 0 &&
+                box.top >= top - need - 6)),
+          arrow: !!name || !el.dataset.arrow,
+          docked: !el.dataset.arrow && box.toJSON(),
+          above: Math.round(top - box.top),
+          need: Math.round(need),
+          band: Math.round(band),
+        };
+      },
+      { path, line, strict },
+    );
+    const { docked, above, need, band, ...rest } = state;
+    assert.deepEqual(
+      rest,
+      { inside: true, arrow: true },
+      JSON.stringify({ path, line, docked, above, need, band }),
+    );
+    return docked;
+  }
+  // The current Find match and the marked name are not under the list.
+  async function clear() {
+    await painted();
+    await painted();
+    const covered = await panel.evaluate((el) => {
+      const code = document.querySelector(".code").getBoundingClientRect();
+      const out = [];
+      for (const name of ["current-match", "follow"])
+        for (const range of CSS.highlights.get(name)?.values() ?? []) {
+          const r = range.getBoundingClientRect();
+          if (!r.width || r.bottom <= code.top || r.top >= code.bottom) continue;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (el.contains(hit)) out.push([name, range.toString(), r.toJSON()]);
+        }
+      return out;
+    });
+    assert.deepEqual(covered, []);
+  }
+  // The file a jump went to shows, with its active row.
+  async function landed() {
+    await page.waitForFunction(() => {
+      const code = document.querySelector(".code");
+      return code?.clientHeight > 0 && code.querySelector(".row.active");
+    });
+    await painted();
+  }
   async function visibleMatch(line, word = "countCalls", side = "head") {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
     await active.waitFor();
@@ -1628,7 +1748,9 @@ export async function visibleDestinations(page, review, window) {
           r.right <= bounds.right + 1 &&
           r.top >= bounds.top - 1 &&
           r.bottom <= bounds.bottom + 1 &&
-          [r.top + 1, r.bottom - 1].every((y) =>
+          // Probe the last whole pixel. A fractional hit can also pick up
+          // the next file's sticky heading, even when the boxes just touch.
+          [r.top + 1, Math.floor(r.bottom) - 1].every((y) =>
             node.contains(document.elementFromPoint(r.left + r.width / 2, y)),
           )
         );
@@ -1752,19 +1874,23 @@ export async function visibleDestinations(page, review, window) {
     await more.click();
     await panel.getByText("69", { exact: true }).waitFor();
     assert.deepEqual(await position(), start);
+    // Away from its name the list docks, and stays docked in place from one
+    // end of the file to another file.
     await press("Shift+F8");
     await visible(68, "compute");
-    assert.deepEqual(await position(), start);
+    const docked = await placed("uses.ts", "compute(1)");
+    assert.ok(docked);
     await press("F8");
     await page
       .locator('.code[aria-label="main.ts"] .row.active')
       .filter({ hasText: "math.compute" })
       .waitFor();
-    await painted();
-    assert.deepEqual(await position(), start);
+    // The other file's banner shortens the pane. The list keeps its corner.
+    const corner = ({ right, bottom }) => [Math.round(right), Math.round(bottom)];
+    assert.deepEqual(corner(await placed("uses.ts", "compute(1)")), corner(docked));
     await results.locator("button").nth(1).click();
     await visible(1, "compute");
-    assert.deepEqual(await position(), start);
+    await placed("uses.ts", "compute(1)");
     await press("Escape");
     await panel.waitFor({ state: "hidden" });
 
@@ -1772,13 +1898,216 @@ export async function visibleDestinations(page, review, window) {
     // Keep the compact panel still while revealing the exact occurrence.
     await open(520, 385, false);
     await painted();
-    const compact = await position();
     for (let i = 0; i < 16; i++) await press("F8");
     await visible(17);
-    assert.deepEqual(await position(), compact);
+    await placed("locations.ts", "tally(2)");
     await press("Shift+F8");
     await visible(16);
-    assert.deepEqual(await position(), compact);
+    await placed("locations.ts", "tally(2)");
+    await press("Escape");
+    // Whatever moves the pane after a destination leaves it clear: the Find
+    // bar opening and closing, a resize and the file tree.
+    const find = page.getByLabel("Search in the file", { exact: true });
+    for (const [width, height] of [
+      [520, 385],
+      [900, 600],
+    ]) {
+      await open(width, height, false);
+      await press("F8");
+      await press("F8");
+      await clear();
+      await press("Control+f");
+      await clear();
+      await press("Escape");
+      await clear();
+      await press("Control+f");
+      await find.fill("tally");
+      for (let i = 0; i < 7; i++) await find.press("Enter");
+      await clear();
+      await press("Escape");
+      await page.locator(".findBar").waitFor({ state: "hidden" });
+      await clear();
+      await resize(width + 80, height + 40);
+      await page.waitForFunction((w) => innerWidth === w, width + 80);
+      await clear();
+      await file.focus();
+      // [ shows and hides the left panel.
+      await press("[");
+      await clear();
+      await press("[");
+      await clear();
+      await placed("locations.ts", "tally(2)");
+      await press("Escape");
+    }
+    // At ordinary sizes both lists stay inside the pane through jumps,
+    // Find and scrolling.
+    for (const [width, height] of [
+      [700, 500],
+      [900, 600],
+      [1280, 800],
+    ])
+      for (const split of [true, false])
+        for (const [path, line, word, key] of [
+          ["locations.ts", "tally(2)", "tally", "w"],
+          ["main.ts", "obj.pick", "pick", "g"],
+        ]) {
+          await openFile(width, height, false, path);
+          if (!split) {
+            await press("s");
+            await page.locator(".code:not(.split)").waitFor();
+          }
+          await point(page, line, word);
+          await press(key);
+          await results.locator("button").first().waitFor();
+          await placed(path, line, true);
+          for (let i = 0; i < 2; i++) {
+            await press("F8");
+            await landed();
+            await placed(path, line, true);
+          }
+          await press("Control+f");
+          await placed(path, line, true);
+          await press("Escape");
+          await placed(path, line, true);
+          await page.mouse.move(width / 3, height / 2);
+          for (const dy of [120, -240]) {
+            await page.mouse.wheel(0, dy);
+            await placed(path, line, true);
+          }
+          await file.focus();
+          await press("Escape");
+          await panel.waitFor({ state: "hidden" });
+        }
+    // While a jump's file has no size yet, the list doesn't point at the
+    // name it left. Once the file shows, it is placed there.
+    const held = Promise.withResolvers();
+    const hold = async (route) => {
+      if (route.request().postDataJSON().path === "main.ts") return route.continue();
+      await held.promise;
+      // A later request can replace one held here.
+      await route.continue().catch(() => {});
+    };
+    await openFile(900, 600, false, "main.ts");
+    await point(page, "obj.pick", "pick");
+    await press("g");
+    await results.locator("button").first().waitFor();
+    await page.route("**/owner/file_rows", hold);
+    try {
+      await press("F8");
+      await page.waitForFunction(() => !document.querySelector(".code")?.clientHeight);
+      await painted();
+      assert.ok(
+        await panel.evaluate(
+          (el) => getComputedStyle(el).visibility === "hidden" || !el.dataset.arrow,
+        ),
+        "the list pointed at a name no longer shown",
+      );
+    } finally {
+      held.resolve();
+      await page.unroute("**/owner/file_rows", hold);
+    }
+    await landed();
+    await placed("main.ts", "obj.pick", true);
+    await press("Escape");
+
+    phase(`${client} compact lists`);
+    // The destination is where the reader last went, not the line the
+    // pointer rests on.
+    for (const split of [true, false]) {
+      await openFile(520, 385, false, "locations.ts");
+      if (!split) {
+        await press("s");
+        await page.locator(".code:not(.split)").waitFor();
+      }
+      await point(page, "tally(6)", "tally");
+      await press("w");
+      await results.locator("button").first().waitFor();
+      for (let i = 0; i < 4; i++) {
+        await press("F8");
+        await landed();
+        const row = Number(await file.locator(".row.active").getAttribute("data-row"));
+        const rest = await file
+          .locator(`.row[data-row="${row + 3}"] [data-side=head] .source`)
+          .boundingBox();
+        await page.mouse.move(rest.x + 30, rest.y + rest.height / 2);
+        await page.mouse.wheel(0, 40);
+        await painted();
+        await painted();
+        const covered = await file.evaluate((code, row) => {
+          const source = code.querySelector(`.row[data-row="${row}"] [data-side=head] .source`);
+          const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+          for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+            const at = t.data.indexOf("tally");
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(t, at);
+            range.setEnd(t, at + 5);
+            const r = range.getBoundingClientRect();
+            const view = code.getBoundingClientRect();
+            if (r.top < view.top || r.bottom > view.top + code.clientHeight) return false;
+            return [
+              [r.left + 1, r.top + 1],
+              [r.right - 1, r.bottom - 1],
+            ].some(([x, y]) => document.elementFromPoint(x, y)?.closest(".locations"));
+          }
+          return false;
+        }, row);
+        assert.ok(!covered, `the list covered line ${row + 1}, where F8 went`);
+      }
+      await file.focus();
+      await press("Escape");
+    }
+    // Layout changes restore the hover too. Keep the last F8 destination clear.
+    for (const key of ["s", "y"]) {
+      await openFile(520, 385, false, "locations.ts");
+      await point(page, "tally(6)", "tally");
+      await press("w");
+      await results.locator("button").first().waitFor();
+      for (let i = 0; i < 4; i++) {
+        await press("F8");
+        await landed();
+      }
+      await visible(5);
+      await point(page, "tally(7)", "tally");
+      await page.mouse.wheel(0, 40);
+      await painted();
+      await painted();
+      await press(key);
+      await page
+        .locator(key === "s" ? ".code:not(.split) .source" : ".code.wrap .source")
+        .first()
+        .waitFor();
+      await painted();
+      const name = await nameBox(file, "tally(4)", "tally", "head");
+      const box = await panel.boundingBox();
+      assert.ok(
+        box &&
+          (box.y >= name.bottom ||
+            box.y + box.height <= name.top ||
+            box.x > name.x ||
+            box.x + box.width < name.x),
+        `the list covered line 5 after ${key}`,
+      );
+      await press("Escape");
+    }
+    await openFile(900, 600, false, "locations.ts");
+    await horizontalLists(page, true);
+    await press("s");
+    await page.locator(".code:not(.split) .source").first().waitFor();
+    await horizontalLists(page, false);
+    await openFile(1280, 900, false, "locations.ts");
+    await sideways(page);
+    // Opened in a short pane, the list stays inside it.
+    await open(520, 300, false);
+    await placed("locations.ts", "tally(2)");
+    await press("Escape");
+    await openFile(520, 300, false, "locations.ts");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await point(page, "tally(2)", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await placed("locations.ts", "tally(2)");
     await press("Escape");
 
     // The hover can fit only part of the list here. Keep each declaration
@@ -1803,12 +2132,12 @@ export async function visibleDestinations(page, review, window) {
     assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
     assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
     const compactCard = await preview.elementHandle();
-    const compactBox = await compactCard.boundingBox();
     await press("g");
     await choices.first().waitFor();
     assert.equal(await choices.count(), 7);
     assert.ok(await panel.evaluate((el, previous) => el === previous, compactCard));
-    assert.deepEqual(await panel.boundingBox(), compactBox);
+    // The card was over the toolbar. The list stays inside the code.
+    await placed("main.ts", "obj.pick");
     assert.ok(
       await results.evaluate(
         (el) =>
@@ -1846,7 +2175,7 @@ export async function visibleDestinations(page, review, window) {
       await choices.first().click();
       await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
       await usable("function pick", "pick");
-      assert.deepEqual(await position(), beforeClick);
+      await placed("main.ts", "obj.pick");
       await press("Escape");
       await panel.waitFor({ state: "hidden" });
 
@@ -1870,23 +2199,23 @@ export async function visibleDestinations(page, review, window) {
         await more.waitFor();
         await panel.getByText("64", { exact: true }).waitFor();
         await usable("math.compute", "compute");
-        const opening = await position();
         await press("F8");
         await results.locator(".chosen").waitFor();
         await page.locator(".banner").filter({ hasText: "Possible uses" }).waitFor();
         await usable("math.compute", "compute");
-        assert.deepEqual(await position(), opening);
+        await placed("main.ts", "math.compute");
         await press("Shift+F8");
         await visible(63, "compute");
-        assert.deepEqual(await position(), opening);
+        await placed("main.ts", "math.compute");
         await press("F8");
         await file.locator(".row.active").filter({ hasText: "math.compute" }).waitFor();
         await usable("math.compute", "compute");
-        assert.deepEqual(await position(), opening);
+        await placed("main.ts", "math.compute");
         await panel.getByRole("button", { name: "Close locations" }).click();
       }
     }
 
+    phase(`${client} destinations`);
     await openFile(1280, 840, false, "contrast.ts");
     for (const [side, name] of [
       ["base", "itemPrice"],
@@ -2188,11 +2517,10 @@ export async function visibleDestinations(page, review, window) {
       await pin("g", release);
       assert.equal(await choices.count(), 7);
       await usable("obj.pick", "pick");
-      const opening = await position();
       await press("Shift+F8");
       await file.locator(".row.active").filter({ hasText: "function pick" }).waitFor();
       await usable("function pick", "pick");
-      assert.deepEqual(await position(), opening);
+      await placed("main.ts", "obj.pick");
 
       heldPath = "locations.ts";
       release = Promise.withResolvers();
@@ -2289,6 +2617,461 @@ export async function visibleDestinations(page, review, window) {
       }),
       "the list clipped the top of the pointed name",
     );
+  } finally {
+    await resize(...(window ? original : [original.width, original.height]));
+  }
+}
+
+const frames = (page) =>
+  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+
+// A list opened from a name sits beside it with one arrow at the name,
+// leaves the name readable and moves with it as the code scrolls.
+export async function atTheName(page, panel) {
+  const geometry = () =>
+    panel.evaluate((el) => {
+      const highlight = (key) => CSS.highlights.get(key)?.values().next().value;
+      const name = (highlight("follow") ?? highlight("selection")).getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      const tip = getComputedStyle(el, "::before");
+      const side = el.dataset.arrow;
+      const at =
+        side === "left"
+          ? box.top + el.clientTop + parseFloat(tip.top) + parseFloat(tip.height) / 2
+          : box.left + el.clientLeft + parseFloat(tip.left) + parseFloat(tip.width) / 2;
+      return {
+        side,
+        top: box.top,
+        name: name.top,
+        arrow:
+          tip.content !== "none" &&
+          (side === "left"
+            ? at >= name.top && at <= name.bottom && box.left > name.right
+            : at >= name.left && at <= name.right),
+        clear:
+          box.right < name.left ||
+          box.left > name.right ||
+          box.bottom < name.top ||
+          box.top > name.bottom,
+      };
+    });
+  const paint = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await paint();
+  const opened = await geometry();
+  assert.ok(opened.arrow && opened.clear, JSON.stringify(opened));
+  const moved = await page.locator(".code").evaluate((code) => {
+    const from = code.scrollTop;
+    code.scrollTop += 40;
+    return code.scrollTop - from;
+  });
+  await paint();
+  const scrolled = await geometry();
+  assert.ok(Math.abs(scrolled.name - opened.name + moved) <= 1, JSON.stringify(scrolled));
+  assert.ok(Math.abs(scrolled.top - scrolled.name - (opened.top - opened.name)) <= 1);
+  assert.ok(scrolled.arrow && scrolled.clear, JSON.stringify(scrolled));
+  return opened.side;
+}
+
+// g and v over a row act on that row: v shows it in Peek, in place of any
+// earlier Peek, and g opens it in the reader.
+export async function rowKeys(page, row, peek, opened) {
+  await row.hover();
+  await page.keyboard.press("v");
+  await page.locator(".peek").filter({ hasText: peek }).waitFor();
+  assert.equal(await page.locator(".peek").count(), 1);
+  await page.keyboard.press("Escape");
+  await page.locator(".peek").waitFor({ state: "hidden" });
+  await row.hover();
+  await page.keyboard.press("g");
+  await opened.waitFor();
+  assert.equal(await page.locator(".peek").count(), 0);
+}
+
+// The unwrapped file scrolls as one, or each split line independently.
+export async function horizontalLists(page, split) {
+  const file = page.locator(".code");
+  const panel = page.locator(".usagePanel");
+  const line = split ? "tally(16)" : "tally(6)";
+  for (const side of split ? ["head", "base"] : ["head"]) {
+    const source = file.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
+    const scroller = split ? source : file;
+    await source.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const start = await scroller.evaluate((el, split) => {
+      el.scrollLeft = split ? el.scrollWidth : 0;
+      return el.scrollLeft;
+    }, split);
+    await page.mouse.move(10, 10);
+    await frames(page);
+    await point(page, line, "tally", side);
+    await page.keyboard.press("w");
+    await panel.locator(".results button").first().waitFor();
+    await page.mouse.move(10, 10);
+    const pointsAtName = async () => {
+      await frames(page);
+      const { x, top, bottom } = await nameBox(file, line, "tally", side);
+      const arrow = await panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const tip = getComputedStyle(el, "::before");
+        return {
+          side: el.dataset.arrow,
+          x: box.left + el.clientLeft + parseFloat(tip.left) + parseFloat(tip.width) / 2,
+          y: box.top + el.clientTop + parseFloat(tip.top) + parseFloat(tip.height) / 2,
+        };
+      });
+      assert.ok(arrow.side);
+      if (arrow.side === "left") assert.ok(arrow.y >= top && arrow.y <= bottom);
+      else assert.ok(Math.abs(arrow.x - x) < 3, JSON.stringify({ arrow, x }));
+    };
+    await pointsAtName();
+    await scroller.evaluate((el, split) => {
+      el.scrollLeft = split ? 0 : 600;
+    }, split);
+    await frames(page);
+    assert.equal(await panel.getAttribute("data-arrow"), "", `off-screen in ${side}`);
+    await scroller.evaluate((el, x) => {
+      el.scrollLeft = x;
+    }, start);
+    await pointsAtName();
+    await page.keyboard.press("Escape");
+  }
+}
+
+// Keep the name in view while moving it past both edges of the original card.
+async function sideways(page) {
+  const file = page.locator(".code");
+  const line = "tally(36)";
+  const panel = page.locator(".usagePanel");
+  const hover = page.locator(".signature");
+  for (const side of ["unified", "head", "base"]) {
+    const split = side !== "unified";
+    const column = split ? side : "head";
+    if ((await file.evaluate((el) => el.classList.contains("split"))) !== split)
+      await page.keyboard.press("s");
+    await page.locator(split ? ".code.split" : ".code:not(.split)").waitFor();
+    await file.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.scrollLeft = 0;
+    });
+    const source = file.locator(`[data-side=${column}] .source`).filter({ hasText: line }).first();
+    await source.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const scroller = split ? source : file;
+    const scroll = async (x) => {
+      await scroller.evaluate((el, x) => {
+        el.scrollLeft = x;
+      }, x);
+      await frames(page);
+    };
+    const name = () => nameBox(file, line, "tally", column);
+    await scroll(0);
+    const view = await scroller.boundingBox();
+    const original = await name();
+    const start = split ? original.x - view.x - view.width + 60 : 0;
+    const end = split ? original.x - view.x - 60 : 885;
+    const aimed = async (card) => {
+      const ink = await name();
+      const arrow = await card.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const tip = getComputedStyle(el, "::before");
+        const side = el.dataset.arrow;
+        const x = box.left + el.clientLeft + parseFloat(tip.left) + parseFloat(tip.width) / 2;
+        // Probe the arrow outside the card, independent of font rounding.
+        const y = side === "up" ? box.top - 3 : box.bottom + 3;
+        return { side, x, blocks: el.contains(document.elementFromPoint(x, y)) };
+      });
+      assert.match(arrow.side, /^(up|down)$/);
+      assert.equal(arrow.blocks, false, "the arrow intercepted a click outside the card");
+      assert.ok(
+        arrow.x >= Math.max(ink.left, view.x) &&
+          arrow.x <= Math.min(ink.right, view.x + view.width),
+        JSON.stringify({ side, arrow, ink }),
+      );
+    };
+    await scroll(start);
+    await point(page, line, "tally", column);
+    await aimed(hover);
+    await page.keyboard.press("w");
+    await panel.locator(".results button").first().waitFor();
+    await page.mouse.move(10, 10);
+    await scroll(end);
+    await aimed(panel);
+    await scroll(start);
+    await aimed(panel);
+    // A sliver at the outer edge is narrower than the arrow's corner inset.
+    await scroll(split ? original.left - view.x - view.width + 7 : original.right - view.x - 7);
+    assert.equal(await panel.getAttribute("data-arrow"), "");
+    await page.keyboard.press("Escape");
+    const near = await name();
+    await page.mouse.move(view.x + (split ? view.width - 4 : 4), (near.top + near.bottom) / 2);
+    assert.equal(await hover.getAttribute("data-arrow"), "");
+    await page.mouse.move(10, 10);
+    if (split) {
+      // At the inner edge the gutter leaves room to point at the visible letters.
+      await scroll(original.right - view.x - 10);
+      const ink = await name();
+      await page.mouse.move(view.x + 5, (ink.top + ink.bottom) / 2);
+      await aimed(hover);
+      await page.mouse.move(10, 10);
+    }
+    await scroll(end);
+    await point(page, line, "tally", column);
+    await aimed(hover);
+    await page.mouse.move(10, 10);
+  }
+}
+
+// In Chrome, compare the same scroll with and without a following list.
+// Allow one layout for the resized list per frame and rounding at the ends.
+async function followingLayouts(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const count = async () => {
+    const { metrics } = await cdp.send("Performance.getMetrics");
+    return metrics.find((m) => m.name === "LayoutCount").value;
+  };
+  const scroll = async () => {
+    await frames(page);
+    const start = await count();
+    await page.locator(".code").evaluate(async (code) => {
+      for (let i = 1; i <= 40; i++) {
+        await new Promise(requestAnimationFrame);
+        code.scrollTop = 200 - Math.abs(20 - i) * 10;
+      }
+    });
+    await frames(page);
+    return (await count()) - start;
+  };
+  try {
+    await cdp.send("Performance.enable");
+    await page.mouse.move(10, 10);
+    const baseline = await scroll();
+    await point(page, "tally(25)", "tally");
+    await page.keyboard.press("w");
+    const panel = page.locator(".usagePanel");
+    await panel.locator(".results button").first().waitFor();
+    await page.mouse.move(10, 10);
+    await frames(page);
+    const following = await scroll();
+    assert.ok(await panel.getAttribute("data-arrow"));
+    assert.ok(following <= baseline + 42, JSON.stringify({ following, baseline }));
+    await page.keyboard.press("F8");
+    await panel.locator(".chosen").waitFor();
+    const stepped = await scroll();
+    assert.ok(await panel.getAttribute("data-arrow"));
+    assert.ok(stepped <= following + 2, JSON.stringify({ stepped, following }));
+    assert.ok(
+      await panel.locator(".chosen").evaluate((el) => {
+        const row = el.getBoundingClientRect();
+        const view = el.closest(".results").getBoundingClientRect();
+        return row.top >= view.top && row.bottom <= view.bottom;
+      }),
+    );
+    await page.keyboard.press("Escape");
+  } finally {
+    await cdp.detach();
+  }
+}
+
+// The parser's uses, opened from the keyboard with no card to inherit.
+export async function listsAtTheName(page, review, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const resize = (width, height) =>
+    window
+      ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
+      : page.setViewportSize({ width, height });
+  const press = (key) => page.keyboard.press(key);
+  const panel = page.locator(".usagePanel");
+  const results = panel.locator(".results");
+  try {
+    await resize(1280, 840);
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await press("Control+p");
+    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
+    await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
+    const file = page.locator('.code[aria-label="locations.ts"]');
+    const line = file.locator("[data-side=head] .source").filter({ hasText: "tally(5)" }).first();
+    await line.waitFor();
+    if (await page.locator(".code.split").count()) await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    if (!window) await followingLayouts(page);
+    await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await selectWord(page, ...(await point(page, "tally(5)", "tally")));
+    await page.mouse.move(10, 10);
+    await page.locator(".signature").waitFor({ state: "hidden" });
+    await press("w");
+    await results.locator("button").nth(3).waitFor();
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    await atTheName(page, panel);
+    // Paging with the keyboard moves the cursor. The list still follows.
+    // The distance from the name to the list's nearer edge.
+    const offset = async (text = "tally(5)") => {
+      const name = await nameBox(file, text, "tally", "head");
+      const box = await panel.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return [el.dataset.arrow === "down" ? r.bottom : r.top, el.dataset.arrow];
+      });
+      return [Math.round(box[0] - name.top), box[1]];
+    };
+    // The list keeps its arrow and follows a wheel scroll.
+    const follows = async (text) => {
+      const at = await offset(text);
+      assert.notEqual(at[1], "", "the list lost its name");
+      await page.mouse.move(60, 400);
+      await page.mouse.wheel(0, 40);
+      await frames(page);
+      assert.deepEqual(await offset(text), at);
+    };
+    // Inside the code pane, whatever its state.
+    const contained = () =>
+      panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const code = document.querySelector(".code");
+        const view = code.getBoundingClientRect();
+        return (
+          box.left >= view.left - 1 &&
+          box.right <= Math.min(view.left + code.clientWidth, innerWidth) + 1 &&
+          box.top >= view.top - 1 &&
+          box.bottom <= Math.min(view.top + code.clientHeight, innerHeight) + 1
+        );
+      });
+    const before = await offset();
+    await press("PageDown");
+    await press("PageUp");
+    await frames(page);
+    assert.deepEqual(await offset(), before);
+    await follows();
+    // Back over the same name: no second card.
+    await moveToName(page, "tally(5)", "tally", "head");
+    await page.waitForTimeout(400);
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    // With its name scrolled away the list stays in the window, without an
+    // arrow, and its rows still work.
+    const scrolled = await file.evaluate((code) => {
+      const from = code.scrollTop;
+      code.scrollTop += 2000;
+      return code.scrollTop - from;
+    });
+    await page.evaluate(
+      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+    );
+    const away = await panel.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const host = document.querySelector(".code");
+      const code = host.getBoundingClientRect();
+      const row = document.querySelector('.code .row[data-row="5"]')?.getBoundingClientRect();
+      return {
+        gone: !row || row.bottom < code.top,
+        tall: box.height > 80,
+        arrow: el.dataset.arrow,
+        // Docked at the pane's bottom right, where the list went before it
+        // followed its name.
+        docked: Math.abs(box.bottom - (code.top + host.clientHeight - 6)) < 2,
+      };
+    });
+    assert.deepEqual(away, { gone: true, tall: true, arrow: "", docked: true });
+    assert.ok(await contained(), "the docked list left the code pane");
+    // Back on screen, the name has its list again.
+    await file.evaluate((code, by) => {
+      code.scrollTop -= by;
+    }, scrolled);
+    await frames(page);
+    await follows();
+    const row = results.locator("button").nth(3);
+    const number = await row.locator("small").textContent();
+    await rowKeys(
+      page,
+      row,
+      new RegExp(`head · line ${number}(?!\\d)`),
+      file.locator(`.row.active[data-row="${Number(number) - 1}"]`),
+    );
+    // Opening a result leaves the list with its name, inside the code pane
+    // as the window shrinks and grows again.
+    await follows();
+    for (const [width, height] of [
+      [560, 400],
+      [1440, 900],
+    ]) {
+      await resize(width, height);
+      await page.waitForFunction((width) => innerWidth === width, width);
+      await frames(page);
+      assert.ok(await contained(), `outside the code pane at ${width}x${height}`);
+    }
+    await follows();
+    await press("Escape");
+    // In a comparison the list stays in its own side's pane.
+    await resize(800, 800);
+    await page.waitForFunction(() => innerWidth === 800);
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.mouse.move(10, 10);
+    await point(page, "tally(5)", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await frames(page);
+    assert.ok(
+      await panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const head = document
+          .querySelector(".code.split .row [data-side=head]")
+          .getBoundingClientRect();
+        return box.left >= head.left - 1 && box.right <= head.right + 1;
+      }),
+      "the list left its side of the comparison",
+    );
+    await press("Escape");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    // A list that took a card's place above or below the name keeps that
+    // side through small scrolls while its first result still shows there.
+    // Keep the toolbar on one line so there is room to scroll toward the list.
+    await resize(1280, 840);
+    await page.waitForFunction(() => innerWidth === 1280);
+    const long = file.locator("[data-side=head] .source").filter({ hasText: "tally(17)" });
+    await long.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.mouse.move(10, 10);
+    await point(page, "tally(17)", "tally");
+    await page.locator(".signature").waitFor();
+    await press("w");
+    await results.locator("button").nth(3).waitFor();
+    await frames(page);
+    const side = () =>
+      panel.evaluate((el) => {
+        const list = el.querySelector(".results");
+        const first = list.querySelector("button").getBoundingClientRect();
+        const end = list.getBoundingClientRect().top + list.clientTop + list.clientHeight;
+        return { arrow: el.dataset.arrow, slack: end - first.bottom };
+      });
+    let opened = await side();
+    assert.match(opened.arrow, /^(up|down)$/);
+    // Paging keeps a list above or below with its name too.
+    await press("PageDown");
+    await press("PageUp");
+    await frames(page);
+    await follows("tally(17)");
+    await long.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await frames(page);
+    opened = await side();
+    // It opens where it has room for several results.
+    assert.ok(opened.slack >= 2 * 28, JSON.stringify(opened));
+    // Scroll the name past the middle of the pane, toward the list, while
+    // its first result still fits: the list keeps its side.
+    const middle = await file.evaluate((code) => {
+      const view = code.getBoundingClientRect();
+      return view.top + code.clientHeight / 2;
+    });
+    const name = await nameBox(file, "tally(17)", "tally", "head");
+    const past = Math.round(Math.abs(name.top - middle) + 40);
+    assert.ok(past < opened.slack, JSON.stringify({ past, ...opened }));
+    await file.evaluate(
+      (code, by) => {
+        code.scrollTop += by;
+      },
+      opened.arrow === "down" ? past : -past,
+    );
+    await frames(page);
+    assert.equal((await side()).arrow, opened.arrow, `after ${past}px`);
+    await press("Escape");
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }

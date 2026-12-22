@@ -1,215 +1,321 @@
-import type { LocationList } from "../locations";
-import type { Preview, Viewer } from "./target";
+import { inkEdge, type Kept, type Pane, paneOf, placeCard } from "./popover";
+import type { Source, Viewer } from "./target";
 
-const gap = 16;
-const inset = 8;
-// Allow for both lines of controls before the uses response arrives.
-const useHeight = 100;
-const compactUseHeight = 76;
-const pageHeight = 136;
-
-// Anchor beside the source ink, not the cell (which fills its pane).
-// Prefer the whole visible block, then the line the reader pointed at.
-function rightEdge(
-  code: HTMLElement,
-  name: DOMRect,
-  limit: number,
-  activeSide: string,
-) {
-  const range = document.createRange();
-  const view = code.getBoundingClientRect();
-  const side = code.classList.contains("split")
-    ? `[data-side=${activeSide}] `
-    : "";
-  let all = name.right;
-  let line = name.right;
-  for (const node of code.querySelectorAll(`.row ${side}.source`)) {
-    const row = node.getBoundingClientRect();
-    if (row.bottom < view.top || row.top > view.bottom) continue;
-    const here = row.bottom > name.top && row.top < name.bottom;
-    if (!here && all > limit) continue;
-    range.selectNodeContents(node);
-    const end = range.getBoundingClientRect().right;
-    all = Math.max(all, end);
-    if (here) line = Math.max(line, end);
-  }
-  return all <= limit ? all : line;
-}
-
-// A list owns its opening position. Paging and following a result can
-// change both the file and its banner without moving the controls.
+// A list has two states, chosen afresh at every placement:
+// - At its name, while the name is in the pane: beside, above or below it,
+//   with an arrow. Above or below, it opens on the side with room and keeps
+//   that side while its first result fits there.
+// - Docked, while the name is out of the pane or no place at the name
+//   leaves the reader's destination clear: the pane's bottom right, or its
+//   top right if that covers the destination, without an arrow.
+// Either way it stays inside its code pane. The destination is the place
+// the last cursor move, Find match or opened result went to.
 export function placeNavigation(
   panel: HTMLElement,
   viewer: () => Viewer | undefined,
-  source: LocationList["source"],
-  preview?: Pick<Preview, "box" | "beside">,
+  source: Source | undefined,
+  // The box of a hover card that becomes this list.
+  pinned?: DOMRect,
 ) {
   const surface = panel.parentElement;
   const canvas = surface?.querySelector<HTMLElement>(".canvas");
   const code = canvas?.querySelector<HTMLElement>(".code");
   if (!surface || !canvas || !code) return;
-  let width = 0;
-  let height = 0;
-  let jumped = false;
   let closed = false;
-  let arrowScroll = 0;
-  let arrowTarget: DOMRect | undefined;
+  let frame = 0;
+  const definition = panel.classList.contains("definitionPanel");
+  // A card beside its name, or showing these choices, becomes the list in
+  // place. A card above or below only showed what fit there.
+  const opening = pinned && source && viewer()?.nameRect(source);
+  const arrow = panel.dataset.arrow;
+  let kept: Kept | undefined =
+    pinned &&
+    opening &&
+    arrow &&
+    (arrow === "left" || definition) &&
+    (pinned.right <= opening.left ||
+      pinned.left >= opening.right ||
+      pinned.bottom <= opening.top ||
+      pinned.top >= opening.bottom)
+      ? {
+          arrow,
+          left: pinned.left,
+          dy: pinned.top - opening.top,
+          width: pinned.width,
+          fixed: definition ? pinned.height : undefined,
+        }
+      : undefined;
+  let lastX = opening?.left;
+  let docked = "";
+  // Only a place the reader went after the list opened is kept clear.
+  const key = (at?: Source) => JSON.stringify(at ?? null);
+  const before = key(viewer()?.destination());
+  let going = false;
 
-  const tip = (ink?: DOMRect) => {
-    arrowTarget = ink;
-    arrowScroll = code.scrollTop;
+  const overlaps = (a: DOMRect, b: DOMRect) =>
+    a.right > b.left &&
+    a.left < b.right &&
+    a.bottom > b.top &&
+    a.top < b.bottom;
+  const outside = (pane: Pane) => {
     const box = panel.getBoundingClientRect();
-    const y = ink ? (ink.top + ink.bottom) / 2 - box.top : -1;
-    const points = ink && ink.right <= box.left && y >= 0 && y <= box.height;
-    panel.classList.toggle("pointing", !!points);
-    if (points)
-      panel.style.setProperty(
-        "--tip",
-        `${Math.min(box.height - 10, Math.max(10, y))}px`,
+    return (
+      box.left < pane.left - 1 ||
+      box.right > pane.right + 1 ||
+      box.top < pane.top - 1 ||
+      box.bottom > pane.bottom + 1
+    );
+  };
+  // How far into the results the first result ends, with its heading,
+  // counting at most three lines. A longer one scrolls.
+  const first = () => {
+    const list = panel.querySelector<HTMLElement>(".results");
+    const row = list?.querySelector("button");
+    if (!list || !row) return;
+    const top = list.getBoundingClientRect().top - list.scrollTop;
+    const end = row.getBoundingClientRect().bottom - top;
+    const line = Number.parseFloat(getComputedStyle(row).lineHeight);
+    return { list, end: line ? Math.min(end, 3 * line) : end };
+  };
+  // The height of the list's controls and first result.
+  const need = () => {
+    const max = panel.style.maxHeight;
+    panel.style.maxHeight = "none";
+    const at = first();
+    const height = at ? panel.offsetHeight - at.list.clientHeight + at.end : 0;
+    panel.style.maxHeight = max;
+    return height && height + 2;
+  };
+  // A list that can't show its first result doesn't fit where it is.
+  const clipped = () => {
+    const at = first();
+    return !!at && at.list.clientHeight + 1 < at.end;
+  };
+  // The part of the code view in the window. A name there can be read,
+  // even in the pane's margin.
+  const visible = () => {
+    const view = code.getBoundingClientRect();
+    const top = Math.max(view.top, 0);
+    const bottom = Math.min(
+      view.top + code.clientHeight,
+      document.documentElement.clientHeight,
+    );
+    return (r?: DOMRect) =>
+      r && r.bottom > top && r.top < bottom ? r : undefined;
+  };
+  // The destination now, if it can be read.
+  const spot = () => {
+    const went = viewer()?.destination();
+    going ||= key(went) !== before;
+    return going ? visible()(went && viewer()?.nameRect(went)) : undefined;
+  };
+  const hidden = () => {
+    const ink = spot();
+    return !!ink && overlaps(panel.getBoundingClientRect(), ink);
+  };
+  // Follow in the current box while it still fits. Measure before writing
+  // anything: re-running placement measures several intermediate widths.
+  const follow = (name: DOMRect, pane: Pane, keep: Kept) => {
+    if (
+      !panel.style.left ||
+      panel.dataset.arrow !== keep.arrow ||
+      keep.fixed ||
+      outside(pane)
+    )
+      return false;
+    const box = panel.getBoundingClientRect();
+    const beside = keep.arrow === "left";
+    const above = keep.arrow === "down";
+    const top = beside
+      ? Math.max(pane.top, name.top + keep.dy)
+      : name.bottom + 8;
+    const room = above ? name.top - 8 - pane.top : pane.bottom - top;
+    if (beside && (keep.left <= name.right || room < 200)) return false;
+    const at = first();
+    // Each result list already reveals the chosen row on resize.
+    if (!at) return false;
+    const controls = box.height - at.list.clientHeight;
+    if (Math.min(room, box.height) < controls + at.end + 1) return false;
+    // --room is inherited by every result. Only the declaration uses it
+    // here, so leave it alone while the declaration fits at both heights.
+    const declaration = panel.querySelector(".usageDeclaration");
+    if (declaration) {
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
       );
+      if (
+        declaration.scrollHeight > declaration.clientHeight ||
+        room < declaration.scrollHeight + 9 * rem
+      )
+        return false;
+    }
+    const ink = spot();
+    if (
+      ink &&
+      overlaps(
+        new DOMRect(box.left, above ? pane.top : top, box.width, room),
+        ink,
+      )
+    )
+      return false;
+    const tip = beside
+      ? (name.top + name.bottom) / 2 - top
+      : (name.left + name.right) / 2 - box.left;
+    const limit = beside ? Math.min(room, box.height) : box.width;
+    if (tip < 12 || tip > limit - 12) return false;
+    const style = panel.style;
+    if (above)
+      style.bottom = `${document.documentElement.clientHeight - name.top + 8}px`;
+    else style.top = `${top}px`;
+    style.maxHeight = `${room}px`;
+    style.setProperty("--tip", `${tip}px`);
+    return true;
+  };
+  const atName = (name: DOMRect, pane: Pane) => {
+    const width = definition ? 260 : 320;
+    const wide = definition ? 464 : 768;
+    const at = (keep?: Kept) =>
+      placeCard(
+        panel,
+        name,
+        pane,
+        inkEdge(code, source?.side ?? "head"),
+        {
+          width,
+          wide,
+        },
+        keep,
+      );
+    // Above and below, as a fresh placement there would be.
+    const across = (to: string): Kept => {
+      const w = Math.min(wide, pane.right - pane.left, innerWidth - 16);
+      const left = Math.max(
+        pane.left,
+        Math.min(name.left - 32, pane.right - w),
+      );
+      return { arrow: to, left, dy: 0, width: w };
+    };
+    const tries = [undefined, across("up"), across("down")];
+    for (const keep of kept ? [kept, ...tries] : tries) {
+      const result = at(keep);
+      if (!panel.dataset.arrow || outside(pane) || clipped() || hidden())
+        continue;
+      const to = panel.dataset.arrow;
+      kept =
+        to === "left" || keep?.fixed
+          ? (result ?? keep)
+          : { ...across(to), left: Number.parseFloat(panel.style.left) };
+      return true;
+    }
+    kept = undefined;
+    return false;
+  };
+  // Docked at the pane's bottom or top right, clear of the destination
+  // and the name where either place is. Otherwise the list takes the
+  // largest band of the pane between them.
+  const dock = (pane: Pane, name?: DOMRect) => {
+    const style = panel.style;
+    const across = pane.right - pane.left;
+    const w = Math.min(
+      across,
+      definition ? 464 : Math.max(528, Math.min(768, across * 0.48)),
+    );
+    const tall = pane.bottom - pane.top;
+    // Tall enough for the controls and first result where the pane is.
+    const h = Math.min(tall, Math.max(208, tall * 0.46, need()), 512);
+    panel.dataset.arrow = "";
+    Object.assign(style, { left: `${pane.right - w}px`, width: `${w}px` });
+    Object.assign(style, { maxWidth: "", bottom: "" });
+    const fill = (top: number, height: number) => {
+      style.maxHeight = `${Math.max(0, height)}px`;
+      style.setProperty("--room", style.maxHeight);
+      style.top = `${top}px`;
+    };
+    const avoid = [spot(), name].filter((r): r is DOMRect => !!r);
+    const free = () => {
+      const box = panel.getBoundingClientRect();
+      return !avoid.some((r) => overlaps(box, r));
+    };
+    const put = (place: string) => {
+      docked = place;
+      fill(pane.top, h);
+      if (place === "bottom")
+        style.top = `${pane.bottom - Math.min(h, panel.offsetHeight)}px`;
+    };
+    put(docked === "top" ? "top" : "bottom");
+    if (free()) return;
+    put(docked === "top" ? "bottom" : "top");
+    if (free()) return;
+    let band = [pane.top, pane.top];
+    let from = pane.top;
+    for (const r of [...avoid, new DOMRect(0, pane.bottom + 4, 0, 0)].sort(
+      (a, b) => a.top - b.top,
+    )) {
+      const to = Math.min(r.top - 4, pane.bottom);
+      if (to - from > band[1] - band[0]) band = [from, to];
+      from = Math.max(from, r.bottom + 4);
+    }
+    fill(band[0], Math.min(h, band[1] - band[0]));
   };
 
-  const place = (pin?: Pick<Preview, "box" | "beside">) => {
-    if (!panel.isConnected) return;
-    const area = surface.getBoundingClientRect();
-    width = area.width;
-    height = innerHeight;
-    const v = viewer();
-    const target = v?.target();
-    const origin =
-      !jumped &&
-      target &&
-      source &&
-      source.side === target.side &&
-      source.path === target.path &&
-      source.line === target.cell.line;
-    const ink =
-      target && v?.destinationRect(origin ? source.columns : undefined);
-    const right =
-      (code.clientWidth ? code.getBoundingClientRect().right : area.right) -
-      inset;
-    const definition = panel.classList.contains("definitionPanel");
-    panel.classList.remove("above");
-    panel.removeAttribute("style");
-    // Keep passive signatures that overlap the toolbar out of the way
-    // when there is space to open the list entirely inside the reader.
-    const above = ink ? ink.top - area.top : 0;
-    const below = ink ? area.bottom - ink.bottom : area.height;
-    const short =
-      area.height < 2 * useHeight || Math.max(above, below) < pageHeight;
-    const box =
-      ink && pin && (short || definition || pin.box.top >= area.top)
-        ? pin.box
-        : undefined;
-    const minWidth = 320;
-    const edge =
-      !box && ink && target
-        ? rightEdge(code, ink, right - minWidth - gap, target.side)
-        : right;
-    const room = right - edge - gap;
-    const anchored = box ? !!pin?.beside : room >= minWidth;
-    panel.classList.toggle("anchored", anchored);
-    const compact = short && !anchored;
-    panel.classList.toggle("shortList", compact);
-    if (box) {
-      panel.style.left = `${box.left - area.left}px`;
-      panel.style.right = "auto";
-      panel.style.width =
-        definition || !anchored
-          ? `${box.width}px`
-          : `min(48rem, ${Math.max(right - box.left, box.width)}px)`;
+  const place = () => {
+    frame = 0;
+    if (closed || !panel.isConnected || !source) return;
+    if (!panel.classList.contains("popover")) panel.classList.add("popover");
+    const pane = paneOf(code, source.side);
+    // A file that has no size yet has nothing to place the list against.
+    panel.style.visibility = code.clientHeight ? "" : "hidden";
+    if (panel.style.visibility) return;
+    // A short reader leaves no room to read results under a declaration.
+    panel.classList.toggle("short", pane.bottom - pane.top < 360);
+    const name = viewer()?.nameRect(source);
+    // Reposition on horizontal movement. An unpainted row has no ink
+    // and tells us nothing about the name's horizontal position.
+    if (name?.width && name.left !== lastX) {
+      kept = undefined;
+      lastX = name.left;
     }
-    if (ink && (box || compact)) {
-      // A resolving signature or previous list can be shorter than the
-      // controls and one complete choice. Measure the declaration with its
-      // path. For uses, reserve two lines of controls while results load.
-      let minimum = compact ? compactUseHeight : useHeight;
-      let limit = Math.max(area.height * 0.56, pageHeight);
-      const choices = panel.querySelector(".candidateRows");
-      const first = choices?.firstElementChild;
-      if (choices && first) {
-        panel.style.maxHeight = "none";
-        const controls =
-          panel.getBoundingClientRect().height -
-          choices.getBoundingClientRect().height;
-        const row = first.getBoundingClientRect().height;
-        minimum = controls + row;
-        limit = box && box.height >= minimum ? box.height : controls + 5 * row;
-      }
-      let start = area.top;
-      let end = area.bottom - inset;
-      if (!anchored) {
-        // In a short reader, borrow space over the toolbar and leave a
-        // line plus its scrollbar free even when a jump adds a banner.
-        const line = Math.ceil(parseFloat(getComputedStyle(code).lineHeight));
-        const before = Math.min(
-          ink.top - inset,
-          area.bottom - line - 2 * inset,
-        );
-        const after = ink.bottom + inset;
-        // Definition controls are below the choices. Use controls are at
-        // the top and need to clear the desktop window's title bar.
-        const ceiling = definition
-          ? 0
-          : (surface.closest("main")?.getBoundingClientRect().top ?? inset);
-        const fitsAbove = before - ceiling >= minimum;
-        if (
-          fitsAbove &&
-          (compact || (box && box.top < ink.top) || end - after < minimum)
-        ) {
-          start = ceiling;
-          end = before;
-          panel.classList.add("above");
-        } else if (compact) {
-          end = area.bottom - 4;
-          start = end - minimum;
-        } else start = after;
-      }
-      // With no preview, include the file heading above the first use.
-      const preferred = box?.top ?? end - minimum - (definition ? 0 : 28);
-      const y = Math.max(start, Math.min(preferred, end - minimum));
-      panel.style.top = `calc(100% - ${area.bottom - y}px)`;
-      panel.style.bottom = "auto";
-      panel.style.maxHeight = `${Math.max(0, Math.min(end - y, limit))}px`;
-      tip(anchored ? ink : undefined);
-      return;
-    }
-    // Measure the space a full page can occupy while the first request
-    // is in flight. Freezing the top of an empty list at the lower edge
-    // would put the results below the window as soon as they arrive.
-    if (!panel.querySelector(".results button")) panel.style.height = "100%";
-    if (anchored && ink) {
-      panel.style.left = `${edge + gap - area.left}px`;
-      panel.style.width = `min(${definition ? 29 : 48}rem, ${room}px)`;
-      panel.style.maxHeight = `min(33rem, ${Math.max(pageHeight, area.height * 0.56)}px)`;
-      const y = (ink.top + ink.bottom) / 2;
-      const top = Math.max(
-        area.top + 2,
-        Math.min(y - 25, area.bottom - panel.offsetHeight - inset),
+    const shown = name && name.bottom > pane.top && name.top < pane.bottom;
+    if (shown && kept && follow(name, pane, kept)) return;
+    const seen = visible()(name);
+    const layout = () => {
+      if (shown && atName(name, pane)) docked = "";
+      else dock(pane, seen);
+    };
+    layout();
+    // Only where no place in the pane shows the controls and first result
+    // clear of the name and the destination does the list extend above
+    // the pane, by as much as they need.
+    if (clipped()) {
+      const top = Math.max(code.getBoundingClientRect().top, 0);
+      const ends = [spot(), seen].map((r) =>
+        r ? Math.max(r.top, top) - 4 : pane.bottom,
       );
-      panel.style.top = `calc(100% - ${area.bottom - top}px)`;
-      tip(ink);
-    } else {
-      panel.classList.toggle("above", above > below);
-      panel.style.setProperty("--height", `${area.height * 0.46}px`);
-      panel.style.setProperty("--room", `${Math.max(above, below)}px`);
-      // Anchor both layouts to the stable bottom edge. The first jump
-      // can insert a banner above the code or change the reading note.
-      const fromBottom = area.bottom - panel.getBoundingClientRect().top;
-      panel.style.top = `calc(100% - ${fromBottom}px)`;
-      panel.style.bottom = "auto";
-      tip();
+      pane.top = Math.max(6, Math.min(pane.top, Math.min(...ends) - need()));
+      layout();
     }
-    panel.style.height = "";
+    // The chosen result stays in view as the list's box changes.
+    const row = panel.querySelector(".results .chosen");
+    for (const scroller of [panel.querySelector(".results"), panel]) {
+      const view = scroller?.getBoundingClientRect();
+      const box = row?.getBoundingClientRect();
+      if (!scroller || !view || !box) break;
+      if (box.bottom > view.bottom)
+        scroller.scrollTop += box.bottom - view.bottom;
+      if (box.top < view.top) scroller.scrollTop -= view.top - box.top;
+    }
+  };
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(place);
   };
 
-  const reveal = () => {
+  // In an unwrapped comparison each side scrolls horizontally on its own.
+  // Bring the destination into view there.
+  const inView = () => {
     const v = viewer();
     const target = v?.target();
+    let ink = v?.destinationRect();
     if (!v || !target) return;
-    let ink = v.destinationRect();
-    // In an unwrapped comparison each side scrolls horizontally on its
-    // own. Reveal the name there before checking for panel overlap.
     if (ink && !code.classList.contains("wrap")) {
       const scroller = code.classList.contains("split")
         ? code.querySelector<HTMLElement>(
@@ -227,72 +333,48 @@ export function placeNavigation(
         ink = v.destinationRect();
       }
     }
-    const box = panel.getBoundingClientRect();
-    if (
-      ink &&
-      ink.right > box.left &&
-      ink.left < box.right &&
-      ink.bottom > box.top &&
-      ink.top < box.bottom
-    ) {
-      // Keep the panel still. Scroll the source, making room at a file
-      // boundary when its first or last row couldn't scroll any farther.
-      const area = surface.getBoundingClientRect();
-      const above = box.top - area.top;
-      const below = area.bottom - box.bottom;
-      const before = above >= below;
-      const top = before ? area.top : box.bottom + 4;
-      const bottom = before ? box.top - 4 : area.bottom;
-      if (
-        before &&
-        code.scrollHeight - code.scrollTop - code.clientHeight <
-          ink.bottom - bottom
-      )
-        canvas.style.marginBottom = `${area.bottom - bottom}px`;
-      if (!before && code.scrollTop < top - ink.top)
-        canvas.style.marginTop = `${top - area.top}px`;
-      v.revealBetween(top, bottom);
-    }
-    tip(v.destinationRect());
+    return ink;
   };
-  const clearRoom = () => {
-    canvas.style.marginTop = "";
-    canvas.style.marginBottom = "";
-  };
-  function jump() {
-    jumped = true;
+  // A cursor move, Find match or opened result is a new destination. The
+  // list moves off it.
+  const moved = () => {
     queueMicrotask(() => {
-      if (!closed) reveal();
-    });
-  }
-  const observer = new ResizeObserver(() => {
-    if (
-      width !== surface.getBoundingClientRect().width ||
-      height !== innerHeight
-    ) {
-      clearRoom();
+      if (closed) return;
+      inView();
+      going = true;
+      cancelAnimationFrame(frame);
       place();
-      if (jumped) reveal();
-    } else if (arrowTarget) tip(arrowTarget);
-  });
-  const hideTip = (event: Event) => {
-    if (event.target !== code || code.scrollTop !== arrowScroll) {
-      arrowTarget = undefined;
-      panel.classList.remove("pointing");
-    }
+    });
   };
-  place(preview);
+  place();
+  // A new size places the list afresh.
+  let size = "";
+  const observer = new ResizeObserver(() => {
+    const now = `${surface.clientWidth} ${surface.clientHeight}`;
+    if (size && now !== size) kept = undefined;
+    size = now;
+    schedule();
+  });
   observer.observe(surface);
-  // A reference request can fill the card after it has been pinned.
+  // The Find bar or a banner changes the pane without resizing the surface.
+  observer.observe(code);
+  // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
-  code.addEventListener("scroll", hideTip, true);
+  // Rows arriving can need another place. Place before they are painted.
+  const rows = new MutationObserver(() => {
+    cancelAnimationFrame(frame);
+    place();
+  });
+  rows.observe(panel, { childList: true, subtree: true });
+  code.addEventListener("scroll", schedule, true);
   return {
-    jump,
+    moved,
     destroy() {
       closed = true;
+      cancelAnimationFrame(frame);
       observer.disconnect();
-      code.removeEventListener("scroll", hideTip, true);
-      clearRoom();
+      rows.disconnect();
+      code.removeEventListener("scroll", schedule, true);
     },
   };
 }
