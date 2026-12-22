@@ -30,9 +30,11 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
 - `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
-  filter by repository or blocking, and search; each entry shows who asked and from which session.
+  search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
+  asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
-  Reopen one as you left it, or close a review yourself.
+  Expand *Message* to read the note sent with an answer without reopening the review.
+  You can also reopen a review or close one yourself.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
@@ -77,9 +79,19 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   or the pointed or first visible block. The old side uses its own path, commit and line
   numbers. A snapshot without a commit says `WORKTREE`.
   To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
-- A comparison shows the whole file with changes inline. Within changed lines, red underlines
-  mark removed words and green underlines mark additions. You can split the view, show changes
-  only, or wrap lines. Reviews open in `viewer.default_layout`.
+- A comparison shows the whole file with changes inline. By default, red underlines mark removed
+  words and green underlines mark additions. You can split the view, show changes only, or
+  wrap lines. Reviews open in `viewer.default_layout`.
+- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+  a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
+  regular file at that path with no symlinks. The system opener gets just the path.
+  To jump to the line under the pointer or the active line, set an editor command, for example
+  `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
+  except for those two substitutions. In rendered Markdown the line is the start of the last
+  pointed block still visible, otherwise the first item or row starting in view. A paragraph
+  or code fence that fills the screen uses its first source line. The line defaults to 1
+  and the path is appended if omitted.
+  `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
@@ -156,8 +168,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## Settings
 
 - The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
-  open window. In a review, *Rubric and policy* shows the rules saved with the revision; the gear
-  turns amber for a policy change or a review warning.
+  open window. Choose colours for added and deleted lines and their changed words, and show or
+  hide the `+` and `−` signs. In a review, *Rubric and policy* shows the rules saved with the
+  revision. The gear turns amber for a policy change or a review warning.
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand

@@ -65,6 +65,17 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             add($key,"integer",json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
         };
     }
+    add(
+        "editor.command",
+        "array",
+        json!([]),
+        json!("Executable and arguments as strings, or [] for the system opener"),
+        "Open the working-tree file. Arguments may contain {line} and {path}. Without {path}, the path is appended.",
+        "editor",
+        "global",
+        false,
+        false,
+    );
     let s = Settings::default();
     number!(
         "viewer.signature_delay_ms",
@@ -291,6 +302,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         ),
         (
+            "viewer.diff_signs",
+            true,
+            "Show + and − beside added and deleted lines in comparisons.",
+            "global",
+            false,
+        ),
+        (
             "viewer.code_ligatures",
             true,
             "Use programming ligatures and arrows when the code font supports them.",
@@ -349,6 +367,30 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    for (key, default, description) in [
+        (
+            "viewer.added_color",
+            "Green",
+            "Color for added lines and words in comparisons.",
+        ),
+        (
+            "viewer.deleted_color",
+            "Red",
+            "Color for deleted lines and words in comparisons.",
+        ),
+    ] {
+        add(
+            key,
+            "string",
+            json!(default),
+            json!(["Green", "Red", "Blue", "Amber"]),
+            description,
+            "diff colours highlights appearance",
+            "global",
+            false,
+            false,
+        );
+    }
     add(
         "viewer.color_scheme",
         "string",
@@ -634,6 +676,12 @@ impl Declaration {
                             .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
                 }
                 _ => true,
+            }),
+            "array" if self.key == "editor.command" => v.as_array().is_some_and(|args| {
+                args.iter().enumerate().all(|(i, arg)| {
+                    arg.as_str()
+                        .is_some_and(|s| !s.contains('\0') && (i != 0 || !s.trim().is_empty()))
+                })
             }),
             "array" => v.as_array().is_some_and(|a| {
                 a.len() <= 1024

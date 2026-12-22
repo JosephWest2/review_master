@@ -1,9 +1,49 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
+
+async function diffAppearance(page) {
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const added = dialog.getByLabel("Added lines");
+  const deleted = dialog.getByLabel("Deleted lines");
+  const signs = dialog.getByLabel("Show + and − in comparisons");
+  const read = () =>
+    page.evaluate(() =>
+      ["head", "base"].map((side) => {
+        const cell = document.querySelector(`.code .${side} .word`).closest(".cell");
+        const background = (selector) =>
+          getComputedStyle(cell.querySelector(selector)).backgroundColor;
+        return [
+          getComputedStyle(cell).backgroundColor,
+          background(".number"),
+          background(".word"),
+          getComputedStyle(cell.querySelector(".sign")).color,
+        ];
+      }),
+    );
+  await page.locator(".code .base .word").first().waitFor();
+  const original = await read();
+  await page.locator(".top .settingsButton").click();
+  assert.equal(await added.inputValue(), "Green");
+  assert.equal(await deleted.inputValue(), "Red");
+  assert.ok(await signs.isChecked());
+  await added.selectOption("Red");
+  await deleted.selectOption("Green");
+  await signs.uncheck();
+  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "off");
+  const changed = await read();
+  for (const [i, side] of changed.entries()) {
+    assert.deepEqual(side.slice(0, 3), original[1 - i].slice(0, 3));
+    assert.equal(side[3], "rgba(0, 0, 0, 0)");
+  }
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
+  assert.deepEqual(await read(), original);
+  await page.keyboard.press("Escape");
+}
 
 // Exercise the same packaged font files and preferences in both readers.
 async function appearance(page, dialog) {
@@ -141,9 +181,13 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await point(page, "answerForCurrentRequest = lookup", "lookup");
   await page.keyboard.press("Control+,");
   await dialog.waitFor();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  assert.ok(await joins.evaluate((el) => document.activeElement === el));
+  for (const label of ["Color scheme", "Added lines", "Deleted lines", "Ligatures and arrows"]) {
+    await page.keyboard.press("Tab");
+    assert.ok(
+      await dialog.getByLabel(label).evaluate((el) => document.activeElement === el),
+      label,
+    );
+  }
   await page.keyboard.press("Space");
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
   await page.keyboard.press("Escape");
@@ -195,6 +239,58 @@ export async function reviewSettings(page) {
     await check();
   }
   await appearance(page, dialog);
+}
+
+export async function markdownEditor(page, root, env, repo, configure) {
+  const launch = join(env.HOME, "launch");
+  configure("set", `editor.command=${JSON.stringify([join(root, "open"), "{path}:{line}"])}`);
+  try {
+    await page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
+    async function check(line, key = true) {
+      writeFileSync(launch, "");
+      if (key) await page.keyboard.press("o");
+      else await page.getByRole("button", { name: "Open in editor" }).click();
+      const until = Date.now() + 3000;
+      while (!readFileSync(launch, "utf8") && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(readFileSync(launch, "utf8"), `${join(repo, "guide.md")}:${line}`);
+    }
+
+    const doc = page.locator(".document");
+    await doc.focus();
+    for (const selector of ["article > ul > li", "li ul li", "tr.md-row", "pre"]) {
+      const rows = doc.locator(selector);
+      await rows.first().evaluate((row) => row.scrollIntoView());
+      await doc.evaluate(() => new Promise(requestAnimationFrame));
+      await doc.evaluate((el) => {
+        window.scrolled = false;
+        el.addEventListener(
+          "scrollend",
+          () => {
+            window.scrolled = true;
+          },
+          { once: true },
+        );
+      });
+      await page.keyboard.press("PageDown");
+      await page.waitForFunction(() => window.scrolled);
+      const expected = await rows.evaluateAll((rows) => {
+        const { top, bottom } = document.querySelector(".document").getBoundingClientRect();
+        const row = rows.find((r) => r.getBoundingClientRect().top >= top);
+        if (row && row.getBoundingClientRect().top < bottom) return Number(row.textContent);
+        if (rows[0].matches("pre") && rows[0].getBoundingClientRect().bottom > bottom)
+          return Number(rows[0].dataset.lines.split("-")[0]);
+      });
+      assert.ok(expected, selector);
+      await check(expected);
+    }
+    for (const key of [true, false]) {
+      await doc.locator("h2").hover();
+      await check(2001, key);
+    }
+  } finally {
+    configure("unset", "editor.command");
+  }
 }
 
 // A real paired Chromium page, the packaged binary and an isolated repository.
@@ -260,7 +356,18 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     .map((row, i) => row + (i === rows.length - 1 ? "" : i % 2 ? "\r\n" : "\n"))
     .join("");
   put("src/rows.txt", text);
-  put("guide.md", `# Fruit\r\n\r\n${"**Pears** 🍐\n\n".repeat(999)}## End`);
+  // Each list item and table row displays its own source line.
+  const guide = ["# Fruit\r", "\r"];
+  for (const prefix of ["- ", "  - ", "| "]) {
+    if (prefix === "  - ") guide.push("- Nested");
+    if (prefix === "| ") guide.push("| Line |", "| --- |");
+    for (let i = 0; i < 150; i++) guide.push(prefix + (guide.length + 1));
+    guide.push("");
+  }
+  guide.push("```", ...Array(150).fill("Pears"), "```", "");
+  while (guide.length < 2000) guide.push("**Pears** 🍐", "");
+  guide[2000] = "## End";
+  put("guide.md", guide.join("\n"));
   const head = commit();
   const items = [
     {
@@ -328,6 +435,7 @@ Count all three.`,
   await page.goto(receipt.url);
   await find(".code:focus").waitFor();
   await reviewSettings(page);
+  await diffAppearance(page);
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();
@@ -631,9 +739,11 @@ Count all three.`,
   assert.ok(currentScroll > 0);
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
+  await page.mouse.move(0, 0);
   await press("x");
   await find(".document h1").waitFor();
   assert.equal(await find(".document h2").textContent(), "End");
+  await markdownEditor(page, root, env, repo, (...args) => run(rvw, ["config", ...args]));
   phase("client document loading");
   // Opening a long document cold only needs the first source page.
   const requests = [];
@@ -1077,7 +1187,8 @@ Count all three.`,
   phase("client large documents");
   // A changed Markdown file opens as paged source. Only ask the parser on M,
   // and keep the source readable when the event limit prevents rendering.
-  put("guide.md", `# Revised\n\n${"# Example\n\n".repeat(11000)}`);
+  // Keep the original guide so deleted rows cannot push Revised off the first page.
+  put("guide.md", `# Revised\n\n${guide.join("\n")}\n\n${"# Example\n\n".repeat(11000)}`);
   const large = agent("submit", {
     repo,
     base: revision,

@@ -86,6 +86,7 @@ export function Code(props: {
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
+  editorPath: (path?: string) => void;
   source: (info?: FileInfo) => void;
   report: (status: string) => void;
   mode: (
@@ -159,6 +160,7 @@ export function Code(props: {
       if (input) props.viewer();
       pointed = null;
       props.mode(false);
+      props.editorPath();
       props.source();
     });
     setDoc(undefined);
@@ -178,6 +180,7 @@ export function Code(props: {
     let droppedRange = false;
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
+      props.editorPath(input.path);
       const language = page.head.language ?? page.base.language ?? "Text";
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),
@@ -198,7 +201,7 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      props.mode(asDocument);
+      props.mode(asDocument, documentLine);
       if (asDocument) {
         try {
           const { events } = await request<{ events: MarkdownEvent[] }>(
