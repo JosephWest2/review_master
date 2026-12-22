@@ -466,13 +466,11 @@ impl Builds {
                     });
                 }
             }
-            "python" => {
-                if super::python_environment(environment).is_none() {
-                    command
-                        .arg("--environment")
-                        .arg(config(serde_json::json!([]))?);
-                    warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
-                }
+            "python" if super::python_environment(environment).is_none() => {
+                command
+                    .arg("--environment")
+                    .arg(config(serde_json::json!([]))?);
+                warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
             }
             _ => {}
         }
