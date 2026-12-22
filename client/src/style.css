@@ -748,10 +748,10 @@ main {
   color: var(--red);
 }
 .head .word {
-  background: color-mix(in srgb, var(--green) 24%, var(--paper));
+  --change: var(--green);
 }
 .base .word {
-  background: color-mix(in srgb, var(--red) 24%, var(--paper));
+  --change: var(--red);
 }
 ::highlight(selection) {
   background: var(--selection);
@@ -800,7 +800,9 @@ main {
   color: var(--syntax);
 }
 :is(.head, .base) .word {
-  color: color-mix(in srgb, var(--syntax, var(--ink)) 35%, var(--strong));
+  color: color-mix(in srgb, var(--change) 65%, var(--strong));
+  background: color-mix(in srgb, var(--change) 20%, var(--paper));
+  box-shadow: inset 0 -1px var(--change);
 }
 .marks {
   position: relative;
