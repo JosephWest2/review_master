@@ -75,7 +75,12 @@ export function UsageResults(props: { locations: Locations }) {
   const [first, setFirst] = createSignal(0);
   const [room, setRoom] = createSignal(0);
   const sticky = () => room() >= 2 * height;
-  const end = () => first() + Math.ceil(room() / height) + 2 * overscan;
+  // A list following its name changes height on every scroll step.
+  // Keep the rows for one viewport mounted while the list grows and shrinks.
+  const depth = createMemo(() =>
+    Math.ceil(Math.max(room(), innerHeight) / height),
+  );
+  const end = () => first() + depth() + 2 * overscan;
   // A file can start thousands of results above this window. Include its
   // sticky label without walking through every earlier page on scroll.
   const visible = createMemo(() =>

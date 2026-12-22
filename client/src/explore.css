@@ -233,6 +233,15 @@
   bottom: auto;
   z-index: 4;
 }
+/* Keep scrolling code and a following list on separate paint layers. */
+.popover.usagePanel {
+  contain: layout;
+  will-change: transform;
+}
+.popover.usagePanel > :is(.locationHeader, .usageDeclaration),
+.popover .usageResults > div {
+  will-change: transform;
+}
 .popover .results {
   min-height: 0;
   flex: 1 1 auto;

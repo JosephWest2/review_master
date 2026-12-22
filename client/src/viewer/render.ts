@@ -10,7 +10,6 @@ import { copy, shade, sourceRange, word } from "./selection";
 import {
   type Point,
   type Selection,
-  type Source,
   selectionBounds,
   selectionContext,
   type Viewer,
@@ -157,8 +156,10 @@ export function renderCode(
   };
   // Where the last move by key, Find or a jump went. The pointer moves the
   // active row too, without pinning it.
-  let went: Source | undefined;
+  let went = options.position?.passive ? options.position.went : undefined;
   function goneTo() {
+    // Restoring a hover on a layout change is not a new destination.
+    if (went && followsMouse()) return;
     const at = destinationSpan();
     if (!at) return;
     const path = side === "base" ? (page.previous ?? page.path) : page.path;
@@ -279,6 +280,7 @@ export function renderCode(
         // Carry the viewport through layout changes without turning a
         // default row or a hover into a deliberate keyboard destination.
         passive: followsMouse(),
+        went,
         baseId: page.before?.id,
         headAnchor,
         headOffset,
@@ -1483,7 +1485,25 @@ export function renderCode(
           columns[0],
           columns[1] + 1,
         )?.getBoundingClientRect();
-      if (ink?.height) return ink;
+      if (ink?.height) {
+        if (wrap) return ink;
+        // Split lines have their own horizontal viewport, inside the gutter.
+        const view = host.getBoundingClientRect();
+        const lineView = split
+          ? node
+              ?.querySelector(`[data-side=${which}] .source`)
+              ?.getBoundingClientRect()
+          : undefined;
+        const left = Math.max(ink.left, view.left, lineView?.left ?? 0);
+        const right = Math.min(
+          ink.right,
+          view.left + host.clientWidth,
+          lineView?.right ?? innerWidth,
+          innerWidth,
+        );
+        if (right <= left) return;
+        return new DOMRect(left, ink.top, right - left, ink.height);
+      }
       const box = host.getBoundingClientRect();
       const top = box.top + heights.top(row) - host.scrollTop;
       return new DOMRect(box.left, top, 0, heights.line);

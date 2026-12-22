@@ -7,7 +7,7 @@
 // - it leaves the pane only upward, only where no band of the pane clear of
 //   the name and the destination holds its controls and first result (at
 //   most three lines of it), and by no more than those need.
-import { point } from "./navigation.mjs";
+import { horizontalLists, point } from "./navigation.mjs";
 
 const sizes = [
   [360, 300],
@@ -231,6 +231,12 @@ export async function placementProbe(page, review, window, phase, label, rates =
               await press("s");
             await page.locator(split ? ".code.split" : ".code:not(.split)").waitFor();
             if (await file.evaluate((e) => e.classList.contains("wrap"))) await press("y");
+            if (width === 900 && height === 600 && path === "locations.ts") {
+              await page.locator(".code:not(.wrap) .source").first().waitFor();
+              await horizontalLists(page, split).catch((error) => {
+                failures.push(`${context} horizontal scroll: ${error.message}`);
+              });
+            }
             await file
               .locator("[data-side=head] .source")
               .filter({ hasText: line })

@@ -1,6 +1,8 @@
 import type { Comparison, Item, Side, Target } from "./api";
+import type { Source } from "./viewer/target";
 
 export interface Position {
+  went?: Source;
   side: Side;
   line: number;
   offset?: number;

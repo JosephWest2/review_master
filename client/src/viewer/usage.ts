@@ -112,6 +112,63 @@ export function placeNavigation(
     const ink = spot();
     return !!ink && overlaps(panel.getBoundingClientRect(), ink);
   };
+  // Follow in the current box while it still fits. Measure before writing
+  // anything: re-running placement measures several intermediate widths.
+  const follow = (name: DOMRect, pane: Pane, keep: Kept) => {
+    if (
+      !panel.style.left ||
+      panel.dataset.arrow !== keep.arrow ||
+      keep.fixed ||
+      outside(pane)
+    )
+      return false;
+    const box = panel.getBoundingClientRect();
+    const beside = keep.arrow === "left";
+    const above = keep.arrow === "down";
+    const top = beside
+      ? Math.max(pane.top, name.top + keep.dy)
+      : name.bottom + 8;
+    const room = above ? name.top - 8 - pane.top : pane.bottom - top;
+    if (beside && (keep.left <= name.right || room < 200)) return false;
+    const at = first();
+    if (!at || panel.querySelector(".chosen")) return false;
+    const controls = box.height - at.list.clientHeight;
+    if (Math.min(room, box.height) < controls + at.end + 1) return false;
+    // --room is inherited by every result. Only the declaration uses it
+    // here, so leave it alone while the declaration fits at both heights.
+    const declaration = panel.querySelector(".usageDeclaration");
+    if (declaration) {
+      const rem = Number.parseFloat(
+        getComputedStyle(document.documentElement).fontSize,
+      );
+      if (
+        declaration.scrollHeight > declaration.clientHeight ||
+        room < declaration.scrollHeight + 9 * rem
+      )
+        return false;
+    }
+    const ink = spot();
+    if (
+      ink &&
+      overlaps(
+        new DOMRect(box.left, above ? pane.top : top, box.width, room),
+        ink,
+      )
+    )
+      return false;
+    const tip = beside
+      ? (name.top + name.bottom) / 2 - top
+      : (name.left + name.right) / 2 - box.left;
+    const limit = beside ? Math.min(room, box.height) : box.width;
+    if (tip > limit - 12) return false;
+    const style = panel.style;
+    if (above)
+      style.bottom = `${document.documentElement.clientHeight - name.top + 8}px`;
+    else style.top = `${top}px`;
+    style.maxHeight = `${room}px`;
+    style.setProperty("--tip", `${Math.max(12, tip)}px`);
+    return true;
+  };
   const atName = (name: DOMRect, pane: Pane) => {
     const width = definition ? 260 : 320;
     const wide = definition ? 464 : 768;
@@ -202,7 +259,7 @@ export function placeNavigation(
   const place = () => {
     frame = 0;
     if (closed || !panel.isConnected || !source) return;
-    panel.classList.add("popover");
+    if (!panel.classList.contains("popover")) panel.classList.add("popover");
     const pane = paneOf(code, source.side);
     // A file that has no size yet has nothing to place the list against.
     panel.style.visibility = code.clientHeight ? "" : "hidden";
@@ -211,6 +268,7 @@ export function placeNavigation(
     panel.classList.toggle("short", pane.bottom - pane.top < 360);
     const name = viewer()?.nameRect(source);
     const shown = name && name.bottom > pane.top && name.top < pane.bottom;
+    if (shown && kept && follow(name, pane, kept)) return;
     const seen = visible()(name);
     const layout = () => {
       if (shown && atName(name, pane)) docked = "";
