@@ -45,7 +45,7 @@ use tokio::{
 pub fn request_timeout(path: &str) -> Duration {
     let normal = Duration::from_secs(90);
     match path {
-        "/api/install_indexer" => normal + indexing::DOWNLOAD_TIMEOUT,
+        "/api/install_indexer" | "/owner/install_indexer" => normal + indexing::DOWNLOAD_TIMEOUT,
         _ => normal,
     }
 }

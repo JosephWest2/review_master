@@ -110,10 +110,7 @@ indexes and repository code are in [security.md](security.md#repository-content-
   ([#491](https://github.com/JosephWest2/review_master/issues/491)): an agent can build and
   attach one for Rust, TypeScript, JavaScript, Python and Go
   ([D38](decisions/reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon)).
-  Next: indexes over the size limit;
-  a panel in the window that shows a repository's index and offers install, build, rebuild and
-  remove (it offers a build and never starts one; a setting can make building automatic); then
-  Java, C# and C++. Keeping an index current as the tree changes is open.
+  Next are Java, C# and C++. Keeping an index current as the tree changes is open.
 - Precise answers are marked precise; the window promotes these tiers only through the offer.
 - **Go to implementation** finds implementing types, methods and subclasses. Structural
   interfaces (Go, TypeScript) need separate evidence.

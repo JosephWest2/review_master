@@ -117,7 +117,7 @@ export function Code(props: {
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
   source: (info?: FileInfo) => void;
-  report: (status: string) => void;
+  report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
   fail: (error: unknown) => void;
   ready: () => void;
@@ -367,7 +367,9 @@ export function Code(props: {
         fail: props.fail,
         report: (line, side) =>
           props.report(
-            `${language}${file.links.attached(side) ? " · SCIP" : ""} · ${side} line ${line}`,
+            `${language} · ${side} line ${line}`,
+            side,
+            file.links.attached(side),
           ),
       });
       props.viewer(viewer);

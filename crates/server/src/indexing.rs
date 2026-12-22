@@ -381,10 +381,7 @@ impl crate::Api {
                 if v["wait"] == true {
                     self.builds.settle(repo, Duration::from_secs(60)).await;
                 }
-                let indexers: Vec<_> = RECIPES
-                    .iter()
-                    .map(|r| describe(r, &release(r), &data))
-                    .collect();
+                let indexers = self.indexers();
                 let api = self.clone();
                 let (builds, parser) = tokio::task::spawn_blocking(move || {
                     let filter = (!scope.is_empty()).then_some(scope.as_str());
@@ -463,7 +460,30 @@ impl crate::Api {
         })
     }
 
+    pub(crate) fn indexers(&self) -> Vec<Value> {
+        let settings = self.settings();
+        RECIPES
+            .iter()
+            .map(|r| describe(r, &settings.value(&r.setting()), &self.directory))
+            .collect()
+    }
+
     fn indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot, live: bool) -> Vec<Value> {
+        let entries = self.snapshot_indexes(repo, snapshot, live);
+        if entries.iter().any(|e| e["state"] == "stale") {
+            self.viewer.index_changed(repo);
+        }
+        entries
+    }
+
+    // The window also reads this in response to an index change. Don't
+    // announce stale entries back to the same listener on every read.
+    pub(crate) fn snapshot_indexes(
+        &self,
+        repo: &str,
+        snapshot: &rvw_git::Snapshot,
+        live: bool,
+    ) -> Vec<Value> {
         let mut entries = vec![];
         let mut all = crate::scip::Database::all(&self.directory, repo, snapshot, None);
         for r in RECIPES {
@@ -504,7 +524,6 @@ impl crate::Api {
         if let Some(reason) = stale {
             b.state = "stale";
             b.error = Some(reason);
-            self.viewer.index_changed(&b.repo);
         } else {
             b.state = "attached";
         }
@@ -570,6 +589,8 @@ impl crate::Api {
         .map_err(|_| Error::Panic)?
         .map_err(|e| Error::Invalid(format!("Cannot read the working tree: {e:#}")))?;
         let jobs = self.builds.start(&mut builds)?;
+        // Wake open panels even for builds started outside the window.
+        self.viewer.index_changed(&builds[0].repo);
         let api = self.clone();
         tokio::spawn(async move {
             let rust_first = jobs.first().is_some_and(|(b, _)| b.language == "rust");
