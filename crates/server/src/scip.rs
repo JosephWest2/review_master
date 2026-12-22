@@ -568,7 +568,8 @@ impl<'db> File<'db> {
             .query_row("SELECT symbol FROM globals WHERE id=?", [site.sym], |r| {
                 r.get(0)
             })
-            .ok();
+            .ok()
+            .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
         let mut targets = vec![];
         let mut count = 0;
         for db in std::iter::once(self.db).chain(

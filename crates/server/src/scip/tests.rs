@@ -1960,3 +1960,93 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
     nav.api.shutdown().await;
     Ok(())
 }
+
+#[test]
+fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
+    let f = Fixture::new(&[
+        ("lib.ts", "export function find() {}\n"),
+        ("main.ts", "find()\n"),
+        ("a.py", "def find(): pass\nfind()\n"),
+    ]);
+    for (key, shared) in [
+        ("find", false),
+        ("scip . . . find().", false),
+        ("scip . library 1 find().", false),
+        ("scip npm . 1 find().", false),
+        ("scip npm  1 find().", false),
+        ("scip npm library 1 find", false),
+        ("scip npm library 1 find().", true),
+    ] {
+        f.export(
+            &[
+                doc("lib.ts", vec![record(key, true, &[0, 16, 20])]),
+                doc("main.ts", vec![record(key, false, &[0, 0, 4])]),
+            ],
+            Some("scip-typescript"),
+        )?;
+        f.export(
+            &[doc(
+                "a.py",
+                vec![
+                    record(key, true, &[0, 4, 8]),
+                    record(key, false, &[1, 0, 4]),
+                ],
+            )],
+            Some("scip-python"),
+        )?;
+        let indexes = Database::all(f.dir.path(), "project", &f.snapshot, None);
+        let indexes: Vec<_> = indexes.iter().collect();
+        for (path, line, definition) in [("main.ts", 1, "lib.ts"), ("a.py", 2, "a.py")] {
+            let file = File::at(&indexes, path, Some(line)).unwrap();
+            let (_, Answer::Jump { target, .. }) = file.lookup(line, 1, false, 0).unwrap() else {
+                panic!("missing definition for {key} in {path}");
+            };
+            assert_eq!(target.path, definition);
+            let (
+                _,
+                Answer::Matches {
+                    targets,
+                    badge: Badge::ScipUses,
+                    ..
+                },
+            ) = file.lookup(line, 1, true, 0).unwrap()
+            else {
+                panic!("missing uses for {key} in {path}");
+            };
+            let mut paths = targets.iter().map(|t| t.path).collect::<Vec<_>>();
+            paths.sort_unstable();
+            let expected = if shared {
+                vec!["a.py", "a.py", "lib.ts", "main.ts"]
+            } else {
+                vec![definition, path]
+            };
+            assert_eq!(paths, expected, "{key} from {path}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn qualification_requires_the_whole_global_symbol() {
+    for key in [
+        ". npm lib 1 find().",
+        " npm lib 1 find().",
+        "localtest npm lib 1 find().",
+        "scip npm lib 1 ",
+        "scip npm lib 1 find(invalid id).",
+        "scip npm lib 1 [find.",
+        "scip npm lib 1 (find().",
+        "scip npm lib 1 find().unfinished",
+        "scip npm lib 1 findé.",
+        "scip npm lib 1 ``.",
+        "scip npm lib 1 `find`.",
+    ] {
+        assert!(!display::name(key).is_some_and(|n| n.qualified), "{key}");
+    }
+    for key in [
+        "scip npm my  package . `lib.ts`/find(+1).",
+        "scip npm lib 1 Type#[T]find().(x)",
+    ] {
+        assert!(display::name(key).unwrap().qualified, "{key}");
+    }
+}
