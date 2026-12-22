@@ -40,7 +40,6 @@ The owner decides these.
 | Question | See |
 | --- | --- |
 | Is changing code from inside Review Master wanted? | [D14](decisions/assistant.md#d14-changing-code-from-inside-review-master) |
-| Should a plain click follow a name, as a setting to try? | [D15](decisions/reading.md#d15-pointing-not-a-cursor) |
 | Without a pointer, is a reading mode needed for off-screen rows and screen-reader key conflicts? | [D15](decisions/reading.md#d15-pointing-not-a-cursor), [#39](https://github.com/JosephWest2/review_master/issues/39) |
 | Claude Code's terms say a product must not restrict the client's sign-in; the lock-down removes provider keys. Can both hold? | [D10](decisions/assistant.md#d10-assistant-runtime) |
 | Is remote review, or review of cloud agents' work, wanted? | |
