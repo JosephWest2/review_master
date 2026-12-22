@@ -83,6 +83,16 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
   The window limits the sizes to keep both panes visible. Moving a divider updates open
   windows quietly. Changes made with `rvw config` still show an Undo notice.
+- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+  a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
+  regular file at that path with no symlinks. The system opener gets just the path.
+  To jump to the line under the pointer or the active line, set an editor command, for example
+  `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
+  except for those two substitutions. In rendered Markdown the line is the start of the last
+  pointed block still visible, otherwise the first item or row starting in view. A paragraph
+  or code fence that fills the screen uses its first source line. The line defaults to 1
+  and the path is appended if omitted.
+  `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
