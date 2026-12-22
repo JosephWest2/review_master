@@ -202,6 +202,25 @@ fn show_keeps_only_the_selected_earlier_revision() {
 }
 
 #[test]
+fn cli_annotation_needs_a_session_to_replace_or_clear_the_set() {
+    let h = Home::repo();
+    success(h.agent().output().unwrap());
+    let shot = h.owner("explore", json!({"repo":h.root.path().join("repo")}));
+    register(&h, &json!({"exploration_id":shot["exploration_id"]}), 1);
+    let notes = r#"[{"path":"f","lines":[1,1],"quote":"after","body":"note"}]"#;
+    let annotate = ["annotate", "--set", "X", "--notes", notes];
+    h.needs_session(&annotate);
+    h.rvw(&[
+        "annotate",
+        "--set",
+        "X",
+        "--notes",
+        &notes.replace("note", "updated"),
+    ]);
+    h.rvw(&["annotate", "--set", "X", "--clear"]);
+}
+
+#[test]
 fn notes_survive_restart_and_recheck_against_the_displayed_side() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

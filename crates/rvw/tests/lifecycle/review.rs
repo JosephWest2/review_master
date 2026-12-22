@@ -484,6 +484,65 @@ fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
     assert!(message.contains("--response") && message.contains("--until"));
 }
 
+impl Home {
+    // Each named command runs in a separate process with RVW_SESSION=author.
+    fn needs_session(&self, args: &[&str]) -> Value {
+        let out = self
+            .agent()
+            .env_remove("RVW_SESSION")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(
+            parse(&String::from_utf8(out.stdout).unwrap())["error"],
+            json!({"code":"invalid","message":"Supply RVW_SESSION, --session or caller to identify this session"})
+        );
+        self.rvw(args)
+    }
+}
+
+#[test]
+fn cli_claim_needs_a_session_for_follow_up_commands() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let thread = h.owner(
+        "comment",
+        json!({"review_id":review["review_id"],"revision":1,"body":"Fix it"}),
+    );
+    let id = thread["thread_id"].as_str().unwrap();
+    let claim = ["reply", id, "--claim"];
+    assert_eq!(h.needs_session(&claim)["thread"]["claimed_by"], "author");
+    assert_eq!(
+        h.needs_session(&["list", "--open-threads"])["threads"][0]["id"],
+        id
+    );
+    assert_eq!(h.rvw(&claim)["thread"]["claimed_by"], "author");
+    h.rvw(&["reply", id, "--body", "Fixed"]);
+    assert!(h.rvw(&["reply", id, "--release"])["thread"]["claimed_by"].is_null());
+}
+
+#[test]
+fn cli_submit_and_wait_need_a_session_to_skip_own_events() {
+    let h = Home::repo();
+    let review = h.needs_session(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    h.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"Fix it"}),
+    );
+    let events = h.needs_session(&["wait", id]);
+    assert_eq!(events["events"][0]["type"], "thread.created");
+}
+
+#[test]
+fn cli_retries_need_a_session_to_reuse_the_submission() {
+    let h = Home::repo();
+    let submit = ["submit", "--head", "HEAD", "--key", "retry"];
+    let first = h.needs_session(&submit);
+    assert_eq!(first, h.rvw(&submit));
+}
+
 #[test]
 fn default_sessions_keep_submissions_retries_and_claims_separate() {
     let h = Home::repo();
@@ -506,18 +565,6 @@ fn default_sessions_keep_submissions_retries_and_claims_separate() {
     let b = second.finish();
     assert_ne!(a["review_id"], b["review_id"]);
     assert_eq!(a, first.call("submit_review", submit.clone()));
-    let cli = || {
-        unnamed()
-            .args(["submit", "--head", "HEAD", "--key", "same"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    let commands = [cli(), cli()];
-    let [c, d] = commands.map(|cmd| parse(&success(cmd.wait_with_output().unwrap())));
-    assert_ne!(c["review_id"], d["review_id"]);
-    assert_ne!(a["review_id"], c["review_id"]);
-
     let id = &a["review_id"];
     let session = &h.rvw(&["status", id.as_str().unwrap()])["review"]["session"];
     let push = h.owner(

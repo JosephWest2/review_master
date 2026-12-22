@@ -370,7 +370,7 @@ impl Operation {
             }
         }
         schema["properties"]["caller"]["description"] =
-            json!("Optional session name to share work across processes.");
+            json!("Session name for work that spans calls.");
         schema
     }
 

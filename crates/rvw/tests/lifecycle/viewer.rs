@@ -516,11 +516,18 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         (&attached["skipped"], &attached["skipped_files"]),
         (&json!(0), &json!([]))
     );
+    let index = |args: &[&str]| {
+        parse(&success(
+            h.agent()
+                .env_remove("RVW_SESSION")
+                .arg("index")
+                .args(args)
+                .output()
+                .unwrap(),
+        ))
+    };
     let revision = attached["commit"].as_str().unwrap();
-    assert_eq!(
-        h.rvw(&["index", "attach", revision, "../index.scip"]),
-        attached
-    );
+    assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
     // A clean working copy can use the commit's index, a change anywhere
     // in the tree (even outside a.rs) must not carry the answer along.
     let clean = h.rvw(&["submit", "--head", "WORKTREE"]);
@@ -558,7 +565,7 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         true
     );
     assert_ne!(query(&clean["review_id"], "head")["badge"], "scip");
-    assert_eq!(h.rvw(&["index", "detach", revision])["removed"], false);
+    assert_eq!(index(&["detach", revision])["removed"], false);
 }
 
 #[test]

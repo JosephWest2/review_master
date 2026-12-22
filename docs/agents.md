@@ -42,10 +42,11 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 **Opening a project.** `show` with just `repo` (`rvw show --repo <path>`) opens the working tree
 without a comparison. If the project is already open, it keeps the reader's current view.
 
-**Sessions.** Each `rvw mcp` process and each CLI invocation gets its own session by default.
-A stable name (`RVW_SESSION`, `--session` or `caller`) keeps claims and retry keys across
-reconnections and between MCP and the command line. The agent token authenticates the caller.
-CLI settings changes without a session name are recorded as `command_line`.
+**Sessions.** The agent token authenticates the caller. Each `rvw mcp` connection gets its own
+name. On the command line, annotations, waits, `list --open-threads` and the operations
+under **Retries** need a stable name (`RVW_SESSION`, `--session` or `caller`). The same name keeps
+claims and retry keys across commands and connections. Standalone commands such as `rvw show`
+and `rvw index attach` work unnamed. Unnamed CLI settings changes are recorded as `command_line`.
 
 **Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
 withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed

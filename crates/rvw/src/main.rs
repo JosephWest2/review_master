@@ -592,7 +592,7 @@ async fn run() -> Result<ExitCode> {
             let value = if op.settings() && session.is_none() && args.get("caller").is_none() {
                 client::command_line(op, args).await?
             } else {
-                client::call(op, args, session.as_deref()).await?
+                client::call(op, args, session.as_deref(), client::Interface::Cli).await?
             };
             println!("{value}");
             if value.get("error").is_some() {

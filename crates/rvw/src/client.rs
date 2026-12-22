@@ -11,7 +11,17 @@ use tokio::{sync::OnceCell, time::timeout};
 
 static STARTED: OnceCell<()> = OnceCell::const_new();
 
-fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String> {
+pub enum Interface {
+    Cli,
+    Mcp,
+}
+
+fn identify(
+    op: &Operation,
+    args: &Value,
+    caller: Option<&str>,
+    interface: Interface,
+) -> Result<String> {
     let fields = args
         .as_object()
         .context("Expected an object of arguments")?;
@@ -23,6 +33,15 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
                 .flatten()
         })
     else {
+        // Retryable writes record a session even without a key. Sets have
+        // owners, waits renew claims, and open threads depend on the caller.
+        if matches!(interface, Interface::Cli)
+            && (op.optional.contains(&"key")
+                || matches!(op.action, Action::Annotate | Action::Wait)
+                || args["open_threads"] == true)
+        {
+            anyhow::bail!("Supply RVW_SESSION, --session or caller to identify this session");
+        }
         // One process serves one MCP connection or one CLI invocation.
         static DEFAULT: LazyLock<Result<String, getrandom::Error>> = LazyLock::new(|| {
             let mut bytes = [0; 16];
@@ -40,8 +59,13 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
     Ok(caller.to_owned())
 }
 
-pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<Value> {
-    let session = match identify(op, &args, caller) {
+pub async fn call(
+    op: &Operation,
+    args: Value,
+    caller: Option<&str>,
+    interface: Interface,
+) -> Result<Value> {
+    let session = match identify(op, &args, caller, interface) {
         Ok(name) => name,
         Err(e) => {
             return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
@@ -139,24 +163,24 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
 }
 
 #[test]
-fn tools_share_the_process_session_unless_named() {
+fn mcp_tools_share_the_process_session_unless_named() {
     use rvw_server::operations::OPERATIONS;
     use serde_json::json;
 
-    let session = identify(&OPERATIONS[0], &json!({}), None).unwrap();
+    let session = identify(&OPERATIONS[0], &json!({}), None, Interface::Mcp).unwrap();
     for op in OPERATIONS {
         assert_eq!(
-            identify(op, &json!({}), None).unwrap(),
+            identify(op, &json!({}), None, Interface::Mcp).unwrap(),
             session,
             "{}",
             op.name
         );
         assert_eq!(
-            identify(op, &json!({"caller":"named"}), None).unwrap(),
+            identify(op, &json!({"caller":"named"}), None, Interface::Mcp).unwrap(),
             "named"
         );
         assert_eq!(
-            identify(op, &json!({}), Some("explicit")).unwrap(),
+            identify(op, &json!({}), Some("explicit"), Interface::Mcp).unwrap(),
             "explicit"
         );
     }
