@@ -342,6 +342,14 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
+    // The first pairing survives revocation and expiry. Backfill its public
+    // identifier for stores paired before pairing events included a nonce.
+    tx.execute(
+        "UPDATE events SET data=json_set(data,'$.nonce',hex(randomblob(16)))
+         WHERE seq=(SELECT min(seq) FROM events WHERE review IS NULL AND scope='' AND name='browser.paired')
+         AND data->>'nonce' IS NULL",
+        [],
+    )?;
     tx.commit()?;
     Ok(())
 }
