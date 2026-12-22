@@ -18,6 +18,7 @@ import {
 } from "./actions.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
+import { diagramDeadlines } from "./diagram-deadlines.mjs";
 import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
@@ -1128,6 +1129,8 @@ async function installed(t, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
+  phase("installed diagram deadlines");
+  await diagramDeadlines(page, root, submission);
   await app.close();
   app = null;
 
@@ -1210,6 +1213,8 @@ async function installed(t, phase) {
   env.RVW_PORT = "0";
   phase("client");
   await exerciseClient(tab, rvw, root, env, phase);
+  phase("browser diagram deadlines");
+  await diagramDeadlines(tab, root, submission);
 }
 
 // Only instrument the disposable startup document. A row stream can be
