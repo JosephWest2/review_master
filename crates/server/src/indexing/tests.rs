@@ -381,7 +381,8 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     let (running, _) = builds.start_one(request()).unwrap();
     let mut cached = request();
     cached.state = "attached";
-    builds.start(&mut [cached]).unwrap();
+    builds.start(std::slice::from_mut(&mut cached)).unwrap();
+    assert_eq!(cached.state, "attached");
     let (joined, cancel) = builds.start_one(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -765,6 +766,7 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
         .await
         .unwrap();
     assert_eq!(list().await["builds"].as_array().unwrap().len(), 1);
+    std::fs::remove_file(root.join("base.json")).unwrap();
     let env = json!({"VIRTUAL_ENV":data.path().join("other")});
     let listed = api
         .indexing(

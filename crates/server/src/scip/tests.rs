@@ -435,6 +435,8 @@ fn uses_page_in_symbol_order_across_files_with_a_distinct_same_named_method() {
         assert_eq!(truncated, offset == 0);
         targets
     };
+    // Paging reads only one extra hit to decide whether to offer more.
+    assert_eq!(file.page(3, 1, true, 0).unwrap().2, LIMIT + 1);
     let mut hits = uses(0);
     assert_eq!(hits.len(), 64);
     hits.extend(uses(64));
