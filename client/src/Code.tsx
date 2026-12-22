@@ -9,6 +9,7 @@ import { request } from "./api";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
+import type { NameAction } from "./viewer/mouse";
 import { renderCode } from "./viewer/render";
 import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
@@ -91,7 +92,7 @@ export function Code(props: {
   mode: (rendered: boolean) => void;
   fail: (error: unknown) => void;
   ready: () => void;
-  follow: () => void;
+  follow: (action: NameAction) => void;
   moved: () => void;
   beginJump: () => () => void;
 }) {

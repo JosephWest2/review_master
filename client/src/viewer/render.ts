@@ -4,6 +4,7 @@ import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { markerLayer } from "./markers";
+import { type NameAction, nameClicks, wordAt } from "./mouse";
 import { element, Heights, paintRow, strip } from "./paint";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word } from "./selection";
@@ -12,6 +13,7 @@ import {
   type Selection,
   selectionBounds,
   selectionContext,
+  units,
   type Viewer,
 } from "./target";
 
@@ -51,7 +53,7 @@ interface Options {
   active?: number;
   snippet?: { side: Side; last: number };
   checkedSide?: Side;
-  follow: () => void;
+  follow: (action: NameAction) => void;
   moved: () => void;
   beginJump: () => () => void;
   fail: (e: unknown) => void;
@@ -360,6 +362,8 @@ export function renderCode(
       };
   }
   function markName() {
+    // Keep the preview for a click to reuse. The first drag update clears it.
+    if (drag && !selection && pendingClick()) return;
     const current =
       !drag && (pinned || pointer) && visible(active) ? target() : undefined;
     const sameLine = previous?.row === active && previous.side === side;
@@ -952,6 +956,34 @@ export function renderCode(
     },
     { signal },
   );
+  const pendingClick = nameClicks(host, signal, (e, action) => {
+    if (!(e.target instanceof Element) || !e.target.closest(".source")) return;
+    const p = at(e.clientX, e.clientY);
+    const cell = p && rows.data.get(p.row)?.[p.side];
+    if (!p || !cell || selectionAt(p.row)?.anchor.side === p.side) return;
+    const hit =
+      action === "search"
+        ? wordAt(cell.text, units(cell.text, p.column))
+        : rows.links.occurrence({ ...p, cell, path: page.path });
+    if (!hit) return;
+    return (up) => {
+      if (selectionAt(p.row)?.anchor.side === p.side) return;
+      const end = at(up.clientX, up.clientY);
+      if (
+        !end ||
+        end.row !== p.row ||
+        end.side !== p.side ||
+        end.column !== p.column
+      )
+        return;
+      drag = undefined;
+      cancelAnimationFrame(frame);
+      pinned = false;
+      pointer = pointerAt(up);
+      point(up.clientX, up.clientY);
+      options.follow(action);
+    };
+  });
   host.addEventListener(
     "pointerdown",
     (e) => {
@@ -963,7 +995,7 @@ export function renderCode(
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) options.follow();
+        if (at(e.clientX, e.clientY)) options.follow("definition");
         return;
       }
       if (e.shiftKey && selection?.pendingSide) return;
@@ -1027,6 +1059,7 @@ export function renderCode(
   host.addEventListener(
     "lostpointercapture",
     () => {
+      if (!drag) return;
       drag = undefined;
       cancelAnimationFrame(frame);
       if (pointer) point(pointer.x, pointer.y);

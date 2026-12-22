@@ -414,6 +414,88 @@ async function readingPosition(page) {
   });
 }
 
+export async function mouseNames(page) {
+  const press = (key) => page.keyboard.press(key);
+  const twice = () => point(page, "twice(local)", "twice");
+  const selected = () =>
+    page.evaluate(() => Array.from(CSS.highlights.get("selection") ?? [], String).join(""));
+  const panel = page.locator(".locations");
+  const [x, y] = await twice();
+  await page.mouse.down();
+  await page.mouse.move(x + 24, y, { steps: 3 });
+  await page.mouse.up();
+  assert.ok(await selected());
+  assert.equal(await page.locator(".banner").count(), 0);
+  await page.evaluate(() => {
+    document.addEventListener("contextmenu", (e) => {
+      document.body.dataset.menu = e.defaultPrevented ? "taken" : "native";
+      e.preventDefault();
+    });
+  });
+  const right = async (coords, expected) => {
+    await page.evaluate(() => delete document.body.dataset.menu);
+    await page.mouse.click(...coords, { button: "right" });
+    await page.locator(`body[data-menu="${expected}"]`).waitFor();
+  };
+  await right([x + 5, y], "native");
+  await page.mouse.click(x + 5, y);
+  assert.equal(await selected(), "");
+  assert.equal(await panel.count(), 0);
+  await right(await moveToName(page, "twice(local)", "(", "head"), "native");
+  await right(await twice(), "taken");
+  await panel
+    .filter({ hasText: "Where used · twice" })
+    .locator(".results button")
+    .first()
+    .waitFor();
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await page.mouse.click(...(await twice()));
+  await page.locator(".row.active .source").filter({ hasText: "function twice" }).first().waitFor();
+  await page.goBack();
+  await page.locator(".row.active .source").filter({ hasText: "twice(local)" }).first().waitFor();
+  await page.mouse.click(...(await point(page, "obj.find", "find")));
+  await panel.locator(".results button").first().waitFor();
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  const bind = async (value) => {
+    const loaded = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") &&
+        r.request().postDataJSON().keys?.includes("viewer.left_click"),
+    );
+    await page.evaluate(async (value) => {
+      const { owner } = await import("/session.js");
+      const result = await owner("change_settings", {
+        changes: [{ key: "viewer.left_click", value }],
+      });
+      if (!result.ok) throw Error(await result.text());
+    }, value);
+    await (await loaded).finished();
+  };
+  try {
+    await bind("search");
+    await page.mouse.click(...(await twice()));
+    await page.locator(".findBar").filter({ hasText: "2 / 2" }).waitFor();
+    await press("Escape");
+    await bind("none");
+    await page.mouse.dblclick(...(await twice()));
+    assert.equal(await selected(), "twice");
+    await page.mouse.click(x, y);
+  } finally {
+    await bind(undefined);
+  }
+}
+
+async function selectWord(page, x, y) {
+  await page.keyboard.down("Alt");
+  try {
+    await page.mouse.dblclick(x, y);
+  } finally {
+    await page.keyboard.up("Alt");
+  }
+}
+
 export async function followNames(page) {
   const press = (key) => page.keyboard.press(key);
   const marked = (name) =>
@@ -535,7 +617,8 @@ export async function followNames(page) {
     const peeked = page.locator(".peek .excerpt code").filter({ hasText: "function twice" });
     await peeked.waitFor();
     await hover(await textBox(peeked, "twice"));
-    await press("f");
+    await page.mouse.down({ button: "middle" });
+    await page.mouse.up({ button: "middle" });
     await page.waitForFunction(() => {
       const match = CSS.highlights.get("current-match")?.values().next().value;
       const row = match?.startContainer.parentElement?.closest(".row");
@@ -552,8 +635,11 @@ export async function followNames(page) {
     await page.locator(".peek").waitFor({ state: "detached" });
     // In a comparison, f makes the pointed line's occurrence current on
     // either side: removed, added, and both columns of an unchanged line.
-    const currentAt = async (y, name = "local") => {
-      await press("f");
+    const currentAt = async (y, name = "local", middle = false) => {
+      if (middle) {
+        await page.mouse.down({ button: "middle" });
+        await page.mouse.up({ button: "middle" });
+      } else await press("f");
       const handle = await page.waitForFunction(
         ({ y, name }) => {
           const match = CSS.highlights.get("current-match")?.values().next().value;
@@ -598,7 +684,7 @@ export async function followNames(page) {
     await page.locator(".code.split .row").first().waitFor();
     for (const side of ["head", "base"]) {
       const [, y] = await point(page, "twice(local)", "local", side);
-      assert.equal(await currentAt(y), "4 / 4");
+      assert.equal(await currentAt(y, "local", true), "4 / 4");
     }
     await press("s");
     await page.locator(".code:not(.split) .row").first().waitFor();
@@ -704,7 +790,7 @@ export async function followNames(page) {
     assert.equal(await banner.textContent(), "Scoped · head · line 3");
     await page.locator(".item.current").filter({ hasText: "main.ts" }).waitFor();
     await press("b");
-    await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
+    await selectWord(page, ...(await point(page, "math.compute", "compute")));
     await moveToName(page, "math.compute", "local", "head");
     assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await press("g");
@@ -818,7 +904,7 @@ export async function followNames(page) {
       await closeList.waitFor({ state: "hidden" });
       assert.deepEqual(await readingPosition(page), before);
     }
-    await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
+    await selectWord(page, ...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
     await moveToName(page, "math.compute", "local", "head");
     assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
@@ -1657,7 +1743,7 @@ export async function visibleDestinations(page, review, window) {
         const name = await point(page, "math.compute", "compute");
         // A selection opens the list without a preview to inherit.
         if (selected) {
-          await page.mouse.dblclick(...name);
+          await selectWord(page, ...name);
           await page.locator(".signature").waitFor({ state: "hidden" });
         }
         await press("w");
@@ -1901,7 +1987,7 @@ export async function visibleDestinations(page, review, window) {
     await visible(51);
     await open(1280, 840, true);
     await press("Escape");
-    await page.mouse.dblclick(...(await point(page, "tally(16)", "tally")));
+    await selectWord(page, ...(await point(page, "tally(16)", "tally")));
     await moveToName(page, "tally(16)", "args", "head");
     assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
     await press("w");
@@ -2143,7 +2229,8 @@ export async function lateAnswers(page, review) {
     await page.locator(".peek").filter({ hasText: "return value + 2" }).waitFor();
     assert.equal(await page.locator(".locations").count(), 0);
     await page.keyboard.press("Escape");
-    await page.mouse.dblclick(
+    await selectWord(
+      page,
       ...(await page.evaluate(() => {
         const rect = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
         return [rect.x + rect.width / 2, rect.y + rect.height / 2];
