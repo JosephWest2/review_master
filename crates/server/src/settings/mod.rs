@@ -49,6 +49,10 @@ impl Snapshot {
     pub fn number(&self, key: &str) -> usize {
         self.view().number(key)
     }
+    pub(crate) fn editor(&self) -> Vec<String> {
+        serde_json::from_value(self.view().value("editor.command"))
+            .expect("validated editor command")
+    }
     pub fn text(&self, key: &str) -> String {
         self.view().value(key).as_str().unwrap_or_default().into()
     }

@@ -716,7 +716,14 @@ export function renderCode(
     }
     announce();
   }
+  // The viewer draws its own selection, so the browser won't clear Peek's.
+  function clearPeekSelection() {
+    const text = document.getSelection();
+    if (text?.anchorNode?.parentElement?.closest(".peek"))
+      text.removeAllRanges();
+  }
   function selectLines(anchor: Point, end: number) {
+    clearPeekSelection();
     openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
@@ -973,6 +980,7 @@ export function renderCode(
       pinned = false;
       blank = false;
       e.preventDefault();
+      clearPeekSelection();
       focus();
       host.setPointerCapture(e.pointerId);
       active = p.row;

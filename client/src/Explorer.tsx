@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
 import { Icon } from "./Icon";
+import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
 import type { FileInfo } from "./viewer/rows";
 
@@ -135,6 +136,7 @@ export function Explorer(props: {
   bind: (actions: ExplorerActions) => void;
   first: (path: string) => void;
 }) {
+  let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
   const [expanded, setExpanded] = createSignal(true);
   const [panel, setPanel] = createSignal(false);
@@ -162,12 +164,24 @@ export function Explorer(props: {
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
   const flat = createMemo(() => {
     const result: Branch[] = [];
-    function visit(node: Branch) {
-      result.push(node);
+    function visit(first: Branch, depth: number) {
+      // Keep the repository root separate. A later page may add siblings,
+      // so fold only the displayed rows, leaving the source tree intact.
+      let node = first;
+      while (depth && node.children.size === 1) {
+        const child = node.children.values().next().value;
+        if (!child || child.file) break;
+        node = child;
+      }
+      if (node === first && node.depth === depth) result.push(node);
+      else {
+        const name = node.path.slice(first.path.length - first.name.length);
+        result.push({ ...node, name, depth });
+      }
       if (!node.file && opened(node))
-        for (const child of node.children.values()) visit(child);
+        for (const child of node.children.values()) visit(child, depth + 1);
     }
-    visit(root());
+    visit(root(), 0);
     return result;
   });
   function scroll(i: number) {
@@ -216,6 +230,13 @@ export function Explorer(props: {
       if (revealed !== path) reveal(path);
     });
   });
+  const filtering = () => expanded() && panel();
+  function showFilter(show: boolean) {
+    setExpanded(true);
+    setPanel(show);
+    if (show) includeField.focus();
+    else filterButton.focus();
+  }
   onMount(() => {
     const observer = new ResizeObserver(() => {
       setHeight(tree.clientHeight);
@@ -245,11 +266,7 @@ export function Explorer(props: {
           tree.focus();
         });
       },
-      filter: () => {
-        setExpanded(true);
-        setPanel(true);
-        includeField.focus();
-      },
+      filter: () => showFilter(true),
     });
   });
   createEffect(() => {
@@ -453,21 +470,28 @@ export function Explorer(props: {
         <button
           type="button"
           class="filter"
-          aria-expanded={panel()}
-          onClick={() => {
-            setExpanded(true);
-            setPanel(!panel());
-            if (panel()) includeField.focus();
-          }}
+          ref={filterButton}
+          aria-expanded={filtering()}
+          onClick={() => showFilter(!filtering())}
         >
-          <Icon name="filter" />
+          <Icon name={filtering() ? "close" : "filter"} />
           Filter{" "}
           <Show when={count()}>
             <b>{count()}</b>
           </Show>
         </button>
       </div>
-      <div class="filters" hidden={!expanded() || !panel()}>
+      <fieldset
+        class="filters"
+        aria-label="File filters"
+        hidden={!filtering()}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && !e.isComposing) {
+            e.preventDefault();
+            showFilter(false);
+          }
+        }}
+      >
         <label>
           Include
           <input
@@ -531,7 +555,7 @@ export function Explorer(props: {
             Clear
           </button>
         </div>
-      </div>
+      </fieldset>
       <Show
         when={expanded() && (filtered() || more() || warning() || failure())}
       >
@@ -583,7 +607,6 @@ export function Explorer(props: {
                   aria-level={node.depth + 1}
                   aria-expanded={node.file ? undefined : opened(node)}
                   aria-selected={!!here()}
-                  title={node.path || props.scope}
                   style={{
                     top: `${size() * row()}px`,
                     "padding-left": `${0.8 + Math.min(node.depth, 10) * 0.9}rem`,
@@ -600,7 +623,14 @@ export function Explorer(props: {
                   <svg class="treeIcon" aria-hidden="true">
                     <use href={`#file-icon-${treeIcon(node)}`} />
                   </svg>
-                  <span class="cut">{node.name}</span>
+                  <span
+                    class="cut"
+                    onPointerEnter={(e) =>
+                      nameTip(e.currentTarget, node.path || props.scope)
+                    }
+                  >
+                    {node.name}
+                  </span>
                   <Show when={node.file?.items.length}>
                     <span role="img" class="dot" aria-label="On reading list" />
                   </Show>

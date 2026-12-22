@@ -19,24 +19,9 @@ use std::{
 // Keep agent credentials out of the detached daemon.
 fn daemon_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.env_clear();
-    for key in [
-        "HOME",
-        "PATH",
-        "RVW_PORT",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "USER",
-        "LOGNAME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
-    ] {
-        if let Some(value) = env::var_os(key) {
-            command.env(key, value);
-        }
+    rvw_server::desktop_environment(&mut command);
+    if let Some(port) = env::var_os("RVW_PORT") {
+        command.env("RVW_PORT", port);
     }
     command
 }
@@ -97,6 +82,9 @@ fn operation(
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
         }
+        if field == "until" {
+            arg = arg.value_name("actionable|push|response|any");
+        }
         if field == "state" {
             arg = arg.help("Set the state to addressed, declined, resolved or open (reopen)");
         }
@@ -153,7 +141,7 @@ fn operation(
             ]));
     }
     if op.action == Action::Wait {
-        cmd = cmd.arg(flag("response"));
+        cmd = cmd.arg(flag("response").conflicts_with("until"));
     }
     cmd
 }
