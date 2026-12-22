@@ -29,7 +29,7 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## The launcher, queue and history
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
-- `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
+- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   filter by repository or blocking, and search; each entry shows who asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Reopen one as you left it, or close a review yourself.
@@ -72,6 +72,10 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   reviews waiting on the repository and any repository reading list.
 - A comparison shows the whole file with changes inline and changed words marked; it can also be
   split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
+- Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
+  `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
+  The old side uses its own path, commit and line numbers. A snapshot without a commit says
+  `WORKTREE`. To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed

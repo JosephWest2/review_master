@@ -476,18 +476,26 @@ Count all three.`,
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
   await find(".split .base .word").filter({ hasText: "100" }).waitFor();
-  async function copied(value) {
+  async function copied(value, key = "Control+c") {
     await page.evaluate(() => {
       window.copied = undefined;
     });
-    await press("Control+c");
+    await press(key);
     await page.waitForFunction((expected) => window.copied === expected, value);
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  const plan = join(repo, "src/plan.rs");
+  await find(".toolbar .path").click();
+  await find(".toolbar .path").filter({ hasText: "Copied" }).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), plan);
+  // Moving away from the highlighted word must not change its side.
+  await copied(`${plan}:1 @ ${base}`, "l");
   await press("y");
   await find(".code.wrap.split .head .word").dblclick();
   await copied("200");
+  await press("Escape");
+  await copied(`${plan}:1 @ ${head}`, "l");
   await press("y");
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
@@ -609,6 +617,12 @@ Count all three.`,
   assert.equal(await find("#row-1199").getAttribute("aria-posinset"), "1200");
   assert.equal(await find("#row-1199").getAttribute("aria-setsize"), "1200");
   await copied(text);
+  run(rvw, ["config", "set", "viewer.reference_format=with_text"]);
+  try {
+    await copied(`${join(repo, "src/rows.txt")}:1-1200 @ ${head}\n${text}`, "l");
+  } finally {
+    run(rvw, ["config", "unset", "viewer.reference_format"]);
+  }
   await press("ArrowUp");
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
@@ -678,6 +692,8 @@ Count all three.`,
     await find(".code:visible, .document:visible").focus();
     await press("d");
   };
+  await include.press("l");
+  assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
   await contains.fill("E");
   await lacks.fill("aFtEr");
@@ -823,7 +839,7 @@ Count all three.`,
   await find(".messages > div")
     .filter({ hasText: /browser:.*review.undo_ms/ })
     .waitFor();
-  await button("Launcher").click();
+  await press("Shift+l");
   await find(".resolved").click();
   const reviewed = find(".entry").filter({ hasText: "Autumn harvest" });
   const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });

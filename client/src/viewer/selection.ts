@@ -1,7 +1,10 @@
+import { type Revision, request, type View } from "../api";
 import type { Rows } from "./rows";
 import {
   type Point,
+  rangeText,
   type Selection,
+  selectedRange,
   selectedText,
   selectionBounds,
   units,
@@ -87,18 +90,61 @@ export function copy(
   selection: Selection,
   fail: (e: unknown) => void,
 ) {
-  const text = selectedText(rows, selection);
+  writeClipboard(selectedText(rows, selection)).catch(fail);
+}
+
+export async function writeClipboard(text: Promise<string>) {
   // Give the browser the promise while the user gesture is still active.
   const clipboard = navigator.clipboard;
-  const done =
-    typeof ClipboardItem === "undefined"
-      ? text.then((value) => clipboard.writeText(value))
-      : clipboard.write([
-          new ClipboardItem({
-            "text/plain": text.then(
-              (value) => new Blob([value], { type: "text/plain" }),
-            ),
-          }),
-        ]);
-  done.catch(fail);
+  return typeof ClipboardItem === "undefined"
+    ? text.then((value) => clipboard.writeText(value))
+    : clipboard.write([
+        new ClipboardItem({
+          "text/plain": text.then(
+            (value) => new Blob([value], { type: "text/plain" }),
+          ),
+        }),
+      ]);
+}
+
+export function fullPath(root: string, path: string) {
+  return `${root.replace(/\/$/, "")}/${path}`;
+}
+
+export async function reference(
+  root: string,
+  payload: Revision["payload"],
+  rows: Rows,
+  selection: Selection,
+) {
+  const range = await selectedRange(rows, selection);
+  if (!range) throw Error("No source lines selected on this side.");
+  const page = await rows.ready;
+  const {
+    side,
+    lines: [first, last],
+  } = range;
+  const path = side === "base" ? (page.previous ?? page.path) : page.path;
+  const { review_id, base_revision, exploration_id } = rows.input;
+  let snapshot = payload[side];
+  if (side === "base" && base_revision && !exploration_id) {
+    const view = await request<View>("get_review", {
+      review_id,
+      revision: base_revision,
+    });
+    snapshot = view.revision.payload.head;
+  }
+  if (!snapshot) throw Error("Cannot identify this snapshot.");
+  const location = `${fullPath(root, path)}:${first === last ? first : `${first}-${last}`} @ ${snapshot.commit ?? "WORKTREE"}`;
+  const { settings } = await request<{ settings: { value: string }[] }>(
+    "get_setting",
+    { setting: "viewer.reference_format" },
+  );
+  if (settings[0].value !== "with_text") return location;
+  const text = await rangeText(rows, {
+    ...range,
+    columns: undefined,
+    ending: false,
+  });
+  return `${location}\n${text}`;
 }

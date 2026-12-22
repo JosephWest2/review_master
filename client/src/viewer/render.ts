@@ -1457,6 +1457,19 @@ export function renderCode(
     focus,
     target,
     selected,
+    referenceSelection() {
+      // A highlight survives moving the pointer away from it.
+      if (selection) return selection;
+      const row = visible(active) ? active : heights.row(host.scrollTop);
+      const data = rows.data.get(row);
+      const point: Point = {
+        row,
+        side:
+          row === active && data?.[side] ? side : data?.head ? "head" : "base",
+        column: 1,
+      };
+      return { anchor: point, focus: point, whole: true };
+    },
     position,
     context,
     change,

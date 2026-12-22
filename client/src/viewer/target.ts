@@ -45,6 +45,7 @@ export interface Viewer {
   commands(): Command[];
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;
+  referenceSelection(): Selection;
   position(): Position | undefined;
   context(refresh: () => void): object;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
@@ -203,6 +204,13 @@ export async function selectedText(
 ): Promise<string> {
   const range = await selectedRange(rows, selection);
   if (!range) return "";
+  return rangeText(rows, range);
+}
+
+export async function rangeText(
+  rows: Rows,
+  range: NonNullable<Awaited<ReturnType<typeof selectedRange>>>,
+) {
   const { side, lines, columns } = range;
   let { start, end } = range;
   // Recover context hidden between hunks in the continuous layout.
