@@ -371,6 +371,8 @@ impl Grammar {
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
+            java_derived: vec![],
+            java_cases: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
@@ -509,6 +511,23 @@ impl Grammar {
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
+            }
+            if self == Grammar::Java
+                && let Some(supertypes) = java_supertypes(node, source)
+            {
+                let supertypes = supertypes
+                    .into_iter()
+                    .map(|t| intern(&mut pool, t))
+                    .collect();
+                out.java_derived.push((range(node), supertypes));
+            }
+            if self == Grammar::Java && node.kind() == "switch_label" {
+                let mut cursor = node.walk();
+                (out.java_cases).extend(
+                    (node.named_children(&mut cursor))
+                        .filter(|c| c.kind() == "identifier")
+                        .map(|c| c.start_byte() as u32),
+                );
             }
             // Error recovery can drop a namespace or invent a qualifier.
             if self == Grammar::Cpp && !tree.root_node().has_error() {
@@ -2145,6 +2164,47 @@ fn simple(s: &str) -> &str {
         .next()
         .unwrap_or("")
 }
+/// The supertypes a Java class, interface, enum or record names, or the
+/// type an anonymous class extends. None for any other node.
+fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
+    let k = node.kind();
+    let types = if k == "object_creation_expression" {
+        node.named_children(&mut node.walk())
+            .find(|c| c.kind() == "class_body")?;
+        node.child_by_field_name("type").into_iter().collect()
+    } else if ty(k) {
+        let mut types = Vec::new();
+        for clause in node.children(&mut node.walk()) {
+            if !matches!(
+                clause.kind(),
+                "superclass" | "super_interfaces" | "extends_interfaces"
+            ) {
+                continue;
+            }
+            for t in clause.named_children(&mut clause.walk()) {
+                if t.kind() == "type_list" {
+                    types.extend(t.named_children(&mut t.walk()));
+                } else {
+                    types.push(t);
+                }
+            }
+        }
+        if types.is_empty() {
+            return None;
+        }
+        types
+    } else {
+        return None;
+    };
+    let text = |mut t: Node<'_>| {
+        if t.kind() == "generic_type" {
+            t = t.named_child(0).unwrap_or(t);
+        }
+        let text = &src[t.byte_range()];
+        if text.len() > 512 { "" } else { text }
+    };
+    Some(types.into_iter().map(text).collect())
+}
 fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     let k = node.kind();
     if ty(k) {
@@ -2873,9 +2933,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             } else {
                 "argument"
             }),
-            ("scoped_identifier" | "scoped_type_identifier", "name") => Some("path"),
-            // A qualified type's final component is not a simple imported name.
+            // A Java qualified name keeps its qualifier, `a.b` in `a.b.C`.
+            // Its first part is a simple name.
+            ("scoped_identifier", "name") if self.grammar == Grammar::Java => Some("scope"),
+            ("scoped_type_identifier", _)
+                if self.grammar == Grammar::Java && self.node.start_byte() == p.start_byte() =>
+            {
+                None
+            }
             ("scoped_type_identifier", _) if self.grammar == Grammar::Java => Some(""),
+            ("scoped_identifier" | "scoped_type_identifier", "name") => Some("path"),
             ("qualified_name" | "relative_name", _) if self.grammar == Grammar::Php => Some(""),
             ("token_tree", _)
                 if self
@@ -2906,7 +2973,15 @@ impl<'t, 's> Site<'_, 't, 's> {
                     | "scoped_type_identifier"
                     | "qualified_type"
             );
-            n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
+            let qualifier = if k == "scoped_type_identifier" && self.grammar == Grammar::Java {
+                p.named_child(0)
+                    .map(|q| q.byte_range())
+                    .filter(|r| r.len() <= 512)
+                    .map(|r| &self.source[r])
+            } else {
+                field_text(p, key, self.source)
+            };
+            n.receiver = Some(intern(pool, qualifier.unwrap_or("")));
         }
         // `$count` in `Counter::$count` is a static property, not a variable.
         if self.grammar == Grammar::Php
