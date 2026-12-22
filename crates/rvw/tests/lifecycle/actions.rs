@@ -104,6 +104,10 @@ fn context_drops_old_details_until_the_viewer_reports_the_new_snapshot() {
     assert_eq!(ready["target"]["text"], "price third");
     assert_eq!(ready["selection"]["start"]["line"], 2);
     assert_eq!(ready["visible"]["head"], json!([1, 2]));
+    assert_eq!(
+        h.rvw(&["show", "--repo", "."])["snapshot"],
+        ready["snapshot"]
+    );
 }
 
 #[test]
@@ -195,6 +199,25 @@ fn show_keeps_only_the_selected_earlier_revision() {
     let mut mismatched = show("--compare", "main")["snapshot"].clone();
     mismatched["base_revision"] = json!(1);
     h.owner_status("viewer_notes", json!({"snapshot":mismatched}), 400);
+}
+
+#[test]
+fn cli_annotation_needs_a_session_to_replace_or_clear_the_set() {
+    let h = Home::repo();
+    success(h.agent().output().unwrap());
+    let shot = h.owner("explore", json!({"repo":h.root.path().join("repo")}));
+    register(&h, &json!({"exploration_id":shot["exploration_id"]}), 1);
+    let notes = r#"[{"path":"f","lines":[1,1],"quote":"after","body":"note"}]"#;
+    let annotate = ["annotate", "--set", "X", "--notes", notes];
+    h.needs_session(&annotate);
+    h.rvw(&[
+        "annotate",
+        "--set",
+        "X",
+        "--notes",
+        &notes.replace("note", "updated"),
+    ]);
+    h.rvw(&["annotate", "--set", "X", "--clear"]);
 }
 
 #[test]
@@ -301,6 +324,36 @@ fn launch_handle(page: &Path) -> String {
         .next()
         .unwrap()
         .to_owned()
+}
+
+#[test]
+fn show_opens_a_project_by_path_alone() {
+    for stdio in [true, false] {
+        let h = launch_fixture(r#"/bin/cp "$1" "$HOME/opened""#);
+        let root = h.root.path();
+        let mut cmd = h.agent();
+        cmd.env_remove("RVW_SESSION").env("PATH", root);
+        let shown = if stdio {
+            let mut mcp = Mcp::spawn(cmd);
+            mcp.send(
+                "tools/call",
+                json!({"name":"show","arguments":{"repo":root.join("repo")}}),
+            );
+            let reply = mcp.receive();
+            assert_eq!(reply["isError"], false, "{reply}");
+            reply["structuredContent"].clone()
+        } else {
+            parse(&success(
+                cmd.args(["show", "--repo", "."]).output().unwrap(),
+            ))
+        };
+        assert_eq!(shown["opening"], true, "{shown}");
+        assert_eq!(shown["view"], launch_handle(&root.join("opened")));
+        assert_eq!(shown["at"], "working-tree");
+        assert_eq!(shown["compare"], "none");
+        assert_eq!(shown["locations"], json!([]));
+        assert_eq!(h.refused(&["show", "--tour"])["code"], "invalid");
+    }
 }
 
 #[test]

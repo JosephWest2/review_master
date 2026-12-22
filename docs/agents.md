@@ -27,7 +27,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
 | Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
-| Read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
+| Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
 | Attach or remove a prebuilt SCIP index for a snapshot | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
 | Build and attach an index; follow or stop a build | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
 | Fetch or delete a language's indexer | `install_indexer`, `remove_indexer` | `rvw index install`, `remove` |
@@ -55,10 +55,14 @@ caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CE
 
 ## Rules across tools
 
-**Sessions.** A session is a name an agent chooses so its work hangs together; the agent token is
-what authenticates. Use one stable name, so claims and keys survive reconnecting and moving between
-MCP and the command line. Settings
-commands run from the command line without a session are recorded as `command_line`.
+**Opening a project.** `show` with just `repo` (`rvw show --repo <path>`) opens the working tree
+without a comparison. If the project is already open, it keeps the reader's current view.
+
+**Sessions.** The agent token authenticates the caller. Each `rvw mcp` connection gets its own
+name. On the command line, annotations, waits, `list --open-threads` and the operations
+under **Retries** need a stable name (`RVW_SESSION`, `--session` or `caller`). The same name keeps
+claims and retry keys across commands and connections. Standalone commands such as `rvw show`
+and `rvw index attach` work unnamed. Unnamed CLI settings changes are recorded as `command_line`.
 
 **Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
 withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed
