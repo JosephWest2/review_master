@@ -15,11 +15,13 @@ function group() {
   const pins = new Map<
     HTMLElement,
     {
+      source?: Source;
       name: () => DOMRect | undefined;
       measure: (name: DOMRect | undefined, others: DOMRect[]) => () => void;
     }
   >();
   let frame = 0;
+  const batch = { pins, place, schedule, scrolling: false };
   function place() {
     cancelAnimationFrame(frame);
     frame = 0;
@@ -31,12 +33,26 @@ function group() {
         names.filter((n, j): n is DOMRect => j !== i && !!n?.width),
       ),
     );
+    batch.scrolling = false;
     for (const apply of changes) apply();
   }
-  function schedule() {
+  function schedule(event?: Event) {
+    const target = event?.target;
+    if (target instanceof HTMLElement && target !== event?.currentTarget) {
+      const cell = target.closest<HTMLElement>("[data-side]");
+      const line = Number(cell?.querySelector(".number")?.textContent);
+      const side = cell?.dataset.side;
+      if (
+        ![...pins.values()].some(
+          ({ source }) => source?.line === line && source.side === side,
+        )
+      )
+        return;
+    }
+    if (event) batch.scrolling = true;
     if (!frame) frame = requestAnimationFrame(place);
   }
-  return { pins, place, schedule };
+  return batch;
 }
 const groups = new WeakMap<HTMLElement, ReturnType<typeof group>>();
 
@@ -209,7 +225,7 @@ export function placeNavigation(
     const rows = definition || full ? at.end + 1 : wanted(at.list);
     let height = box.height;
     if (Math.min(room, height) < controls + rows) {
-      if (definition || beside || dx) return false;
+      if (definition || beside) return false;
       // Above and below have the same width. Compare both heights without
       // laying out the list again. Switch sides only to fit or gain a row.
       const other = above ? lower : upper;
@@ -282,11 +298,19 @@ export function placeNavigation(
   const atName = (name: DOMRect, pane: Pane) => {
     const width = definition || others.length ? 260 : 320;
     const wide = definition ? 464 : 768;
+    // The space above the name can still win with a jump at its top.
+    const ink = spot();
     const at = (keep?: Kept) =>
       placeCard(
         panel,
         name,
-        pane,
+        keep?.arrow === "down" &&
+          ink &&
+          ink.bottom < name.top &&
+          ink.right > keep.left &&
+          ink.left < keep.left + keep.width
+          ? { ...pane, top: Math.max(pane.top, ink.bottom + 4) }
+          : pane,
         source?.excerpt
           ? () => Infinity
           : others.length
@@ -383,6 +407,12 @@ export function placeNavigation(
     if (free()) return avoid;
     put(docked === "top" ? "bottom" : "top");
     if (free()) return avoid;
+    const band = freeBand(pane, avoid);
+    fill(band[0], Math.min(h, band[1] - band[0]));
+    return avoid;
+  };
+
+  const freeBand = (pane: Pane, avoid: DOMRect[]) => {
     let band = [pane.top, pane.top];
     let from = pane.top;
     for (const r of [...avoid, new DOMRect(0, pane.bottom + 4, 0, 0)].sort(
@@ -392,9 +422,15 @@ export function placeNavigation(
       if (to - from > band[1] - band[0]) band = [from, to];
       from = Math.max(from, r.bottom + 4);
     }
-    fill(band[0], Math.min(h, band[1] - band[0]));
-    return avoid;
+    return band;
   };
+  const upperEdge = (pane: Pane, avoid: DOMRect[]) =>
+    Math.min(
+      pane.bottom,
+      ...avoid
+        .filter((r) => r.bottom > pane.top - 6)
+        .map((r) => Math.max(r.top, pane.top - 6) - 4),
+    );
 
   const measure = (name: DOMRect | undefined, rest: DOMRect[]) => {
     others = rest;
@@ -420,7 +456,36 @@ export function placeNavigation(
       if (apply) return apply;
     }
     if (dx) kept = undefined;
-    return () => layoutPanel(pane, short, name, !!shown);
+    if (!batch.scrolling) return () => layoutPanel(pane, short, name, !!shown);
+
+    // A scroll frame never tries placements. Keep the existing width and
+    // dock clear of the moving names. Reconsider on the first idle frame.
+    schedule();
+    const box = panel.getBoundingClientRect();
+    const avoid = [spot(), visible()(name), ...others].filter(
+      (r): r is DOMRect => !!r && r.right > box.left && r.left < box.right,
+    );
+    if (!panel.dataset.arrow && !avoid.some((r) => overlaps(box, r)))
+      return () => {};
+    let [top, end] = freeBand(pane, avoid);
+    const at = first();
+    if (at && end - top < box.height - at.list.clientHeight + at.end) {
+      const edge = upperEdge(pane, avoid);
+      if (edge - 6 > end - top) {
+        end = edge;
+        top = Math.max(6, end - box.height);
+      }
+    }
+    return () => {
+      panel.dataset.arrow = "";
+      Object.assign(panel.style, {
+        translate: "",
+        bottom: "",
+        left: `${box.left}px`,
+        top: `${top}px`,
+        maxHeight: `${Math.max(0, end - top)}px`,
+      });
+    };
   };
   const layoutPanel = (
     pane: Pane,
@@ -444,13 +509,9 @@ export function placeNavigation(
     // the pane, by as much as they need.
     if (avoid && clipped()) {
       // Extend the same band docking tried, above every name it avoids.
-      const top = Math.max(code.getBoundingClientRect().top, 0);
-      const ends = avoid
-        .filter((r) => r.bottom > top)
-        .map((r) => Math.max(r.top, top) - 4);
       pane.top = Math.max(
         6,
-        Math.min(pane.top, Math.min(pane.bottom, ...ends) - need()),
+        Math.min(pane.top, upperEdge(pane, avoid) - need()),
       );
       layout();
     }
@@ -494,15 +555,17 @@ export function placeNavigation(
   };
   // A cursor move, Find match or opened result is a new destination. The
   // list moves off it.
-  const moved = () => {
+  const moved = (jump: boolean) => {
     queueMicrotask(() => {
       if (closed) return;
-      inView();
-      going = true;
+      if (jump) inView();
+      else kept = undefined;
+      going ||= jump;
       place();
     });
   };
   pins.set(panel, {
+    source,
     name: nameRect,
     measure,
   });
@@ -510,7 +573,7 @@ export function placeNavigation(
   // A new size places the list afresh.
   let size = "";
   const observer = new ResizeObserver(() => {
-    const now = `${surface.clientWidth} ${surface.clientHeight}`;
+    const now = `${code.clientWidth} ${code.clientHeight} ${track?.clientWidth}`;
     if (size && now !== size) kept = undefined;
     size = now;
     schedule();

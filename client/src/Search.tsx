@@ -216,7 +216,9 @@ function NavigationPanel(
       pinned = undefined;
       if (!position) return;
       createEffect(
-        on([props.viewer, l.landed], () => position.moved(), { defer: true }),
+        on([props.viewer, l.landed], ([, id], previous) => {
+          if (previous) position.moved(id !== previous[1]);
+        }),
       );
       onCleanup(position.destroy);
     }),

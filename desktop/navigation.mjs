@@ -52,6 +52,7 @@ export function codeFixture(root, env, rvw) {
   pins[48] = `// ${"detail ".repeat(100)}`;
   file("invoice.ts", pins.join("\n"));
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
+  calls[24] = "            tally(25);";
   calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
   file("uses.ts", `import { compute } from './lib';\n${"compute(1);\n".repeat(67)}`);
@@ -2129,7 +2130,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.locator(".code:not(.split) .source").first().waitFor();
     await horizontalLists(page, false);
     await openFile(1280, 900, false, "locations.ts");
-    await sideways(page);
+    await sideways(page, !window);
     // Opened in a short pane, the list stays inside it.
     await open(520, 300, false);
     await placed("locations.ts", "tally(2)");
@@ -2808,7 +2809,7 @@ export async function horizontalLists(page, split) {
 }
 
 // Keep the name in view while moving it past both edges of the original card.
-async function sideways(page) {
+async function sideways(page, measure) {
   const file = page.locator(".code");
   const line = "tally(36)";
   const panel = page.locator(".usagePanel");
@@ -2867,6 +2868,12 @@ async function sideways(page) {
     await aimed(panel);
     await scroll(start);
     await aimed(panel);
+    if (measure && side === "head") {
+      const opposite = file.locator('[data-side="base"] .source').filter({ hasText: line });
+      await scrollLayouts(page, opposite, true, 4, true);
+      await scrollLayouts(page, scroller, true, 4);
+      await aimed(panel);
+    }
     // A sliver at the outer edge is narrower than the arrow's corner inset.
     await scroll(split ? original.left - view.x - view.width + 7 : original.right - view.x - 7);
     assert.equal(await panel.getAttribute("data-arrow"), "");
@@ -2923,30 +2930,160 @@ async function pinSettings(page, limit, rows) {
 
 // In Chrome, compare the same scroll with and without a following list.
 // Allow one layout for the resized list per frame and rounding at the ends.
-async function followingLayouts(page) {
+// Count layouts between consecutive scroll events. The first idle frame
+// may choose a fresh placement, so it isn't part of a scrolling frame.
+async function scrollLayouts(page, target, sideways, step, unrelated = false) {
+  await frames(page);
   const cdp = await page.context().newCDPSession(page);
-  const count = async () => {
-    const { metrics } = await cdp.send("Performance.getMetrics");
-    return metrics.find((m) => m.name === "LayoutCount").value;
-  };
-  const scroll = async (sideways = false) => {
-    await frames(page);
-    const start = await count();
-    await page.locator(".code").evaluate(async (code, sideways) => {
-      const start = code.scrollTop;
-      for (let i = 1; i <= 40; i++) {
-        await new Promise(requestAnimationFrame);
-        const step = 20 - Math.abs(20 - i);
-        if (sideways) code.scrollLeft = step * 4;
-        else code.scrollTop = start + step * 10;
-        if (i === 20 && sideways && code.scrollLeft < 79) throw Error("No horizontal scroll");
-      }
-    }, sideways);
-    await frames(page);
-    return (await count()) - start;
-  };
+  const events = [];
+  cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
   try {
-    await cdp.send("Performance.enable");
+    await cdp.send("Tracing.start", { categories: "devtools.timeline" });
+    await target.evaluate(
+      async (el, { sideways, step, unrelated }) => {
+        const key = sideways ? "scrollLeft" : "scrollTop";
+        const start = el[key];
+        const panels = [...document.querySelectorAll(".usagePanel")];
+        let reads = 0;
+        if (unrelated) {
+          for (const panel of panels) {
+            panel.getBoundingClientRect = function () {
+              reads++;
+              return Element.prototype.getBoundingClientRect.call(this);
+            };
+          }
+        }
+        try {
+          for (let i = 1; i <= 40; i++) {
+            await new Promise(requestAnimationFrame);
+            const next = start + (20 - Math.abs(20 - i)) * step;
+            el[key] = next;
+            if (Math.abs(el[key] - next) > 1) throw Error(`Expected to scroll ${key}`);
+          }
+          await new Promise(requestAnimationFrame);
+          if (reads) throw Error(`Unrelated scroll measured ${reads} panels`);
+        } finally {
+          if (unrelated) for (const panel of panels) delete panel.getBoundingClientRect;
+        }
+      },
+      { sideways, step, unrelated },
+    );
+    const done = new Promise((resolve) => cdp.once("Tracing.tracingComplete", resolve));
+    await cdp.send("Tracing.end");
+    await done;
+  } finally {
+    await cdp.detach();
+  }
+  const scrolls = events.filter(
+    (e) => e.name === "EventDispatch" && e.args.data?.type === "scroll" && e.dur,
+  );
+  assert.ok(scrolls.length >= 40, "missing scroll events");
+  const layouts = events.filter(
+    (e) =>
+      e.name === "Layout" &&
+      e.tid === scrolls[0].tid &&
+      e.ts >= scrolls[0].ts &&
+      e.ts < scrolls.at(-1).ts &&
+      e.dur,
+  ).length;
+  // At most one layout per frame on top of the reader's own work.
+  // Main with one pin measured up to 2.5 vertically and 3 horizontally.
+  const limit = unrelated ? 0 : Math.ceil((sideways ? 3 : 2.5) * 39);
+  assert.ok(layouts <= limit, JSON.stringify({ sideways, step, layouts, limit }));
+  await frames(page);
+  return layouts;
+}
+
+async function dragSplit(page, by) {
+  const edge = page.getByRole("separator", { name: "Left diff width" });
+  const box = await edge.boundingBox();
+  const x = box.x + box.width / 2,
+    y = box.y + box.height - 45;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + by, y, { steps: 8 });
+  await page.mouse.up();
+  await page.mouse.move(10, 10);
+  await frames(page);
+}
+
+// Restoring the viewer isn't a jump. A new layout gets the same side
+// and as many whole uses as a list opened there from scratch.
+async function freshLists(page, file) {
+  const panel = page.locator(".usagePanel");
+  const press = (key) => page.keyboard.press(key);
+  const open = async () => {
+    await point(page, "tally(25)", "tally");
+    await press("w");
+    await panel.locator(".results button").first().waitFor();
+    await page.mouse.move(10, 10);
+    await frames(page);
+  };
+  const placed = () =>
+    panel.evaluate((el) => {
+      const list = el.querySelector(".results");
+      const box = list.getBoundingClientRect();
+      const rows = [...list.querySelectorAll("button")].filter((button) => {
+        const r = button.getBoundingClientRect();
+        return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+      });
+      return { arrow: el.dataset.arrow, rows: rows.length };
+    });
+  for (const rows of [30, 8]) {
+    const compare = async (event) => {
+      await frames(page);
+      const before = await placed();
+      await press("Escape");
+      await panel.waitFor({ state: "detached" });
+      await open();
+      const fresh = await placed();
+      assert.deepEqual(before, fresh, JSON.stringify({ rows, event, before, fresh }));
+    };
+    await page.setViewportSize({ width: 1440, height: 870 });
+    await pinSettings(page, 3, rows);
+    await open();
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    await compare("split");
+    await press("y");
+    await compare("wrap");
+    await press("y");
+    await compare("unwrap");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await compare("resize");
+    await dragSplit(page, -155);
+    await compare("wider");
+    await dragSplit(page, 155);
+    await compare("narrower");
+    if (rows === 30) {
+      const long = file.locator('[data-side="head"] .source').filter({ hasText: "tally(16)" });
+      await scrollLayouts(page, long, true, 4, true);
+      // This time there really is a jump. Shorten the upper candidate
+      // just enough to clear it instead of taking one row below the name.
+      await press("Control+g");
+      await page.getByLabel("Line number").fill("1");
+      await press("Enter");
+      await file.locator('.row.active[data-row="0"]').waitFor();
+      await frames(page);
+      const state = await placed();
+      assert.ok(state.arrow === "down" && state.rows >= 8, JSON.stringify(state));
+      const first = await nameBox(file, "function tally", "function", "head");
+      assert.ok((await panel.boundingBox()).y >= first.bottom - 1);
+    }
+    await press("Escape");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+  }
+}
+
+async function followingLayouts(page) {
+  const file = page.locator(".code");
+  const scroll = (sideways = false) => scrollLayouts(page, file, sideways, sideways ? 4 : 10);
+  const size = page.viewportSize();
+  try {
+    await freshLists(page, file);
+    await page.setViewportSize(size);
+    await frames(page);
     await page.mouse.move(10, 10);
     const baseline = await scroll();
     await point(page, "tally(25)", "tally");
@@ -3013,12 +3150,48 @@ async function followingLayouts(page) {
       three.vertical <= one.vertical + 3 && three.horizontal <= one.horizontal + 3,
       JSON.stringify({ one, three }),
     );
-    for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
-    // A single list in a narrow split has to move between above and
-    // below. Crossing the middle may shorten it, without trial layouts.
-    const size = page.viewportSize();
-    const file = page.locator(".code");
+    await file.evaluate((el) => {
+      el.scrollLeft = 420;
+    });
+    await frames(page);
+    assert.ok(await panel.evaluateAll((nodes) => nodes.every((el) => !el.dataset.arrow)));
+    await scroll();
+    await scroll(true);
+    await file.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+    // Narrowing the pane by either route leaves at least the middle
+    // list docked. The outer two can point away from the other names.
+    const docked = () =>
+      panel.evaluateAll(
+        (nodes) =>
+          nodes.length === 3 &&
+          nodes.some((el) => !el.dataset.arrow) &&
+          nodes.every(
+            (el) =>
+              el.getBoundingClientRect().top >=
+              document.querySelector(".code").getBoundingClientRect().top,
+          ),
+      );
+    await page.keyboard.press("s");
+    await page.locator(".code.split").waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await frames(page);
+    await dragSplit(page, 155);
+    assert.ok(await docked());
+    await scroll();
+    await dragSplit(page, -155);
     await page.setViewportSize({ width: 960, height: 900 });
+    await frames(page);
+    assert.ok(await docked());
+    await scroll();
+    const long = file.locator('[data-side="head"] .source').filter({ hasText: "tally(16)" });
+    await scrollLayouts(page, long, true, 4, true);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
+    await page.keyboard.press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    // Start clear of the settings notices before narrowing the split.
+    await page.setViewportSize(size);
     await frames(page);
     await point(page, "tally(25)", "tally");
     await page.keyboard.press("w");
@@ -3026,6 +3199,8 @@ async function followingLayouts(page) {
     await page.mouse.move(10, 10);
     await page.keyboard.press("s");
     await page.locator(".code.split").waitFor();
+    // Crossing the middle may shorten the list, without trial layouts.
+    await page.setViewportSize({ width: 960, height: 900 });
     for (const wrap of [false, true]) {
       if (wrap) await page.keyboard.press("y");
       await frames(page);
@@ -3051,14 +3226,13 @@ async function followingLayouts(page) {
     await page.keyboard.press("Escape");
     await page.keyboard.press("y");
     await page.keyboard.press("s");
-    await page.setViewportSize(size);
-    await file.evaluate((el) => {
-      el.scrollTop = 0;
-    });
-    await frames(page);
   } finally {
-    await cdp.detach();
+    await page.setViewportSize(size);
   }
+  await file.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await frames(page);
 }
 
 // The parser's uses, opened from the keyboard with no card to inherit.
@@ -3664,6 +3838,23 @@ async function smallPins(page, review, window) {
       }),
     );
     assert.deepEqual(whole, [true, true, true], JSON.stringify({ width, whole }));
+    if (!window) {
+      assert.ok(
+        await panels.evaluateAll((nodes) =>
+          nodes.every(
+            (el) =>
+              !el.dataset.arrow &&
+              el.getBoundingClientRect().top <
+                document.querySelector(".code").getBoundingClientRect().top,
+          ),
+        ),
+      );
+      await scrollLayouts(page, file, false, 2);
+      for (const side of ["head", "base"]) {
+        const other = file.locator(`.row[data-row="48"] [data-side="${side}"] .source`);
+        await scrollLayouts(page, other, true, 4, true);
+      }
+    }
   }
   for (let i = 0; i < 3; i++) await press("Escape");
 }
