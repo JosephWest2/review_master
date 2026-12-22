@@ -53,6 +53,10 @@ milliseconds unless a row says otherwise.
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
   or misses recorded.
+- With a SCIP index built by `rvw index build` on rust-analyzer `adef9486`, resolving and
+  encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
+  after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
+  case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
 - Resolve on large test files, repeated passes after a full index, median / p95: EF Core 9.0.0
   `PropertyEntryTest.cs` (4,890 lines) 11.1 / 11.5, kubernetes `scheduling_queue_test.go`
   (12,715) 15.2 / 16.3, django `admin_views/tests.py` (9,245) 17.6 / 17.9, rust-analyzer
