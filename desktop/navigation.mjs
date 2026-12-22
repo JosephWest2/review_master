@@ -2839,6 +2839,18 @@ async function sideways(page) {
     assert.equal(await panel.getAttribute("data-arrow"), "");
     await page.keyboard.press("Escape");
     const near = await name();
+    if (side === "base") {
+      assert.ok(
+        await source.evaluate(
+          (el, y) => {
+            const x = el.getBoundingClientRect().right - 1;
+            return el.contains(document.elementFromPoint(x, y));
+          },
+          (near.top + near.bottom) / 2,
+        ),
+        "the split divider covered the last pixel of source",
+      );
+    }
     await page.mouse.move(view.x + (split ? view.width - 4 : 4), (near.top + near.bottom) / 2);
     assert.equal(await hover.getAttribute("data-arrow"), "");
     await page.mouse.move(10, 10);

@@ -75,7 +75,7 @@ export function Divider(props: {
     const edge = handle.getBoundingClientRect();
     const unit = panel ? 1 : (vertical ? box.width : box.height) / 100;
     const initial = vertical
-      ? edge.left + edge.width / 2 - box.left
+      ? edge.left + (panel ? edge.width / 2 : 0) - box.left
       : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
     let { min, max } = pane;
     if (panel) {

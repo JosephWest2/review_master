@@ -698,6 +698,11 @@ main {
   background:
     linear-gradient(var(--edge), var(--edge)) center / 1px 100% no-repeat;
 }
+/* Keep the hit area on the gutter side of the split, clear of source text. */
+:where(.splitTrack) .divider {
+  inset: 0 auto 0 100%;
+  background-position: left;
+}
 .panelEdge {
   width: 6px;
   left: calc(var(--panel-size) - 3px);
