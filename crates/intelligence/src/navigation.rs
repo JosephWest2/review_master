@@ -149,8 +149,16 @@ struct Documentation {
     lines: Option<Box<str>>,
 }
 
+#[derive(Clone, Copy)]
+enum JavaAccess {
+    Private,
+    Package,
+    PublicOrProtected,
+}
+
 #[derive(Clone)]
 struct Definition {
+    java_access: JavaAccess,
     pos: u32,
     kind: Kind,
     scope: std::ops::Range<u32>,

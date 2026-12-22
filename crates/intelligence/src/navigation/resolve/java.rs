@@ -351,21 +351,46 @@ impl Index {
         around.sort_by_key(|(r, ..)| std::cmp::Reverse(r.start));
         let mut result = None;
         'levels: for (r, ..) in around {
-            let (mut found, mut seen, mut pending) = (Vec::new(), HashSet::new(), vec![(f, r)]);
-            while let Some((o, range)) = pending.pop() {
-                found.extend(
-                    (o.named(&n.name))
-                        .filter(|d| d.kind == Kind::Type && member_of(o, d, range))
-                        .map(|d| (o, d)),
-                );
+            let (mut found, mut seen) = (Vec::new(), HashSet::new());
+            let mut pending = vec![(f, r, true)];
+            'walk: while let Some((o, range, same_package)) = pending.pop() {
+                for d in (o.named(&n.name)).filter(|d| d.kind == Kind::Type && !d.local) {
+                    // The nearest body includes anonymous classes and excludes
+                    // the member type's own header.
+                    let at = o.symbols.names[d.pos as usize].byte;
+                    let owner = (o.symbols.java_derived.iter())
+                        .rfind(|(r, body, _)| *body <= at && at < r.end);
+                    if owner.map(|(r, ..)| r) != Some(range) {
+                        continue;
+                    }
+                    if !std::ptr::eq(range, r)
+                        && match d.java_access {
+                            JavaAccess::Private => true,
+                            JavaAccess::Package => !same_package,
+                            JavaAccess::PublicOrProtected => false,
+                        }
+                    {
+                        continue 'walk;
+                    }
+                    found.push((o, d));
+                }
                 // A type's own member types hide those it inherits.
                 if !found.is_empty() && range == r {
                     break;
                 }
                 for s in supertypes(o, range) {
-                    match self.java_type(o, range.start, s) {
-                        TypeRef::Found(t, d) => enqueue(&mut pending, &mut seen, vec![(t, d)]),
-                        _ => break 'levels,
+                    let TypeRef::Found(t, d) = self.java_type(o, range.start, s) else {
+                        break 'levels;
+                    };
+                    let at = t.symbols.names[d.pos as usize].byte;
+                    if let Some(parent) = innermost(t, at)
+                        && seen.insert((t.path.as_str(), parent.start))
+                    {
+                        if seen.len() > 64 {
+                            break 'levels;
+                        }
+                        let same = same_package && t.symbols.package == f.symbols.package;
+                        pending.push((t, parent, same));
                     }
                 }
             }
