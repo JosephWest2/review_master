@@ -32,7 +32,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
-- `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
+- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
   asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
@@ -88,6 +88,13 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
+- Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
+  `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
+  A drag out of Peek copies only the source lines selected inside it. Stopping at the start
+  of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
+  or the pointed or first visible block. The old side uses its own path, commit and line
+  numbers. A snapshot without a commit says `WORKTREE`.
+  To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
 - A comparison shows the whole file with changes inline. By default, red underlines mark removed
   words and green underlines mark additions. You can split the view, show changes only, or
   wrap lines. Reviews open in `viewer.default_layout`.
@@ -101,8 +108,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   or code fence that fills the screen uses its first source line. The line defaults to 1
   and the path is appended if omitted.
   `rvw config unset editor.command` restores the system opener.
-- The strip on the right maps the file: green for changes, amber for requested ranges, and marks
-  for comments and annotations. Click to jump, drag to scroll.
+- Amber bars to the left of the line numbers mark reading list ranges. The scroll bar shows
+  each range from first line to last on the left, changes in green on the right, and marks for
+  comments and annotations. Click an amber range to jump to its first line, or drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
