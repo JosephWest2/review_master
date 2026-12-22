@@ -594,10 +594,17 @@ main {
   color: var(--ink);
 }
 .path {
+  display: grid;
   padding: 0;
   min-width: 5rem;
   font-weight: 500;
   text-align: left;
+}
+:where(.path) > span {
+  grid-area: 1 / 1;
+}
+.path .concealed {
+  visibility: hidden;
 }
 .segment {
   border: 1px solid var(--line);
@@ -605,6 +612,10 @@ main {
   overflow: hidden;
   gap: 0;
   flex: none;
+}
+.segment button[aria-pressed="true"] {
+  background: var(--highlight);
+  box-shadow: inset 0 -2px var(--blue);
 }
 .segment button {
   padding: 0.22rem 0.7rem;
@@ -789,11 +800,39 @@ main {
 .split .sign {
   max-width: 18%;
 }
+.sign:has(.removed) {
+  width: auto;
+  min-width: 2rem;
+  white-space: nowrap;
+}
+.sign .removed {
+  color: var(--deleted, var(--red));
+  font-size: 0.8rem;
+  line-height: 1.56rem;
+}
+.removed.before::before,
+.removed.after::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--deleted, var(--red));
+  pointer-events: none;
+}
+.removed.before::before {
+  top: 0;
+}
+.removed.after::after {
+  bottom: 0;
+}
 :root[data-diff-signs="off"] .sign {
   color: transparent;
 }
-.cell.range .sign {
-  box-shadow: inset -2px 0 var(--amber);
+:where(.cell.range) .number:first-child {
+  box-shadow: inset 4px 0 var(--amber);
+}
+.currentRange .sign:has(.removed) {
+  padding-right: 8px;
 }
 .cell.currentRange .sign {
   box-shadow: inset -5px 0 var(--blue);
@@ -913,7 +952,7 @@ main {
 .marks {
   position: relative;
   flex: none;
-  width: 1.35rem;
+  width: max(30px, 2.25rem);
   background: var(--panel);
   cursor: pointer;
   overflow: hidden;
@@ -1444,9 +1483,6 @@ textarea {
   }
   footer > button:nth-child(n + 4) {
     display: none;
-  }
-  .marks {
-    width: 1.1rem;
   }
   .path {
     max-width: 100%;

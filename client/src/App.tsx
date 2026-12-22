@@ -55,6 +55,7 @@ import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { type FileInfo, query } from "./viewer/rows";
+import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
 type Panel =
@@ -139,6 +140,7 @@ export function App() {
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
+  const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
   const [changes, setChanges] = createSignal(false);
   const [wrap, setWrap] = createSignal(
@@ -208,8 +210,25 @@ export function App() {
       !place()?.target?.missing &&
       painted() !== snapshot(),
   );
+  // A base destination overrides New only for this visit, not the next file.
+  const [baseVisit, setBaseVisit] = createSignal(false);
+  const showingNew = () => newOnly() && !baseVisit();
+  const showingSplit = () => (newOnly() ? baseVisit() : split());
+  function arrive(next: Place) {
+    const base = next.range
+      ? next.range.side === "base"
+      : !!next.target?.base_lines?.length;
+    setBaseVisit(base);
+    if (base && (newOnly() || next.item)) setChanges(false);
+    setPlace(next);
+  }
   const layout = () => ({
-    layout: split() ? ("split" as const) : ("unified" as const),
+    layout:
+      compared() && showingNew()
+        ? ("new" as const)
+        : showingSplit()
+          ? ("split" as const)
+          : ("unified" as const),
     changes_only: compared() && changes(),
   });
   const input = createMemo(() => {
@@ -241,6 +260,10 @@ export function App() {
     () => active() || (!!view() && !review()),
     refresh,
     fail,
+    (path, lines) => {
+      if (newOnly() && compared() && snapshot().base_revision === undefined)
+        visit(snapshot(), { target: { path, base_lines: [lines] } });
+    },
   );
   function setting(event: Notice) {
     const panes = sizes.filter((pane) =>
@@ -433,6 +456,7 @@ export function App() {
       badge: atDestination ? arrival()?.badge : undefined,
       changes: changes(),
       split: split(),
+      newOnly: newOnly(),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -465,15 +489,37 @@ export function App() {
       setDisplay();
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
-      setPlace(next);
+      if (next.newOnly !== undefined) setNewOnly(next.newOnly);
+      arrive(next);
     });
     remember(next, initial);
   }
   function go(item: Item, itemJump = true) {
+    const { review_id, revision, base_revision } = snapshot();
+    if (
+      item.target.base_lines?.length &&
+      review_id &&
+      base_revision !== undefined
+    ) {
+      void open({ ...itemPlace({ review_id, revision }, item), itemJump });
+      return;
+    }
     move({ ...itemPlace(snapshot(), item), itemJump });
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
+  }
+  function showLayout(splitView: boolean) {
+    preserve(() => {
+      setNewOnly(false);
+      setSplit(splitView);
+    });
+  }
+  function showNew(value: boolean) {
+    preserve(() => {
+      setBaseVisit(false);
+      setNewOnly(value);
+    });
   }
   function preserve(action: () => void) {
     const here = place();
@@ -631,6 +677,7 @@ export function App() {
               badge: route.badge,
               changes: route.changes,
               split: route.split,
+              newOnly: route.newOnly,
             }
           : target
             ? itemPlace(snapshot, target)
@@ -655,10 +702,12 @@ export function App() {
         document.activeElement?.classList.contains("code") === true;
       batch(() => {
         if (layoutSetting) {
+          setNewOnly(layoutSetting === "new");
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
         }
         if (next.changes !== undefined) setChanges(next.changes);
+        if (next.newOnly !== undefined) setNewOnly(next.newOnly);
         if (next.split !== undefined) setSplit(next.split);
         setShot(exploration);
         setPending();
@@ -668,7 +717,7 @@ export function App() {
         setExpanded(false);
         setReady(false);
         if (seq === undefined) session.navigate(next);
-        setPlace(next);
+        arrive(next);
         setLauncher(completed(data.entry));
         setSummary(false);
         closePanel();
@@ -845,6 +894,7 @@ export function App() {
       target,
       position,
       split: split(),
+      newOnly: newOnly(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
@@ -901,6 +951,7 @@ export function App() {
     path,
     viewer,
     compared,
+    showingNew,
     locations,
     () => {
       setRendered(false);
@@ -994,6 +1045,15 @@ export function App() {
   }
   async function check(item: Item, read: boolean, advance = false) {
     if (checking) return;
+    if (
+      read &&
+      item.target.base_lines?.length &&
+      !item.target.missing &&
+      (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
+    ) {
+      go(item);
+      return;
+    }
     const here = place();
     checking = true;
     try {
@@ -1043,6 +1103,35 @@ export function App() {
   }
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
+  }
+  const [copied, setCopied] = createSignal<string>();
+  let copyId = 0;
+  let copyTimer: number | undefined;
+  onCleanup(() => clearTimeout(copyTimer));
+  const showCopied = () => copied() === fullPath(scope(), path() ?? "");
+  function copyLocation(withReference: boolean) {
+    const file = path();
+    if (!file) return reveal();
+    const full = fullPath(scope(), file);
+    const id = ++copyId;
+    setCopied();
+    let text: Promise<string>;
+    if (withReference) {
+      const v = viewer();
+      const data = payload();
+      const doc = display()?.document;
+      const rows = v?.rows ?? doc?.rows;
+      if (!rows || !data) return;
+      text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
+    } else text = Promise.resolve(full);
+    writeClipboard(text)
+      .then(() => {
+        if (id !== copyId) return;
+        setCopied(full);
+        clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => setCopied(), 1500);
+      })
+      .catch(fail);
   }
   const [editorPath, setEditorPath] = createSignal<string>();
   const [editorReason, setEditorReason] = createSignal("Select a file first");
@@ -1097,8 +1186,14 @@ export function App() {
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
       {
-        name: "Reviews and repositories",
+        name: "Copy line reference",
         key: "l",
+        enabled: !!viewer() || documentMode(),
+        run: () => copyLocation(true),
+      },
+      {
+        name: "Reviews and repositories",
+        key: "Shift-l",
         run: () => setLauncher(true),
       },
       {
@@ -1194,7 +1289,13 @@ export function App() {
       {
         name: "Toggle split",
         key: "s",
-        run: () => preserve(() => setSplit(!split())),
+        run: () => showLayout(!showingSplit()),
+        enabled: compareOn,
+      },
+      {
+        name: "Toggle new side only",
+        key: "u",
+        run: () => showNew(!showingNew()),
         enabled: compareOn,
       },
       {
@@ -1567,9 +1668,15 @@ export function App() {
                     type="button"
                     class="path cut"
                     title={path()}
-                    onClick={() => reveal()}
+                    aria-live="polite"
+                    onClick={() => copyLocation(false)}
                   >
-                    {path()?.split("/").join(" / ") ?? "Files"}
+                    <span class="cut" classList={{ concealed: showCopied() }}>
+                      {path()?.split("/").join(" / ") ?? "Files"}
+                    </span>
+                    <Show when={showCopied()}>
+                      <span>Copied</span>
+                    </Show>
                   </button>
                   <Show when={review()}>
                     <select
@@ -1635,24 +1742,41 @@ export function App() {
                     <div class="segment">
                       <button
                         type="button"
-                        aria-pressed={!split()}
-                        onClick={() => preserve(() => setSplit(false))}
+                        aria-pressed={!newOnly() && !split()}
+                        onClick={() => showLayout(false)}
                       >
                         Unified
                       </button>
                       <button
                         type="button"
-                        aria-pressed={split()}
-                        onClick={() => preserve(() => setSplit(true))}
+                        aria-pressed={showingSplit()}
+                        onClick={() => showLayout(true)}
                       >
                         Split
                       </button>
                       <button
                         type="button"
-                        aria-pressed={changes()}
-                        onClick={() => preserve(() => setChanges(!changes()))}
+                        aria-pressed={showingNew()}
+                        title="New only (u)"
+                        onClick={() => showNew(true)}
                       >
-                        {changes() ? "Whole file" : "Changes only"}
+                        New only
+                      </button>
+                    </div>
+                    <div class="segment">
+                      <button
+                        type="button"
+                        aria-pressed={!changes()}
+                        onClick={() => preserve(() => setChanges(false))}
+                      >
+                        Whole file
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={changes()}
+                        onClick={() => preserve(() => setChanges(true))}
+                      >
+                        Changes only
                       </button>
                     </div>
                   </Show>
@@ -1876,7 +2000,9 @@ export function App() {
                         });
                     }}
                   >
-                    <Show when={viewer()?.rows.page?.base.lines}>
+                    <Show
+                      when={!showingNew() && viewer()?.rows.page?.base.lines}
+                    >
                       <select name="side" aria-label="Line side">
                         <Show when={viewer()?.rows.page?.head.lines}>
                           <option value="head" selected>

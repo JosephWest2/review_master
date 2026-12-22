@@ -29,8 +29,9 @@
   width: var(--first-gutter);
 }
 .threadMarks .marker {
-  width: 52%;
-  left: 2px;
+  /* Leave the amber range at pixels 5–9 clickable. Split the rest with notes. */
+  left: 11px;
+  width: calc(50% - 6px);
   height: 5px;
   transform: translateY(-50%);
 }

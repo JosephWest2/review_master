@@ -19,6 +19,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
 | Listen for pushed code in reviews | `wait_for_feedback` with `until: "push"` | `rvw wait <review> --until push` |
+| Listen for pushed code during exploration | `wait_for_feedback` with `repo` and `until: "push"` | `rvw wait --repo <path> --until push` |
 | Take back a review | `withdraw_review` | `rvw withdraw` |
 | Record the reader's choice, close, or both | `record_review_decision` | `rvw decide` |
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
@@ -28,6 +29,8 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
 | Attach or remove a prebuilt SCIP index for a snapshot | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
+| Build and attach an index; follow or stop a build | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
+| Fetch or delete a language's indexer | `install_indexer`, `remove_indexer` | `rvw index install`, `remove` |
 | Find settings; change or unset several in one batch | `find_settings`, `change_settings` | `rvw config search`, `set` |
 | Get one setting, list settings, unset one | none: use `find_settings` with `keys` or `modified`, and `change_settings` with no value | `rvw config get`, `list`, `unset` |
 | Settings registry, change log, undo; what agents are told | none | `rvw config schema`, `log`, `undo`; `rvw guidance show` |
@@ -36,6 +39,19 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Install, uninstall, browser sessions, serve, stop, open, the MCP server | none: done by a person or script | `rvw install`, `uninstall`, `sessions [revoke]`, `serve`, `stop`, `open`, `mcp` |
 
 A new operation goes into `crates/server/src/operations.rs` and into this table.
+
+Opening a path with `rvw .` reports navigation before the window or browser handoff.
+`get_context`, `show` and `annotate` return the same information in `navigation` on both
+interfaces. Each entry names a language with an indexer and says whether an index is attached
+to the displayed snapshot. Without one, `guidance.navigation` explains the working-tree
+build and its cost. A tool missing from the caller's path and its usual install directory
+appears in `missing` with its remedy in `supply`.
+
+A Rust build reuses an index only when its saved tree and the hashes of inputs outside the
+tree still match. If inputs change while indexing, `list_indexers` reports a failed build.
+Build again once the files settle. A cached result for the same repository leaves any running
+build visible to `list_indexers` and `cancel_index_build`. Both install and build use the
+caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CERT_FILE` when set.
 
 ## Rules across tools
 
@@ -81,13 +97,19 @@ reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
 
-**Listening for pushes.** Watch the review or submitting session. A push is a
+**Listening for pushes.** Watch the repository for standalone exploration, or the
+review or submitting session for review feedback. These feeds are separate. A push is a
 `thread.created` event with `thread.comments[0].push` set. The question is its `body`.
-The selection is `thread.original.quote`, with path, side, lines and any columns in
-`thread.original.data` and the revision in `thread.revision`. With no question, explain
-the selection. Several listeners may see it. Claim `thread.id` before or with the answer
+With no question, explain the selection. Several listeners may see it.
+Claim `thread.id` before or with the answer
 (`rvw reply <thread> --claim --body …` or `reply_to_thread` with `claim: true` and `body`)
 so one answer appears beside the code.
+
+`thread.original.quote` is the selection. `thread.original.source` gives the saved
+path, side, lines, any columns, commit and file content ID. A working tree or plain
+directory has a null commit. The checkout may have changed since the reader opened it.
+For a review, `thread.original.data` locates the same text on `thread.revision`, which
+can differ from the custom comparison the reader saw. Older pushes lack `source`.
 
 Keep listening after replies and timeouts with the returned cursor. A first wait includes
 earlier pushes, even ones sent while nobody was listening. Check for an existing answer
@@ -124,7 +146,8 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Limit | Value or setting | What happens |
 | --- | --- | --- |
 | A line to `rvw mcp`, a command's `--input` | 2 MiB | The line gets a parse error and the shim reads on; the command fails |
-| A call | 90 s | The call fails; a write that timed out has an unknown outcome, so retry it with its key |
+| An explicit indexer install | 10 min for the download plus the usual 90 s per call | `rvw index install` and `install_indexer` wait for the verified installation. A timed-out request cannot publish a release later. |
+| Other calls | 90 s | The call fails. A write that timed out has an unknown outcome, so retry it with its key |
 | A held wait | `server.wait_ms` | Returns `timed_out: true` with the same cursor |
 | Events per wait | 100 | `more: true`; wait again at once |
 | Every wait slot busy | `server.retry_ms` | The wait returns nothing new after that pause; wait again |
@@ -137,3 +160,5 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
+| The indexer's process group | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
+| Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |

@@ -78,21 +78,53 @@ impl Api {
         at: String,
         file: Option<std::path::PathBuf>,
     ) -> Result<Value> {
-        let viewer = self.viewer.clone();
-        let permit = viewer
+        let permit = self
+            .viewer
             .importing
             .clone()
             .try_acquire_owned()
             .map_err(|_| invalid("Another SCIP import is in progress"))?;
+        self.import(permit, scope, at, file, None).await
+    }
+
+    /// Attach a built index to the working tree as it is now, after any
+    /// import already running.
+    pub(crate) async fn attach_built(
+        &self,
+        scope: String,
+        file: std::path::PathBuf,
+        inputs: crate::scip::Inputs,
+    ) -> Result<Value> {
+        let permit = self.viewer.importing.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| Error::Panic)?;
+        self.import(permit, scope, "WORKTREE".into(), Some(file), Some(inputs))
+            .await
+    }
+
+    async fn import(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        scope: String,
+        at: String,
+        file: Option<std::path::PathBuf>,
+        inputs: Option<crate::scip::Inputs>,
+    ) -> Result<Value> {
+        let viewer = self.viewer.clone();
         let code = self.code.clone();
         let directory = self.directory.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
             let snapshot = reader.snapshot(&at).map_err(read_error)?;
-            let result =
-                crate::scip::change(&directory, &scope, &reader, &snapshot, file.as_deref())
-                    .map_err(|e| invalid(format!("{e:#}")));
+            let result = crate::scip::change(
+                &directory,
+                &scope,
+                &reader,
+                &snapshot,
+                file.as_deref(),
+                inputs.as_ref(),
+            )
+            .map_err(|e| invalid(format!("{e:#}")));
             if let Ok(value) = &result
                 && value["removed"] != false
             {

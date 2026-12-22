@@ -69,7 +69,16 @@ export function renderCode(
   options: Options,
 ): Viewer {
   const { total } = page;
-  const split = page.comparison && rows.input.layout === "split";
+  const split =
+    page.comparison &&
+    rows.input.layout === "split" &&
+    page.base.lines > 0 &&
+    page.head.lines > 0;
+  const rowLayout = split
+    ? "split"
+    : page.comparison && rows.input.layout === "unified"
+      ? "unified"
+      : "single";
   const { wrap } = options;
   const controller = new AbortController();
   const { signal } = controller;
@@ -329,17 +338,17 @@ export function renderCode(
       selection: range instanceof Promise ? null : range,
     };
   }
+  function highlighted(s: Selection) {
+    return (
+      s.whole ||
+      s.anchor.row !== s.focus.row ||
+      s.anchor.column !== s.focus.column
+    );
+  }
   function selectionAt(row: number) {
-    if (!selection || selection.pendingSide) return;
-    const { first, last, end } = selectionBounds(selection);
-    if (
-      row >= first.row &&
-      row <= end &&
-      (selection.whole ||
-        first.row !== last.row ||
-        first.column !== last.column)
-    )
-      return selection;
+    if (!selection || selection.pendingSide || !highlighted(selection)) return;
+    const { first, end } = selectionBounds(selection);
+    if (row >= first.row && row <= end) return selection;
   }
   function selected() {
     if ((pinned || pointer) && lines.has(active) && visible(active)) {
@@ -594,7 +603,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, page, split, options.range);
+        node = paintRow(row, i, total, rowLayout, options.range);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -1019,6 +1028,8 @@ export function renderCode(
       e.preventDefault();
       clearPeekSelection();
       focus();
+      // A custom source drag replaces any native selection left in Peek.
+      window.getSelection()?.removeAllRanges();
       host.setPointerCapture(e.pointerId);
       active = p.row;
       side = p.side;
@@ -1508,6 +1519,23 @@ export function renderCode(
     focus,
     target,
     selected,
+    referenceSelection() {
+      // A highlight survives moving the pointer away from it.
+      if (selection && highlighted(selection))
+        return { selection, highlighted: true };
+      const row = visible(active) ? active : heights.row(host.scrollTop);
+      const data = rows.data.get(row);
+      const point: Point = {
+        row,
+        side:
+          row === active && data?.[side] ? side : data?.head ? "head" : "base",
+        column: 1,
+      };
+      return {
+        selection: { anchor: point, focus: point, whole: true },
+        highlighted: false,
+      };
+    },
     position,
     context,
     change,

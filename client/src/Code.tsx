@@ -99,7 +99,12 @@ export interface Display {
   ranges: NonNullable<Place["range"]>[];
   current?: Place["range"];
   opening?: Row;
-  document?: { side: Side; first?: number; line: () => number | undefined };
+  document?: {
+    side: Side;
+    first?: number;
+    line: () => number | undefined;
+    rows: Rows;
+  };
 }
 
 export function Code(props: {
@@ -241,7 +246,9 @@ export function Code(props: {
       const display = { ranges, current, opening: page.rows[0] };
       props.display({
         ...display,
-        document: asDocument ? { side, first, line: documentLine } : undefined,
+        document: asDocument
+          ? { side, first, line: documentLine, rows: file }
+          : undefined,
       });
       if (asDocument) {
         try {
@@ -266,6 +273,23 @@ export function Code(props: {
       props.source(page);
       props.ready();
       if (!page.total) {
+        if (
+          input.layout === "new" &&
+          page.base.lines &&
+          !page.head.lines &&
+          page.after?.size === 0
+        ) {
+          setMessage(
+            "All lines removed. Choose Unified or Split to see the old side.",
+          );
+          return;
+        }
+        if (input.layout === "new" && !page.after) {
+          setMessage(
+            "Deleted file. Choose Unified or Split to see the old side.",
+          );
+          return;
+        }
         setMessage(
           page.notices.length
             ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
@@ -285,7 +309,7 @@ export function Code(props: {
       if (
         pos?.baseId !== undefined &&
         page.head.lines &&
-        pos.baseId !== page.before?.id
+        (input.layout === "new" || pos.baseId !== page.before?.id)
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.

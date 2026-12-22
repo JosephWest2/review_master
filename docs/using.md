@@ -32,7 +32,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
-- `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
+- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
   asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
@@ -88,9 +88,20 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
-- A comparison shows the whole file with changes inline. By default, red underlines mark removed
-  words and green underlines mark additions. You can split the view, show changes only, or
-  wrap lines. Reviews open in `viewer.default_layout`.
+- Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
+  `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
+  A drag out of Peek copies only the source lines selected inside it. Stopping at the start
+  of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
+  or the pointed or first visible block. The old side uses its own path, commit and line
+  numbers. A snapshot without a commit says `WORKTREE`.
+  To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
+- **Unified** shows changes inline. **Split** (`s`) puts the sides next to each other and gives
+  the full width to the side with text when the other is empty. **New only** (`u`) keeps the
+  new side. A rule counts removed lines even with signs off. Press `u` again to return. Set
+  `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
+  target switches to **Split** for that visit without changing the default.
+- Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
+- By default, red underlines mark removed words and green underlines mark additions.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the
   divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
   keys to move it. Double-click to restore the default for that divider.
@@ -109,8 +120,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   or code fence that fills the screen uses its first source line. The line defaults to 1
   and the path is appended if omitted.
   `rvw config unset editor.command` restores the system opener.
-- The strip on the right maps the file: green for changes, amber for requested ranges, and marks
-  for comments and annotations. Click to jump, drag to scroll.
+- Amber bars to the left of the line numbers mark reading list ranges. The scroll bar shows
+  each range from first line to last on the left, changes in green on the right, and marks for
+  comments and annotations. Click an amber range to jump to its first line, or drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
@@ -146,6 +158,17 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   uses, then the parser's possible uses in files the index does not hold. Each side of a
   comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
   current working tree. `rvw index detach <rev>` returns to the parser.
+- When an agent opens a Rust project, Review Master reports whether navigation has an index.
+  If it doesn't, the agent sees how to build one (`rvw index build` or MCP `build_index`),
+  what that costs and whether Cargo is missing. Review Master fetches rust-analyzer into its
+  data directory on first use and uses your Rust toolchain, which it never installs. The build
+  runs in the background while the parser keeps answering. If the checkout or an input differs
+  at the end, the build discards the result and asks you to build again. Cargo can create a new
+  lock file. An edit to an ignored source that is undone during indexing can still leave
+  a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes later,
+  the reader falls back to the parser and the next build makes a fresh index. A build that
+  cannot run says what is missing, such as `cargo`, and what would supply it. A build that
+  finishes without a dependency warns that names from it will not resolve.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
@@ -173,9 +196,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
 - In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
   file, side and lines. Check the location at the top of the editor before sending.
-- In a review, `p` opens the same box for the code with **Push** checked. A new comment with
-  `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
-  lines that map back to the submitted review.
+- In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
+  `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
+  the selected text must map back to the submission. If it doesn't, the question stays in the editor.
 - Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
   selection, `c` resumes the only draft marked on that side of the line, including a reply or
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
@@ -184,8 +207,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
-  agent to listen for pushes on this review. If none is listening, the next listener can still
-  see the push.
+  agent to listen on the repository when exploring or on this review when reviewing.
+  If none is listening, the next listener can still see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*

@@ -5,6 +5,66 @@ import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+async function diffViews(page) {
+  const code = page.locator(".code");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const pressed = async (name) =>
+    assert.equal(await button(name).getAttribute("aria-pressed"), "true");
+  const file = async (path) => {
+    await page.locator(`.file[data-path="${path}"]`).click();
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+  };
+  const old = code.locator(".active .base.range .source").filter({ hasText: "Original line 400" });
+  await old.waitFor();
+  await pressed("Split");
+  await button("New only").click();
+  await code.locator(".base").first().waitFor({ state: "detached" });
+  await code.focus();
+  await page.keyboard.press("x");
+  await old.waitFor();
+  assert.equal(await page.locator('[data-item="jump"] input').isChecked(), false);
+  await page.locator('.file[data-path="emptied"]').click();
+  await page.getByText(/All lines removed/).waitFor();
+  await file("extra");
+  await pressed("New only");
+  await pressed("Whole file");
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".source").count(), 16);
+  assert.equal(await code.locator('[data-side="base"]').count(), 0);
+  await code.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  const removal = code.locator(".active .removed.before");
+  await removal.waitFor();
+  assert.equal(await removal.textContent(), "−2");
+  await button("Changes only").click();
+  await pressed("Changes only");
+  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
+  await code.locator(".removed.before").waitFor();
+  await button("Whole file").click();
+  await button("Split").click();
+  await code.locator(".base .word").first().waitFor();
+  await button("New only").click();
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".base").count(), 0);
+  await page.keyboard.press("u");
+  await code.locator(".base .word").first().waitFor();
+  await pressed("Split");
+  for (const [path, side] of [
+    ["retired", "base"],
+    ["src/rows.txt", "head"],
+  ]) {
+    await file(path);
+    await pressed("Split");
+    const cell = code.locator(`.${side}`).first();
+    assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
+    assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
+  }
+  await button("New only").click();
+  await page.locator('[data-item="jump"] .itemLink').click();
+  await old.waitFor();
+  await pressed("Split");
+}
+
 async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   const added = dialog.getByLabel("Added lines");
@@ -331,22 +391,22 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
   );
   put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
-  const context = "no change\n".repeat(14);
-  put("extra", `Before\n${context}Before\n`);
+  const context = "no change\n".repeat(7);
+  put("extra", `Before\n${context}check();\nstop();\n${context}Before\n`);
   put("keep", "Keep\n");
-  const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  put("emptied", "check();\n");
+  const shared = Array.from({ length: 1199 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  const oldSide = shared + "Removed\n".repeat(123);
   const newSide =
-    "Added first\n" +
-    oldSide
-      .replace("Original line 400\n", "New content on line 400\n")
-      .replace("Original line 1200\n", "");
+    "Added first\n" + shared.replace("Original line 400\n", "New content on line 400\n");
   put("src/compare.txt", oldSide);
   put("retired", "No longer in the tree.\n");
   const base = commit();
   git("switch", "-qc", "change");
   unlinkSync(join(repo, "retired"));
+  put("emptied", "");
   put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
-  const extra = `After\n${context}After\n`;
+  const extra = `After\n${context}${context}After\n`;
   put("extra", extra);
   put("src/compare.txt", newSide);
   put(".review-master/rubric.md", "Check quantities");
@@ -381,7 +441,7 @@ export async function exerciseClient(page, rvw, root, env, phase) {
       id: "rows",
       section: "Read second",
       lines: [
-        [2, 4],
+        [2, 302],
         [1190, 1191],
       ],
     },
@@ -584,18 +644,26 @@ Count all three.`,
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
   await find(".split .base .word").filter({ hasText: "100" }).waitFor();
-  async function copied(value) {
+  async function copied(value, key = "Control+c") {
     await page.evaluate(() => {
       window.copied = undefined;
     });
-    await press("Control+c");
+    await press(key);
     await page.waitForFunction((expected) => window.copied === expected, value);
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  const plan = join(repo, "src/plan.rs");
+  await find(".toolbar .path").click();
+  await find(".toolbar .path").filter({ hasText: "Copied" }).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), plan);
+  // Moving away from the highlighted word must not change its side.
+  await copied(`${plan}:1 @ ${base}`, "l");
   await press("y");
   await find(".code.wrap.split .head .word").dblclick();
   await copied("200");
+  await press("Escape");
+  await copied(`${plan}:1 @ ${head}`, "l");
   await press("y");
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
@@ -665,19 +733,35 @@ Count all three.`,
   await active(1);
   await find("#row-3 .currentRange").waitFor();
   await find('[data-item="rows"].current').waitFor();
-  // The second range is far outside the first file_rows response. Click
-  // the actual amber pixel, independent of scale and viewport height.
-  const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
+  const stripe = await code
+    .locator("#row-1 .number:first-child")
+    .evaluate((el) => getComputedStyle(el).boxShadow);
+  assert.match(stripe, /4px 0px .*inset/);
+  // The first 301-line range must extend past the old 24px cap. The second
+  // range is offscreen. Clicking its bar must still jump to its first row.
+  const marks = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
-    const x = width - 5;
-    for (let y = Math.floor(height * 0.9); y < height; y++) {
-      const [red, green, blue] = ctx.getImageData(x, y, 1, 1).data;
-      if (red > green && green > blue) return { x, y };
-    }
+    const x = 7;
+    const pixels = ctx.getImageData(x, 0, 1, height).data;
+    const amber = (y) => {
+      const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
+      return r > g && g > b;
+    };
+    const end = Math.ceil((302 * height) / 1200);
+    let y = Math.floor(height / 1200);
+    while (y < height && amber(y)) y++;
+    const [r, g] = ctx.getImageData(width - 7, 1, 1, 1).data;
+    return {
+      width,
+      changeOnRight: g > r,
+      continuous: y === end,
+      point: { x, y: Math.floor((1189 * height) / 1200) + 1 },
+    };
   });
-  assert.ok(mark);
-  await find(".marks").click({ position: mark });
+  assert.ok(marks.width >= 28);
+  assert.ok(marks.continuous && marks.changeOnRight);
+  await find(".marks").click({ position: marks.point });
   await active(1189);
   await code.focus();
   await press("Home");
@@ -729,6 +813,12 @@ Count all three.`,
   assert.equal(await find("#row-1199").getAttribute("aria-posinset"), "1200");
   assert.equal(await find("#row-1199").getAttribute("aria-setsize"), "1200");
   await copied(text);
+  run(rvw, ["config", "set", "viewer.reference_format=with_text"]);
+  try {
+    await copied(`${join(repo, "src/rows.txt")}:1-1200 @ ${head}\n${text}`, "l");
+  } finally {
+    run(rvw, ["config", "unset", "viewer.reference_format"]);
+  }
   await press("ArrowUp");
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
@@ -800,6 +890,8 @@ Count all three.`,
     await find(".code:visible, .document:visible").focus();
     await press("d");
   };
+  await include.press("l");
+  assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
   await contains.fill("E");
   await lacks.fill("aFtEr");
@@ -813,11 +905,11 @@ Count all three.`,
   assert.equal(await find('.file[data-path="keep"]').count(), 0);
   // Keep both filters active as the comparison adds or removes a base-only file.
   const countLabel = find(".files .hint");
-  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
-  await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 8 files" }).waitFor();
+  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
   await toggleDiff();
   await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   await find(".filter b").waitFor({ state: "detached" });
@@ -854,12 +946,12 @@ Count all three.`,
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
-  await button("Whole file").waitFor();
+  assert.equal(await button("Changes only").getAttribute("aria-pressed"), "true");
   await find(".code:focus .head .source").first().click();
   await press("Control+a");
   await copied(extra);
   await press("z");
-  await button("Changes only").waitFor();
+  assert.equal(await button("Whole file").getAttribute("aria-pressed"), "true");
   assert.equal(await find(".item").count(), 3);
   await button("Clear").click();
   await find('.file[data-path="keep"]').waitFor();
@@ -947,7 +1039,7 @@ Count all three.`,
   await find(".messages > div")
     .filter({ hasText: /browser:.*review.undo_ms/ })
     .waitFor();
-  await button("Launcher").click();
+  await press("Shift+l");
   await find(".resolved").click();
   const reviewed = find(".entry").filter({ hasText: "Autumn harvest" });
   const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });
@@ -1078,6 +1170,13 @@ Count all three.`,
     mode: "non_blocking",
     items: [{ id: "jump", path: "src/compare.txt", base_lines: [[400, 400]] }],
   });
+  run(rvw, ["config", "set", "--repo", ".", "viewer.default_layout=new"]);
+  try {
+    await page.goto(comparison.url);
+    await diffViews(page);
+  } finally {
+    run(rvw, ["config", "unset", "--repo", ".", "viewer.default_layout"]);
+  }
   // The middle deletion precedes its replacement. Jump from the deletion to
   // an unloaded addition or vice versa, then copy before the anchor arrives.
   for (const [split, keys, expected] of [
@@ -1124,6 +1223,7 @@ Count all three.`,
       {
         id: "jump",
         path: "src/compare.txt",
+        lines: [[1200, 1200]],
         base_lines: [
           [400, 400],
           [900, 902],
@@ -1141,7 +1241,32 @@ Count all three.`,
   await press("Shift+j");
   await button("Changes only").waitFor();
   await find('.split .active [data-side="base"].currentRange').waitFor();
-  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 900–902" }).waitFor();
+  await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
+  // New only borrows Split for a base range. The last head line carries both
+  // the current range and the count of lines removed after it.
+  await press("s");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("Shift+k");
+  await find(".split .active .base.currentRange").waitFor();
+  await press("Shift+k");
+  const count = find(".code:not(.split) .active .currentRange .removed.after");
+  await count.waitFor();
+  assert.equal(await count.textContent(), "−123");
+  // Leave two pixels between the count and the five-pixel range inset.
+  const gap = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(gap >= 7, `Removal count has only ${gap}px before the gutter edge`);
+  await find(".banner").filter({ hasText: "Range 1 of 3 · head line 1200" }).waitFor();
+  await press("Shift+j");
+  await find(".split .active .base.currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 3 · base line 400" }).waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  assert.equal(await button("Unified").getAttribute("aria-pressed"), "true");
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
@@ -1326,6 +1451,7 @@ Count all three.`,
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await copyReferences(page, { repo, put, commit, agent });
   phase("files panel");
   await filesPanel(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {
@@ -1429,6 +1555,129 @@ Count all three.`,
   await press("Shift+j");
   await active(49);
   assert.deepEqual(errors, []);
+}
+
+export async function copyReferences(page, { repo, put, commit, agent }) {
+  put("old.ts", "export function price() { return 4; }\n\n// member pricing\n// regular pricing\n");
+  const base = commit();
+  unlinkSync(join(repo, "old.ts"));
+  put(
+    "price.ts",
+    "export function price() { return 5; }\n\n// member pricing\n// regular pricing\n",
+  );
+  put("call.ts", 'import { price } from "./price";\n\n// total\nprice();\n');
+  put("note.md", "# Plan\n\nFirst paragraph.\n\nNext paragraph.");
+  const head = commit();
+  const review = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Copy locations",
+    mode: "non_blocking",
+    items: [{ path: "call.ts" }, { path: "note.md" }, { path: "price.ts" }],
+  });
+  const check = async (path, lines, hash = head) => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await page.keyboard.press("l");
+    await page.waitForFunction(() => window.copied !== undefined);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      `${join(repo, path)}:${lines} @ ${hash}`,
+    );
+  };
+  await page.goto(review.items[0].url);
+  await page.locator(".code .source").first().waitFor();
+  await page.locator(".path").click();
+  const confirmation = page.locator(".path").getByText("Copied");
+  await confirmation.waitFor();
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.write;
+    clipboard.write = () => {
+      clipboard.write = write;
+      throw Error("Clipboard unavailable");
+    };
+  });
+  await page.keyboard.press("l");
+  await page.getByText("Clipboard unavailable").waitFor();
+  assert.equal(await confirmation.count(), 0);
+
+  await page.locator("#row-1 code").dblclick();
+  await point(page, "price();", "price");
+  await check("call.ts", 4);
+  await page.keyboard.press("Escape");
+  await point(page, "price();", "price");
+  await page.keyboard.press("v");
+  await page
+    .locator(".peek .excerpt code")
+    .first()
+    .evaluate((code) => {
+      getSelection().selectAllChildren(code);
+    });
+  await check("price.ts", 1);
+  const peek = page.locator(".peek .excerpt code");
+  async function drag(from, to, dx = 0, dy = 0) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    const start = await from.boundingBox();
+    const end = await to.boundingBox();
+    await page.mouse.move(start.x + 24, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + dx, end.y + end.height / 2 + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await drag(peek.nth(2), page.locator(".peek .locationHeader"), 60);
+  await check("price.ts", "1-3");
+  await drag(peek.nth(2), peek.nth(3), -60);
+  await check("price.ts", 3);
+  await drag(peek.nth(2), page.locator("footer"), 120);
+  await check("price.ts", "3-4");
+  await page
+    .locator(".peek .locationHeader strong")
+    .evaluate((title) => getSelection().selectAllChildren(title));
+  await page.keyboard.press("l");
+  await page.getByText("No source lines selected in this pane.").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), `${join(repo, "price.ts")}:3-4 @ ${head}`);
+  const third = page.locator("#row-2 code");
+  const fourth = page.locator("#row-3 code");
+  await drag(peek.nth(2), third, 5);
+  await check("price.ts", "1-3");
+  await drag(third, peek.nth(2), 150);
+  await check("call.ts", "3-4");
+  await drag(third, fourth);
+  await check("call.ts", 3);
+
+  await page.goto(review.items[1].url);
+  const paragraphs = page.locator(".document p");
+  await drag(paragraphs.first(), paragraphs.last());
+  await check("note.md", 3);
+  await paragraphs.first().evaluate((p) => getSelection().selectAllChildren(p));
+  await check("note.md", 3);
+  await paragraphs.evaluateAll(([first, last]) =>
+    getSelection().setBaseAndExtent(first, 0, last, 1),
+  );
+  await check("note.md", "3-5");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await paragraphs.last().hover();
+  await check("note.md", 5);
+  await page.goto(review.items[2].url);
+  await page.locator(".base .word").filter({ hasText: "4" }).dblclick();
+  await check("old.ts", 1, base);
+
+  put("price.ts", "export function price() { return 6; }\n");
+  agent("revise", {
+    review_id: review.review_id,
+    head: "WORKTREE",
+    base: null,
+    notes: "New price",
+  });
+  await page.getByText("newer revision 2", { exact: false }).click();
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await page.locator(".base .word").filter({ hasText: "5" }).dblclick();
+  await check("price.ts", 1, head);
+  await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
+  await check("price.ts", 1, "WORKTREE");
 }
 
 export async function filesPanel(page, repo, agent) {

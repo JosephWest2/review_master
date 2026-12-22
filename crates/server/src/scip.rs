@@ -2,6 +2,8 @@
 //! file. The reader opens the resulting lookup tables for the exact saved tree.
 mod display;
 mod import;
+mod inputs;
+pub(crate) use inputs::Inputs;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -22,7 +24,7 @@ const LIMIT: usize = 64;
 // A clean WORKTREE and the commit it was captured from share an index.
 // Any change to the saved tree (including imports outside the file) breaks
 // the match. The same commit in a separate repository stays independent.
-fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
+pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
     let mut key = blake3::Hasher::new();
     key.update(scope.as_bytes())
         .update(&[0])
@@ -45,6 +47,7 @@ pub(crate) fn change(
     reader: &Reader,
     snapshot: &Snapshot,
     file: Option<&Path>,
+    inputs: Option<&Inputs>,
 ) -> Result<Value> {
     ensure!(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
@@ -57,9 +60,24 @@ pub(crate) fn change(
         let dir = target.parent().unwrap();
         fs::create_dir_all(dir)?;
         let tmp = tempfile::NamedTempFile::new_in(dir)?;
+        if let Some(inputs) = inputs {
+            inputs.check_saved(snapshot)?;
+        }
         let stats = import::compile(input, reader, snapshot, tmp.path())?;
+        if let Some(inputs) = inputs {
+            let now = reader.snapshot("WORKTREE")?;
+            ensure!(
+                now.tree() == snapshot.tree() && now.checkout() == snapshot.checkout(),
+                "Files changed while the index was building. Build again."
+            );
+            inputs.verify(Path::new(scope), snapshot, &stats.paths, tmp.path())?;
+        }
         tmp.as_file().sync_all()?;
-        tmp.persist(target)?;
+        if let Some(inputs) = inputs {
+            inputs.transfer.attach(tmp, &target)?;
+        } else {
+            tmp.persist(target)?;
+        }
         result["documents"] = json!(stats.documents);
         result["occurrences"] = json!(stats.occurrences);
         result["tool"] = json!(stats.tool);
@@ -80,6 +98,7 @@ pub(crate) struct Database {
     // The identity travels with the immutable file, so an idle cache eviction
     // or a daemon restart cannot invalidate a continuation on its own.
     pub(crate) id: String,
+    extra: Option<HashMap<String, String>>,
     reader: Mutex<ReaderState>,
     paths: Vec<(String, bool)>,
 }
@@ -181,7 +200,16 @@ impl Database {
                 WHERE file=(SELECT id FROM files WHERE path=?4)
                 AND line=?5 AND last>=?6 AND col<=?7 AND def=1)"
         );
+        let extra = if conn.table_exists(None, "inputs").ok()? {
+            let hashes: String = conn
+                .query_row("SELECT hashes FROM inputs", [], |row| row.get(0))
+                .ok()?;
+            Some(serde_json::from_str(&hashes).ok()?)
+        } else {
+            None
+        };
         Some(Self {
+            extra,
             id,
             reader: Mutex::new(ReaderState {
                 conn,
