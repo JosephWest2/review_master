@@ -311,6 +311,14 @@ impl Store {
                     "Claim the push before or with your reply so only one listener answers".into(),
                 ));
             }
+            // A listener may have seen this push before another listener
+            // answered and released its claim. A new question can still follow.
+            if input.claim
+                && t.comments[0].push
+                && matches!(t.comments.last().unwrap().by, Author::Agent { .. })
+            {
+                return Err(Conflict::PushAnswered.into());
+            }
             if input.release && (input.claim || input.state.is_some()) {
                 return Err(Error::Invalid(
                     "Release a claim without claiming or changing the thread state".into(),
@@ -391,7 +399,15 @@ impl Store {
 }
 
 impl Thread {
-    fn available(&self, session: &str) -> Result<()> {
+    // Called on the published discussion. A state change or a claim
+    // without a message does not answer the reader.
+    pub(super) fn answered(&self) -> bool {
+        self.comments
+            .iter()
+            .any(|c| matches!(c.by, Author::Agent { .. }))
+    }
+
+    pub(super) fn available(&self, session: &str) -> Result<()> {
         if let Some(owner) = &self.claimed_by
             && owner != session
         {
@@ -459,7 +475,7 @@ impl Db {
             .collect()
     }
 
-    fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
+    pub(super) fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
         let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session) = self
             .sql
             .query_row(

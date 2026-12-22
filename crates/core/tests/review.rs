@@ -652,12 +652,43 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
     assert!(db.reply("a".into(), None, answer(false)).await.is_err());
     db.reply("a".into(), None, answer(true)).await.unwrap();
     assert!(db.reply("b".into(), None, answer(true)).await.is_err());
+    db.reply(
+        "a".into(),
+        None,
+        Reply {
+            thread,
+            release: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        db.reply("b".into(), None, answer(true)).await,
+        Err(Error::Conflict(Conflict::PushAnswered))
+    ));
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert!(names(&poll(&db, id, Until::Any).await).contains(&"thread.created"));
     db.publish(id).await.unwrap();
     let all = poll(&db, id, Until::Actionable).await;
     let published = &all.events[all.events.len() - 3..];
     assert_eq!(published[0].data["thread"]["id"], thread_id::format(first));
     assert_eq!(published[1].data["comment"]["body"], "Second");
     assert_eq!(published[2].data["thread"]["id"], thread_id::format(third));
+    // Follow-ups can be discussed, without re-queuing the original push.
+    db.human_reply(thread, "And this?".into(), false)
+        .await
+        .unwrap();
+    db.publish(id).await.unwrap();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    db.reply("b".into(), None, answer(true)).await.unwrap();
+    // An ordinary thread can still be claimed after another agent replied.
+    let ordinary = |claim| Reply {
+        thread: first,
+        ..answer(claim)
+    };
+    db.reply("a".into(), None, ordinary(false)).await.unwrap();
+    db.reply("b".into(), None, ordinary(true)).await.unwrap();
     assert!(
         db.wait(
             "b".into(),
@@ -669,6 +700,76 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
         .await
         .unwrap()
         .timed_out
+    );
+}
+
+#[tokio::test]
+async fn push_pages_pass_a_busy_thread_then_recover_it_once_after_expiry() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "a").await;
+    let push = |n: usize| db.comment(on_review(id), json!("line"), n.to_string(), false, true);
+    let busy = push(0).await.unwrap();
+    let closed = push(1).await.unwrap();
+    db.reply(
+        "other".into(),
+        None,
+        Reply {
+            thread: busy,
+            claim: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    db.resolve(closed, true).await.unwrap();
+    for n in 2..103 {
+        push(n).await.unwrap();
+    }
+    let wait = |cursor| {
+        db.wait(
+            "s".into(),
+            Watch::Reviews(vec![id]),
+            cursor,
+            Until::Push,
+            Duration::ZERO,
+        )
+    };
+    let page = wait(None).await.unwrap();
+    assert!(page.more);
+    let bodies = |page: &Feedback| {
+        page.events
+            .iter()
+            .map(|e| {
+                e.data["thread"]["comments"][0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(&page), (2..102).collect::<Vec<_>>());
+    let last = wait(page.cursor).await.unwrap();
+    assert!(!last.more);
+    assert_eq!(bodies(&last), [102]);
+    clock.advance(1_800_000);
+    let recovered = wait(last.cursor).await.unwrap();
+    assert_eq!(bodies(&recovered), [0]);
+    db.resolve(closed, false).await.unwrap();
+    let reopened = wait(recovered.cursor).await.unwrap();
+    assert_eq!(bodies(&reopened), [1]);
+    assert!(wait(reopened.cursor).await.unwrap().timed_out);
+    db.close(id).await.unwrap();
+    assert_eq!(names(&wait(None).await.unwrap()), ["review.closed"]);
+    let other = submit(&db, "b").await;
+    db.comment(on_review(other), json!("line"), String::new(), false, true)
+        .await
+        .unwrap();
+    db.withdraw("s".into(), None, other).await.unwrap();
+    assert_eq!(
+        names(&poll(&db, other, Until::Push).await),
+        ["review.withdrawn"]
     );
 }
 

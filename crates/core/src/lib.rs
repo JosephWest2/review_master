@@ -123,6 +123,8 @@ pub enum Conflict {
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
     Answered,
+    #[error("Another reply already answered this push")]
+    PushAnswered,
     #[error("Thread is not open")]
     ThreadNotOpen,
     #[error("Thread has no claim to release")]
@@ -400,6 +402,7 @@ pub struct Store {
 }
 
 struct Db {
+    started: u64,
     effects: effects::Queue,
     sql: Connection,
     kinds: Vec<Arc<dyn Kind>>,
@@ -481,7 +484,9 @@ impl Store {
                 let init = || -> Result<(Db, T)> {
                     let sql = connect(&path)?;
                     let (settings, restored) = restore(read_settings(&sql, 0, false)?);
+                    let started = *notify.borrow();
                     let db = Db {
+                        started,
                         effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
                         sql,
                         kinds,
