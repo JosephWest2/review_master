@@ -167,18 +167,30 @@ see. Calling `cargo metadata`: needs a toolchain and can run build code.
 
 ## D38: Indexers are fetched, builds run in the daemon
 
-**Decision.** Each language's indexer is a release Review Master fetches itself, at the version
-and SHA-256 its `index.<language>` setting pins, into its data directory. For Rust that is
-rust-analyzer's own release binary. A build indexes the working tree on disk and attaches to
-the working tree's snapshot as it is when the build ends. It runs in the daemon, one at a time,
-with the caller's toolchain variables, and stops when the daemon stops.
+**Decision.** Each language's indexer is a release Review Master fetches itself, at the version,
+URL and SHA-256 its `index.<language>` setting pins, into its data directory. Changing any
+part of the release selects a separate installation. For Rust the release is rust-analyzer's
+own binary. The daemon runs one build at a time with the caller's toolchain variables.
+Stopping the daemon ends the indexer's process group.
+
+Before starting the indexer, capture the checkout and working tree, and hash ignored Rust
+sources, Cargo manifests, lock files and `rust-project.json` under the repository root.
+Check the checkout, existing saved Rust sources, existing manifests and locks, and every
+exported document against the end of the build. If an input differs or a document has no
+starting identity, discard the whole export and report that the agent should build again.
+A new `Cargo.lock` is allowed. Attach to the final snapshot, checking it again after import.
+Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
+created beside a manifest. Recheck them before reuse and on each navigation request.
+A prebuilt or older attachment without this evidence can still be read, but a build request
+builds afresh.
 
 **Status.** Proposed; built for Rust ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 
 **Reason.** A pinned binary behaves the same on every machine and needs nothing from the person's
 toolchain, which Review Master never changes. The working tree is what the indexer can read
-without a second checkout and build. Building writes files such as `Cargo.lock`, so the tree
-at the start would no longer be the one a reader opens. The daemon's environment is kept short,
+without a second checkout and build. In the first trial `cargo metadata` created `Cargo.lock`.
+A changed import can redirect a name in an untouched file, even when the file containing
+the import is ignored by Git. The daemon's environment is kept short,
 so the caller sends where its toolchain lives. A build that outlived the daemon would have
 nobody bounding it.
 

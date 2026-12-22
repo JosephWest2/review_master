@@ -39,6 +39,7 @@ impl Fixture {
             &self.reader,
             &self.snapshot,
             Some(&file),
+            None,
         )
     }
     fn write_index(
@@ -1179,4 +1180,134 @@ async fn streamed_choice_lists_hold_what_the_card_shows_and_a_point_lookup_holds
     assert_eq!(all[..5], preview["targets"].as_array().unwrap()[..]);
     nav.api.shutdown().await;
     Ok(())
+}
+
+#[test]
+fn built_index_requires_the_original_sources_and_manifests() {
+    let f = Fixture::new(&[
+        ("a.rs", "use a::pick;\npick();"),
+        ("Cargo.toml", "[package]"),
+        ("Cargo.lock", "before"),
+        (".gitignore", "generated.rs\n"),
+        ("generated.rs", "pub use crate::a::pick;"),
+    ]);
+    let root = f.dir.path().join("source");
+    let scope = root.to_str().unwrap();
+    let inputs = Inputs::capture(&root, f.snapshot.clone()).unwrap();
+    let file = f
+        .write_index(
+            &[
+                doc("a.rs", vec![record("local 1", true, &[1, 0, 4])]),
+                doc("generated.rs", vec![]),
+            ],
+            None,
+            &[],
+        )
+        .unwrap();
+    let attach = |snapshot: &Snapshot| {
+        change(
+            f.dir.path(),
+            scope,
+            &f.reader,
+            snapshot,
+            Some(&file),
+            Some(&inputs),
+        )
+    };
+    for (name, body) in [
+        ("a.rs", "use b::pick;\npick();"),
+        ("a.rs", ""),
+        ("Cargo.toml", "[workspace]"),
+        ("Cargo.lock", "after"),
+        ("generated.rs", "pub use crate::b::pick;"),
+    ] {
+        let path_on_disk = root.join(name);
+        let before = fs::read(&path_on_disk).unwrap();
+        fs::write(&path_on_disk, body).unwrap();
+        let after = f.reader.snapshot("WORKTREE").unwrap();
+        let error = attach(&after).unwrap_err().to_string();
+        assert!(error.contains("Build again"), "{name}: {error}");
+        assert!(!path(f.dir.path(), scope, &after).exists());
+        fs::write(&path_on_disk, before).unwrap();
+    }
+    attach(&f.snapshot).unwrap();
+    let open = || Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
+    let cached = open();
+    assert!(cached.reusable(scope));
+    fs::remove_file(root.join("generated.rs")).unwrap();
+    assert!(!cached.current(scope));
+    assert!(!open().reusable(scope));
+}
+
+#[test]
+fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
+    let f = Fixture::new(&[
+        ("a.rs", "pick();"),
+        ("Cargo.toml", "[package]"),
+        (".gitignore", "Cargo.lock\n"),
+    ]);
+    let root = f.dir.path().join("source");
+    let scope = root.to_str().unwrap();
+    let inputs = Inputs::capture(&root, f.snapshot.clone()).unwrap();
+    let file = f
+        .write_index(
+            &[doc("a.rs", vec![record("local 1", true, &[0, 0, 4])])],
+            None,
+            &[],
+        )
+        .unwrap();
+    fs::write(root.join("Cargo.lock"), "generated").unwrap();
+    let after = f.reader.snapshot("WORKTREE").unwrap();
+    change(
+        f.dir.path(),
+        scope,
+        &f.reader,
+        &after,
+        Some(&file),
+        Some(&inputs),
+    )
+    .unwrap();
+    let db = Database::open(f.dir.path(), scope, &after, None).unwrap();
+    assert!(db.reusable(scope));
+    fs::write(root.join("Cargo.lock"), "updated").unwrap();
+    assert!(!db.reusable(scope));
+}
+
+#[test]
+fn changing_the_checkout_rejects_even_an_identical_tree() {
+    let f = Fixture::new(&[("a.rs", "fn a() {}")]);
+    let root = f.dir.path().join("source");
+    let git = |args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid"
+                ])
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "a.rs"]);
+    git(&["commit", "-qm", "start"]);
+    let before = f.reader.snapshot("WORKTREE").unwrap();
+    let inputs = Inputs::capture(&root, before.clone()).unwrap();
+    git(&["switch", "-qc", "second"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "another checkout"]);
+    let after = f.reader.snapshot("WORKTREE").unwrap();
+    assert_eq!(before.tree(), after.tree());
+    assert_ne!(before.checkout(), after.checkout());
+    assert!(
+        inputs
+            .check_saved(&after)
+            .unwrap_err()
+            .to_string()
+            .contains("Build again")
+    );
 }

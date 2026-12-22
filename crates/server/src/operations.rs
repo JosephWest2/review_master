@@ -144,14 +144,14 @@ operations! {
         &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
         &["repo","commit"], &[], &["commit","tree","removed"];
-    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. The indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. The indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
         &["repo"], &["language","environment"], &["build"];
     ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the latest index build for each repository. Set wait to hold until a running build finishes, for up to a minute.",
         &[], &["repo","wait"], &["indexers","builds"];
-    CancelBuild, "cancel_index_build", "index cancel", "Stop the running index build for a repository. The parser's answers stay.",
+    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository. Processes that leave the group can continue. The parser's answers stay.",
         &["repo"], &[], &["build"];
     InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
-        &["language"], &[], &["indexer"];
+        &["language"], &["environment"], &["indexer"];
     RemoveIndexer, "remove_indexer", "index remove", "Delete a fetched indexer. Indexes already attached stay.",
         &["language"], &[], &["language","removed"];
     Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",

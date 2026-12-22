@@ -568,15 +568,17 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     let repo = h.root.path().join("repo");
     fs::write(repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
     fs::write(repo.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    fs::write(repo.join(".gitignore"), "generated.rs\n").unwrap();
+    fs::write(repo.join("generated.rs"), "pub use crate::a::pick;").unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "Rust"]);
     // The released "indexer" writes the attach test's SCIP to its output.
     let fixture = h.root.path().join("fixture.scip");
-    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
+    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1\x12\x0e\x0a\x0cgenerated.rs").unwrap();
     // With a file named slow in the repository it waits, leaving its pid.
     let pid = h.root.path().join("pid");
     let script = format!(
-        "#!/bin/sh\nif [ -e \"$2/slow\" ]; then /bin/sleep 30 & echo $! > '{}'; wait; fi\n/bin/cp '{}' \"$4\"\n",
+        "#!/bin/sh\nif [ -e \"$2/slow\" ]; then /bin/sleep 30 & echo $! > '{}'; wait; fi\n/bin/cp '{}' \"$4\"\nif [ -e \"$2/edit\" ]; then printf 'fn add() {{}}\\nfn go() {{ add() }} // changed\\n' > \"$2/a.rs\"; fi\n",
         pid.display(),
         fixture.display()
     );
@@ -699,6 +701,29 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     );
     assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
 
+    // A generated module is missing from the saved tree but can change
+    // the resolution of names in it. Even the reader's warm cache must yield.
+    fs::write(repo.join("generated.rs"), "pub use crate::b::pick;").unwrap();
+    let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
+    assert_ne!(answer["answer"]["badge"], "scip", "{answer}");
+    let start_build = |agent: &mut Agent| {
+        agent.call(
+            "build_index",
+            json!({"repo":repo,"environment":{"PATH":bin}}),
+        )["build"]
+            .clone()
+    };
+    assert_eq!(start_build(&mut mcp)["state"], "installing");
+    assert_eq!(settle(&mut cli)["state"], "attached");
+
+    // The script changes a source after writing an otherwise usable export.
+    fs::write(repo.join("edit"), "").unwrap();
+    start_build(&mut cli);
+    let result = settle(&mut mcp);
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(result["error"].as_str().unwrap().contains("Build again"));
+    fs::remove_file(repo.join("edit")).unwrap();
+
     // A build does not outlive the daemon.
     fs::write(repo.join("slow"), "").unwrap();
     success(
@@ -728,7 +753,7 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         mcp: Some(Mcp::new(&h)),
         pending: None,
     };
-    assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
+
     assert!(
         h.refused(&["index", "cancel"])["message"]
             .as_str()
@@ -755,6 +780,16 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         "{refused}"
     );
     assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+    start_build(&mut mcp);
+    let failed = settle(&mut cli);
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("pinned checksum"),
+        "{failed}"
+    );
+    assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
 }
 
 #[test]
@@ -1002,5 +1037,23 @@ async fn navigation_idle_memory() {
             println!("Idle after eviction: {idle} bytes resident");
             assert!(idle < 50_000_000);
         }
+    }
+}
+
+#[test]
+fn the_installed_binary_does_not_require_a_system_openssl() {
+    let (tool, option) = if cfg!(target_os = "macos") {
+        ("otool", "-L")
+    } else {
+        ("readelf", "-d")
+    };
+    let output = Command::new(tool)
+        .args([option, env!("CARGO_BIN_EXE_rvw")])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let libraries = String::from_utf8(output.stdout).unwrap();
+    for name in ["libssl.", "libcrypto."] {
+        assert!(!libraries.contains(name), "{libraries}");
     }
 }

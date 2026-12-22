@@ -1,6 +1,6 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own process group so that cancelling, a bound or stopping the
-//! daemon ends everything it started.
+//! daemon ends the processes still in that group.
 use super::{Cause, Recipe};
 use serde::Serialize;
 use serde_json::Value;
@@ -79,7 +79,7 @@ struct State {
     next: u64,
     /// The latest build for each repository.
     builds: Vec<Build>,
-    running: Option<(u64, Arc<Notify>)>,
+    running: Option<(Build, Arc<Notify>)>,
 }
 
 pub(crate) struct Builds {
@@ -102,6 +102,7 @@ pub(crate) struct Plan {
     pub release: Value,
     pub data: PathBuf,
     pub root: PathBuf,
+    pub reader: rvw_git::Reader,
     /// The caller's values for the names in ENVIRONMENT.
     pub environment: Vec<(String, String)>,
     pub memory: u64,
@@ -109,11 +110,12 @@ pub(crate) struct Plan {
 }
 
 impl Builds {
-    pub(crate) fn list(&self, repo: Option<&str>) -> Vec<Build> {
-        let state = self.state.lock().unwrap();
-        state
+    pub(crate) fn list(&self, repo: Option<&str>) -> rvw_core::Result<Vec<Build>> {
+        let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        Ok(state
             .builds
             .iter()
+            .chain(state.running.iter().map(|(build, _)| build))
             .filter(|b| repo.is_none_or(|r| b.repo == r))
             .cloned()
             .map(|mut b| {
@@ -122,13 +124,16 @@ impl Builds {
                 }
                 b
             })
-            .collect()
+            .collect())
     }
     /// Wait until no build for these repositories is running, or the deadline.
     pub(crate) async fn settle(&self, repo: Option<&str>, limit: Duration) {
         let mut changed = self.changed.subscribe();
         let _ = tokio::time::timeout(limit, async {
-            while self.list(repo).iter().any(|b| !b.finished()) {
+            while self
+                .list(repo)
+                .is_ok_and(|list| list.iter().any(|b| !b.finished()))
+            {
                 if changed.changed().await.is_err() {
                     break;
                 }
@@ -139,45 +144,57 @@ impl Builds {
 
     /// Record a build, or return the one already running for this repository.
     /// Another repository's running build refuses it, naming that repository.
-    pub(crate) fn start(&self, mut build: Build) -> Result<(Build, Option<Arc<Notify>>), String> {
-        let mut state = self.state.lock().unwrap();
-        if let Some((id, ..)) = &state.running {
-            let running = state.builds.iter().find(|b| b.id == *id).unwrap().clone();
+    pub(crate) fn start(&self, mut build: Build) -> rvw_core::Result<(Build, Option<Arc<Notify>>)> {
+        let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        if let Some((running, _)) = &state.running {
             return if running.repo == build.repo {
-                Ok((running, None))
+                Ok((running.clone(), None))
             } else {
-                Err(running.repo)
+                Err(rvw_core::Error::Invalid(format!(
+                    "An index build is running for {}. Wait for it or cancel it.",
+                    running.repo
+                )))
             };
         }
         state.next += 1;
         build.id = state.next;
         let cancel = Arc::new(Notify::new());
-        state.running = Some((build.id, cancel.clone()));
+        state.running = Some((build.clone(), cancel.clone()));
         state.builds.retain(|b| b.repo != build.repo);
-        state.builds.push(build.clone());
         drop(state);
         self.changed.send_modify(|v| *v += 1);
         Ok((build, Some(cancel)))
     }
 
     /// Record a finished build that never ran, such as one already attached.
-    pub(crate) fn record(&self, build: &Build) {
-        let mut state = self.state.lock().unwrap();
+    pub(crate) fn record(&self, build: &Build) -> rvw_core::Result<()> {
+        let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         state.builds.retain(|b| b.repo != build.repo);
-        state.builds.push(build.clone());
+        if state
+            .running
+            .as_ref()
+            .is_none_or(|(b, _)| b.repo != build.repo)
+        {
+            state.builds.push(build.clone());
+        }
+        Ok(())
     }
 
     fn update(&self, id: u64, change: impl FnOnce(&mut Build)) {
-        let mut state = self.state.lock().unwrap();
-        if let Some(build) = state.builds.iter_mut().find(|b| b.id == id) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if let Some((build, _)) = &mut state.running
+            && build.id == id
+        {
             change(build);
             if let Some(start) = build.started {
                 build.seconds = start.elapsed().as_secs();
             }
             if build.finished() {
                 build.started = None;
-                if state.running.as_ref().is_some_and(|(r, ..)| *r == id) {
-                    state.running = None;
+                if let Some((done, _)) = state.running.take() {
+                    state.builds.push(done);
                 }
             }
         }
@@ -186,15 +203,16 @@ impl Builds {
     }
 
     /// Cancel the running build for a repository. Returns it if there was one.
-    pub(crate) fn cancel(&self, repo: &str) -> Option<Build> {
-        let state = self.state.lock().unwrap();
-        let (id, cancel) = state.running.as_ref()?;
-        let build = state.builds.iter().find(|b| b.id == *id)?;
-        if build.repo != repo {
-            return None;
-        }
-        cancel.notify_one();
-        Some(build.clone())
+    pub(crate) fn cancel(&self, repo: &str) -> rvw_core::Result<Option<Build>> {
+        let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        Ok(state
+            .running
+            .as_ref()
+            .filter(|(b, _)| b.repo == repo)
+            .map(|(build, cancel)| {
+                cancel.notify_one();
+                build.clone()
+            }))
     }
 
     /// Install if needed, run the indexer, then hand its output to `attach`.
@@ -205,10 +223,11 @@ impl Builds {
         plan: Plan,
         attach: F,
     ) where
-        F: FnOnce(PathBuf) -> Fut,
+        F: FnOnce(PathBuf, crate::scip::Inputs) -> Fut,
         Fut: Future<Output = Result<Value, String>>,
     {
         let Plan {
+            reader,
             recipe,
             release,
             data,
@@ -219,9 +238,15 @@ impl Builds {
         } = plan;
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
-            move || super::install(recipe, &release, &data)
+            let env = environment.clone();
+            let root = root.clone();
+            move || {
+                let program = super::install(recipe, &release, &data, &env)?;
+                let inputs = crate::scip::Inputs::capture(&root, reader.snapshot("WORKTREE")?)?;
+                anyhow::Ok((program, inputs))
+            }
         });
-        let program = tokio::select! {
+        let (program, inputs) = tokio::select! {
             result = installing => match result {
                 Ok(Ok(program)) => program,
                 Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
@@ -272,7 +297,9 @@ impl Builds {
                     b.progress = "Attaching the index".into();
                     b.warnings = warnings;
                 });
-                attach(output.clone()).await.map_err(Outcome::Failed)
+                attach(output.clone(), inputs)
+                    .await
+                    .map_err(Outcome::Failed)
             }
             Err(outcome) => Err(outcome),
         };
@@ -491,4 +518,21 @@ impl Drop for Group {
             kill(group);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn poison_is_reported_instead_of_panicking_on_the_next_request() {
+    let builds = Builds::default();
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = builds.state.lock().unwrap();
+        panic!("poison");
+    });
+    assert!(builds.list(None).is_err());
+    assert!(builds.cancel("repo").is_err());
+    assert!(
+        builds
+            .start(Build::new("repo".into(), &super::RECIPES[0], "1".into()))
+            .is_err()
+    );
 }

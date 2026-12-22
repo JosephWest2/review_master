@@ -695,5 +695,18 @@ impl Operation<'_> {
     }
 }
 
+impl Reader {
+    /// Open a local index input, including ignored sources. Never follow a
+    /// symlink or block on a pipe, even if a parent is replaced during lookup.
+    pub fn index_input(root: &Path, path: &str) -> Result<fs::File> {
+        path_ok(path)?;
+        let dir = fs::File::open(root)?;
+        let (parent, name, _) = locate(&dir, path)?.context("Missing index input")?;
+        let file = fs::File::from(openat(&parent, name, FLAGS, Mode::empty())?);
+        ensure!(file.metadata()?.is_file(), "Expected a regular index input");
+        Ok(file)
+    }
+}
+
 #[cfg(test)]
 mod tests;

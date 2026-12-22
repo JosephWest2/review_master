@@ -190,7 +190,8 @@ impl Subject {
     // sent. Neither side waits for the parser queue or for the opposite
     // side to finish indexing.
     fn attached(&self) -> Arc<Attached> {
-        self.attached
+        let attached = self
+            .attached
             .lock()
             .unwrap()
             .get_or_insert_with(|| {
@@ -207,7 +208,17 @@ impl Subject {
                     }),
                 })
             })
-            .clone()
+            .clone();
+        if attached
+            .head
+            .iter()
+            .chain(&attached.base)
+            .all(|db| db.current(&self.scope))
+        {
+            attached
+        } else {
+            Arc::default()
+        }
     }
 
     fn build(&self, cache: &mut Blobs, side: &Side, base: bool) -> anyhow::Result<()> {

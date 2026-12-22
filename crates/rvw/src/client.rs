@@ -49,7 +49,7 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
 pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Result<Value> {
     // The daemon keeps a short environment. A build uses the caller's
     // toolchain, the way a build in the caller's own shell would.
-    if op.action == Action::BuildIndex
+    if matches!(op.action, Action::BuildIndex | Action::InstallIndexer)
         && let Some(fields) = args.as_object_mut()
         && !fields.contains_key("environment")
     {

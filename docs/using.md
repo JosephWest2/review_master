@@ -103,9 +103,11 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - An agent can also build one for Rust (`rvw index build` or MCP `build_index`); it is told to when
   it opens a repository for you. Review Master fetches the pinned rust-analyzer release into its
   data directory on first use and uses your Rust toolchain, which it never installs. The build
-  runs in the background, attaches to the working tree as it is when the build ends, and keeps
-  the parser's answers until then. A build that cannot run says what is missing, such as
-  `cargo`, and what would supply it.
+  runs in the background while the parser keeps answering. If you switch commits or edit an
+  input during indexing, the build discards the result and asks you to build again. Cargo can
+  create a new lock file. If an indexed generated file outside the saved tree changes later,
+  the reader falls back to the parser and the next build makes a fresh index. A build that
+  cannot run says what is missing, such as `cargo`, and what would supply it.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.

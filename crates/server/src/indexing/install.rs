@@ -15,16 +15,39 @@ use std::{
 /// Larger than any indexer release, small enough to stop a runaway download.
 const MAX_DOWNLOAD: u64 = 512 << 20;
 
-/// The installed executable for this version, if there is one.
-pub(crate) fn installed(recipe: &Recipe, data: &Path, version: &str) -> Option<PathBuf> {
-    let program = recipe.home(data).join(version).join(recipe.program);
+// A version can be republished or moved. Concurrent installs with different
+// pins must never replace the executable another build is about to start.
+pub(super) fn target(recipe: &Recipe, data: &Path, release: &Value) -> PathBuf {
+    let key = format!("{:?}:{release}", recipe.platform());
+    recipe
+        .home(data)
+        .join(blake3::hash(key.as_bytes()).to_string())
+}
+
+pub(crate) fn installed(recipe: &Recipe, data: &Path, release: &Value) -> Option<PathBuf> {
+    let program = target(recipe, data, release).join(recipe.program);
     program.is_file().then_some(program)
 }
 
+fn fingerprint(program: &Path) -> Result<String> {
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(fs::File::open(program)?)?;
+    Ok(hash.finalize().to_string())
+}
+
 /// Install the release a setting names and return the executable.
-pub(crate) fn install(recipe: &Recipe, release: &Value, data: &Path) -> Result<PathBuf> {
+pub(crate) fn install(
+    recipe: &Recipe,
+    release: &Value,
+    data: &Path,
+    environment: &[(String, String)],
+) -> Result<PathBuf> {
     let version = release["version"].as_str().context("No indexer version")?;
-    if let Some(program) = installed(recipe, data, version) {
+    if let Some(program) = installed(recipe, data, release) {
+        ensure!(
+            fs::read_to_string(program.with_extension("hash")).ok() == Some(fingerprint(&program)?),
+            "The installed executable has changed. Remove the indexer and install it again."
+        );
         return Ok(program);
     }
     let os = std::env::consts::OS;
@@ -46,7 +69,7 @@ pub(crate) fn install(recipe: &Recipe, release: &Value, data: &Path) -> Result<P
         .prefix(".install-")
         .tempdir_in(&home)?;
     let archive = work.path().join("download");
-    let actual = download(&url, &archive)?;
+    let actual = download(&url, &archive, environment)?;
     ensure!(
         actual.eq_ignore_ascii_case(expected),
         "The download from {url} does not match the pinned checksum (expected {expected}, got {actual}). Nothing was installed."
@@ -63,10 +86,11 @@ pub(crate) fn install(recipe: &Recipe, release: &Value, data: &Path) -> Result<P
     );
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
-    let target = home.join(version);
+    fs::write(program.with_extension("hash"), fingerprint(&program)?)?;
+    let target = target(recipe, data, release);
     // Another install of the same version may have finished first.
     if let Err(e) = fs::rename(&unpacked, &target)
-        && installed(recipe, data, version).is_none()
+        && installed(recipe, data, release).is_none()
     {
         return Err(e.into());
     }
@@ -82,13 +106,49 @@ pub(crate) fn remove(recipe: &Recipe, data: &Path) -> Result<bool> {
 }
 
 /// Save the response body and return its SHA-256 in hex.
-fn download(url: &str, to: &Path) -> Result<String> {
-    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+fn download(url: &str, to: &Path, environment: &[(String, String)]) -> Result<String> {
+    use ureq::tls::{PemItem, RootCerts, TlsConfig, TlsProvider, parse_pem};
+    let get = |key: &str| {
+        environment
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    };
+    let roots = if let Some(path) = get("SSL_CERT_FILE") {
+        let pem = fs::read(path).context("Cannot read SSL_CERT_FILE")?;
+        let certs: Vec<_> = parse_pem(&pem)
+            .filter_map(|item| match item {
+                Ok(PemItem::Certificate(cert)) => Some(cert),
+                _ => None,
+            })
+            .collect();
+        ensure!(!certs.is_empty(), "No certificates in SSL_CERT_FILE");
+        RootCerts::from(certs)
+    } else {
+        RootCerts::PlatformVerifier
+    };
     let tls = TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
+        .root_certs(roots)
         .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder();
+    if let Some(uri) = get("HTTPS_PROXY").or_else(|| get("HTTP_PROXY")) {
+        let proxy = ureq::Proxy::new(uri).context("Invalid download proxy")?;
+        let mut builder = ureq::Proxy::builder(proxy.protocol())
+            .host(proxy.host())
+            .port(proxy.port());
+        if let Some(user) = proxy.username() {
+            builder = builder.username(user);
+        }
+        if let Some(pass) = proxy.password() {
+            builder = builder.password(pass);
+        }
+        for host in get("NO_PROXY").unwrap_or_default().split(',') {
+            builder = builder.no_proxy(host.trim());
+        }
+        config = config.proxy(Some(builder.build()?));
+    }
+    let agent: ureq::Agent = config
         .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_global(Some(Duration::from_secs(600)))

@@ -51,11 +51,14 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   only when an agent or the person asks for it. The indexer runs as you, in the repository, with
   the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
   the network, for dependencies, and any file you can.
-  What bounds it: its own process group, `index.memory_mb`, `index.timeout_minutes`, one build at
-  a time, and the daemon stopping.
-- An indexer is fetched only at the version and SHA-256 its setting pins, and nothing from the
-  download is unpacked or run before the check passes. An archive entry other than a plain file
-  or directory inside the indexer's own directory refuses the install.
+  The daemon runs one build at a time. Cancellation, daemon shutdown, `index.timeout_minutes`
+  and the sampled `index.memory_mb` bound cover the indexer's process group. A child that
+  leaves the group, such as a compiler cache server starting a separate session, can keep running
+  and its memory no longer counts toward the limit.
+- The installer identifies a release by its version, URL and pinned checksums. It checks the
+  download against its pinned SHA-256 before unpacking and the executable against its recorded
+  hash before reuse. An archive entry other than a plain file or directory inside the indexer's
+  own directory refuses the install.
 - Not built yet: a language server, and indexes found inside a snapshot. A found index is
   repository content: checked against the files at both ends of an answer, labelled as from the
   repository, and listed beside the parser's answer where they differ through an import.

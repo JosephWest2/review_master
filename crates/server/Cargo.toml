@@ -32,7 +32,7 @@ hyper-util = { version = "0.1", features = ["tokio","service"] }
 tempfile = "3"
 prost = "0.14"
 rusqlite = { version = "0.37", features = ["bundled"] }
-ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "vendored"] }
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 sha2 = "0.10"

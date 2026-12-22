@@ -219,7 +219,7 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
         "language": recipe.language,
         "indexer": recipe.indexer,
         "version": version,
-        "installed": installed(recipe, data, version).is_some(),
+        "installed": installed(recipe, data, release).is_some(),
         "available": recipe.platform().is_some_and(|p| release["sha256"].get(p).is_some()),
     })
 }
@@ -238,6 +238,12 @@ impl crate::Api {
         let data = self.directory.clone();
         let named = v["language"].as_str().and_then(recipe);
         let release = |r: &Recipe| settings.value(&r.setting());
+        let environment: Vec<_> = v["environment"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect();
         Ok(match action {
             ListIndexers => {
                 let repo = (!scope.is_empty()).then_some(scope.as_str());
@@ -248,17 +254,19 @@ impl crate::Api {
                     .iter()
                     .map(|r| describe(r, &release(r), &data))
                     .collect();
-                json!({"indexers":indexers,"builds":self.builds.list(repo)})
+                json!({"indexers":indexers,"builds":self.builds.list(repo)?})
             }
             InstallIndexer => {
                 let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
                 let release = release(recipe);
                 let program = {
                     let (release, data) = (release.clone(), data.clone());
-                    tokio::task::spawn_blocking(move || install(recipe, &release, &data))
-                        .await
-                        .map_err(|_| Error::Panic)?
-                        .map_err(|e| invalid(format!("{e:#}")))?
+                    tokio::task::spawn_blocking(move || {
+                        install(recipe, &release, &data, &environment)
+                    })
+                    .await
+                    .map_err(|_| Error::Panic)?
+                    .map_err(|e| invalid(format!("{e:#}")))?
                 };
                 debug_assert!(program.is_file());
                 json!({"indexer":describe(recipe, &release, &data)})
@@ -268,7 +276,7 @@ impl crate::Api {
                 let removed = remove(recipe, &data).map_err(|e| invalid(format!("{e:#}")))?;
                 json!({"language":recipe.language,"removed":removed})
             }
-            CancelBuild => match self.builds.cancel(&scope) {
+            CancelBuild => match self.builds.cancel(&scope)? {
                 Some(build) => json!({"build":build}),
                 None => {
                     return Err(invalid(
@@ -277,12 +285,6 @@ impl crate::Api {
                 }
             },
             BuildIndex => {
-                let environment = v["environment"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                    .collect();
                 json!({"build":self.build(scope, named, environment).await?})
             }
             _ => unreachable!(),
@@ -316,16 +318,16 @@ impl crate::Api {
         // An index attaches to the working tree as it is when the build ends,
         // since building can add files such as Cargo.lock. One already
         // attached to the tree as it is now is kept.
-        let attached = {
+        let (reader, attached) = {
             let (code, directory, scope) =
                 (self.code.clone(), self.directory.clone(), scope.clone());
             tokio::task::spawn_blocking(move || {
-                let snapshot = code.reader(&scope)?.snapshot("WORKTREE")?;
-                let file = crate::scip::path(&directory, &scope, &snapshot);
-                anyhow::Ok(
-                    file.is_file()
-                        .then(|| json!({"commit":"WORKTREE","tree":snapshot.tree()})),
-                )
+                let reader = code.reader(&scope)?;
+                let snapshot = reader.snapshot("WORKTREE")?;
+                let attached = crate::scip::Database::open(&directory, &scope, &snapshot, None)
+                    .filter(|db| db.reusable(&scope))
+                    .map(|_| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+                anyhow::Ok((reader, attached))
             })
             .await
             .map_err(|_| Error::Panic)?
@@ -336,19 +338,15 @@ impl crate::Api {
             build.state = "attached";
             build.progress = "An index is already attached to the working tree as it is".into();
             build.attached = Some(attached);
-            self.builds.record(&build);
+            self.builds.record(&build)?;
             return Ok(build);
         }
-        let (build, cancel) = self.builds.start(build).map_err(|repo| {
-            Error::Invalid(format!(
-                "An index build is running for {}. Wait for it or cancel it.",
-                repo
-            ))
-        })?;
+        let (build, cancel) = self.builds.start(build)?;
         let Some(cancel) = cancel else {
             return Ok(build);
         };
         let plan = build::Plan {
+            reader,
             recipe,
             release,
             data: self.directory.clone(),
@@ -362,8 +360,8 @@ impl crate::Api {
         tokio::spawn(
             self.builds
                 .clone()
-                .run(id, cancel, plan, move |file| async move {
-                    api.attach_built(scope, file)
+                .run(id, cancel, plan, move |file, inputs| async move {
+                    api.attach_built(scope, file, inputs)
                         .await
                         .map_err(|e| e.to_string())
                 }),

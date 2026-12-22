@@ -76,7 +76,7 @@ fn install_keeps_only_a_verified_complete_download() {
     let recipe = recipe(Format::Gzip, &[]);
     let body = gzip(b"#!/bin/sh\necho indexed\n");
     let good = release(&serve(body.clone(), body.len()), &body);
-    let program = install(recipe, &good, data.path()).unwrap();
+    let program = install(recipe, &good, data.path(), &[]).unwrap();
     assert_eq!(
         std::fs::read(&program).unwrap(),
         b"#!/bin/sh\necho indexed\n"
@@ -85,6 +85,13 @@ fn install_keeps_only_a_verified_complete_download() {
         std::fs::metadata(&program).unwrap().permissions().mode() & 0o777,
         0o755
     );
+    std::fs::write(&program, b"changed").unwrap();
+    assert!(
+        install(recipe, &good, data.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("executable has changed")
+    );
     assert!(remove(recipe, data.path()).unwrap());
 
     // A changed release and a short one each leave nothing behind.
@@ -92,9 +99,12 @@ fn install_keeps_only_a_verified_complete_download() {
     wrong["sha256"]["here"] = json!("0".repeat(64));
     let short = release(&serve(body[..body.len() / 2].to_vec(), body.len()), &body);
     for (release, says) in [(wrong, "pinned checksum"), (short, "Nothing was installed")] {
-        let error = format!("{:#}", install(recipe, &release, data.path()).unwrap_err());
+        let error = format!(
+            "{:#}",
+            install(recipe, &release, data.path(), &[]).unwrap_err()
+        );
         assert!(error.contains(says), "{error}");
-        assert!(installed(recipe, data.path(), "1").is_none());
+        assert!(installed(recipe, data.path(), &release).is_none());
         assert!(leftovers(&recipe.home(data.path())).is_empty());
     }
 }
@@ -124,6 +134,7 @@ fn install_refuses_an_archive_that_reaches_outside_its_directory() {
         recipe,
         &release(&serve(good.clone(), good.len()), &good),
         data.path(),
+        &[],
     );
     assert_eq!(std::fs::read(program.unwrap()).unwrap(), b"ok");
     remove(recipe, data.path()).unwrap();
@@ -136,6 +147,7 @@ fn install_refuses_an_archive_that_reaches_outside_its_directory() {
             recipe,
             &release(&serve(body.clone(), body.len()), &body),
             data.path(),
+            &[],
         );
         assert!(format!("{:#}", error.unwrap_err()).contains("outside plain files"));
         assert!(!recipe.home(data.path()).join("escaped").exists());
@@ -154,9 +166,14 @@ impl Run {
     fn new(script: &str, needs: &'static [Need]) -> Self {
         let data = tempfile::tempdir().unwrap();
         let recipe = recipe(Format::Gzip, needs);
-        let dir = recipe.home(data.path()).join("1");
+        let dir = install::target(recipe, data.path(), &json!({"version":"1"}));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("indexer"), format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::write(
+            dir.join("indexer.hash"),
+            blake3::hash(&std::fs::read(dir.join("indexer")).unwrap()).to_string(),
+        )
+        .unwrap();
         std::fs::set_permissions(dir.join("indexer"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         Self {
@@ -175,6 +192,11 @@ impl Run {
         let start = Build::new("repo".into(), self.recipe, "1".into());
         let (build, cancel) = self.builds.start(start).ok().unwrap();
         let plan = Plan {
+            reader: rvw_git::Reader::new(
+                self.data.path(),
+                Arc::new(rvw_git::DirectoryStore::new(self.data.path()).unwrap()),
+            )
+            .unwrap(),
             recipe: self.recipe,
             release: json!({"version":"1"}),
             data: self.data.path().to_owned(),
@@ -187,17 +209,17 @@ impl Run {
             build.id,
             cancel.unwrap(),
             plan,
-            |file| async move {
+            |file, _| async move {
                 let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
                 Ok(json!({"bytes":size}))
             },
         ));
         if let Some(after) = cancel_after {
             tokio::time::sleep(after).await;
-            assert!(self.builds.cancel("repo").is_some());
+            assert!(self.builds.cancel("repo").unwrap().is_some());
         }
         task.await.unwrap();
-        self.builds.list(Some("repo")).pop().unwrap()
+        self.builds.list(Some("repo")).unwrap().pop().unwrap()
     }
 }
 
@@ -300,7 +322,7 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
         .unwrap();
     assert_eq!((again.0.id, again.1.is_none()), (first.0.id, true));
     let other = builds.start(Build::new("b".into(), recipe, "1".into()));
-    assert_eq!(other.err(), Some("a".into()));
+    assert!(other.err().unwrap().to_string().contains("running for a."));
 }
 
 #[test]
@@ -317,4 +339,67 @@ fn a_release_setting_needs_a_version_a_url_and_checksums() {
         changed[key] = value;
         assert!(!valid_release(&changed), "{key}");
     }
+}
+
+#[test]
+fn a_cached_attachment_cannot_replace_a_running_build() {
+    let builds = Builds::default();
+    let request = || Build::new("repo".into(), &RECIPES[0], "1".into());
+    let (running, _) = builds.start(request()).unwrap();
+    let mut cached = request();
+    cached.state = "attached";
+    builds.record(&cached).unwrap();
+    let (joined, cancel) = builds.start(request()).unwrap();
+    assert_eq!(running.id, joined.id);
+    assert!(cancel.is_none());
+    let listed = builds.list(None).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, running.id);
+    assert_eq!(builds.cancel("repo").unwrap().unwrap().id, running.id);
+}
+
+#[test]
+fn a_changed_url_or_checksum_never_reuses_an_installed_release() {
+    let data = tempfile::tempdir().unwrap();
+    let recipe = recipe(Format::Gzip, &[]);
+    let body = gzip(b"original");
+    let mut pin = release(&serve(body.clone(), body.len()), &body);
+    let program = install(recipe, &pin, data.path(), &[]).unwrap();
+    pin["url"] = json!(serve(body.clone(), body.len()));
+    assert!(
+        !describe(recipe, &pin, data.path())["installed"]
+            .as_bool()
+            .unwrap()
+    );
+    assert_ne!(program, install(recipe, &pin, data.path(), &[]).unwrap());
+    pin["sha256"]["here"] = json!("0".repeat(64));
+    assert!(installed(recipe, data.path(), &pin).is_none());
+    assert!(
+        install(recipe, &pin, data.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("pinned checksum")
+    );
+}
+
+#[test]
+fn the_installer_uses_the_callers_trust_and_proxy_settings() {
+    let data = tempfile::tempdir().unwrap();
+    let recipe = recipe(Format::Gzip, &[]);
+    let body = gzip(b"test");
+    let pin = release(&serve(body.clone(), body.len()), &body);
+    let mut env = vec![(
+        "SSL_CERT_FILE".into(),
+        data.path().join("absent").display().to_string(),
+    )];
+    assert!(
+        install(recipe, &pin, data.path(), &env)
+            .unwrap_err()
+            .to_string()
+            .contains("SSL_CERT_FILE")
+    );
+    env[0] = ("https_proxy".into(), "http://127.0.0.1:0".into());
+    assert!(install(recipe, &pin, data.path(), &env).is_err());
+    env.push(("NO_PROXY".into(), "127.0.0.1".into()));
+    install(recipe, &pin, data.path(), &env).unwrap();
 }

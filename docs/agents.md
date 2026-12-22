@@ -38,6 +38,12 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 
 A new operation goes into `crates/server/src/operations.rs` and into this table.
 
+A Rust build reuses an index only when its saved tree and the hashes of inputs outside the
+tree still match. If inputs change while indexing, `list_indexers` reports a failed build.
+Build again once the files settle. A cached result for the same repository leaves any running
+build visible to `list_indexers` and `cancel_index_build`. Both install and build use the
+caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CERT_FILE` when set.
+
 ## Rules across tools
 
 **Sessions.** A session is a name an agent chooses so its work hangs together; the agent token is
@@ -125,5 +131,5 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
-| An index build | `index.memory_mb`, `index.timeout_minutes`; one at a time | Stopped and reported as failed; a second repository's build is refused while one runs |
+| The indexer's process group | `index.memory_mb`, `index.timeout_minutes`; one at a time | Stopped and reported as failed; a second repository's build is refused while one runs |
 | Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |
