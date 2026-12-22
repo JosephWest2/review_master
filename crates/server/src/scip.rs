@@ -48,6 +48,88 @@ fn producer(tool: &str) -> &'static str {
         .map_or("prebuilt", |r| r.language)
 }
 
+pub(crate) const LIMITS: [(&str, usize, usize, &str); 4] = [
+    (
+        "index.max_bytes",
+        256 << 20,
+        384 << 20,
+        "Maximum bytes in one SCIP file.",
+    ),
+    (
+        "index.max_documents",
+        100_000,
+        125_000,
+        "Maximum documents in one SCIP index.",
+    ),
+    (
+        "index.max_symbols",
+        500_000,
+        750_000,
+        "Maximum symbol records and distinct identities in one SCIP index.",
+    ),
+    (
+        "index.max_occurrences",
+        3_000_000,
+        4_000_000,
+        "Maximum occurrences in one SCIP index.",
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct Limit {
+    key: &'static str,
+    value: usize,
+    ceiling: usize,
+}
+
+impl Limit {
+    fn check(self, count: u64) -> Result<()> {
+        if count > self.value as u64 {
+            let Self {
+                key,
+                value,
+                ceiling,
+            } = self;
+            let advice = if count <= ceiling as u64 {
+                format!("Raise {key} up to {ceiling} or index a narrower scope.")
+            } else {
+                format!("The maximum is {ceiling}. Index a narrower scope.")
+            };
+            anyhow::bail!("SCIP reached {count}, exceeding {key}={value}. {advice}");
+        }
+        Ok(())
+    }
+}
+
+// SQLite's page limit is connection-local. Keep the same connection through
+// publication and verification. Reserve room for other work on this volume.
+fn output<T>(
+    conn: &mut Connection,
+    free: u64,
+    write: impl FnOnce(&mut Connection) -> Result<T>,
+) -> Result<T> {
+    let page: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let pages = free.saturating_sub(128 << 20).min(768 << 20) / page;
+    ensure!(
+        pages > 0,
+        "SCIP found {free} free bytes. Free more than 128 MiB for the index."
+    );
+    conn.pragma_update(None, "max_page_count", pages)?;
+    write(conn).map_err(|e| {
+        let code = e
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code());
+        if code == Some(rusqlite::ErrorCode::DiskFull) {
+            return e.context(format!(
+                "SCIP needs more than the available space or its {pages} pages of {page} bytes. \
+                 Free space or index a narrower scope."
+            ));
+        }
+        e
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn change(
     root: &Path,
     scope: &str,
@@ -56,6 +138,7 @@ pub(crate) fn change(
     file: Option<&Path>,
     inputs: Option<&Inputs>,
     language: Option<&str>,
+    settings: &crate::settings::Snapshot,
 ) -> Result<Value> {
     ensure!(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
@@ -72,43 +155,53 @@ pub(crate) fn change(
         if let Some(inputs) = inputs {
             inputs.check_saved(snapshot)?;
         }
-        let stats = import::compile(input, reader, snapshot, tmp.path())?;
-        let language = inputs
-            .map(|i| i.built.language.as_str())
-            .or(language)
-            .unwrap_or_else(|| producer(&stats.tool));
-        result["language"] = json!(language);
-        // Keep replacing an older, unsuffixed publication in its original slot.
-        let target = existing
-            .iter()
-            .find(|db| db.language == language)
-            .map(|db| db.path.clone())
-            .unwrap_or_else(|| {
-                if target.exists() {
-                    target.with_extension(format!("{language}.sqlite"))
-                } else {
-                    target
-                }
+        let space = rustix::fs::fstatvfs(tmp.as_file())?;
+        let free = space.f_bavail.saturating_mul(space.f_frsize);
+        let target = output(&mut Connection::open(tmp.path())?, free, |conn| {
+            let limits = LIMITS.map(|(key, _, ceiling, _)| Limit {
+                key,
+                value: settings.number(key),
+                ceiling,
             });
-        result["documents"] = json!(stats.documents);
-        result["occurrences"] = json!(stats.occurrences);
-        result["tool"] = json!(stats.tool);
-        // Each is "path: reason". Ten show the pattern; the count is exact.
-        result["skipped"] = json!(stats.skipped.len());
-        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
-        // Save the report with the index. Publishing both takes one rename.
-        Connection::open(tmp.path())?.execute(
-            "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
-            params![scope, result.to_string()],
-        )?;
-        if let Some(inputs) = inputs {
-            let now = reader.snapshot("WORKTREE")?;
-            ensure!(
-                now.tree() == snapshot.tree() && now.checkout() == snapshot.checkout(),
-                "Files changed while the index was building. Build again."
-            );
-            inputs.verify(Path::new(scope), snapshot, &stats.paths, tmp.path())?;
-        }
+            let stats = import::compile(input, reader, snapshot, conn, limits)?;
+            let language = inputs
+                .map(|i| i.built.language.as_str())
+                .or(language)
+                .unwrap_or_else(|| producer(&stats.tool));
+            result["language"] = json!(language);
+            // Keep replacing an older, unsuffixed publication in its original slot.
+            let target = existing
+                .iter()
+                .find(|db| db.language == language)
+                .map(|db| db.path.clone())
+                .unwrap_or_else(|| {
+                    if target.exists() {
+                        target.with_extension(format!("{language}.sqlite"))
+                    } else {
+                        target
+                    }
+                });
+            result["documents"] = json!(stats.documents);
+            result["occurrences"] = json!(stats.occurrences);
+            result["tool"] = json!(stats.tool);
+            // Each is "path: reason". Ten show the pattern; the count is exact.
+            result["skipped"] = json!(stats.skipped.len());
+            result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+            // Save the report with the index. Publishing both takes one rename.
+            conn.execute(
+                "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
+                params![scope, result.to_string()],
+            )?;
+            if let Some(inputs) = inputs {
+                let now = reader.snapshot("WORKTREE")?;
+                ensure!(
+                    now.tree() == snapshot.tree() && now.checkout() == snapshot.checkout(),
+                    "Files changed while the index was building. Build again."
+                );
+                inputs.verify(Path::new(scope), snapshot, &stats.paths, conn)?;
+            }
+            Ok(target)
+        })?;
         tmp.as_file().sync_all()?;
         if let Some(inputs) = inputs {
             inputs.transfer.attach(tmp, &target)?;
@@ -138,7 +231,7 @@ pub(crate) struct Database {
     extra: Option<HashMap<String, String>>,
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
-    paths: Vec<(String, bool)>,
+    paths: Vec<(String, bool, bool)>,
 }
 
 // An open file can be read repeatedly as the parser catches up or a
@@ -235,13 +328,14 @@ impl Database {
             "legacy".to_owned()
         };
         let paths = conn
-            .prepare("SELECT path FROM files ORDER BY id")
+            .prepare("SELECT * FROM files ORDER BY id")
             .ok()?
             .query_map([], |row| {
-                let name: String = row.get(0)?;
+                let name: String = row.get("path")?;
                 let changed =
                     other.is_some_and(|b| b.files().get(&name) != snapshot.files().get(&name));
-                Ok((name, changed))
+                // Older attachments have no skipped column.
+                Ok((name, changed, row.get("skipped").unwrap_or(false)))
             })
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -309,8 +403,8 @@ impl Database {
     /// only come from the parser.
     pub(crate) fn covers(&self, path: &str) -> bool {
         self.paths
-            .binary_search_by(|(p, _)| p.as_str().cmp(path))
-            .is_ok()
+            .binary_search_by(|(p, ..)| p.as_str().cmp(path))
+            .is_ok_and(|i| !self.paths[i].2)
     }
 
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
@@ -421,8 +515,12 @@ impl ReaderState {
                     .collect::<rusqlite::Result<_>>()?;
                 // A symbol-wide signature cannot distinguish overloads. For
                 // a list, show the individual lines from the saved files.
-                if definitions.len() > 1 {
-                    for d in definitions.iter_mut().take(LIMIT) {
+                let multiple = definitions.len() > 1;
+                for d in definitions.iter_mut().take(LIMIT) {
+                    if d.span.line == 0 {
+                        d.span.line = 1;
+                        d.declaration = Some("Defined in this file · too large to index".into());
+                    } else if multiple {
                         d.declaration = Some(
                             declaration
                                 .query_row(params![d.file, d.span.line], |row| {
@@ -448,7 +546,7 @@ impl ReaderState {
 
 impl Database {
     fn location(&self, (id, span): (usize, Span)) -> Location<'_> {
-        let (path, changed) = &self.paths[id];
+        let (path, changed, _) = &self.paths[id];
         Location {
             path,
             span,
@@ -490,7 +588,7 @@ impl<'db> File<'db> {
             [place] => Some(Answer::Jump {
                 badge: Badge::Scip,
                 target: Location {
-                    signature,
+                    signature: place.declaration.as_deref().or(signature),
                     documentation,
                     container: info.owner.as_deref(),
                     ..self.db.location((place.file, place.span))
@@ -558,7 +656,7 @@ impl<'db> File<'db> {
 
     // Numeric IDs are private to one export. Only a full global SCIP symbol
     // can link uses in another. Old exports and local symbols stand alone.
-    fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize)> {
+    fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
         let key: Option<String> = self
             .db
             .reader
@@ -572,6 +670,7 @@ impl<'db> File<'db> {
             .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
         let mut targets = vec![];
         let mut count = 0;
+        let mut incomplete = false;
         for db in std::iter::once(self.db).chain(
             self.indexes
                 .iter()
@@ -592,11 +691,16 @@ impl<'db> File<'db> {
                 };
                 id
             };
+            let missing = "SELECT 1 FROM sites WHERE sym=? AND line=0";
+            let mut check = reader.conn.prepare_cached(missing).ok()?;
+            incomplete |= check.exists([id]).ok()?;
             let mut query=reader.conn.prepare_cached(
                 "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
                 WHERE sym=?1 ORDER BY def DESC,file,line,col").ok()?;
             let mut rows = query.query([id]).ok()?;
-            while let Some(row) = rows.next().ok()? {
+            while targets.len() <= LIMIT
+                && let Some(row) = rows.next().ok()?
+            {
                 let file: usize = row.get(3).ok()?;
                 if self.indexes.len() > 1 && owner(self.indexes, &db.paths[file].0).is_none() {
                     continue;
@@ -608,13 +712,10 @@ impl<'db> File<'db> {
                         excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
                         ..db.location((file, span(row).ok()?))
                     });
-                    if targets.len() > LIMIT {
-                        return Some((targets, count));
-                    }
                 }
             }
         }
-        Some((targets, count))
+        Some((targets, count, incomplete))
     }
 
     #[cfg(test)]
@@ -626,7 +727,7 @@ impl<'db> File<'db> {
         offset: usize,
     ) -> Option<(Span, Answer<'_>)> {
         self.page(line, column, uses, offset)
-            .map(|(span, answer, _)| (span, answer))
+            .map(|(span, answer, _, _)| (span, answer))
     }
 
     pub(crate) fn page(
@@ -635,15 +736,15 @@ impl<'db> File<'db> {
         column: u32,
         uses: bool,
         offset: usize,
-    ) -> Option<(Span, Answer<'_>, usize)> {
+    ) -> Option<(Span, Answer<'_>, usize, bool)> {
         let site = self.site(line, column)?;
         if !uses {
-            return Some((site.span, self.definition(site)?, 0));
+            return Some((site.span, self.definition(site)?, 0, false));
         }
         // An unverified local id without a definition or documentation
         // does not own the name in the hover stream or the uses list.
         self.definition(site)?;
-        let (mut targets, exact) = self.uses(site, offset)?;
+        let (mut targets, exact, incomplete) = self.uses(site, offset)?;
         let truncated = targets.len() > LIMIT;
         targets.truncate(LIMIT);
         Some((
@@ -654,6 +755,7 @@ impl<'db> File<'db> {
                 truncated,
             },
             exact,
+            incomplete,
         ))
     }
 }

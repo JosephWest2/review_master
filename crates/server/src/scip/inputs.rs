@@ -129,7 +129,7 @@ impl Inputs {
         root: &Path,
         snapshot: &Snapshot,
         docs: &[String],
-        db: &Path,
+        conn: &Connection,
     ) -> Result<()> {
         if let Some(reason) = self.built.resolution.changed() {
             anyhow::bail!("{CHANGED} {reason}");
@@ -178,7 +178,6 @@ impl Inputs {
             Reader::index_stamps(root, &self.saved).context(CHANGED)? == self.stamps,
             CHANGED
         );
-        let conn = Connection::open(db)?;
         conn.execute(
             "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT, repo TEXT, tree TEXT)",
             [],

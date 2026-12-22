@@ -549,6 +549,23 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
     };
     let revision = attached["commit"].as_str().unwrap();
     assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
+    h.rvw(&["config", "set", "index.max_occurrences=1"]);
+    let refused = h.refused(&["index", "attach", revision, "../index.scip"]);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("index.max_occurrences=1"),
+        "{refused}"
+    );
+    agent.start("attach_index", args.clone());
+    let reply = agent.mcp.as_mut().unwrap().receive();
+    assert_eq!(reply["isError"], true);
+    assert_eq!(
+        parse(reply["content"][0]["text"].as_str().unwrap())["error"],
+        refused
+    );
+    h.rvw(&["config", "unset", "index.max_occurrences"]);
     // A clean working copy can use the commit's index, a change anywhere
     // in the tree (even outside a.rs) must not carry the answer along.
     let clean = h.rvw(&["submit", "--head", "WORKTREE"]);
@@ -1315,5 +1332,100 @@ fn the_installed_binary_does_not_require_a_system_openssl() {
     let libraries = String::from_utf8(output.stdout).unwrap();
     for name in ["libssl.", "libcrypto."] {
         assert!(!libraries.contains(name), "{libraries}");
+    }
+}
+
+#[test]
+fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let main =
+        "import { calculate } from './core';\ncalculate();\nconst clean = 0;\nconst used = 0;\n";
+    let mut core = "// core\nexport function calculate() { return used; }\n".to_owned();
+    core.push_str(&" ".repeat((2 << 20) - core.len()));
+    fs::write(repo.join("main.ts"), main).unwrap();
+    fs::write(repo.join("core.ts"), &core).unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "At the saved source limit"]);
+    core.push('\n');
+    fs::write(repo.join("core.ts"), &core).unwrap();
+    h.git(&["commit", "-qam", "One byte over"]);
+
+    fn field(tag: u8, bytes: &[u8]) -> Vec<u8> {
+        let mut len = bytes.len();
+        let mut result = vec![tag];
+        while len >= 128 {
+            result.push(len as u8 | 128);
+            len >>= 7;
+        }
+        result.push(len as u8);
+        result.extend(bytes);
+        result
+    }
+    let site = |name: &str, line, column, def| {
+        let key = format!("scip-typescript npm fixture 1 core/{name}.");
+        let mut record = field(10, &[line, column, column + name.len() as u8]);
+        record.extend(field(18, key.as_bytes()));
+        record.extend([24, def]);
+        field(18, &record)
+    };
+    let main = [
+        field(10, b"main.ts"),
+        site("calculate", 0, 9, 0),
+        site("calculate", 1, 0, 0),
+        site("clean", 2, 6, 1),
+        site("used", 3, 6, 1),
+    ]
+    .concat();
+    let core = [
+        field(10, b"core.ts"),
+        site("calculate", 1, 16, 1),
+        site("calculate", 1, 16, 0),
+        site("used", 1, 37, 0),
+    ]
+    .concat();
+    let data = [field(18, &main), field(18, &core)].concat();
+    fs::write(h.root.path().join("index.scip"), data).unwrap();
+    for rev in ["HEAD~1", "HEAD"] {
+        let result = h.rvw(&["index", "attach", rev, "../index.scip"]);
+        assert_eq!(result["skipped"], usize::from(rev == "HEAD"), "{result}");
+    }
+    let review = h.rvw(&["submit", "--head", "HEAD", "--base", "HEAD~1"]);
+    let query = |side: &str, action: &str, line, column| {
+        let start = Instant::now();
+        loop {
+            let result=h.owner("navigation",json!({"review_id":review["review_id"],"revision":1,"action":action,"path":"main.ts","side":side,"line":line,"column":column}));
+            if result["pending"] == false {
+                return result;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for (side, skipped) in [("base", false), ("head", true)] {
+        query(side, "links", 1, 1);
+        let result = query(side, "definition", 2, 1);
+        let answer = &result["answer"];
+        assert_eq!(answer["kind"], "jump", "{result}");
+        assert_eq!(answer["target"]["path"], "core.ts");
+        assert_eq!(answer["target"]["line"], if skipped { 1 } else { 2 });
+        assert_eq!(
+            answer["target"]["signature"]
+                .to_string()
+                .contains("too large"),
+            skipped
+        );
+        let uses = query(side, "references", 2, 1);
+        assert_eq!(
+            uses["answer"]["targets"].as_array().unwrap().len(),
+            if skipped { 2 } else { 3 },
+            "{uses}"
+        );
+        assert_eq!(uses["incomplete"], skipped, "{uses}");
+        assert_eq!(query(side, "references", 3, 7)["incomplete"], false);
+        let used = query(side, "definition", 4, 7);
+        assert_eq!(used["answer"]["kind"], "jump", "{used}");
+        assert_eq!(used["answer"]["target"]["path"], "main.ts");
+        assert_eq!(query(side, "references", 4, 7)["incomplete"], skipped);
     }
 }

@@ -581,6 +581,7 @@ async fn cancellation_and_shutdown_before_publication_discard_the_import() {
                     Some(&file),
                     Some(&inputs),
                     None,
+                    &Default::default(),
                 )
                 .map_err(|e| e.to_string())
             })

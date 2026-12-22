@@ -40,6 +40,17 @@ milliseconds unless a row says otherwise.
   limits, with another heavy job running, each ready jump made one request. The three
   runs measured 35.10 / 82.20 / 84.40, 21.60 / 75.50 / 84.60 and 24.20 / 51.50 / 107.00 ms
   in headless Chrome, with 30 jumps after five warmups per run.
+- Kubernetes v1.34.0 (`f28b4c9e`, 2026-12-22, Review Master `46c0d8d3`) used the same
+  Linux release and headless Chrome setup, capped at three cores and 9 GB with no swap.
+  `rvw index build` with scip-go 0.2.10 attached the 241.61 MiB export in 289.25 s
+  including 6.21 s from SQLite creation through verification and publication (10 ms
+  sampling). The 255.98 MiB database held 4,747 documents and 2,480,544 occurrences.
+  One generated Go file exceeded the 2 MiB reader limit. Daemon RSS peaked at 496.61 MB
+  during import and 782.20 MB during navigation, then fell to 39.25 MB after 75 s idle.
+- On `ExpectNoError` (6,108 sites), three runs of 30 ready indexed jumps each after five
+  warmups took 38.90 / 71.60 / 84.20, 41.00 / 109.00 / 109.60 and 41.20 / 84.80 / 87.80 ms.
+  All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
+  took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
   or misses recorded.
 - Resolve on large test files, repeated passes after a full index, median / p95: EF Core 9.0.0

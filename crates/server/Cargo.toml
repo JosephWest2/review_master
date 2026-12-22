@@ -20,6 +20,7 @@ rvw-core = { path = "../core" }
 rvw-git = { path = "../git" }
 rvw-intelligence = { path = "../intelligence" }
 libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 regex = "1"
 regex-syntax = "0.8"
 pulldown-cmark = { version = "0.13", default-features = false }
