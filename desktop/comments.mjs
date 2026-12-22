@@ -68,12 +68,47 @@ export function fixture(root, env, rvw) {
 }
 
 export async function desktopComment(page) {
-  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
-  await page.keyboard.press("c");
-  const field = page.getByRole("textbox", { name: "Comment", exact: true });
+  const line = page.locator(".source").filter({ hasText: "label 2" }).first();
+  const field = page.locator(".blurb textarea");
+  const marker = page.locator(".code .marker.comment");
+  const open = async () => {
+    await line.hover();
+    await page.keyboard.press("c");
+    await field.waitFor();
+  };
+  const close = async () => {
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  await line.dblclick({ position: { x: 8, y: 8 } });
+  await open();
+  const title = page.locator(".blurbTitle b");
+  const selection = await title.textContent();
+  assert.match(selection, /1–5$/);
   await field.fill("From the desktop");
+  await close();
+  await page.keyboard.press("Escape"); // Clear the selection.
+
+  await open();
+  assert.equal(await field.inputValue(), "From the desktop");
+  assert.equal(await title.textContent(), selection);
   await field.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
-  await page.locator(".code .marker.comment").waitFor();
+  await marker.waitFor();
+  await open();
+  assert.equal(await field.inputValue(), "");
+  await close();
+
+  await marker.click();
+  await field.fill("A reply in progress");
+  await close();
+  await open();
+  assert.equal(await field.inputValue(), "A reply in progress");
+  assert.equal(await field.getAttribute("aria-label"), "Reply");
+  await field.fill("");
+  await close();
+  await marker.click();
+  assert.equal(await field.inputValue(), "");
+  await close();
 }
 
 export async function browserComments(page, { agent, review, path, common, removed }) {
