@@ -46,6 +46,10 @@ export function placeNavigation(
         }
       : undefined;
   let docked = "";
+  // Only a place the reader went after the list opened is kept clear.
+  const key = (at?: Source) => JSON.stringify(at ?? null);
+  const before = key(viewer()?.destination());
+  let going = false;
 
   const overlaps = (a: DOMRect, b: DOMRect) =>
     a.right > b.left &&
@@ -101,7 +105,8 @@ export function placeNavigation(
   // The destination now, if it can be read.
   const spot = () => {
     const went = viewer()?.destination();
-    return visible()(went && viewer()?.nameRect(went));
+    going ||= key(went) !== before;
+    return going ? visible()(went && viewer()?.nameRect(went)) : undefined;
   };
   const hidden = () => {
     const ink = spot();
@@ -270,6 +275,7 @@ export function placeNavigation(
     queueMicrotask(() => {
       if (closed) return;
       inView();
+      going = true;
       cancelAnimationFrame(frame);
       place();
     });
