@@ -221,8 +221,8 @@ impl Index {
     /// `before`, itself or through the modules it loads: they can run while
     /// P is importing. Every import written at module level, in a class body
     /// or in a function called at module level counts as run. `None`: any
-    /// file can, because the walk reaches a module it cannot read or one that
-    /// imports by computed name.
+    /// file can, because the walk reaches a module it cannot read, or one
+    /// that imports by computed name at module level.
     fn python_loaded(&self, m: &File, package: &str, before: u32) -> Option<Arc<HashSet<usize>>> {
         let id = *self.paths.get(&m.path)?;
         if let Some(kept) = self.kept().loaded.get(&(id, before)) {
@@ -261,7 +261,7 @@ impl Index {
                 functions.sort_by_key(|o| o.byte);
                 let runs = |start: u32| {
                     let k = functions.partition_point(|o| o.byte < start);
-                    start == 0 || k > 0 && called.contains(&*functions[k - 1].name)
+                    k > 0 && called.contains(&*functions[k - 1].name)
                 };
                 let computed = |o: &&Occurrence| match &*o.name {
                     "__import__" => true,
@@ -271,7 +271,7 @@ impl Index {
                 all |= f.symbols.uncertain_bindings
                     || (f.symbols.names.iter())
                         .filter(computed)
-                        .any(|o| o.role == Role::Call && here(o.byte) && runs(o.body_start));
+                        .any(|o| o.role == Role::Call && o.body_start == 0 && here(o.byte));
                 let dir = directory(&f.path);
                 for i in (f.symbols.imports.iter().chain(&f.symbols.python_stars))
                     .filter(|i| here(i.byte) && (!i.local || runs(i.scope.start)))
