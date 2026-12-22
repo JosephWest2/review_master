@@ -14,3 +14,6 @@ interface Both<in out V> { data: V }
 class Literal<const W> { value!: W }
 //                  ^ def w
 //                               ^ jump w
+interface Bound<out S extends string> { value: S }
+//                  ^ def s
+//                                             ^ jump s

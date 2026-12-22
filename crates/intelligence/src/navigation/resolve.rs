@@ -611,6 +611,11 @@ impl Index {
             if let Some(i) = spelled
                 && let Some(result) = self.resolve_imports(f, n, None, [(f, i)].into_iter(), vec![])
             {
+                // A renamed import binds the alias. An unplaced package
+                // gives no definition for the spelling before "as".
+                if i.alias != i.name && matches!(result, Answer::Outside { .. }) {
+                    return Answer::None;
+                }
                 return result;
             }
             if spelled.is_none()
@@ -1145,10 +1150,9 @@ impl Index {
         let shadow = n
             .receiver
             .as_deref()
-            .filter(|_| family(g) == Grammar::Typescript)
             .and_then(|root| {
                 f.named(root)
-                    .filter(|d| d.visible_at(n) && typescript::binds(f, d, n))
+                    .filter(|d| d.visible_at(n))
                     .min_by_key(|d| d.scope.len())
             })
             .filter(|d| matches!(d.kind, Kind::Variable | Kind::Parameter));
@@ -1226,11 +1230,12 @@ impl Index {
                 .any(|(_, d)| typescript::enum_member(d) && d.owner == n.receiver)
         {
             hits.retain(|(o, d)| {
-                std::ptr::eq(*o, f)
-                    && !typescript::enum_member(d)
-                    && binding
-                        .scope
-                        .contains(&o.symbols.names[d.pos as usize].byte)
+                !typescript::enum_member(d)
+                    && (!binding.js_inline_object
+                        || std::ptr::eq(*o, f)
+                            && binding
+                                .scope
+                                .contains(&o.symbols.names[d.pos as usize].byte))
             });
         }
         if hits.is_empty() {

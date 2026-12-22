@@ -4,3 +4,4 @@ declare module "pkg" {
   class B {}
   export { B as A };
 }
+module Plain { export class Z {} }

@@ -19,14 +19,17 @@ pub(super) fn namespace_export(f: &File, d: &Definition) -> bool {
 // A type parameter has no value, even in a `typeof` query. Conversely
 // a parameter or variable cannot hide the type side of an enum.
 pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
+    if d.type_parameter {
+        return n.role == Role::Type && n.receiver.is_none();
+    }
     if n.role == Role::Type
         || n.kind == OccurrenceKind::TypeQualifier
             && f.named(&n.name)
-                .any(|e| e.kind == Kind::Type && e.visible_at(n))
+                .any(|e| e.kind == Kind::Type && !e.type_parameter && e.visible_at(n))
     {
         matches!(d.kind, Kind::Type | Kind::Module)
     } else {
-        !d.type_parameter
+        true
     }
 }
 
@@ -61,6 +64,17 @@ impl Index {
             decls = self.ts_members(&decls, segment)?;
         }
         let hits = self.ts_members(&decls, &n.name)?;
+        // A type-only export cannot supply a property read on a merged value.
+        if hits.iter().any(|(_, d)| {
+            !enum_member(d)
+                && if n.role == Role::Type {
+                    d.kind != Kind::Type
+                } else {
+                    d.kind == Kind::Type && !d.js_value_name
+                }
+        }) {
+            return None;
+        }
         // A file the parser misread may hold another member of that name.
         unsure |= hits.iter().any(|(o, _)| o.symbols.parse_error);
         let badge = if unsure {

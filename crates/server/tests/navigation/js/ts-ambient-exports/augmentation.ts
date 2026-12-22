@@ -1,2 +1,1 @@
-// entry: ts.mem.namespace-members
-export {}; declare module "extra" { interface Augment {} }
+export {}; declare module "extra" { export class Augment {} }

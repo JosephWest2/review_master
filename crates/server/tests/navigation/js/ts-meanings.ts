@@ -19,3 +19,7 @@ declare const Lib: Lib.Shape;
 //            ^ def merged
 //                 ^ jump merged
 declare namespace Lib { interface Shape {} }
+interface Named<out> { value: out }
+//              ^ def valid
+//                            ^ jump valid
+function elsewhere() { enum Lib { Shadow } }

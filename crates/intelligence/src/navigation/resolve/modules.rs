@@ -324,9 +324,7 @@ impl Index {
                 } else {
                     wanted
                 };
-                let exported = if receiver.is_none()
-                    && let Some(module) = self.js_ambient.get(i.module.as_str())
-                {
+                let exported = if let Some(module) = self.js_ambient.get(i.module.as_str()) {
                     module.get(wanted)
                 } else {
                     self.js_imported(origin, &i.module, wanted)

@@ -319,6 +319,30 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             return Some((i, Parameter));
         }
+        // The grammar reads a variance modifier as the name and puts the
+        // real name in an error node, inside or just after the parameter.
+        if matches!(g, Grammar::Typescript | Grammar::Tsx)
+            && (p.is_error() || p.kind() == "type_parameter")
+        {
+            let param = if p.is_error() {
+                p.prev_named_sibling()
+                    .filter(|s| s.kind() == "type_parameter")
+                    .or_else(|| p.parent())
+            } else {
+                Some(p)
+            };
+            if let Some(param) = param.filter(|s| s.kind() == "type_parameter")
+                && matches!(field_text(param, "name", self.source), Some("in" | "out"))
+                && let Some(error) = param
+                    .named_child(1)
+                    .or_else(|| param.next_named_sibling())
+                    .filter(Node::is_error)
+                && let Some(name) =
+                    error.named_child(error.named_child_count().checked_sub(1)? as u32)
+            {
+                return (name == self.node).then_some((i, Type));
+            }
+        }
         let mut callable = false;
         // Follow declarator and binding patterns only on their binding edge.
         while i > 0
@@ -1200,6 +1224,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         if let Some(i) = namespace
             && let Some((module, implicit)) = namespaces.modules.get(&outer[i].node.start_byte())
             && (*implicit || exported)
+            && !inner.iter().any(|e| {
+                e.node.kind() == "export_statement"
+                    && e.node
+                        .children(&mut e.node.walk())
+                        .any(|c| c.kind() == "default")
+            })
             && inner.iter().skip(1).all(|e| {
                 matches!(
                     e.node.kind(),
@@ -1375,7 +1405,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
-            type_parameter: generic.is_some() || template_value || js && k == "type_parameter",
+            type_parameter: generic.is_some()
+                || template_value
+                || matches!(k, "type_parameter" | "ERROR") && kind == Type,
             class_global: None,
             c_key: if g != Grammar::C {
                 0
@@ -1398,11 +1430,20 @@ impl<'t, 's> Site<'_, 't, 's> {
             },
             java_component,
             java_accessor,
+            js_inline_object: js
+                && (p
+                    .child_by_field_name("value")
+                    .is_some_and(|v| v.kind() == "object")
+                    || p.child_by_field_name("type")
+                        .and_then(|t| t.named_child(0))
+                        .is_some_and(|t| t.kind() == "object_type")),
             js_value_name: private_name
                 || js
                     && matches!(
                         k,
                         "class_declaration"
+                            | "abstract_class_declaration"
+                            | "enum_declaration"
                             | "function_declaration"
                             | "generator_function_declaration"
                     ),

@@ -418,6 +418,7 @@ impl Grammar {
         let mut shadows = Vec::new();
         let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
+        let mut external = false;
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
         let mut rust_modules = rust::Modules::default();
@@ -427,6 +428,8 @@ impl Grammar {
         loop {
             let node = cursor.node();
             let kind = node.kind();
+            external |= matches!(kind, "import_statement" | "export_statement") && stack.len() == 1
+                || kind == "meta_property" && source[node.byte_range()].starts_with("import");
             count += 1;
             if count % 512 == 0 && Instant::now() >= deadline {
                 return Err(Limit::Timeout);
@@ -514,20 +517,13 @@ impl Grammar {
                 binding_scopes.insert(name, range(node));
             }
             if let Some(owner) = container(self, node, source) {
-                // In an external module, a quoted module augments an import
-                // rather than declaring the package here.
-                if kind == "module"
-                    && let Some(name) = imports::unquote(owner)
-                    && let Some(body) = node.child_by_field_name("body")
-                    && !tree
-                        .root_node()
-                        .named_children(&mut tree.walk())
-                        .any(|c| matches!(c.kind(), "import_statement" | "export_statement"))
-                {
-                    namespaces.modules.insert(
-                        node.start_byte(),
-                        (intern(&mut pool, name), implicit_exports(body)),
-                    );
+                if let Some(name) = imports::unquote(owner) {
+                    let implicit = node
+                        .child_by_field_name("body")
+                        .is_some_and(implicit_exports);
+                    namespaces
+                        .modules
+                        .insert(node.start_byte(), (intern(&mut pool, name), implicit));
                 }
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
@@ -772,16 +768,23 @@ impl Grammar {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     out.bind_declared(declared);
+                    // A quoted module in an external module is an augmentation.
+                    if external {
+                        out.js_ambient.clear();
+                    }
                     // An unplaced package supplies no known namespace. Keep the
                     // ordinary type lookup for the name after the dot.
                     if matches!(self, Grammar::Typescript | Grammar::Tsx) {
-                        let packages: HashSet<_> = out.imports.iter()
+                        let packages: HashSet<_> = out
+                            .imports
+                            .iter()
                             .filter(|i| !i.module.starts_with('.'))
                             .map(|i| i.alias.as_str())
                             .collect();
                         for n in &mut out.names {
                             if n.role == Role::Type
-                                && let Some(root) = n.receiver.as_deref().and_then(|r| r.split('.').next())
+                                && let Some(root) =
+                                    n.receiver.as_deref().and_then(|r| r.split('.').next())
                                 && packages.contains(root)
                             {
                                 n.receiver = None;

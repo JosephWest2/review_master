@@ -7,3 +7,5 @@ import { x } from "./lib";
 //       ^ jump local
 import { Augment } from "extra";
 //       ^ outside
+import { Z } from "Plain";
+//       ^ outside

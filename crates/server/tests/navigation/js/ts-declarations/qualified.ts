@@ -7,7 +7,7 @@ let f: n.Foo;
 //       ^ jump foo
 export namespace Converter {
   export function from(c: ext.Converter) { return c; }
-  //                          ^ outside
+  //                          ^ nothing
 }
 
 // A namespace is not a type: a bare type name skips it.
@@ -21,12 +21,12 @@ export namespace Outer {
 
 // An import names the package's export, never the namespace here.
 import { Loc as MainLoc } from "some-package";
-//       ^ outside
+//       ^ nothing
 export namespace Loc { export function from(l: MainLoc) { return l; } }
 
 // So does one that another import binds.
 import { Abstract as Remote } from "some-package";
-//       ^ outside
+//       ^ nothing
 import Abstract from "./abstract";
 import { Progress as MainProgress } from "./n";
 //       ^ nothing; known failure: gets list

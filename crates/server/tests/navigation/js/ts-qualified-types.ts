@@ -18,3 +18,12 @@ const v = Lib.prop;
 //            ^ list field
 let t: Lib.prop;
 //         ^ jump type
+namespace M {
+  export class Model {}
+  //           ^ def model
+  export const value = 1;
+}
+const instance = new M.Model();
+//                     ^ jump model
+let invalid: M.value;
+//             ^ nothing

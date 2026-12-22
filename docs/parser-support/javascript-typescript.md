@@ -14,8 +14,8 @@ by `new Searcher()` does not. `N.x` and `Color.Red` jump to the namespace or enu
 local hides the namespace or enum, the reader offers ordinary member candidates when available.
 Where used includes both occurrences of `Red` in `let c: Color.Red = Color.Red`. Named,
 default and namespace imports from relative paths jump, through export lists and chains of
-re-exports. Package imports give an outside answer, or a list when the repository declares the
-name. `tsconfig` path aliases give a list, the name only or nothing, and several CommonJS export
+re-exports. A package import can reach a direct export of a local `declare module "pkg"`.
+For a package the reader cannot locate, `ns.T` in a type uses ordinary lookup for `T`. `tsconfig` path aliases give a list, the name only or nothing, and several CommonJS export
 forms give a list or nothing.
 
 Wrong today: Where used misses the uses through a renamed re-export or a destructured `require`
@@ -38,7 +38,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Methods, fields and object keys | `const o = { read() { return read(); } }` | Members, not variables: the bare `read()` jumps to the outer `read`. | Works | `js.def.members-do-not-bind-bare-names` |
 | Members added by assignment | `X.prototype.m = fn`, `obj.m = () => …`, `exports.m = …`, object-literal methods | Yes, as members of the object on the left. They appear in lists. | Works | `js.mem.prototype-and-object-member-declarations` |
 | A plain object-literal property | `const cfg = { port: 1 }; cfg.port;` | No. `cfg.port` gets nothing. | Gap, to fix | `js.mem.object-literal-properties` [#360](https://github.com/JosephWest2/review_master/issues/360) |
-| TypeScript interfaces, type aliases, type parameters and signatures | `interface Box<T> { get(): T }` | Yes. A use in a type position jumps. Signature members appear only in lists. | Works | `ts.def.type-level-declarations` |
+| TypeScript interfaces, type aliases, type parameters and signatures | `interface Box<T> { get(): T }` | Type uses jump, including parameters with `in`, `out`, `in out` or `const`. A type parameter cannot supply a namespace or a value in `typeof`. Signature members appear only in lists. | Works | `ts.def.type-level-declarations` |
 | TypeScript abstract class | `abstract class Base {}` then `extends Base` | Yes. `this.size()` inside it behaves as in any class. | Works | `ts.def.abstract-class-not-a-definition` |
 | TypeScript enum member | `enum Color { Red }` then `Color.Red`, also as a type | Yes, through imports too. A member named by a string (`'a-b' = 1`) is not. † | Works | `ts.def.enum-members-not-definitions` |
 | Declarations sharing a name | `interface Box {} class Box {}` then `let b: Box` | Not merged. A list in a type position, a jump to the class or function in a call. A namespace merged with a class, function or enum adds its members (`Box.x`), and `Box` goes to the other declaration. † | List | `ts.def.declaration-merging` |
@@ -71,13 +71,13 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Named import from a relative path | `import {Work as Alias} from '../dep'` | Jump to the exported declaration, including `index` files and `./x.js` meaning `x.ts`. A list when several files match. | Works | `js.imp.relative-named-import` |
-| Namespace import | `import * as ns from './a'` then `ns.read()` | Jump. An outside answer for a package. | Works | `js.imp.namespace-import` |
+| Namespace import | `import * as ns from './a'` then `ns.read()` | Jump. A package with no local declaration can give an outside answer. | Works | `js.imp.namespace-import` |
 | Type-only import | `import type {A} from './a'` | Jump, as for a named import. † | Works | `js.imp.type-only-import` |
 | Default import from a relative path | `import make from "./m"; make()` | Jump to what `m` exports as `default`: `export default function make`, `export default make`, or `m` itself for an anonymous default. Where used on the declaration lists the uses of every local name. A named import of a declaration exported only as the default gives a list. | Works | `js.imp.default-import-relative` |
 | An export list | `function read(){} export { read };` then `import {read} from './a'` | Jump, also to `write` for `export { write as save }`. A name the module declares and does not export gives a list. | Works | `js.imp.export-clause-not-exported` |
 | Re-exports and barrel files | `export * from './a'`, `export {a, default as b} from './a'`, `import {a} from './a'; export {a}`, then `import {a} from './index'` | Jump along a chain of up to 32 re-exports, which may loop. `export * as ns from` jumps to the module. A list when two `export *` supply the name, when an `export *` on the way leaves the repository, or when a module on the way is too large to read in full: a longer chain, over 1,024 export entries, or over 20,000 names gathered through `export *`. | Works | `js.imp.reexport` |
 | A name re-exported back into the module at the start of a cycle | `a.ts`: `export * from './b'; export const a = 1`, `b.ts`: `export {a as b} from './a'`, then `import {b} from './a'` | Nothing, where TypeScript finds `a`. Through `b.ts` it jumps. | Gap, to fix | `js.imp.reexport-cycle-named` |
-| Package import | `import {x} from 'pkg'` | An outside answer with the import line. A list if the name is declared in the repository and not renamed. | Limit | `js.imp.bare-package` |
+| Package import | `import {x} from 'pkg'` | A direct ambient export can give a jump. Otherwise a list or an outside answer. The original name before `as` can give nothing. | Limit | `js.imp.bare-package` |
 | `tsconfig` path alias | `import {a} from '@/lib/a'` | A list, or the name only. A renamed import from `@app/x` gets an outside answer. † | Gap, to fix | `ts.imp.paths-alias` [#332](https://github.com/JosephWest2/review_master/issues/332) |
 | Dynamic import | `const m = await import('./x'); m.read()` | `m` jumps to the local. `m.read` gives a list. † | Gap, to fix | `js.imp.dynamic-import` [#345](https://github.com/JosephWest2/review_master/issues/345) |
 | A path containing `from` | `import { fromEnv } from "./fromEnv"; fromEnv();` | A list with the right target, not a jump. | Gap, to fix | `js.imp.from-inside-module-path` [#325](https://github.com/JosephWest2/review_master/issues/325) |
