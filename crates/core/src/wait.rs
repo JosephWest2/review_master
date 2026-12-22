@@ -16,6 +16,7 @@ pub enum Until {
     #[default]
     Actionable,
     Response,
+    Push,
     Any,
 }
 
@@ -210,6 +211,10 @@ impl Db {
         // returned event for that target, even when other targets fill the page.
         let filter = match until {
             Until::Any => "1",
+            Until::Push => {
+                "name IN ('review.closed','review.withdrawn') OR
+                (name='thread.created' AND json_extract(data,'$.thread.comments[0].push')=1)"
+            }
             Until::Response => "name IN ('response.set','review.closed','review.withdrawn')",
             Until::Actionable => {
                 "actor<>?4 AND name<>'review.opened'

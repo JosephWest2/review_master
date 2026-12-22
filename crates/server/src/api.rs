@@ -421,6 +421,54 @@ fn parse(api: &Api, body: &Bytes, unique: bool) -> Result<Value, &'static str> {
     Ok(value)
 }
 
+fn browser_credentials(headers: &HeaderMap) -> Option<(i64, [u8; 32])> {
+    let mut credentials = headers.get_all("x-rvw-browser").iter();
+    let (id, key) = credentials
+        .next()?
+        .to_str()
+        .ok()?
+        .strip_prefix("rvwb_")?
+        .split_once('.')?;
+    if key.len() != 64 || credentials.next().is_some() {
+        return None;
+    }
+    Some((id.parse().ok()?, *blake3::hash(key.as_bytes()).as_bytes()))
+}
+
+async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: HeaderMap) -> Response {
+    // Same-origin GETs normally omit Origin. The shared listener also checks
+    // Host, any supplied Origin and Fetch Metadata before dispatch.
+    let local_fetch = !headers.contains_key(header::ORIGIN)
+        && !headers.contains_key(header::AUTHORIZATION)
+        && headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| v == "same-origin");
+    if !local_fetch && !same_origin(&api, &headers) {
+        return unauthorized();
+    }
+    let Some((id, digest)) = browser_credentials(&headers) else {
+        return unauthorized();
+    };
+    match api.store.authenticate_browser(id, digest, false).await {
+        Ok(Some(_)) => (),
+        Ok(None) => return unauthorized(),
+        Err(error) => return api.respond(Err(error)),
+    }
+    api.respond(
+        async {
+            let (queue, history, cursor, arrivals) = api.store.inbox_since(after).await?;
+            Ok(json!({
+                "queue": queue,
+                "history": history,
+                "repositories": api.store.repositories().await?,
+                "cursor": cursor,
+                "arrivals": arrivals,
+            }))
+        }
+        .await,
+    )
+}
+
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
     // Browser streams use the public listener. A paired local program
     // cannot turn a short private command slot into another long poll.
@@ -436,24 +484,10 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
     if !same_origin(&api, headers) {
         return refuse(request.into_body()).await;
     }
-    let mut credentials = headers.get_all("x-rvw-browser").iter();
-    let Some((id, key)) = credentials
-        .next()
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("rvwb_"))
-        .and_then(|s| s.split_once('.'))
-        .filter(|(_, key)| key.len() == 64 && credentials.next().is_none())
-    else {
+    let Some((id, digest)) = browser_credentials(headers) else {
         return refuse(request.into_body()).await;
     };
-    let Ok(id) = id.parse() else {
-        return refuse(request.into_body()).await;
-    };
-    let browser = match api
-        .store
-        .authenticate_browser(id, *blake3::hash(key.as_bytes()).as_bytes())
-        .await
-    {
+    let browser = match api.store.authenticate_browser(id, digest, true).await {
         Ok(Some(browser)) => browser,
         Ok(None) => return refuse(request.into_body()).await,
         Err(e) => return api.respond(Err(e)),
@@ -567,6 +601,7 @@ pub(super) fn routes(api: Api) -> Router {
     Router::new()
         .route("/api/{name}",post(agent))
         .route("/owner/{name}",post(owner))
+        .route("/owner/inbox/{after}",get(inbox))
         .route("/pair",post(pair).get(async || axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/pair.js"></script>Pairing…"#)))
         .route("/handoff.js", get(async || ([(header::CONTENT_TYPE,"text/javascript")], include_str!("handoff.js"))))
         .route("/r/{*path}",get(review))
@@ -772,6 +807,7 @@ mod tests {
                 },
                 Value::Null,
                 "test".into(),
+                false,
                 false,
             )
             .await

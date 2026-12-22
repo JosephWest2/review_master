@@ -18,6 +18,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Send fixes as a new revision | `submit_revision` | `rvw revise` |
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
+| Listen for pushed code in reviews | `wait_for_feedback` with `until: "push"` | `rvw wait <review> --until push` |
 | Take back a review | `withdraw_review` | `rvw withdraw` |
 | Record the reader's choice, close, or both | `record_review_decision` | `rvw decide` |
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
@@ -79,6 +80,19 @@ reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner
 `list_reviews` with `open_threads`, for non-blocking work and comments made outside a review. Run
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
+
+**Listening for pushes.** Watch the review or submitting session. A push is a
+`thread.created` event with `thread.comments[0].push` set. The question is its `body`.
+The selection is `thread.original.quote`, with path, side, lines and any columns in
+`thread.original.data` and the revision in `thread.revision`. With no question, explain
+the selection. Several listeners may see it. Claim `thread.id` before or with the answer
+(`rvw reply <thread> --claim --body …` or `reply_to_thread` with `claim: true` and `body`)
+so one answer appears beside the code.
+
+Keep listening after replies and timeouts with the returned cursor. A first wait includes
+earlier pushes, even ones sent while nobody was listening. Check for an existing answer
+on replay. Ordinary waits also include pushes. Keep a separate cursor for each filter so
+one wait never skips another's events. Push waits also report closure, withdrawal and removal.
 
 **What agents are told** is configuration
 ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Changed
