@@ -1839,6 +1839,8 @@ export async function visibleDestinations(page, review, phase, window) {
     return box;
   }
   try {
+    await openFile(1180, 800, false, "main.ts");
+    await pinnedSplit(page);
     await previewPick(1440, 900);
     const paths = await preview.locator(".candidatePath bdi").allTextContents();
     assert.equal(paths.length, 5);
@@ -2719,6 +2721,41 @@ export async function rowKeys(page, row, peek, opened) {
   assert.equal(await page.locator(".peek").count(), 0);
 }
 
+// Moving the split changes the name's position without resizing the code area.
+async function pinnedSplit(page) {
+  const edge = page.getByRole("separator", { name: "Left diff width" });
+  const panel = page.locator(".locations");
+  await point(page, "obj.pick", "pick");
+  await page.keyboard.press("g");
+  await panel.locator("button.candidateRow").first().waitFor();
+  async function aligned() {
+    await frames(page);
+    const name = await nameBox(page.locator(".code"), "obj.pick", "pick", "head");
+    const tip = await panel.evaluate((el) => {
+      if (!["up", "down"].includes(el.dataset.arrow)) return null;
+      return el.getBoundingClientRect().left + parseFloat(el.style.getPropertyValue("--tip"));
+    });
+    assert.ok(tip >= name.left && tip <= name.right, JSON.stringify({ tip, name }));
+    return name.x;
+  }
+  const start = await aligned();
+  const box = await edge.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height - 55;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 104, y, { steps: 8 });
+  await aligned();
+  await page.mouse.up();
+  const moved = await aligned();
+  assert.ok(moved < start - 90);
+  await edge.press("ArrowRight");
+  assert.ok((await aligned()) > moved);
+  await edge.dblclick();
+  assert.ok(Math.abs((await aligned()) - start) < 1);
+  await page.keyboard.press("Escape");
+}
+
 // The unwrapped file scrolls as one, or each split line independently.
 export async function horizontalLists(page, split) {
   const file = page.locator(".code");
@@ -2833,6 +2870,18 @@ async function sideways(page) {
     assert.equal(await panel.getAttribute("data-arrow"), "");
     await page.keyboard.press("Escape");
     const near = await name();
+    if (side === "base") {
+      assert.ok(
+        await source.evaluate(
+          (el, y) => {
+            const x = el.getBoundingClientRect().right - 1;
+            return el.contains(document.elementFromPoint(x, y));
+          },
+          (near.top + near.bottom) / 2,
+        ),
+        "the split divider covered the last pixel of source",
+      );
+    }
     await page.mouse.move(view.x + (split ? view.width - 4 : 4), (near.top + near.bottom) / 2);
     assert.equal(await hover.getAttribute("data-arrow"), "");
     await page.mouse.move(10, 10);
@@ -2859,15 +2908,18 @@ async function followingLayouts(page) {
     const { metrics } = await cdp.send("Performance.getMetrics");
     return metrics.find((m) => m.name === "LayoutCount").value;
   };
-  const scroll = async () => {
+  const scroll = async (sideways = false) => {
     await frames(page);
     const start = await count();
-    await page.locator(".code").evaluate(async (code) => {
+    await page.locator(".code").evaluate(async (code, sideways) => {
       for (let i = 1; i <= 40; i++) {
         await new Promise(requestAnimationFrame);
-        code.scrollTop = 200 - Math.abs(20 - i) * 10;
+        const step = 20 - Math.abs(20 - i);
+        if (sideways) code.scrollLeft = step * 4;
+        else code.scrollTop = step * 10;
+        if (i === 20 && sideways && code.scrollLeft < 79) throw Error("No horizontal scroll");
       }
-    });
+    }, sideways);
     await frames(page);
     return (await count()) - start;
   };
@@ -2882,6 +2934,7 @@ async function followingLayouts(page) {
     await page.mouse.move(10, 10);
     await frames(page);
     const following = await scroll();
+    const sideways = await scroll(true);
     assert.ok(await panel.getAttribute("data-arrow"));
     assert.ok(following <= baseline + 42, JSON.stringify({ following, baseline }));
     await page.keyboard.press("F8");
@@ -2904,6 +2957,8 @@ async function followingLayouts(page) {
     await page.mouse.move(10, 10);
     assert.equal(await panel.count(), 3);
     const together = await scroll();
+    const across = await scroll(true);
+    assert.ok(across <= sideways + 3, JSON.stringify({ sideways, across }));
     assert.ok(together <= following + 3, JSON.stringify({ following, together }));
     assert.ok(await panel.evaluateAll((nodes) => nodes.every((el) => el.dataset.arrow)));
     await page.keyboard.press("Escape");
@@ -2936,7 +2991,13 @@ export async function listsAtTheName(page, review, window) {
     await line.waitFor();
     if (await page.locator(".code.split").count()) await press("s");
     await page.locator(".code:not(.split)").waitFor();
-    if (!window) await followingLayouts(page);
+    if (!window) {
+      const wrapped = await file.evaluate((el) => el.classList.contains("wrap"));
+      if (wrapped) await press("y");
+      await page.locator(".code:not(.wrap)").waitFor();
+      await followingLayouts(page);
+      if (wrapped) await press("y");
+    }
     await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await selectWord(page, ...(await point(page, "tally(5)", "tally")));
     await page.mouse.move(10, 10);
@@ -3668,6 +3729,48 @@ export async function pinnedLists(page, review, window) {
     await away();
     await press("Escape");
     await press("Escape");
+    const shown = () =>
+      panels
+        .last()
+        .locator(".usageResults")
+        .evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return [...el.querySelectorAll("button")].filter((row) => {
+            const r = row.getBoundingClientRect();
+            return r.top >= box.top - 1 && r.bottom <= box.bottom + 1;
+          }).length;
+        });
+    // A short hover card can sit near the bottom. Its list needs the
+    // space above it in the same column, on opening and as the name moves.
+    const scrollTo = async (top) => {
+      await away();
+      await file.evaluate((el, y) => {
+        el.scrollTop = y;
+      }, top);
+      await frames(page);
+    };
+    for (const width of [1440, 900]) {
+      await resize(width, 900);
+      for (const count of [1, 3]) {
+        await scrollTo(0);
+        if (count === 3) for (const name of names.slice(0, 2)) await pin(...name);
+        for (const top of [0, 50, 42, 90]) {
+          await scrollTo(top);
+          await pin("invoice(order30)", "invoice");
+          assert.equal(await panels.count(), count);
+          assert.equal(await shown(), 8, JSON.stringify({ width, count, top }));
+          assert.ok(await panels.last().getAttribute("data-arrow"));
+          const before = await panels.last().boundingBox();
+          await scrollTo(top + 30);
+          const after = await panels.last().boundingBox();
+          assert.ok(Math.abs(before.y - after.y - 30) < 1, JSON.stringify({ before, after }));
+          assert.equal(await shown(), 8, JSON.stringify({ width, count, top, moved: true }));
+          await press("Escape");
+        }
+        for (let n = 1; n < count; n++) await press("Escape");
+      }
+    }
+    await resize(1440, 900);
     // Keep the first request in flight. Eviction must cancel it without
     // disturbing a newer list or leaving a late answer to reopen the old one.
     await file.evaluate((el) => {
@@ -3701,14 +3804,6 @@ export async function pinnedLists(page, review, window) {
     } finally {
       await page.unroute(path, hold);
     }
-    const uses = page.locator(".usageResults");
-    const shown = () =>
-      uses.evaluate((el) => {
-        const box = el.getBoundingClientRect();
-        return [...el.querySelectorAll("button")].filter(
-          (row) => row.getBoundingClientRect().bottom <= box.bottom + 1,
-        ).length;
-      });
     assert.equal(await shown(), 8);
     await away();
     await settings(2, 4);

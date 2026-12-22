@@ -43,7 +43,7 @@ const groups = new WeakMap<HTMLElement, ReturnType<typeof group>>();
 // A list has two states, chosen afresh at every placement:
 // - At its name, while the name is in the pane: beside, above or below it,
 //   with an arrow. Above or below, it opens on the side with room and keeps
-//   that side while its first result fits there.
+//   that side while its uses (or first definition) fit there.
 // - Docked, while the name is out of the pane or no place at the name
 //   leaves the reader's destination clear: the pane's bottom right, or its
 //   top right if that covers the destination, without an arrow.
@@ -139,6 +139,9 @@ export function placeNavigation(
     const line = Number.parseFloat(getComputedStyle(row).lineHeight);
     return { list, end: line ? Math.min(end, 3 * line) : end };
   };
+  // UsageResults caps its height at the configured number of uses,
+  // including their file headings, or all the rows for a shorter list.
+  const wanted = (list: HTMLElement) => Number.parseFloat(list.style.maxHeight);
   // The height of the list's controls and first result.
   const need = () => {
     const max = panel.style.maxHeight;
@@ -177,7 +180,7 @@ export function placeNavigation(
   };
   // Follow in the current box while it still fits. Measure before writing
   // anything: re-running placement measures several intermediate widths.
-  const follow = (name: DOMRect, pane: Pane, keep: Kept) => {
+  const follow = (name: DOMRect, pane: Pane, keep: Kept, dx: number) => {
     if (
       !panel.style.left ||
       panel.dataset.arrow !== keep.arrow ||
@@ -187,16 +190,22 @@ export function placeNavigation(
     const box = panel.getBoundingClientRect();
     const beside = keep.arrow === "left";
     const above = keep.arrow === "down";
+    const left = Math.max(
+      pane.left,
+      Math.min(keep.left + dx, pane.right - box.width),
+    );
+    const lowest = pane.bottom - (definition ? 0 : box.height);
     const top = beside
-      ? Math.max(pane.top, name.top + keep.dy)
+      ? Math.max(pane.top, Math.min(name.top + keep.dy, lowest))
       : name.bottom + 8;
     const room = above ? name.top - 8 - pane.top : pane.bottom - top;
-    if (beside && (keep.left <= name.right || room < 200)) return false;
+    if (beside && (left <= name.right || room < 200)) return false;
     const at = first();
     // Each result list already reveals the chosen row on resize.
     if (!at) return false;
     const controls = box.height - at.list.clientHeight;
-    if (Math.min(room, box.height) < controls + at.end + 1) return false;
+    const rows = definition ? at.end + 1 : wanted(at.list);
+    if (Math.min(room, box.height) < controls + rows) return false;
     // --room is inherited by every result. Only the declaration uses it
     // here, so leave it alone while the declaration fits at both heights.
     const declaration = panel.querySelector(".usageDeclaration");
@@ -214,7 +223,7 @@ export function placeNavigation(
     if (
       hidden(
         new DOMRect(
-          box.left,
+          left,
           above ? name.top - 8 - height : top,
           box.width,
           height,
@@ -224,16 +233,29 @@ export function placeNavigation(
       return false;
     const tip = beside
       ? (name.top + name.bottom) / 2 - top
-      : (name.left + name.right) / 2 - box.left;
+      : (name.left + name.right) / 2 - left;
     const limit = beside ? Math.min(room, box.height) : box.width;
     if (tip < 12 || tip > limit - 12) return false;
     const bottom = document.documentElement.clientHeight - name.top + 8;
     return () => {
       const style = panel.style;
+      style.setProperty("--tip", `${tip}px`);
+      keep.left = left;
+      // A full list beside its name can move as one layer. Changing its
+      // height on each frame lays out the rows again for no visible gain.
+      if (beside && !definition) {
+        // The serialized CSS position has less precision than the box.
+        const shift = (at: number, css: string) => {
+          const delta = at - Number.parseFloat(css);
+          return Math.abs(delta) < 0.01 ? 0 : delta;
+        };
+        style.translate = `${shift(left, style.left)}px ${shift(top, style.top)}px`;
+        return;
+      }
+      if (dx) style.left = `${left}px`;
       if (above) style.bottom = `${bottom}px`;
       else style.top = `${top}px`;
       style.maxHeight = `${keep.fixed ?? room}px`;
-      style.setProperty("--tip", `${tip}px`);
     };
   };
   const atName = (name: DOMRect, pane: Pane) => {
@@ -252,6 +274,7 @@ export function placeNavigation(
         {
           width,
           wide,
+          fullHeight: !definition,
         },
         keep,
       );
@@ -265,19 +288,38 @@ export function placeNavigation(
       return { arrow: to, left, dy: 0, width: w };
     };
     const tries = [undefined, across("up"), across("down")];
+    // The hover's old position can show just one use. Try a fresh
+    // placement before settling for a shortened list.
+    let best: Kept | undefined;
+    let most = 0;
     for (const keep of kept ? [kept, ...tries] : tries) {
       const result = at(keep);
       if (!panel.dataset.arrow || outside(pane) || clipped() || hidden())
         continue;
       const to = panel.dataset.arrow;
-      kept =
+      const candidate =
         to === "left" || keep?.fixed
           ? (result ?? keep)
           : { ...across(to), left: Number.parseFloat(panel.style.left) };
-      return true;
+      const list =
+        !definition && panel.querySelector<HTMLElement>(".usageResults");
+      if (!list || list.clientHeight >= wanted(list)) {
+        kept = candidate;
+        return true;
+      }
+      // Keep the current side unless moving gains at least a row.
+      if (
+        !best ||
+        list.clientHeight >=
+          most + (list.querySelector("button")?.offsetHeight ?? 1)
+      ) {
+        most = list.clientHeight;
+        best = candidate;
+      }
     }
-    kept = undefined;
-    return false;
+    kept = best;
+    if (best) at(best);
+    return !!best;
   };
   // Docked at the pane's bottom or top right, clear of the destination
   // and the name where either place is. Otherwise the list takes the
@@ -343,10 +385,8 @@ export function placeNavigation(
     }
     const shown =
       name?.width && name.bottom > pane.top && name.top < pane.bottom;
-    if (shown && name.left !== lastX) {
-      lastX = name.left;
-      kept = undefined;
-    }
+    const dx = shown && lastX !== undefined ? name.left - lastX : 0;
+    if (shown) lastX = name.left;
     const short = pane.bottom - pane.top < 360;
     if (
       shown &&
@@ -354,9 +394,10 @@ export function placeNavigation(
       !panel.style.visibility &&
       panel.classList.contains("short") === short
     ) {
-      const apply = follow(name, pane, kept);
+      const apply = follow(name, pane, kept, dx);
       if (apply) return apply;
     }
+    if (dx) kept = undefined;
     return () => layoutPanel(pane, short, name, !!shown);
   };
   const layoutPanel = (
@@ -365,6 +406,7 @@ export function placeNavigation(
     name: DOMRect | undefined,
     shown: boolean,
   ) => {
+    panel.style.translate = "";
     panel.classList.add("popover");
     panel.style.visibility = code.clientHeight ? "" : "hidden";
     if (panel.style.visibility) return;
@@ -450,6 +492,9 @@ export function placeNavigation(
   observer.observe(surface);
   // The Find bar or a banner changes the pane without resizing the surface.
   observer.observe(code);
+  // Moving the split resizes the track without resizing the code area.
+  const track = canvas.querySelector(".splitTrack");
+  if (track) observer.observe(track);
   // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
   const scrollExcerpt = () => schedule();

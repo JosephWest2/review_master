@@ -105,6 +105,14 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   target switches to **Split** for that visit without changing the default.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
 - By default, red underlines mark removed words and green underlines mark additions.
+- Drag the right edge of the side panel, the divider below the expanded reading list, or the
+  divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
+  keys to move it. Double-click to restore the default for that divider.
+- Sizes apply across windows and repositories. `viewer.panel_width` is in pixels (0 uses the
+  usual width), `viewer.list_height` is a percentage of the panel (0 fits the list up to 49%),
+  and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
+  The window limits the sizes to keep both panes visible. Moving a divider updates open
+  windows quietly. Changes made with `rvw config` still show an Undo notice.
 - **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.
@@ -228,6 +236,13 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   If none is listening, the next listener can still see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
+- **Feedback** (`t`) lists the discussions in this review or repository, oldest first.
+  A push shows **Waiting** until an agent replies. The first published agent reply is the
+  **Answer**, even if the thread stays open. The list updates as replies arrive.
+- Click a row or choose with ↑ and ↓ (or `j` and `k`) and press Enter. Opening another
+  discussion keeps your draft in this tab. Esc returns focus.
+  **Moved** takes you to the new lines. **Outdated** shows the original quote when the
+  lines no longer match. **Open original** takes you back to the saved snapshot when available.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
   (under **Feedback**) keeps them private until **Publish** or until your answer is delivered.
 - You can ask a coding agent to send the author a question on selected code.

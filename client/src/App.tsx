@@ -30,6 +30,14 @@ import {
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
+import {
+  Divider,
+  listHeight,
+  loadSizes,
+  panelWidth,
+  sizes,
+  splitWidth,
+} from "./Divider";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
 import { capture, type Exploration, loadView, type Workspace } from "./explore";
@@ -209,7 +217,9 @@ export function App() {
   function arrive(next: Place) {
     const base = next.range
       ? next.range.side === "base"
-      : !!next.target?.base_lines?.length;
+      : !!next.target?.base_lines?.length ||
+        (next.target?.base_lines?.length === 0 &&
+          next.position?.side === "base");
     setBaseVisit(base);
     if (base && (newOnly() || next.item)) setChanges(false);
     setPlace(next);
@@ -244,6 +254,7 @@ export function App() {
   const fail = (e: unknown) =>
     notify(e instanceof Error ? e.message : String(e));
   const look = appearance();
+  let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
     snapshot,
@@ -252,12 +263,32 @@ export function App() {
     () => active() || (!!view() && !review()),
     refresh,
     fail,
-    (path, lines) => {
-      if (newOnly() && compared() && snapshot().base_revision === undefined)
-        visit(snapshot(), { target: { path, base_lines: [lines] } });
+    (at, a, show) => {
+      visit(at, {
+        target: {
+          path: a.path,
+          // A file-level comment still selects a side, with no line range.
+          [a.side === "base" ? "base_lines" : "lines"]: a.lines
+            ? [a.lines]
+            : [],
+        },
+        column: a.columns?.[0],
+        lastColumn: a.columns?.[1],
+      });
+      discussion = { id: navigation, show };
     },
   );
   function setting(event: Notice) {
+    const panes = sizes.filter((pane) =>
+      event.changes?.some((c) => c.key === pane.key),
+    );
+    if (panes.length) void loadSizes().catch(fail);
+    if (
+      panes.length &&
+      panes.length === event.changes?.length &&
+      event.by.startsWith("browser:")
+    )
+      return;
     if (event.changes?.some((c) => mouseKeys.includes(c.key)))
       loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
@@ -1536,7 +1567,20 @@ export function App() {
                 )}
               </Show>
             </header>
-            <div class="workspace" inert={launcher()}>
+            <div
+              class="workspace"
+              inert={launcher()}
+              style={{
+                "--panel-width": panelWidth.value()
+                  ? `${panelWidth.value()}px`
+                  : "22rem",
+                "--list-max": listHeight.value() ? "85%" : "49%",
+                "--list-height": listHeight.value()
+                  ? `${listHeight.value()}%`
+                  : "auto",
+                "--split-width": `${splitWidth.value()}%`,
+              }}
+            >
               <Show when={sidebar()}>
                 <button
                   type="button"
@@ -1593,6 +1637,11 @@ export function App() {
                     remove={remove}
                     add={() => modal("add")}
                   />
+                  <Divider
+                    size={listHeight}
+                    label="Reading list height"
+                    fail={fail}
+                  />
                 </Show>
                 <Show when={policyWarning()}>
                   <button
@@ -1620,6 +1669,13 @@ export function App() {
                   }}
                 />
               </aside>
+              <Show when={sidebar()}>
+                <Divider
+                  size={panelWidth}
+                  label="Side panel width"
+                  fail={fail}
+                />
+              </Show>
               <main>
                 <div class="readerHead">
                   <div class="toolbar">
@@ -1844,6 +1900,10 @@ export function App() {
                   }
                   moved={follow.moved}
                   beginJump={locations.beginJump}
+                  landed={() => {
+                    if (discussion?.id === navigation) discussion.show();
+                    discussion = undefined;
+                  }}
                 >
                   <search.Panel />
                 </Code>
