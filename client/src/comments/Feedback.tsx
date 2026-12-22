@@ -126,10 +126,12 @@ export function feedback(
   }
   let prior: Element | null;
   function close(focus = true) {
-    const restore = menu() && prior;
+    const restore = focus && menu() ? prior : null;
     setMenu(false);
-    setDrafts(saved);
-    setOpen(undefined);
+    if (!restore?.closest(".blurb")) {
+      setDrafts(saved);
+      setOpen(undefined);
+    }
     if (focus) {
       if (restore instanceof HTMLElement && restore.isConnected)
         restore.focus({ preventScroll: true });

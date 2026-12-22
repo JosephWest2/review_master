@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
 import { selectionFiles } from "./selections.mjs";
@@ -754,14 +754,24 @@ export async function feedbackList(page, root, { agent }) {
     "}",
   ].join("\n");
   writeFileSync(file, code);
-  const { review_id, url } = agent("submit", {
-    repo,
-    head: "WORKTREE",
-    base: "HEAD",
-    title: "Cap retry delays",
-    mode: "non_blocking",
-    items: [{ path }],
-  });
+  const deleted = "selection-peek.js";
+  const removed = join(repo, deleted);
+  const original = readFileSync(removed);
+  let review;
+  try {
+    unlinkSync(removed);
+    review = agent("submit", {
+      repo,
+      head: "WORKTREE",
+      base: "HEAD",
+      title: "Cap retry delays",
+      mode: "non_blocking",
+      items: [{ path }, { path: deleted }],
+    });
+  } finally {
+    writeFileSync(removed, original);
+  }
+  const { review_id, url } = review;
   const press = (key) => page.keyboard.press(key);
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
   const list = page.getByRole("listbox", { name: "Feedback" });
@@ -788,6 +798,21 @@ export async function feedbackList(page, root, { agent }) {
     await list.waitFor();
     await press("Escape");
     assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+    await source("function delay").hover();
+    await press("c");
+    await field.fill("Still editing");
+    await press("Tab");
+    await press("Tab");
+    const post = page.locator(".blurbActions .primary");
+    const focused = (el) => el === document.activeElement;
+    assert.ok(await post.evaluate(focused));
+    await press("t");
+    await list.waitFor();
+    await press("Escape");
+    assert.ok((await post.isVisible()) && (await post.evaluate(focused)));
+    assert.equal(await field.inputValue(), "Still editing");
+    await field.fill("");
+    await press("Escape");
     await page.locator(".feedbackButton").click();
     await page.getByLabel("Hold until I publish").click();
     await page.locator(".feedbackButton").filter({ hasText: "Holding" }).waitFor();
@@ -827,6 +852,46 @@ export async function feedbackList(page, root, { agent }) {
       await topic.filter({ hasText: "head line 4" }).waitFor();
       await press("Escape");
     }
+
+    await press("t");
+    await page.getByLabel("Hold until I publish").click();
+    await page.locator(".feedbackButton").filter({ hasNotText: "Holding" }).waitFor();
+    await press("Escape");
+    const postOn = async (scope, text) => {
+      await press("t");
+      await button(`Comment on ${scope}`).click();
+      await field.fill(text);
+      await field.press("Control+Enter");
+      await field.waitFor({ state: "detached" });
+    };
+    const choose = async (text, label) => {
+      await press("t");
+      await rows.filter({ hasText: text }).click();
+      await topic.getByText(label, { exact: true }).waitFor();
+    };
+    await postOn("review", "Whole change");
+    await choose("Whole change", "Whole review");
+    await source("function delay").waitFor();
+    await press("Escape");
+    await postOn("file", "Retry policy file");
+    await page.goto(review.items[1].url);
+    await source("function twice").waitFor();
+    await postOn("file", "Why was this helper removed?");
+    for (const layout of ["Unified", "Split", "New only"]) {
+      await button(layout).click();
+      await choose("Why was this helper removed?", deleted);
+      await source("function twice").waitFor();
+      assert.equal(
+        await button(layout === "New only" ? "Split" : layout).getAttribute("aria-pressed"),
+        "true",
+      );
+      await press("Escape");
+      await choose("Retry policy file", path);
+      await source("function delay").waitFor();
+      assert.equal(await button(layout).getAttribute("aria-pressed"), "true");
+      await press("Escape");
+    }
+    await button("Unified").click();
     writeFileSync(file, `// Retry policy\n${code}`);
     agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
     await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();

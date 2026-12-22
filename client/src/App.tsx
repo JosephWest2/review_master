@@ -209,7 +209,9 @@ export function App() {
   function arrive(next: Place) {
     const base = next.range
       ? next.range.side === "base"
-      : !!next.target?.base_lines?.length;
+      : !!next.target?.base_lines?.length ||
+        (next.target?.base_lines?.length === 0 &&
+          next.position?.side === "base");
     setBaseVisit(base);
     if (base && (newOnly() || next.item)) setChanges(false);
     setPlace(next);
@@ -257,7 +259,10 @@ export function App() {
       visit(at, {
         target: {
           path: a.path,
-          [a.side === "base" ? "base_lines" : "lines"]: a.lines && [a.lines],
+          // A file-level comment still selects a side, with no line range.
+          [a.side === "base" ? "base_lines" : "lines"]: a.lines
+            ? [a.lines]
+            : [],
         },
         column: a.columns?.[0],
         lastColumn: a.columns?.[1],
