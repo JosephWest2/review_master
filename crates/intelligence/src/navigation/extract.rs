@@ -772,6 +772,22 @@ impl Grammar {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     out.bind_declared(declared);
+                    // An unplaced package supplies no known namespace. Keep the
+                    // ordinary type lookup for the name after the dot.
+                    if matches!(self, Grammar::Typescript | Grammar::Tsx) {
+                        let packages: HashSet<_> = out.imports.iter()
+                            .filter(|i| !i.module.starts_with('.'))
+                            .map(|i| i.alias.as_str())
+                            .collect();
+                        for n in &mut out.names {
+                            if n.role == Role::Type
+                                && let Some(root) = n.receiver.as_deref().and_then(|r| r.split('.').next())
+                                && packages.contains(root)
+                            {
+                                n.receiver = None;
+                            }
+                        }
+                    }
                     // A bound helper in a variable names its target before the call.
                     for (target, pending) in call_writes.into_values() {
                         let byte = target.start_byte() as u32;
