@@ -137,15 +137,16 @@ impl Builds {
         .await;
     }
 
-    /// Record a build, or return the one already running.
-    pub(crate) fn start(&self, mut build: Build) -> Result<(Build, Option<Arc<Notify>>), Build> {
+    /// Record a build, or return the one already running for this repository.
+    /// Another repository's running build refuses it, naming that repository.
+    pub(crate) fn start(&self, mut build: Build) -> Result<(Build, Option<Arc<Notify>>), String> {
         let mut state = self.state.lock().unwrap();
         if let Some((id, ..)) = &state.running {
             let running = state.builds.iter().find(|b| b.id == *id).unwrap().clone();
             return if running.repo == build.repo {
                 Ok((running, None))
             } else {
-                Err(running)
+                Err(running.repo)
             };
         }
         state.next += 1;

@@ -339,10 +339,10 @@ impl crate::Api {
             self.builds.record(&build);
             return Ok(build);
         }
-        let (build, cancel) = self.builds.start(build).map_err(|running| {
+        let (build, cancel) = self.builds.start(build).map_err(|repo| {
             Error::Invalid(format!(
                 "An index build is running for {}. Wait for it or cancel it.",
-                running.repo
+                repo
             ))
         })?;
         let Some(cancel) = cancel else {

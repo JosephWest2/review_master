@@ -300,7 +300,7 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
         .unwrap();
     assert_eq!((again.0.id, again.1.is_none()), (first.0.id, true));
     let other = builds.start(Build::new("b".into(), recipe, "1".into()));
-    assert_eq!(other.err().map(|b| b.repo), Some("a".into()));
+    assert_eq!(other.err(), Some("a".into()));
 }
 
 #[test]
