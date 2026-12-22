@@ -335,12 +335,17 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Keep both real deliveries short on CI. The first undo used the full default.
   cli("config", "set", "review.undo_ms=1500");
   await respond("Request changes", "Fix the offset.");
+  await find(".top .hold").waitFor();
+  await page.goBack();
+  await find('.reading .item.current[data-item="call"]').waitFor();
   const cursor = delivered(feedback.cursor, 1, "adjust", "Fix the offset.");
   gate(head, 1, false);
   await find(".top .response").filter({ hasText: "Request changes" }).waitFor();
 
   await find(".launcher").waitFor();
   await page.keyboard.press("Escape");
+  await page.goForward();
+  await find('.reading .item.current[data-item="offset"]').waitFor();
   const revisedHead = commit(3);
   const revised = agent("revise", {
     review_id,
@@ -360,6 +365,8 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await check("offset");
   await progress(3);
   await respond("Approve", "Ready.");
+  await find(".top .hold").waitFor();
+  await page.reload();
   delivered(cursor, 2, "ready", "Ready.");
   gate(revisedHead, 2, true);
   gate(revisedHead, 1, false);

@@ -272,7 +272,31 @@ export function App() {
     }
   }
   // Only a response sent from this reader should take it back to the launcher.
-  let awaitingDelivery = false;
+  const deliveryKey = "rvw.awaitingDelivery";
+  let awaitingDelivery = sessionStorage.getItem(deliveryKey);
+  // A newly opened tab can inherit a copy of its opener’s session storage.
+  const [pageLoad] = performance.getEntriesByType(
+    "navigation",
+  ) as PerformanceNavigationTiming[];
+  if (awaitingDelivery && pageLoad?.type !== "reload") trackDelivery(null);
+  function trackDelivery(answer: string | null) {
+    awaitingDelivery = answer;
+    try {
+      if (answer) sessionStorage.setItem(deliveryKey, answer);
+      else sessionStorage.removeItem(deliveryKey);
+    } catch {
+      // A full storage area still allows navigation in this document.
+    }
+  }
+  function completed(entry: Entry | undefined) {
+    if (!awaitingDelivery) return false;
+    const review = entry?.review;
+    const same =
+      review && awaitingDelivery === `${review.id}/${review.latest_revision}`;
+    if (same && entry?.held) return false;
+    trackDelivery(null);
+    return !!same && review.status === "responded" && !!review.response;
+  }
   let latestRefresh: Promise<void>;
   function refresh() {
     latestRefresh = loadState(++refreshId);
@@ -320,15 +344,7 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
-      if (awaitingDelivery && !entry()?.held) {
-        awaitingDelivery = false;
-        if (
-          review()?.status === "responded" &&
-          review()?.latest_revision === num() &&
-          updated.view.response
-        )
-          setLauncher(true);
-      }
+      if (completed(updated.view.entry)) setLauncher(true);
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -599,14 +615,13 @@ export function App() {
         setShot(exploration);
         setPending();
         setWatchError("");
-        awaitingDelivery = false;
         setView(data);
         setRendered(initial?.lines || initial?.base_lines ? false : undefined);
         setExpanded(false);
         setReady(false);
         if (seq === undefined) session.navigate(next);
         setPlace(next);
-        setLauncher(false);
+        setLauncher(completed(data.entry));
         setSummary(false);
         closePanel();
       });
@@ -1594,7 +1609,9 @@ export function App() {
                       submitted.revision.revision !== num()
                     )
                       return;
-                    awaitingDelivery = true;
+                    trackDelivery(
+                      `${submitted.entry.review.id}/${submitted.revision.revision}`,
+                    );
                     closePanel();
                     refresh().catch(fail);
                   }}

@@ -58,7 +58,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   agent to answer for you; the summary shows which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
-  the launcher opens. Undo keeps you in the reader, as does answering an older revision.
+  the launcher opens in the window where you answered, even if you reload or move around
+  the review during the undo window. If you undo, switch reviews or answer an older revision,
+  you stay in the reader.
 - *Revision* chooses the submission to read; a newer one arrives as a notice, and you can still
   answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
