@@ -105,6 +105,14 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   target switches to **Split** for that visit without changing the default.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
 - By default, red underlines mark removed words and green underlines mark additions.
+- Drag the right edge of the side panel, the divider below the expanded reading list, or the
+  divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
+  keys to move it. Double-click to restore the default for that divider.
+- Sizes apply across windows and repositories. `viewer.panel_width` is in pixels (0 uses the
+  usual width), `viewer.list_height` is a percentage of the panel (0 fits the list up to 49%),
+  and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
+  The window limits the sizes to keep both panes visible. Moving a divider updates open
+  windows quietly. Changes made with `rvw config` still show an Undo notice.
 - **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.

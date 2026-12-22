@@ -65,6 +65,7 @@ interface Options {
 export function renderCode(
   host: HTMLElement,
   marks: HTMLElement,
+  track: HTMLElement,
   rows: Rows,
   page: Page,
   options: Options,
@@ -89,7 +90,7 @@ export function renderCode(
   host.replaceChildren(block);
   host.classList.toggle("wrap", wrap);
   host.classList.toggle("split", split);
-  host.style.setProperty(
+  host.parentElement?.style.setProperty(
     "--digits",
     String(
       Math.max(3, String(Math.max(page.base.lines, page.head.lines)).length),
@@ -537,6 +538,7 @@ export function renderCode(
   }
   let height = host.clientHeight;
   let width = host.clientWidth;
+  let leftWidth = track.clientWidth;
   // The scale of the current layout.
   let laidOut = scale;
   // The wrapped row under the mouse and how far into it, noted while the
@@ -723,7 +725,7 @@ export function renderCode(
     const side =
       force && (split || data[force])
         ? force
-        : (split ? x - box.left >= host.clientWidth / 2 : data.head)
+        : (split ? x - box.left >= track.clientWidth : data.head)
           ? "head"
           : "base";
     return hits.get(row)?.(x, y, side, boundary);
@@ -743,7 +745,7 @@ export function renderCode(
           host.scrollTop + y - host.getBoundingClientRect().top,
         );
         side =
-          split && x - host.getBoundingClientRect().left < host.clientWidth / 2
+          split && x - host.getBoundingClientRect().left < track.clientWidth
             ? "base"
             : "head";
         column = 1;
@@ -988,17 +990,28 @@ export function renderCode(
       point(pointer.x, pointer.y);
     }
   }
+  // A pointer can leave the code for a list via the split handle. Track
+  // both exits, including a leave caused by releasing pointer capture.
+  function noteCover(e: PointerEvent) {
+    const next = e.relatedTarget;
+    const box = host.getBoundingClientRect();
+    covered =
+      !(
+        next instanceof Node &&
+        (track.contains(next) || host.contains(next))
+      ) &&
+      e.clientX >= box.left &&
+      e.clientX < box.right &&
+      e.clientY >= box.top &&
+      e.clientY < box.bottom;
+  }
+  track.addEventListener("pointerleave", noteCover, { signal });
   host.addEventListener(
     "pointerleave",
     (e) => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
-        const box = host.getBoundingClientRect();
-        covered =
-          e.clientX >= box.left &&
-          e.clientX < box.right &&
-          e.clientY >= box.top &&
-          e.clientY < box.bottom;
+        noteCover(e);
         // A floating panel can move under a stationary pointer during F8.
         // The keyboard destination is still the active name.
         dismiss(!!pinned);
@@ -1389,7 +1402,10 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
     let place: { into: number; y: number } | undefined;
-    if (width !== host.clientWidth || line !== heights.line) {
+    const movedSplit = split && wrap && leftWidth !== track.clientWidth;
+    leftWidth = track.clientWidth;
+    const resized = width !== host.clientWidth || line !== heights.line;
+    if (resized) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;
       const looking =
@@ -1435,7 +1451,7 @@ export function renderCode(
         heights.top(index) +
         (place ? place.into - place.y : offset) -
         pinnedOffset;
-    } else if (fontChanged) {
+    } else if (fontChanged || movedSplit) {
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
       // before we could restore the reading position near the end.
@@ -1459,11 +1475,13 @@ export function renderCode(
       }
       hint.layoutChanged();
     }
-    rail.draw();
+    // A divider move changes wrapping but not the overview's dimensions.
+    if (!movedSplit || resized || height !== host.clientHeight) rail.draw();
     draw(readingRow, pinnedOffset, place);
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);
+  if (split && wrap) observer.observe(track);
   // A modal makes the code inert. Measuring a caret now would read the
   // dialog instead of the character under the pointer. Reflow immediately,
   // then resolve the character as soon as the code is accessible again.
