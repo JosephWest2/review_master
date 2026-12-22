@@ -43,6 +43,14 @@ function notice(dir, name, version, license, source) {
 
   console.log(`\n=== ${name} ${version} (${license}) ===\n`);
   console.log(source);
+  // These fonts carry additional attribution in their name tables.
+  if (name === "@fontsource/commit-mono") {
+    console.log(
+      "Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)",
+    );
+  } else if (name === "@fontsource/source-code-pro") {
+    console.log("© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’");
+  }
   for (const file of files) console.log(read(file));
 }
 
@@ -171,10 +179,6 @@ console.log("\nProduction client packages and the Vite/Rolldown modulepreload po
 const { packages } = JSON.parse(read("client/package-lock.json"));
 for (const [path, pkg] of Object.entries(packages)) {
   if (path && (!pkg.dev || path === "node_modules/vite" || path === "node_modules/rolldown")) {
-    if (path === "node_modules/@fontsource/commit-mono") {
-      // The font carries this copyright in its name table, separate from LICENSE.
-      console.log("Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)");
-    }
     notice(
       join("client", path),
       path.split("node_modules/").at(-1),
