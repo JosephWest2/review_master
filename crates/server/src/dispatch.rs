@@ -290,7 +290,12 @@ impl Api {
         .map_err(|_| Error::Panic)??;
         if !matches!(
             action,
-            Action::Gate | Action::AttachIndex | Action::DetachIndex
+            Action::Gate
+                | Action::AttachIndex
+                | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
+                | Action::ListIndexers
         ) {
             self.store.register_scope(name.clone()).await?;
         }
@@ -347,6 +352,9 @@ impl Api {
                 };
                 self.change_index(scope, decode(v["commit"].take())?, file)
                     .await?
+            }
+            BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
+                self.indexing(op.action, scope, v).await?
             }
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
             | Schema | Guidance | Context | Show | Annotate => unreachable!(),

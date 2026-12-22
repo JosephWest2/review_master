@@ -54,6 +54,7 @@ pub struct Api {
     pub(super) directory: PathBuf,
     grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
+    pub(super) builds: Arc<indexing::Builds>,
 }
 
 impl Api {
@@ -88,6 +89,7 @@ impl Api {
             wait_limit: None,
             grants: Default::default(),
             desktop: Default::default(),
+            builds: Default::default(),
         })
     }
 
