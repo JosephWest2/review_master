@@ -229,7 +229,7 @@ export async function reviewSettings(page) {
   await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
   await check();
   for (const name of ["Settings", "Rubric and policy"]) {
-    await page.keyboard.press("p");
+    await page.keyboard.press("?");
     const search = page.getByRole("searchbox", { name: "Find a command" });
     await search.fill(name);
     const result = page.locator("dialog .option").filter({ hasText: name });

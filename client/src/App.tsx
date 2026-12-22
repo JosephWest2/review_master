@@ -1092,7 +1092,7 @@ export function App() {
       { name: "Focus code", key: "Escape", run: () => viewer()?.focus() },
       { name: "Back", key: "Alt-ArrowLeft", run: () => history.back() },
       { name: "Forward", key: "Alt-ArrowRight", run: () => history.forward() },
-      ...["?", "p", "Ctrl-Shift-p"].map((key) => ({
+      ...["?", "Ctrl-Shift-p"].map((key) => ({
         name: "Commands and keys",
         key,
         run: () => modal("commands"),

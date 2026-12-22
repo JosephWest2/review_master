@@ -434,6 +434,8 @@ pub struct Comment {
     pub body: String,
     pub at: Time,
     pub draft: bool,
+    #[serde(default)]
+    pub push: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
