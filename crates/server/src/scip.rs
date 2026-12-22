@@ -3,7 +3,7 @@
 mod display;
 mod import;
 mod inputs;
-pub(crate) use inputs::Inputs;
+pub(crate) use inputs::{Inputs, summaries};
 #[cfg(test)]
 mod tests;
 mod wire;

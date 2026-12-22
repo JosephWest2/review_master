@@ -341,7 +341,7 @@ impl crate::Api {
         };
         if let Ok((head, _)) = reader.saved(&revision) {
             let db = crate::scip::Database::open(&self.directory, repo, &head, None);
-            let stale = db.as_ref().and_then(|db| self.viewer.stale(repo, db));
+            let stale = db.as_ref().and_then(|db| db.changed(repo));
             if stale.is_some() {
                 self.viewer.index_changed(repo);
             }
@@ -353,6 +353,9 @@ impl crate::Api {
                     .as_ref()
                     .is_some_and(|db| db.built.as_ref().is_none_or(|b| b.language == r.language));
                 let mut entry = json!({"language":r.language,"attached":attached});
+                if attached && let Some(b) = db.as_ref().and_then(|db| db.built.as_ref()) {
+                    entry["settings"] = b.resolution.settings.clone();
+                }
                 if attached && let Some(reason) = &stale {
                     entry["attached"] = json!(false);
                     entry["reason"] = json!(reason);
@@ -400,16 +403,13 @@ impl crate::Api {
                     .iter()
                     .map(|r| describe(r, &release(r), &data))
                     .collect();
+                let builds = self.builds.clone();
+                tokio::task::spawn_blocking(move || builds.restore(&data))
+                    .await
+                    .map_err(|_| Error::Panic)?;
                 let mut builds = self.builds.list(repo)?;
                 for b in builds.iter_mut().filter(|b| b.attached.is_some()) {
-                    let current = (v["environment"].is_object()
-                        && matches!(b.language, "go" | "python"))
-                    .then(|| resolution::identity(b.language, &environment));
-                    if let Some(env) = &current {
-                        let mut envs = self.viewer.environments.lock().unwrap();
-                        envs.insert(b.repo.clone(), env.clone());
-                    }
-                    if let Some(reason) = b.resolution.changed(current.as_ref()) {
+                    if let Some(reason) = b.resolution.changed() {
                         b.state = "stale";
                         b.attached = None;
                         b.progress.clear();
@@ -538,7 +538,6 @@ impl crate::Api {
             build.state = "attached";
             build.progress = "An index is already attached to the working tree as it is".into();
             build.attached = Some(attached);
-            self.viewer.environments.lock().unwrap().remove(&scope);
             self.builds.record(&build)?;
             return Ok(build);
         }

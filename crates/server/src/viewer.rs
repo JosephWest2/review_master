@@ -36,16 +36,10 @@ pub(super) struct Viewer {
     background: navigation::Background,
     importing: Arc<tokio::sync::Semaphore>,
     indexes: tokio::sync::watch::Sender<(u64, String)>,
-    pub(crate) environments: std::sync::Mutex<std::collections::HashMap<String, String>>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
 }
 
 impl Viewer {
-    pub(crate) fn stale(&self, repo: &str, db: &crate::scip::Database) -> Option<String> {
-        let env = self.environments.lock().unwrap().get(repo).cloned();
-        db.changed(repo, env.as_ref())
-    }
-
     pub(crate) fn index_changed(&self, scope: &str) {
         self.indexes.send_modify(|(version, repo)| {
             *version += 1;
@@ -64,7 +58,6 @@ impl Default for Viewer {
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
             indexes: tokio::sync::watch::channel((0, String::new())).0,
-            environments: Default::default(),
             quotes: Default::default(),
         }
     }
@@ -144,7 +137,6 @@ impl Api {
             if let Ok(value) = &result
                 && value["removed"] != false
             {
-                viewer.environments.lock().unwrap().remove(&scope);
                 viewer.background.invalidate(&scope);
                 viewer.index_changed(&scope);
             }

@@ -1558,7 +1558,7 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
     assert_eq!(changed["indexes"], version + 1);
     assert!(nav.refreshed("head").await?["attachment"].is_null());
     assert_eq!(event(version + 1).await?["indexes"], version + 1);
-    assert!(db.changed(scope, None).unwrap().contains("base.json"));
+    assert!(db.changed(scope).unwrap().contains("base.json"));
     let opened = nav.api.explore(json!({"path":root})).await?;
     assert_eq!(opened["navigation"][0]["attached"], false, "{opened}");
     assert!(

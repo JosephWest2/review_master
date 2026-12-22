@@ -221,7 +221,7 @@ impl Subject {
             .head
             .iter()
             .chain(&attached.base)
-            .all(|db| viewer.stale(&self.scope, db).is_none());
+            .all(|db| db.current(&self.scope));
         if attached.stale.swap(stale, Ordering::Relaxed) != stale {
             viewer.index_changed(&self.scope);
         }

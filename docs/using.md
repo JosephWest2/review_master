@@ -210,8 +210,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
-  manifest, toolchain and Go settings. Build and list compare the caller's environment, including
-  Go target and build flags. A browser cannot see changes in an unrelated shell.
+  manifest, toolchain and Go settings. An index answers for the settings shown by
+  `rvw index list` and when opening a repository. Only `rvw index build` compares the
+  caller's environment and rebuilds for different settings, even after a restart.
+  The window sends no shell environment.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.

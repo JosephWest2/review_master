@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::OpenOptionsExt};
 pub(crate) struct Resolution {
     pub files: BTreeMap<PathBuf, String>,
     pub environment: String,
+    #[serde(default)]
+    pub settings: Value,
 }
 
 fn fingerprint(path: &Path) -> Result<String> {
@@ -84,6 +86,7 @@ impl Resolution {
                 yarn.lock pnpm-lock.yaml node_modules/.package-lock.json node_modules/.yarn-integrity
                 node_modules/.yarn-state.yml node_modules/.modules.yaml .yarn/install-state.gz",
             "python" => {
+                self.settings = json!({"VIRTUAL_ENV":get("VIRTUAL_ENV")});
                 if let Some(dir) = get("VIRTUAL_ENV").filter(|d| !d.is_empty()) {
                     let dir = root.join(dir);
                     for file in ["pyvenv.cfg", "bin/python", "bin/python3"] {
@@ -116,10 +119,7 @@ impl Resolution {
         Ok(())
     }
 
-    pub(crate) fn changed(&self, env: Option<&String>) -> Option<String> {
-        if env.is_some_and(|e| e != &self.environment) {
-            return Some("Index out of date. The build environment changed. Rebuild.".into());
-        }
+    pub(crate) fn changed(&self) -> Option<String> {
         self.files
             .iter()
             .find(|(p, h)| fingerprint(p).as_ref().ok() != Some(*h))

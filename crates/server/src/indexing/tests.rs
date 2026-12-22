@@ -746,7 +746,7 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
                 .unwrap();
         } else {
             let env = json!({"VIRTUAL_ENV":data.path().join("other")});
-            let stale = api
+            let listed = api
                 .indexing(
                     Action::ListIndexers,
                     scope.clone(),
@@ -754,7 +754,7 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
                 )
                 .await
                 .unwrap();
-            assert_eq!(stale["builds"][0]["state"], "stale");
+            assert_eq!(listed["builds"][0]["state"], "attached");
             let opened = api.explore(json!({"path":root})).await.unwrap();
             let python = opened["navigation"]
                 .as_array()
@@ -762,7 +762,8 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
                 .iter()
                 .find(|r| r["language"] == "python")
                 .unwrap();
-            assert_eq!(python["attached"], false, "{python}");
+            assert_eq!(python["attached"], true, "{python}");
+            assert_eq!(python["settings"], json!({"VIRTUAL_ENV":null}));
             let request = api
                 .indexing(
                     Action::BuildIndex,
@@ -877,9 +878,9 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
         fs::write(root.join(path), "before")?;
         let mut inputs = Resolution::default();
         inputs.capture(root, language, &env)?;
-        assert_eq!(inputs.changed(None), None);
+        assert_eq!(inputs.changed(), None);
         fs::write(root.join(path), "updated")?;
-        assert!(inputs.changed(None).is_some(), "{path}");
+        assert!(inputs.changed().is_some(), "{path}");
     }
     let mut python = Resolution::default();
     python.capture(root, "python", &env)?;
@@ -887,15 +888,14 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
         packages.join("sample-1.0.dist-info"),
         packages.join("sample-1.1.dist-info"),
     )?;
-    assert!(python.changed(None).unwrap().contains("site-packages"));
+    assert!(python.changed().unwrap().contains("site-packages"));
     let mut go = Resolution::default();
     go.capture(root, "go", &env)?;
     for name in ["GOOS", "GOARCH", "GOFLAGS", "GOWORK"] {
         let mut other = env.clone();
         other.push((name.into(), "-tags=other".into()));
         assert!(
-            go.changed(Some(&resolution::identity("go", &other)))
-                .is_some(),
+            go.environment != resolution::identity("go", &other),
             "{name}"
         );
     }
@@ -946,6 +946,9 @@ async fn go_workspace_keeps_checksum_writes_out_of_the_checkout() -> anyhow::Res
     git(&["init", "-q"]);
     git(&["add", "."]);
     git(&["commit", "-qm", "workspace"]);
+    fs::copy(root.join("go.work"), root.join("custom.work"))?;
+    git(&["add", "custom.work"]);
+    git(&["commit", "-qm", "alternate workspace"]);
     // A local Go stand-in models offline package loading and its checksum
     // write. Both commands must see exactly the same relocated workspace.
     let go = data.path().join("go");
@@ -958,7 +961,9 @@ env)
     if test -f "${PATH%%:*}/plain"; then
         echo '{"GOWORK":"","GOFLAGS":"-mod=mod"}'
     else
-        printf '{"GOWORK":"%s/go.work"}' "$PWD"
+        workspace=go.work
+        if test -n "${GOFLAGS:-}"; then workspace=custom.work; fi
+        printf '{"GOWORK":"%s/%s","GOFLAGS":"%s","GOOS":"linux","GOARCH":"amd64","GOENV":"%s/go.env"}' "$PWD" "$workspace" "${GOFLAGS:-}" "${PATH%%:*}"
     fi ;;
 work)
     if test -e "${PATH%%:*}/bad"; then
@@ -1043,9 +1048,68 @@ test -s "$GOWORK.sum"
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(git(&["status", "--porcelain"]), "");
     assert!(!Path::new(fs::read_to_string(data.path().join("work"))?.trim()).exists());
+    let list = async |api: &crate::Api, flags: &str, expected: &str| -> anyhow::Result<()> {
+        let args = json!({"wait":true,"environment":{"PATH":data.path(),"GOFLAGS":flags}});
+        let state = api
+            .indexing(Action::ListIndexers, String::new(), args)
+            .await?;
+        let builds = state["builds"].as_array().unwrap();
+        assert_eq!(builds.len(), 1);
+        let b = &builds[0];
+        assert_eq!(b["state"], "attached", "{b}");
+        assert_eq!(b["settings"]["GOFLAGS"], expected, "{b}");
+        assert_eq!(b["settings"]["GOOS"], "linux");
+        Ok(())
+    };
+    let open = async |api: &crate::Api, expected: &str| -> anyhow::Result<()> {
+        let shot = api.explore(json!({"path":root})).await?;
+        let status = &shot["navigation"][0];
+        assert_eq!(status["attached"], true, "{status}");
+        assert_eq!(status["settings"]["GOFLAGS"], expected, "{status}");
+        Ok(())
+    };
     fs::write(root.join("go.work.sum"), "new checksum")?;
-    let stale = api.indexing(Action::ListIndexers, repo, json!({})).await?;
+    let stale = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({}))
+        .await?;
     assert_eq!(stale["builds"][0]["state"], "stale");
+    fs::remove_file(root.join("go.work.sum"))?;
+    let flags = "-tags=other";
+    open(&api, "").await?;
+    list(&api, flags, "").await?;
+    open(&api, "").await?;
+    api.shutdown().await;
+    let api = crate::Api::open(data.path(), 0, "b".repeat(64)).await?;
+    list(&api, flags, "").await?;
+    open(&api, "").await?;
+    let args = json!({"environment":{"PATH":data.path(),"GOFLAGS":flags}});
+    let request = api
+        .indexing(Action::BuildIndex, repo.clone(), args.clone())
+        .await?;
+    assert_ne!(request["build"]["state"], "attached");
+    list(&api, flags, flags).await?;
+    open(&api, flags).await?;
+    let kept = api.indexing(Action::BuildIndex, repo.clone(), args).await?;
+    assert_eq!(kept["build"]["state"], "attached");
+    assert_eq!(kept["build"]["settings"]["GOFLAGS"], flags);
+    api.shutdown().await;
+    let api = crate::Api::open(data.path(), 0, "c".repeat(64)).await?;
+    open(&api, flags).await?;
+    list(&api, "", flags).await?;
+    for path in [data.path().join("go.env"), root.join("custom.work")] {
+        fs::write(&path, "changed")?;
+        let stale = api
+            .indexing(Action::ListIndexers, repo.clone(), json!({}))
+            .await?;
+        assert_eq!(stale["builds"][0]["state"], "stale", "{path:?}");
+        assert!(
+            stale["builds"][0]["error"]
+                .as_str()
+                .unwrap()
+                .contains(path.to_str().unwrap())
+        );
+        fs::remove_file(path)?;
+    }
     api.shutdown().await;
     Ok(())
 }

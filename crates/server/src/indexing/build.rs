@@ -37,10 +37,14 @@ pub(crate) struct Build {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attached: Option<Value>,
-    #[serde(skip)]
+    #[serde(rename = "settings", serialize_with = "settings")]
     pub(super) resolution: super::Resolution,
     #[serde(skip)]
     started: Option<Instant>,
+}
+
+fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
+    r.settings.serialize(serializer)
 }
 
 impl Build {
@@ -100,6 +104,7 @@ impl State {
 }
 
 pub(crate) struct Builds {
+    restored: std::sync::Once,
     state: Mutex<State>,
     changed: watch::Sender<u64>,
 }
@@ -108,6 +113,7 @@ impl Default for Builds {
     fn default() -> Self {
         Self {
             state: Default::default(),
+            restored: std::sync::Once::new(),
             changed: watch::channel(0).0,
         }
     }
@@ -127,6 +133,29 @@ pub(crate) struct Plan {
 }
 
 impl Builds {
+    pub(super) fn restore(&self, directory: &Path) {
+        self.restored.call_once(|| {
+            let saved = crate::scip::summaries(directory);
+            let mut state = self.state.lock().unwrap();
+            for (repo, tree, built) in saved {
+                let Some(recipe) = super::recipe(&built.language) else {
+                    continue;
+                };
+                if state.builds.iter().any(|b| b.repo == repo)
+                    || state.running.as_ref().is_some_and(|(b, _)| b.repo == repo)
+                {
+                    continue;
+                }
+                let mut b = Build::new(repo, recipe, built.version);
+                b.state = "attached";
+                b.resolution = built.resolution;
+                b.warnings = built.warnings;
+                b.attached = Some(serde_json::json!({"commit":"WORKTREE","tree":tree}));
+                state.builds.push(b);
+            }
+        });
+    }
+
     pub(super) fn transfer(&self) -> rvw_core::Result<Arc<Transfer>> {
         self.state
             .lock()
@@ -456,7 +485,9 @@ impl Builds {
                     serde_json::from_reader(out.reopen()?)
                         .map_err(|e| Outcome::Failed(e.to_string()))
                 };
-                let info = go(&["env", "-json", "GOENV", "GOWORK", "GOFLAGS"]).await?;
+                let query = "env -json GOENV GOWORK GOFLAGS GOOS GOARCH CGO_ENABLED GOVERSION";
+                let info = go(&query.split_whitespace().collect::<Vec<_>>()).await?;
+                resolution.settings = info.clone();
                 for name in ["GOENV", "GOWORK"] {
                     if let Some(file) = info[name].as_str().filter(|s| !s.is_empty() && *s != "off")
                     {

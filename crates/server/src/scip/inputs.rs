@@ -125,7 +125,7 @@ impl Inputs {
         docs: &[String],
         db: &Path,
     ) -> Result<()> {
-        if let Some(reason) = self.built.resolution.changed(None) {
+        if let Some(reason) = self.built.resolution.changed() {
             anyhow::bail!("{CHANGED} {reason}");
         }
         if self.built.language != "rust" {
@@ -174,11 +174,11 @@ impl Inputs {
         );
         let conn = Connection::open(db)?;
         conn.execute(
-            "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT)",
+            "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT, repo TEXT, tree TEXT)",
             [],
         )?;
         conn.execute(
-            "INSERT INTO inputs VALUES (?,?,?)",
+            "INSERT INTO inputs VALUES (?,?,?,?,?)",
             params![
                 serde_json::to_string(&extra)?,
                 serde_json::to_string(&self.built)?,
@@ -186,7 +186,9 @@ impl Inputs {
                     None
                 } else {
                     Some(serde_json::to_string(&self.ignored)?)
-                }
+                },
+                root.to_str(),
+                snapshot.tree()
             ],
         )?;
         Ok(())
@@ -195,15 +197,15 @@ impl Inputs {
 
 impl Database {
     pub(crate) fn current(&self, scope: &str) -> bool {
-        self.changed(scope, None).is_none()
+        self.changed(scope).is_none()
     }
 
-    pub(crate) fn changed(&self, scope: &str, env: Option<&String>) -> Option<String> {
+    pub(crate) fn changed(&self, scope: &str) -> Option<String> {
         if let Some(built) = &self.built {
             if built.language != "rust" && built.resolution.environment.is_empty() {
                 return Some("Index out of date. Rebuild to check dependencies.".into());
             }
-            if let Some(reason) = built.resolution.changed(env) {
+            if let Some(reason) = built.resolution.changed() {
                 return Some(reason);
             }
         }
@@ -242,4 +244,29 @@ impl Database {
         };
         matches!((serde_json::from_str::<Hashes>(&saved),ignored_files(Path::new(scope),snapshot,language)),(Ok(a),Ok(b)) if a==b)
     }
+}
+
+// Read only the build summaries, newest first. Manual imports and legacy
+// attachments without a stored repository have no build to report.
+pub(crate) fn summaries(directory: &Path) -> Vec<(String, String, Built)> {
+    let mut files: Vec<_> = fs::read_dir(directory.join("scip"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|s| s == "sqlite"))
+        .collect();
+    files.sort_by_cached_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            let (repo, tree, build) = conn
+                .query_row("SELECT repo, tree, build FROM inputs", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
+                })
+                .ok()?;
+            Some((repo, tree, serde_json::from_str(&build).ok()?))
+        })
+        .collect()
 }
