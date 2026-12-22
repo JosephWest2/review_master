@@ -87,7 +87,7 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
 pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 /// Opening a repository is when an agent can make its navigation exact.
-pub const INDEXING: &str = "When you open a repository for someone, also give it precise navigation: without an index, definitions and uses in the reader are the parser's best matches by name. build_index fetches the language's indexer, builds the index in the background and attaches it. Start it without asking, since the person asked you to open the project, and tell them it is building; the build runs the project's build scripts. If it reports something missing, tell them what would supply it.";
+pub const INDEXING: &str = "Opening a project includes precise navigation where available. Without an index, definitions and uses are approximate. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background. A missing toolchain is useful information for the reader, along with what supplies it.";
 
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
@@ -195,9 +195,9 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including its snapshot, filters, visible lines, selection and pointer target.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
-    Show, "show", "show", "Show a quoted place, a list with reasons or a narrated tour. Set either comparison picker or patch explorer filters. Give repo or review_id and optionally a view.",
+    Show, "show", "show", "Show a quoted place, a list with reasons or a narrated tour and report navigation precision. Set either comparison picker or patch explorer filters. Give repo or review_id and optionally a view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
@@ -426,6 +426,9 @@ impl Operation {
                 _ => json!("string"),
             };
             schema["properties"][key] = json!({"type":ty});
+        }
+        if self.viewer() {
+            schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
         }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =

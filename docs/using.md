@@ -102,8 +102,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   uses, then the parser's possible uses in files the index does not hold. Each side of a
   comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
   current working tree. `rvw index detach <rev>` returns to the parser.
-- An agent can also build one for Rust (`rvw index build` or MCP `build_index`); it is told to when
-  it opens a repository for you. Review Master fetches the pinned rust-analyzer release into its
+- When an agent opens a Rust project, Review Master reports whether navigation has an index.
+  If it doesn't, the agent sees how to build one (`rvw index build` or MCP `build_index`),
+  what that costs and whether Cargo is missing. Review Master fetches rust-analyzer into its
   data directory on first use and uses your Rust toolchain, which it never installs. The build
   runs in the background while the parser keeps answering. If you switch commits or edit an
   input during indexing, the build discards the result and asks you to build again. Cargo can

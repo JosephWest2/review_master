@@ -224,7 +224,54 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
     })
 }
 
+/// The CLI and MCP server have the caller's toolchain path, which may
+/// differ from the daemon's. Use the same lookup as the build.
+pub fn navigation_requirements(status: &mut Value) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for entry in status.as_array_mut().into_iter().flatten() {
+        if entry["attached"] == false
+            && let Some(recipe) = entry["language"].as_str().and_then(recipe)
+            && let Some(need) = recipe
+                .needs
+                .iter()
+                .find(|n| build::find(n.program, n.homes, &path).is_none())
+        {
+            entry["missing"] = json!(need.missing);
+            entry["supply"] = json!(need.supply);
+        }
+    }
+}
+
 impl crate::Api {
+    // Match the snapshot the reader sees, even when the checkout has moved.
+    pub(crate) fn navigation_status(
+        &self,
+        reader: &rvw_git::Reader,
+        repo: &str,
+        payload: &Value,
+    ) -> Value {
+        let mut status = vec![];
+        let revision = rvw_core::Revision {
+            payload: payload.clone(),
+            ..Default::default()
+        };
+        if let Ok((head, _)) = reader.saved(&revision) {
+            for r in RECIPES.iter().filter(|r| {
+                r.markers.iter().any(|m| head.files().contains_key(*m))
+                    || (payload["head"]["live"] == true && r.present(Path::new(repo)))
+            }) {
+                let attached = crate::scip::Database::open(&self.directory, repo, &head, None)
+                    .is_some_and(|db| db.current(repo));
+                let mut entry = json!({"language":r.language,"attached":attached});
+                if !attached {
+                    entry["guidance"] = self.settings().value("guidance.navigation");
+                }
+                status.push(entry);
+            }
+        }
+        json!(status)
+    }
+
     pub(crate) async fn indexing(
         &self,
         action: crate::operations::Action,

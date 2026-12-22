@@ -488,6 +488,19 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    add(
+        "guidance.navigation",
+        "string",
+        json!(
+            "Only approximate matches by name are available. For precise definitions and uses, rvw index build (build_index) builds and attaches a working-tree index in the background. It downloads the indexer on first use and runs project build scripts. Small projects take seconds, large ones can take minutes and several GB of memory."
+        ),
+        json!("text"),
+        "Guidance when a project opens without a precise index.",
+        "",
+        "global",
+        false,
+        false,
+    );
     for op in operations::OPERATIONS {
         add(
             &format!("guidance.tools.{}", op.name),

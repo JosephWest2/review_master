@@ -139,7 +139,7 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     }
     .header("content-type", "application/json")
     .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
-    let value: Value = timeout(Duration::from_secs(95), async {
+    let mut value: Value = timeout(Duration::from_secs(95), async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(connection);
@@ -153,5 +153,10 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     })
     .await
     .context("Daemon request timed out")??;
+    if matches!(name, "explore" | "get_context" | "show" | "annotate")
+        && let Some(status) = value.get_mut("navigation")
+    {
+        rvw_server::navigation_requirements(status);
+    }
     Ok(value)
 }

@@ -475,7 +475,7 @@ impl Log {
 }
 
 /// The directory holding `program`, on PATH or where its installer puts it.
-fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Option<PathBuf> {
+pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     std::env::split_paths(path)
         .chain(homes.iter().filter_map(|h| Some(home.as_ref()?.join(h))))

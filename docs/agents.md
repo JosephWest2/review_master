@@ -38,6 +38,13 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 
 A new operation goes into `crates/server/src/operations.rs` and into this table.
 
+Opening a path with `rvw .` reports navigation before the window or browser handoff.
+`get_context`, `show` and `annotate` return the same information in `navigation` on both
+interfaces. Each entry names a language with an indexer and says whether an index is attached
+to the displayed snapshot. Without one, `guidance.navigation` explains the working-tree
+build and its cost. A tool missing from the caller's path and its usual install directory
+appears in `missing` with its remedy in `supply`.
+
 A Rust build reuses an index only when its saved tree and the hashes of inputs outside the
 tree still match. If inputs change while indexing, `list_indexers` reports a failed build.
 Build again once the files settle. A cached result for the same repository leaves any running

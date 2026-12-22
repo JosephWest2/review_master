@@ -173,6 +173,11 @@ part of the release selects a separate installation. For Rust the release is rus
 own binary. The daemon runs one build at a time with the caller's toolchain variables.
 Stopping the daemon ends the indexer's process group.
 
+The path command and viewer tools report navigation for the displayed snapshot when a
+project opens. The caller checks for the toolchain in the same places a build would.
+Opening a window needs no build or paired browser to report this. The default guidance
+explains what a working-tree build provides and costs. The agent chooses whether to start it.
+
 Before starting the indexer, capture the checkout and working tree, and hash ignored Rust
 sources, Cargo manifests, lock files and `rust-project.json` under the repository root.
 Check the checkout, existing saved Rust sources, existing manifests and locks, and every

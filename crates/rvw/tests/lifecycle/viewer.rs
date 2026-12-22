@@ -688,6 +688,17 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     let built = settle(&mut cli);
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(built["attached"]["occurrences"], 2);
+    let opener = git.join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    fs::write(&opener, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let open = || success(h.agent().env("PATH", &git).arg(".").output().unwrap());
+    let text = open();
+    assert!(text.contains("Precise index attached."), "{text}");
+    assert!(!text.contains("rustup"));
     let review = h.rvw(&["submit", "--head", "WORKTREE"]);
     let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
     assert_eq!(answer["answer"]["badge"], "scip", "{answer}");
@@ -704,6 +715,7 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // A generated module is missing from the saved tree but can change
     // the resolution of names in it. Even the reader's warm cache must yield.
     fs::write(repo.join("generated.rs"), "pub use crate::b::pick;").unwrap();
+    assert!(open().contains("rvw index build"));
     let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
     assert_ne!(answer["answer"]["badge"], "scip", "{answer}");
     let start_build = |agent: &mut Agent| {

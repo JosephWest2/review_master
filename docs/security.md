@@ -47,6 +47,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - A repository's guidance reaches agents only in a part of `get_guidelines` marked as from the
   repository, never in server instructions, tool descriptions or command help. Those are given
   at connect, before any repository is known, and an agent weighs repository text like a README.
+  The navigation guidance returned when a project opens also comes from global settings.
+  Reporting it neither downloads an indexer nor runs the project.
 - An index build runs the repository's build scripts and macros, as building it would. It runs
   only when an agent or the person asks for it. The indexer runs as you, in the repository, with
   the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
