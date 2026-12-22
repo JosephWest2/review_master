@@ -561,12 +561,13 @@ fn java_single_type_import_precedes_siblings_and_wildcards() {
         if target.path == "prices/Bill.java"),
         "{result:?}"
     );
-    for name in ["Bill()", "Bill local"] {
-        assert!(
-            !matches!(lookup(&index, path, src, name), Answer::Jump { .. }),
-            "{name}"
-        );
-    }
+    assert!(!matches!(
+        lookup(&index, path, src, "Bill()"),
+        Answer::Jump { .. }
+    ));
+    // A qualified name names its own package's type, never the import's.
+    assert!(matches!(lookup(&index, path, src, "Bill local"),
+        Answer::Jump { target, .. } if target.path == "report/Bill.java"));
     assert!(matches!(
         lookup(&index, path, src, "abs("),
         Answer::Outside { .. }
@@ -625,6 +626,27 @@ fn php_class_use_and_alias_precede_namespace_siblings() {
             "{import} {result:?}"
         );
     }
+}
+
+// Where used for a member lists the uses that reach it through a static import.
+#[test]
+fn java_static_import_uses_are_listed_under_the_member() {
+    let mut index = Index::default();
+    let lib = "package util;\npublic class Strings {\n    public static String trim(String s) { return s; }\n}";
+    add(&mut index, "util/Strings.java", lib, false);
+    let app = "package app;\nimport static util.Strings.trim;\nclass A {\n    String f() { return trim(\"\"); }\n}";
+    add(&mut index, "app/A.java", app, false);
+    assert!(matches!(lookup(&index, "app/A.java", app, "trim("),
+        Answer::Jump { target, .. } if target.path == "util/Strings.java"));
+    let Answer::Matches { targets, .. } = index.references("util/Strings.java", 3, 26, 0) else {
+        panic!()
+    };
+    let mut sites = targets
+        .iter()
+        .map(|t| (t.path, t.span.line))
+        .collect::<Vec<_>>();
+    sites.sort();
+    assert_eq!(sites, [("app/A.java", 2), ("app/A.java", 4)]);
 }
 
 #[test]
