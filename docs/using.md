@@ -30,9 +30,11 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
 - `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
-  filter by repository or blocking, and search; each entry shows who asked and from which session.
+  search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
+  asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
-  Reopen one as you left it, or close a review yourself.
+  Expand *Message* to read the note sent with an answer without reopening the review.
+  You can also reopen a review or close one yourself.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
@@ -70,8 +72,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list.
-- A comparison shows the whole file with changes inline and changed words marked; it can also be
-  split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
+- A comparison shows the whole file with changes inline. By default, red underlines mark removed
+  words and green underlines mark additions. You can split the view, show changes only, or
+  wrap lines. Reviews open in `viewer.default_layout`.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
@@ -119,8 +122,12 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 
 ## Commenting
 
-- Point at a line or select text, press `c` and write in your own words; closing the box keeps
-  the draft. Comments can also go on a file or the review.
+- Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
+- Press Esc to close a comment or reply and keep the draft in this tab. Click its marker to
+  resume. With no text selected, `c` resumes the only draft marked on that side of the line,
+  including a reply or a comment on selected text. If several drafts share a marker, click it
+  to cycle through them. A new selection opens a comment for that selection.
+- Posting or holding the comment clears the draft. To discard it, erase the text and press Esc.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
@@ -144,8 +151,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## Settings
 
 - The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
-  open window. In a review, *Rubric and policy* shows the rules saved with the revision; the gear
-  turns amber for a policy change or a review warning.
+  open window. Choose colours for added and deleted lines and their changed words, and show or
+  hide the `+` and `−` signs. In a review, *Rubric and policy* shows the rules saved with the
+  revision. The gear turns amber for a policy change or a review warning.
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
