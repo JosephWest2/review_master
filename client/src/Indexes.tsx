@@ -40,6 +40,12 @@ const names: Record<string, string> = {
   prebuilt: "Prebuilt",
 };
 
+// An action can outlive the panel that started it. Refresh whichever panel is open.
+const [pending, setPending] = createSignal("");
+const [failure, setFailure] = createSignal("");
+const [generation, setGeneration] = createSignal(0);
+const refresh = () => setGeneration((n) => n + 1);
+
 export function Indexes(props: {
   snapshot: Comparison;
   side: Side;
@@ -49,15 +55,12 @@ export function Indexes(props: {
 }) {
   const [side, select] = createSignal(props.side);
   const [report, setReport] = createSignal<Report>();
-  const [pending, setPending] = createSignal("");
-  const [failure, setFailure] = createSignal("");
   const [loadError, setLoadError] = createSignal("");
-  const [generation, setGeneration] = createSignal(0);
-  const refresh = () => setGeneration((n) => n + 1);
   const running = () =>
     report()?.builds.some((b) => !["failed", "cancelled"].includes(b.state));
   let close!: HTMLButtonElement;
   onMount(() => close.focus());
+  onCleanup(() => setFailure(""));
   createEffect(() => {
     props.changed;
     generation();

@@ -541,9 +541,11 @@ async function staleActions(page, review, run, attach) {
 
 // The real installer checks and unpacks both archive formats. Neither
 // stand-in runs a toolchain or fetches any project dependencies.
-async function indexReleases({ repo, put, cli }) {
+async function indexReleases({ repo, put, cli }, downloads) {
   const archives = {};
-  const server = createServer((req, res) => res.end(archives[req.url]));
+  const server = createServer(async (req, res) => {
+    res.end((await downloads.shift()) ?? archives[req.url]);
+  });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   function pin(name, body, platforms) {
     archives[`/${name}`] = body;
@@ -601,7 +603,10 @@ cp rust.scip "$4"
 
 export async function repositoryIndexes(page, fixture) {
   const { repo, put, commit, agent, cli } = fixture;
-  const server = await indexReleases(fixture);
+  const failed = Promise.withResolvers();
+  const download = Promise.withResolvers();
+  const removal = Promise.withResolvers();
+  const server = await indexReleases(fixture, [failed.promise, download.promise]);
   const index = (...args) => JSON.parse(cli("index", ...args, "--repo", repo));
   const list = () => index("list").builds;
   const panel = page.getByRole("region", { name: "Repository indexes" });
@@ -675,18 +680,30 @@ export async function repositoryIndexes(page, fixture) {
     await panel.waitFor({ state: "hidden" });
     await source("Parser").click();
     const install = () => button(rust, "Install").click();
-    await delayReply(
-      page,
-      "install_indexer",
-      () => true,
-      install,
-      async () => {
-        await show(panel, "Installing…");
-        assert.ok(await button(panel, "Build all recognized languages").isDisabled());
-        assert.ok(await button(python, "Build").isDisabled());
-        assert.ok(await button(python, "Install").isDisabled());
-      },
-    );
+    const reopen = async () => {
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      await press("Shift+i");
+      await show(rust, "rust-analyzer");
+    };
+    // Keep the download pending until the new panel has read the old state.
+    await install();
+    await show(panel, "Installing…");
+    await reopen();
+    failed.resolve("corrupt archive");
+    await show(panel, "pinned checksum");
+    await reopen();
+    assert.equal(await panel.getByRole("alert").count(), 0);
+    await install();
+    await show(panel, "Installing…");
+    await reopen();
+    await reopen();
+    await show(panel, "Installing…");
+    assert.ok(await button(rust, "Install").isDisabled());
+    assert.ok(await button(panel, "Build all recognized languages").isDisabled());
+    assert.ok(await button(python, "Build").isDisabled());
+    assert.ok(await button(python, "Install").isDisabled());
+    download.resolve();
     await show(rust, "1.2.3 · Installed");
     assert.equal(index("list").indexers.find((i) => i.language === "rust").installed, true);
     index("build", "--language", "rust");
@@ -738,16 +755,21 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "No active Python virtual environment");
     await show(rust, "Attached · current");
     assert.equal(list().length, 2);
-    await delayReply(
-      page,
-      "remove_indexer",
-      () => true,
-      () => button(rust, "Remove indexer").click(),
-      async () => {
-        await show(panel, "Working…");
-        assert.ok(await button(rust, "Detach").isDisabled());
+    await page.route(
+      "**/owner/remove_indexer",
+      async (route) => {
+        await removal.promise;
+        await route.continue();
       },
+      { times: 1 },
     );
+    await button(rust, "Remove indexer").click();
+    await show(panel, "Working…");
+    await reopen();
+    await show(rust, "1.2.3 · Installed");
+    await show(panel, "Working…");
+    assert.ok(await button(rust, "Detach").isDisabled());
+    removal.resolve();
     await show(rust, "Not installed");
     await show(rust, "Attached · current");
     // The same language on two snapshots. Only the selected side changes.
@@ -767,6 +789,9 @@ export async function repositoryIndexes(page, fixture) {
     await source("Parser").waitFor();
     await press("Escape");
   } finally {
+    failed.resolve();
+    download.resolve();
+    removal.resolve();
     server.close();
     cli("config", "unset", "index.rust");
     cli("config", "unset", "index.python");
