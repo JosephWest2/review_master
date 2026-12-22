@@ -162,6 +162,8 @@ struct Definition {
     exception_alias: bool,
     // Only Python has the closure rule in hidden_at.
     closure: bool,
+    // A Python module suite can skip this declaration.
+    conditional: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.

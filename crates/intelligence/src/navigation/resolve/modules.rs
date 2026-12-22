@@ -131,13 +131,7 @@ impl Index {
                     let package = &self.files[id];
                     package.symbols.uncertain_bindings
                         || !package.symbols.python_stars.is_empty()
-                        || package.symbols.imports.iter().any(|p| {
-                            python::binding(&p.alias) == i.name
-                                && !(p.name == i.name
-                                    && p.alias == i.name
-                                    && python_stems(directory(&package.path), &p.module)
-                                        .contains(&stem))
-                        })
+                        || python_import_rebinds(package, &stem, &i.name)
                 })
         });
         if rebinds {
@@ -423,6 +417,13 @@ impl Index {
                 // `from pkg import Model` where `pkg/__init__.py` imports it.
                 if g == Grammar::Python
                     && !on_path
+                    // `import a.b as s` takes b from a's namespace. The
+                    // physical subpackage alone cannot answer for s.
+                    && !(receiver.is_some() && i.module.rsplit_once('.').is_some_and(|(parent, child)| {
+                        self.python_modules(directory(&origin.path), parent).iter().any(|m| {
+                            python_import_rebinds(m, directory(&m.path), child)
+                        })
+                    }))
                     && let Export::Found(more, certain, files) =
                         self.python_export(origin, &i.module, wanted)
                 {
@@ -533,6 +534,17 @@ impl Index {
             ))
         }
     }
+}
+
+fn python_import_rebinds(package: &File, stem: &str, name: &str) -> bool {
+    package.symbols.imports.iter().any(|p| {
+        python::binding(&p.alias) == name
+            && !(p.name == name
+                && p.alias == name
+                && python_stems(directory(&package.path), &p.module)
+                    .iter()
+                    .any(|s| s == stem))
+    })
 }
 
 pub(super) fn with_modules<'a>(hits: Vec<Hit<'a>>, files: Vec<&'a File>) -> Answer<'a> {

@@ -13,6 +13,9 @@ const DEPTH: usize = 12;
 pub(super) enum Export<'a> {
     /// Declarations, whether the binding is certain, and competing submodules.
     Found(Vec<Hit<'a>>, bool, Vec<&'a File>),
+    /// A partial set of bindings could hide the right answer. Defer the
+    /// entire lookup to the ordinary resolver, even through other stars.
+    Fallback,
     /// The module does not bind the name.
     Absent,
     /// Nothing can be said: a module outside the snapshot or not parsed, a
@@ -32,6 +35,7 @@ impl<'a> Export<'a> {
     fn or(self, other: Self) -> Self {
         use Export::*;
         match (self, other) {
+            (Fallback, _) | (_, Fallback) => Fallback,
             (Found(mut a, x, mut files), Found(b, y, other)) => {
                 for hit in b {
                     if !a.iter().any(|h| std::ptr::eq(h.1, hit.1)) {
@@ -99,6 +103,7 @@ pub(in crate::navigation) struct PythonExports {
 enum Kept {
     // Files and declaration positions.
     Found(Vec<(usize, u32)>, bool, Vec<usize>),
+    Fallback,
     Absent,
     Unknown,
 }
@@ -204,6 +209,7 @@ impl Index {
                     files.into_iter().map(|id| &self.files[id]).collect(),
                 ),
                 Kept::Absent => Export::Absent,
+                Kept::Fallback => Export::Fallback,
                 Kept::Unknown => Export::Unknown,
             };
         }
@@ -229,6 +235,7 @@ impl Index {
                     files.iter().map(|f| self.paths[&f.path]).collect(),
                 ),
                 Export::Absent => Kept::Absent,
+                Export::Fallback => Kept::Fallback,
                 Export::Unknown => Kept::Unknown,
             };
             (self.kept().namespaces.entry(id).or_default()).insert(name.into(), kept);
@@ -245,11 +252,19 @@ impl Index {
         let module = |scope: &std::ops::Range<u32>, local: bool, class: Option<ClassBinding>| {
             scope.start == 0 && !local && class.is_none()
         };
+        if m.named("__getattr__")
+            .any(|d| module(&d.scope, d.local, d.class))
+        {
+            return Export::Fallback;
+        }
         let declared = m
             .named(name)
             .filter(|d| module(&d.scope, d.local, d.class) && d.owner.is_none())
             .map(|d| (m, d))
             .collect::<Vec<_>>();
+        if declared.iter().any(|(_, d)| d.conditional) {
+            return Export::Fallback;
+        }
         let mut first = (declared.iter())
             .map(|(_, d)| m.symbols.names[d.pos as usize].byte)
             .min();
@@ -262,6 +277,11 @@ impl Index {
         for i in (m.symbols.imports.iter())
             .filter(|i| module(&i.scope, i.local, i.class) && python::binds(&i.alias, name))
         {
+            // Rule A already keeps both alternatives when a branch binds
+            // the same-named submodule. Ranking alone would drop that file.
+            if i.conditional && self.python_collision(m, name).is_none() {
+                return Export::Fallback;
+            }
             bindings += 1;
             first = Some(first.map_or(i.byte, |b| b.min(i.byte)));
             // `import a.b` binds the module `a`.
@@ -271,7 +291,6 @@ impl Index {
                 match self.exports(&m.path, &i.module, &i.name, seen) {
                     // A submodule, or an import that fails.
                     Export::Absent => Export::Unknown,
-                    found if i.conditional => found.uncertain(),
                     found => found,
                 }
             };
@@ -311,7 +330,11 @@ impl Index {
             let found = match self.member(m, name, 0) {
                 Member::No => Export::Absent,
                 Member::Public if name.starts_with('_') => Export::Absent,
-                Member::Yes | Member::Public => self.namespace(m, name, seen),
+                Member::Yes => match self.namespace(m, name, seen) {
+                    Export::Absent => Export::Fallback,
+                    found => found,
+                },
+                Member::Public => self.namespace(m, name, seen),
                 Member::Unknown => self.namespace(m, name, seen).uncertain(),
             };
             let found = if star.conditional {
@@ -446,7 +469,7 @@ impl Index {
             }
         };
         match result? {
-            Export::Absent => None,
+            Export::Fallback | Export::Absent => None,
             // The star import ran after every declaration and replaced it.
             Export::Found(mut hits, true, _) => {
                 hits.truncate(LIMIT + 1);

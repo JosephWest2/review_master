@@ -1339,8 +1339,8 @@ impl Index {
     }
 
     /// The uses of the declaration `t`, named `name`, through a renamed import
-    /// in the files whose `changed` matches. A use counts only where go to
-    /// definition jumps to `t`, so a shadowing or unrelated name stays out.
+    /// in the files whose `changed` matches. A Python import can list the
+    /// declaration alongside a competing submodule.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
         // A JavaScript default import names the default export, whatever its
         // local name, when its module exports this declaration as `default`.
@@ -1376,10 +1376,19 @@ impl Index {
         for alias in spellings {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
-                if bound.binary_search(&(alias, id)).is_ok()
-                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names),
-                        Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
-                {
+                if bound.binary_search(&(alias, id)).is_err() {
+                    continue;
+                }
+                let same = |u: &Location| u.path == t.path && u.span == t.span;
+                if match self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names) {
+                    Answer::Jump { target, .. } => same(&target),
+                    Answer::Matches { targets, .. } if f.symbols.grammar == Grammar::Python => {
+                        // A name another import takes is not a use of this alias.
+                        reexports::python_import_at(f, &f.symbols.names[pos as usize]).is_none()
+                            && targets.iter().any(same)
+                    }
+                    _ => false,
+                } {
                     sites.push((id, pos));
                 }
             }

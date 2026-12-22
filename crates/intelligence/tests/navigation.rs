@@ -419,6 +419,34 @@ fn references_rank_changed_files_and_filter_languages() {
     );
 }
 
+#[test]
+fn python_where_used_includes_aliases_with_a_competing_submodule() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "pkg/__init__.py",
+        "def x(): pass\ndef y(): pass",
+        false,
+    );
+    let source = "from pkg import x as alias\nr=alias\ndef f():\n    from pkg import y as alias\n    return alias";
+    add(&mut index, "one.py", source, false);
+    assert!(matches!(index.lookup("one.py", 2, 3), Answer::Jump { .. }));
+    add(&mut index, "pkg/x.py", "def run(): pass", false);
+    add(&mut index, "pkg/y.py", "def run(): pass", false);
+    let Answer::Matches { targets, .. } = index.references("pkg/__init__.py", 1, 5, 0) else {
+        panic!()
+    };
+    let mut sites = targets
+        .iter()
+        .map(|t| (t.path, t.span.line, t.span.columns[0]))
+        .collect::<Vec<_>>();
+    sites.sort();
+    assert_eq!(
+        sites,
+        [("one.py", 1, 17), ("one.py", 1, 22), ("one.py", 2, 3)]
+    );
+}
+
 // A use through a package's re-export, even under another name, is a use
 // of the declaration, as go to definition says.
 #[test]
