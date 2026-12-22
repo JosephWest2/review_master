@@ -616,6 +616,12 @@ export async function repositoryIndexes(page, fixture) {
   const source = (name) => button(page.locator("footer"), name);
   const press = (key) => page.keyboard.press(key);
   const show = (scope, text) => scope.getByText(text).first().waitFor();
+  // The shared fixture's policy and index pin notices can cover panel buttons.
+  const dismiss = page
+    .locator(".messages > div")
+    .filter({ hasText: /Policy warning|index\.rust/ })
+    .getByRole("button", { name: "Dismiss" })
+    .first();
   try {
     put(".gitignore", "Cargo.lock\nmode\n*.scip\n");
     put("Cargo.toml", "[package]\nname='fruit'\nversion='1.0.0'\n");
@@ -668,6 +674,7 @@ export async function repositoryIndexes(page, fixture) {
     await press("Shift+i");
     await show(panel, "Try again");
     assert.equal(await panel.locator("button:focus").count(), 1);
+    await page.addLocatorHandler(dismiss, (button) => button.click(), { noWaitAfter: true });
     await button(panel, "Retry").click();
     await show(rust, "rust-analyzer 1.2.3 · Not installed");
     assert.equal(await panel.locator('[role="alert"]').count(), 0);
@@ -793,6 +800,7 @@ export async function repositoryIndexes(page, fixture) {
     download.resolve();
     removal.resolve();
     server.close();
+    await page.removeLocatorHandler(dismiss);
     cli("config", "unset", "index.rust");
     cli("config", "unset", "index.python");
   }
