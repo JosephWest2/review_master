@@ -395,12 +395,10 @@ export async function exerciseClient(page, rvw, root, env, phase) {
   put("extra", `Before\n${context}check();\nstop();\n${context}Before\n`);
   put("keep", "Keep\n");
   put("emptied", "check();\n");
-  const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  const shared = Array.from({ length: 1199 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  const oldSide = shared + "Removed\n".repeat(123);
   const newSide =
-    "Added first\n" +
-    oldSide
-      .replace("Original line 400\n", "New content on line 400\n")
-      .replace("Original line 1200\n", "");
+    "Added first\n" + shared.replace("Original line 400\n", "New content on line 400\n");
   put("src/compare.txt", oldSide);
   put("retired", "No longer in the tree.\n");
   const base = commit();
@@ -1214,16 +1212,29 @@ Count all three.`,
   await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
   // New only borrows Split for a base range. The last head line carries both
   // the current range and the count of lines removed after it.
+  await press("s");
+  await find(".code:not(.split):focus").waitFor();
   await press("u");
   await find(".code:not(.split):focus").waitFor();
   await press("Shift+k");
   await find(".split .active .base.currentRange").waitFor();
   await press("Shift+k");
-  await find(".code:not(.split) .active .currentRange .removed.after").waitFor();
+  const count = find(".code:not(.split) .active .currentRange .removed.after");
+  await count.waitFor();
+  assert.equal(await count.textContent(), "−123");
+  // Leave two pixels between the count and the five-pixel range inset.
+  const gap = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(gap >= 7, `Removal count has only ${gap}px before the gutter edge`);
   await find(".banner").filter({ hasText: "Range 1 of 3 · head line 1200" }).waitFor();
   await press("Shift+j");
   await find(".split .active .base.currentRange").waitFor();
   await find(".banner").filter({ hasText: "Range 2 of 3 · base line 400" }).waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  assert.equal(await button("Unified").getAttribute("aria-pressed"), "true");
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.

@@ -498,7 +498,6 @@ export function App() {
   }
   function showNew(value: boolean) {
     preserve(() => {
-      if (showingSplit()) setSplit(true);
       setBaseVisit(false);
       setNewOnly(value);
     });

@@ -742,6 +742,9 @@ main {
 .cell.range .sign {
   box-shadow: inset -2px 0 var(--amber);
 }
+.cell.currentRange .sign:has(.removed) {
+  padding-right: 8px;
+}
 .cell.currentRange .sign {
   box-shadow: inset -5px 0 var(--blue);
   background: color-mix(in srgb, var(--blue) 15%, transparent);
