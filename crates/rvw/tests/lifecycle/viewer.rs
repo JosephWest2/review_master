@@ -1423,6 +1423,9 @@ fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
         );
         assert_eq!(uses["incomplete"], skipped, "{uses}");
         assert_eq!(query(side, "references", 3, 7)["incomplete"], false);
+        let used = query(side, "definition", 4, 7);
+        assert_eq!(used["answer"]["kind"], "jump", "{used}");
+        assert_eq!(used["answer"]["target"]["path"], "main.ts");
         assert_eq!(query(side, "references", 4, 7)["incomplete"], skipped);
     }
 }

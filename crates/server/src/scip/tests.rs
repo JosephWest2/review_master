@@ -1971,7 +1971,7 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
 }
 
 #[test]
-fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
+fn only_qualified_symbols_share_definitions_and_uses_between_indexes() -> Result<()> {
     let f = Fixture::new(&[
         ("lib.ts", "export function find() {}\n"),
         ("main.ts", "find()\n"),
@@ -2009,10 +2009,15 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
         let indexes: Vec<_> = indexes.iter().collect();
         for (path, line, definition) in [("main.ts", 1, "lib.ts"), ("a.py", 3, "a.py")] {
             let file = File::at(&indexes, path, Some(line)).unwrap();
-            let (_, Answer::Jump { target, .. }) = file.lookup(line, 1, false, 0).unwrap() else {
-                panic!("missing definition for {key} in {path}");
-            };
-            assert_eq!(target.path, definition);
+            match file.lookup(line, 1, false, 0).unwrap().1 {
+                Answer::Jump { target, .. } if !shared => assert_eq!(target.path, definition),
+                Answer::Matches { targets, .. } if shared => {
+                    let mut paths = targets.iter().map(|d| d.path).collect::<Vec<_>>();
+                    paths.sort_unstable();
+                    assert_eq!(paths, ["a.py", "lib.ts"]);
+                }
+                answer => panic!("wrong definition for {key} in {path}: {answer:?}"),
+            }
             let (
                 _,
                 Answer::Matches {
@@ -2414,6 +2419,10 @@ fn skipped_scip_source_marks_other_indexes_even_past_a_full_page() -> Result<()>
     let other = dbs.iter().find(|d| d.covers("a.ts")).unwrap();
     let both = [&old, other];
     let file = File::at(&both, "b.ts", None).unwrap();
+    assert!(matches!(
+        file.lookup(1, 1, false, 0).unwrap().1,
+        Answer::Jump { .. }
+    ));
     for offset in [0, 64] {
         let (_, _, count, incomplete) = file.page(1, 1, true, offset).unwrap();
         assert_eq!(count, if offset == 0 { 65 } else { 66 });
@@ -2451,5 +2460,189 @@ fn skipped_scip_source_legacy_files_preserve_precise_signatures() -> Result<()> 
     };
     assert_eq!(target.signature, Some("let a: number"));
     assert!(!file.page(1, 5, true, 0).unwrap().3);
+    Ok(())
+}
+
+#[test]
+fn cross_index_definitions_keep_readable_and_skipped_choices() -> Result<()> {
+    let choose = "test npm app 1.0 choose().";
+    let calculate = "test npm app 1.0 calculate().";
+    let string = "declare function choose(s: string): string;";
+    let number = "declare function choose(n: number): number;";
+    for skipped in [false, true] {
+        let generated = format!(
+            "// header\n{number}\ndeclare function calculate(): number;\n{}",
+            if skipped {
+                "// generated\n".repeat(161_320)
+            } else {
+                String::new()
+            }
+        );
+        let f = Fixture::new(&[
+            ("main.ts", "choose(1);\ncalculate();"),
+            ("overloads.d.ts", string),
+            ("generated.d.ts", &generated),
+            ("side.ts", "side"),
+        ]);
+        f.export(
+            &[
+                doc(
+                    "main.ts",
+                    vec![
+                        record(choose, false, &[0, 0, 6]),
+                        record(calculate, false, &[1, 0, 9]),
+                    ],
+                ),
+                doc("overloads.d.ts", vec![record(choose, true, &[0, 17, 23])]),
+            ],
+            Some("scip-typescript"),
+        )?;
+        f.export(
+            &[
+                doc("side.ts", vec![record("local 0", true, &[0, 0, 4])]),
+                doc(
+                    "generated.d.ts",
+                    vec![
+                        record(choose, true, &[1, 17, 23]),
+                        record(calculate, true, &[2, 17, 26]),
+                    ],
+                ),
+            ],
+            Some("scip-go"),
+        )?;
+        let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+        let both: Vec<_> = dbs.iter().collect();
+        let a = owner(&both, "main.ts").unwrap();
+        for line in [None, Some(1)] {
+            let file = File::at(&both, "main.ts", line).unwrap();
+            let answer = file.links().next().unwrap().answer;
+            let Answer::Matches {
+                targets,
+                badge: Badge::Scip,
+                ..
+            } = answer
+            else {
+                panic!("wrong jump: {answer:?}")
+            };
+            assert_eq!(targets.len(), 2);
+            assert_eq!(targets[0].path, "overloads.d.ts");
+            assert_eq!(targets[0].signature, Some(string));
+            assert_eq!(targets[1].path, "generated.d.ts");
+            assert_eq!(targets[1].span.line, if skipped { 1 } else { 2 });
+            assert_eq!(targets[1].signature.unwrap().contains("too large"), skipped);
+        }
+        let file = File::at(&both, "main.ts", Some(2)).unwrap();
+        let answer = file.lookup(2, 1, false, 0).unwrap().1;
+        let Answer::Jump {
+            badge: Badge::Scip,
+            target,
+        } = answer
+        else {
+            panic!("missing: {answer:?}")
+        };
+        assert_eq!(target.path, "generated.d.ts");
+        assert_eq!(target.span.line, if skipped { 1 } else { 3 });
+        assert_eq!(target.signature.unwrap().contains("too large"), skipped);
+        let only = [a];
+        let file = File::at(&only, "main.ts", None).unwrap();
+        assert!(matches!(
+            file.lookup(1, 1, false, 0).unwrap().1,
+            Answer::Jump { .. }
+        ));
+        assert!(matches!(
+            file.lookup(2, 1, false, 0).unwrap().1,
+            Answer::External { .. }
+        ));
+    }
+    Ok(())
+}
+
+impl Database {
+    fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
+        self.load(path, line, &[])
+    }
+}
+
+#[test]
+fn cross_index_definitions_deduplicate_shared_sites_and_recheck_current_indexes() -> Result<()> {
+    let key = "scip-typescript npm fixture 1.0.0 `shared.ts`/shared().";
+    let f = Fixture::new(&[
+        ("main.ts", "shared();"),
+        ("shared.ts", "export function shared() {}"),
+        ("other.ts", "export function shared() {}"),
+    ]);
+    let definition = |path| doc(path, vec![record(key, true, &[0, 16, 22])]);
+    let common = definition("shared.ts");
+    f.export(
+        &[
+            doc("main.ts", vec![record(key, false, &[0, 0, 6])]),
+            common.clone(),
+        ],
+        Some("scip-typescript"),
+    )?;
+    f.export(std::slice::from_ref(&common), Some("scip-python"))?;
+    f.export(&[common, definition("other.ts")], Some("scip-go"))?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let find = |lang: &str| dbs.iter().find(|db| db.language == lang).unwrap();
+    let (a, b, c) = (find("typescript"), find("python"), find("go"));
+    for current in [&[a, b][..], &[a, b, c][..], &[c, b, a][..], &[b, a][..]] {
+        let f = File::at(current, "main.ts", None).unwrap();
+        let answer = f.lookup(1, 1, false, 0).unwrap().1;
+        match answer {
+            Answer::Jump { target, .. } if current.len() == 2 => {
+                assert_eq!(target.path, "shared.ts")
+            }
+            Answer::Matches { targets, .. } if current.len() == 3 => assert_eq!(
+                targets.iter().map(|t| t.path).collect::<Vec<_>>(),
+                ["shared.ts", "other.ts"]
+            ),
+            _ => panic!("duplicate or stale definition: {answer:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_index_definitions_bound_choices_and_leave_local_symbols_private() -> Result<()> {
+    let key = "test npm app 1 choose().";
+    let f = Fixture::new(&[
+        ("a.ts", "choose();\nx"),
+        ("b.ts", &"choose();\n".repeat(70)),
+        ("c.ts", "choose();\nx"),
+    ]);
+    let local = || record("local 0", true, &[1, 0, 1]);
+    let use_site = || record(key, true, &[0, 0, 6]);
+    f.export(
+        &[doc("a.ts", vec![use_site(), local()])],
+        Some("scip-typescript"),
+    )?;
+    f.export(
+        &[doc(
+            "b.ts",
+            (0..70).map(|i| record(key, true, &[i, 0, 6])).collect(),
+        )],
+        Some("scip-python"),
+    )?;
+    f.export(&[doc("c.ts", vec![use_site(), local()])], Some("scip-go"))?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let current: Vec<_> = dbs.iter().collect();
+    let file = File::at(&current, "a.ts", None).unwrap();
+    let (
+        _,
+        Answer::Matches {
+            targets, truncated, ..
+        },
+    ) = file.lookup(1, 1, false, 0).unwrap()
+    else {
+        panic!()
+    };
+    assert!(truncated);
+    assert_eq!(targets.len(), LIMIT);
+    let sym = file.site(1, 1).unwrap().sym;
+    assert_eq!(file.data.symbols[&sym].definitions.len(), LIMIT + 1);
+    let (_, Answer::Jump { target, .. }) = file.lookup(2, 1, false, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(target.path, "a.ts");
     Ok(())
 }
