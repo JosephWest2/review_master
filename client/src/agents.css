@@ -10,12 +10,9 @@
 .code :where(.marker) + .marker.annotation {
   left: 1.35rem;
 }
-.threadMarks .marker:not(.annotation) {
-  width: calc(60% - 3px);
-}
 .threadMarks .marker.annotation {
-  width: 40%;
-  left: 60%;
+  left: auto;
+  right: 0;
 }
 .annotationBox .contents section {
   padding: 1rem;
