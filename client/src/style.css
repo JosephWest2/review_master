@@ -353,8 +353,8 @@ main {
   display: none;
 }
 .files {
-  min-height: 7rem;
-  flex: 1;
+  min-height: auto;
+  flex: 1 0 7rem;
 }
 .cap {
   padding: 0.6rem 0.75rem 0.45rem 1rem;
@@ -481,6 +481,7 @@ main {
   font-size: inherit;
 }
 .tree {
+  contain: size;
   line-height: 1.6rem;
   flex: 1;
   overflow-anchor: none;
@@ -661,7 +662,22 @@ main {
 .listEdge:where(:hover, :focus-visible, :active) {
   background-size: 100% 3px;
 }
+/* Compute the gutter once in the line-number font. Use the same pixel
+   limit for the guide and both cells, leaving 5rem of text after padding. */
+@property --split-min {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
 .canvas {
+  font: 0.86rem var(--mono);
+  --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
+  --split-min: calc(var(--first-gutter) + 2rem + 1.2rem + 5rem);
+  --left-size: clamp(
+    min(50%, var(--split-min)),
+    var(--split-width),
+    calc(100% - var(--split-min))
+  );
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr);
@@ -674,7 +690,7 @@ main {
   display: none;
   pointer-events: none;
   position: relative;
-  width: var(--split-width);
+  width: var(--left-size);
 }
 :where(.code.split) + .splitTrack {
   display: block;
@@ -747,6 +763,9 @@ main {
   text-align: center;
   color: var(--subtle);
 }
+.split .sign {
+  max-width: 18%;
+}
 .cell.range .sign {
   box-shadow: inset -2px 0 var(--amber);
 }
@@ -767,12 +786,17 @@ main {
   overflow-wrap: anywhere;
 }
 .split .cell {
-  width: calc(100% - var(--split-width));
+  width: calc(100% - var(--left-size));
   flex: none;
   overflow: hidden;
 }
 .split .cell:first-child {
-  width: var(--split-width);
+  width: var(--left-size);
+}
+/* At extreme zoom even two minimum columns may not fit. */
+.split .number {
+  max-width: 38%;
+  overflow: hidden;
 }
 .split:not(.wrap) .source {
   overflow-x: auto;

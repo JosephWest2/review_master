@@ -76,7 +76,7 @@ export function renderCode(
   host.replaceChildren(block);
   host.classList.toggle("wrap", wrap);
   host.classList.toggle("split", split);
-  host.style.setProperty(
+  host.parentElement?.style.setProperty(
     "--digits",
     String(
       Math.max(3, String(Math.max(page.base.lines, page.head.lines)).length),
@@ -1304,12 +1304,10 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
     let place: { into: number; y: number } | undefined;
-    if (
-      width !== host.clientWidth ||
-      line !== heights.line ||
-      (wrap && leftWidth !== track.clientWidth)
-    ) {
-      leftWidth = track.clientWidth;
+    const movedSplit = split && wrap && leftWidth !== track.clientWidth;
+    leftWidth = track.clientWidth;
+    const resized = width !== host.clientWidth || line !== heights.line;
+    if (resized) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;
       const looking =
@@ -1355,7 +1353,7 @@ export function renderCode(
         heights.top(index) +
         (place ? place.into - place.y : offset) -
         pinnedOffset;
-    } else if (fontChanged) {
+    } else if (fontChanged || movedSplit) {
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
       // before we could restore the reading position near the end.
@@ -1379,7 +1377,8 @@ export function renderCode(
       }
       hint.layoutChanged();
     }
-    rail.draw();
+    // A divider move changes wrapping but not the overview's dimensions.
+    if (!movedSplit || resized || height !== host.clientHeight) rail.draw();
     draw(readingRow, pinnedOffset, place);
   }
   const observer = new ResizeObserver(() => layout());

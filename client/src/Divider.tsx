@@ -77,19 +77,37 @@ export function Divider(props: {
     const initial = vertical
       ? edge.left + edge.width / 2 - box.left
       : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
-    const max = panel
-      ? Math.min(
-          pane.max,
-          Math.floor(
-            box.width *
-              (matchMedia("(max-width: 57rem)").matches ? 0.94 : 0.65),
-          ),
-        )
-      : pane.max;
-    return { unit, initial, max };
+    let { min, max } = pane;
+    if (panel) {
+      const fraction = matchMedia("(max-width: 57rem)").matches ? 0.94 : 0.65;
+      max = Math.min(max, Math.floor(box.width * fraction));
+    } else if (pane === splitWidth) {
+      const floor = parseFloat(
+        getComputedStyle(parent).getPropertyValue("--split-min"),
+      );
+      min = Math.min(50, Math.max(min, Math.ceil(floor / unit)));
+      max = 100 - min;
+    } else {
+      const list = handle.previousElementSibling;
+      const files = parent.querySelector(".files");
+      const tree = files?.querySelector(".tree");
+      if (list && files && tree) {
+        const room =
+          files.clientHeight - parseFloat(getComputedStyle(files).flexBasis);
+        const rows =
+          tree.clientHeight - parseFloat(getComputedStyle(tree).minHeight);
+        const floor = parseFloat(getComputedStyle(list).minHeight);
+        min = Math.min(max, Math.max(min, Math.ceil(floor / unit)));
+        max = Math.min(
+          max,
+          Math.floor((initial + Math.min(room, rows)) / unit),
+        );
+      }
+    }
+    return { unit, initial, min, max };
   }
-  const limit = (n: number, max: number) =>
-    Math.max(pane.min, Math.min(max, Math.round(n)));
+  const limit = (n: number, min: number, max: number) =>
+    Math.max(min, Math.min(max, Math.round(n)));
   return (
     <hr
       ref={handle}
@@ -114,6 +132,7 @@ export function Divider(props: {
         // Move only the guide during a drag. Rewrap the code once on release.
         drag.next = limit(
           (drag.initial + coordinate(e) - drag.start) / drag.unit,
+          drag.min,
           drag.max,
         );
         const offset = drag.next * drag.unit - drag.initial;
@@ -136,8 +155,10 @@ export function Divider(props: {
         if (index < 0) return;
         e.preventDefault();
         e.stopPropagation();
-        const { initial, unit, max } = measure();
-        save(limit(initial / unit + (index ? 1 : -1) * (panel ? 10 : 1), max));
+        const { initial, unit, min, max } = measure();
+        save(
+          limit(initial / unit + (index ? 1 : -1) * (panel ? 10 : 1), min, max),
+        );
       }}
     />
   );
