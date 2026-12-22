@@ -1581,3 +1581,106 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
     nav.api.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
+    use crate::operations::Action;
+    let main = "package main\nfunc main() { choose() }\n";
+    let f = Fixture::new(&[
+        ("go.mod", "module example.org/demo\n"),
+        ("main.go", main),
+        (
+            "left.go",
+            "//go:build !other\n\npackage main\nfunc choose() {}\n",
+        ),
+        (
+            "right.go",
+            "//go:build other\n\npackage main\nfunc choose() {}\n",
+        ),
+    ]);
+    let data = f.dir.path().canonicalize()?;
+    let root = data.join("source");
+    let scope = root.to_str().unwrap();
+    let flags = "-tags=other";
+    let api = crate::Api::open(&data, 0, "a".repeat(64)).await?;
+    let build = async |tag: &str, target: &str| -> Result<_> {
+        let saved = f.reader.snapshot("WORKTREE")?;
+        let mut inputs = Inputs::capture(&root, saved.clone(), Default::default(), "go")?;
+        let resolution = &mut inputs.built.resolution;
+        resolution.capture(&root, "go", &[("GOFLAGS".into(), tag.into())])?;
+        resolution.settings = json!({"GOFLAGS":tag});
+        let symbol = "scip-go gomod example.org/demo v1 choose().";
+        let docs = [
+            doc("main.go", vec![record(symbol, false, &[1, 14, 20])]),
+            doc(target, vec![record(symbol, true, &[3, 5, 11])]),
+        ];
+        api.attach_built(
+            scope.into(),
+            f.write_index(&docs, Some("scip-go"), &[])?,
+            inputs,
+        )
+        .await?;
+        Ok(saved)
+    };
+    let a = build(flags, "right.go").await?;
+    fs::write(root.join("main.go"), format!("{main}// tree B\n"))?;
+    let b = build("", "left.go").await?;
+    assert_ne!(a.tree(), b.tree());
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::open(path(&data, scope, &a))?.set_modified(later)?;
+    assert_eq!(summaries(&data)[0].1, b.tree());
+    fs::write(root.join("main.go"), main)?;
+    let selected = api
+        .indexing(
+            Action::BuildIndex,
+            scope.into(),
+            json!({"environment":{"GOFLAGS":flags}}),
+        )
+        .await?;
+    assert_eq!(selected["build"]["state"], "attached", "{selected}");
+    assert_eq!(selected["build"]["attached"]["tree"], a.tree());
+    let check = async |api: &crate::Api| -> Result<()> {
+        let status = api
+            .indexing(Action::ListIndexers, scope.into(), json!({}))
+            .await?;
+        assert_eq!(status["builds"].as_array().unwrap().len(), 1);
+        let latest = &status["builds"][0];
+        assert_eq!(latest["attached"]["tree"], a.tree(), "{latest}");
+        assert_eq!(latest["settings"]["GOFLAGS"], flags);
+        let shot = api.explore(json!({"path":root})).await?;
+        assert_eq!(shot["navigation"][0]["settings"], latest["settings"]);
+        let nav = Navigation {
+            api: api.clone(),
+            exploration: shot["exploration_id"].clone(),
+            path: "main.go".into(),
+        };
+        nav.refreshed("head").await?;
+        let jump = nav.point("head", "definition", 2, 15).await?;
+        assert_eq!(jump["answer"]["badge"], "scip", "{jump}");
+        assert_eq!(jump["answer"]["target"]["path"], "right.go");
+        Ok(())
+    };
+    check(&api).await?;
+    api.shutdown().await;
+    // A copy or restore can make B look newer than the selected file.
+    fs::File::open(path(&data, scope, &b))?
+        .set_modified(later + std::time::Duration::from_secs(60))?;
+    // A file removed since lookup cannot replace the durable selection.
+    let old = path(&data, scope, &b);
+    let backup = old.with_extension("backup");
+    fs::rename(&old, &backup)?;
+    assert!(select(&data, scope, &old).is_err());
+    fs::rename(backup, old)?;
+    let restarted = crate::Api::open(&data, 0, "b".repeat(64)).await?;
+    check(&restarted).await?;
+    restarted
+        .change_index(scope.into(), "WORKTREE".into(), None)
+        .await?;
+    assert!(path(&data, scope, &b).exists());
+    assert!(
+        summaries(&data).is_empty(),
+        "detaching A must not promote B"
+    );
+    restarted.shutdown().await;
+    Ok(())
+}

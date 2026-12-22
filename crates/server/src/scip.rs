@@ -41,6 +41,22 @@ pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
         .join(format!("v1-{}.sqlite", key.finalize().to_hex()))
 }
 
+fn selection(root: &Path, scope: &str) -> PathBuf {
+    root.join("scip")
+        .join(format!("{}.latest", blake3::hash(scope.as_bytes())))
+}
+
+// A cache hit selects an immutable attachment without modifying its database.
+pub(crate) fn select(root: &Path, scope: &str, target: &Path) -> Result<()> {
+    let latest = selection(root, scope);
+    let tmp = tempfile::NamedTempFile::new_in(latest.parent().unwrap())?;
+    fs::write(tmp.path(), target.file_name().unwrap().as_encoded_bytes())?;
+    tmp.as_file().sync_all()?;
+    ensure!(target.is_file(), "Index was removed. Build again.");
+    tmp.persist(latest)?;
+    Ok(())
+}
+
 pub(crate) fn change(
     root: &Path,
     scope: &str,
@@ -75,6 +91,7 @@ pub(crate) fn change(
         tmp.as_file().sync_all()?;
         if let Some(inputs) = inputs {
             inputs.transfer.attach(tmp, &target)?;
+            select(root, scope, &target)?;
         } else {
             tmp.persist(target)?;
         }

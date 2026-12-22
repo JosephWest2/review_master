@@ -246,8 +246,8 @@ impl Database {
     }
 }
 
-// Read only the build summaries, newest first. Manual imports and legacy
-// attachments without a stored repository have no build to report.
+// Only repositories built before selections were recorded need the mtime fallback.
+// Never substitute another tree if the selected attachment has disappeared.
 pub(crate) fn summaries(directory: &Path) -> Vec<(String, String, Built)> {
     let mut files: Vec<_> = fs::read_dir(directory.join("scip"))
         .into_iter()
@@ -260,12 +260,18 @@ pub(crate) fn summaries(directory: &Path) -> Vec<(String, String, Built)> {
     files
         .into_iter()
         .filter_map(|path| {
-            let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            let (repo, tree, build) = conn
+            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            let (repo, tree, build): (String, _, _) = conn
                 .query_row("SELECT repo, tree, build FROM inputs", [], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?))
                 })
                 .ok()?;
+            let latest = selection(directory, &repo);
+            if latest.try_exists().ok()?
+                && fs::read(latest).ok()? != path.file_name()?.as_encoded_bytes()
+            {
+                return None;
+            }
             Some((repo, tree, serde_json::from_str(&build).ok()?))
         })
         .collect()

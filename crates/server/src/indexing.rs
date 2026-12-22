@@ -484,7 +484,11 @@ impl crate::Api {
         // since building can add files such as Cargo.lock. One already
         // attached to the tree as it is now is kept.
         let identity = resolution::identity(recipe.language, &environment);
-        let (reader, attached) = {
+        // Keep the chosen file in place through selection and recording, just
+        // as when publishing a new build. Detach and replacement use this permit.
+        let imports = self.viewer.importing.clone();
+        let permit = imports.acquire_owned().await.map_err(|_| Error::Panic)?;
+        let (reader, attached, _permit) = {
             let (code, directory, scope) =
                 (self.code.clone(), self.directory.clone(), scope.clone());
             tokio::task::spawn_blocking(move || {
@@ -505,7 +509,11 @@ impl crate::Api {
                             json!({"commit":"WORKTREE","tree":snapshot.tree()}),
                         )
                     });
-                anyhow::Ok((reader, attached))
+                if attached.is_some() {
+                    let target = crate::scip::path(&directory, &scope, &snapshot);
+                    crate::scip::select(&directory, &scope, &target)?;
+                }
+                anyhow::Ok((reader, attached, permit))
             })
             .await
             .map_err(|_| Error::Panic)?

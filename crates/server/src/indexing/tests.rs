@@ -1071,6 +1071,13 @@ test -s "$GOWORK.sum"
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(git(&["status", "--porcelain"]), "");
     assert!(!Path::new(fs::read_to_string(data.path().join("work"))?.trim()).exists());
+    // A first list can arrive after a new build has already started.
+    let fresh = Builds::default();
+    let (running, _) = fresh.start(Build::new(repo.clone(), recipe, "2".into()))?;
+    fresh.restore(data.path());
+    let active = fresh.list(Some(&repo))?;
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].id, running.id);
     let list = async |api: &crate::Api, flags: &str, expected: &str| -> anyhow::Result<()> {
         let args = json!({"wait":true,"environment":{"PATH":data.path(),"GOFLAGS":flags}});
         let state = api

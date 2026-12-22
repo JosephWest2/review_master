@@ -34,7 +34,7 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
-    importing: Arc<tokio::sync::Semaphore>,
+    pub(crate) importing: Arc<tokio::sync::Semaphore>,
     indexes: tokio::sync::watch::Sender<(u64, String)>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
 }
