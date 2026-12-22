@@ -396,11 +396,12 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     const panel = page.locator(".usagePanel").filter({ hasText: /Where used.*find/ });
     const results = panel.locator(".results");
     await results.locator("button").first().waitFor();
-    await page.mouse.move(...unrelated);
-    await page.evaluate(
-      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-    );
-    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    // The other side can answer for the same spelling while head stays pinned.
+    await point(page, "obj.find", "find", "base");
+    await card.filter({ hasText: "extra.ts · 1" }).waitFor();
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 2);
+    await point(page, "obj.find", "find");
+    await card.waitFor({ state: "hidden" });
     // The declaration stays above its uses, in the same pop-up.
     assert.match(await panel.locator(".usageDeclaration").textContent(), /find\(\): Item/);
     assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);

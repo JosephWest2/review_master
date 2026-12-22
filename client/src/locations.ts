@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { batch, createEffect, createSignal, onCleanup } from "solid-js";
 import type { Comparison, Interval, Side, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
@@ -28,71 +28,39 @@ export interface LocationList {
   definition?: string;
   attachment?: string | null;
   source?: { path: string; side: Side; line: number; columns: Interval };
+  pending?: AbortController;
   more?: () => void;
   by?: string;
   tour?: boolean;
   titleEvents?: MarkdownEvent[];
 }
 
-// Producers can replace a streaming list without making each batch a history entry.
-export function locationLists(
+// Each list owns its cursor and the preview taken from hover.
+function single(
   checkedId: () => string | undefined,
   visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
-  const [list, setList] = createSignal<LocationList>();
+  const [list, update] = createSignal<LocationList>();
+  const [cursor, setCursor] = createSignal(-1);
   let preview: Preview | undefined;
   function takePreview() {
     const current = preview;
     preview = undefined;
     return current;
   }
-  const [earlier, setEarlier] = createSignal<LocationList[]>([]);
-  const [cursor, setCursor] = createSignal(-1);
-  // Invalidate older Find requests as soon as a jump starts. Wait until
-  // its row has been painted before measuring the space for the list.
-  let sequence = 0;
-  const [landed, setLanded] = createSignal(0);
-  function beginJump() {
-    const id = ++sequence;
-    return () => setLanded(id);
-  }
-  // Search has a streaming cursor. An agent list follows the checked
-  // target actually opened, including Back, Forward and cancelled jumps.
-  const index = createMemo(() => {
+  const index = () => {
     const current = list();
     if (!current?.by) return cursor();
     const id = checkedId();
     return id
       ? current.locations.findIndex((p) => p.target.checked?.id === id)
       : -1;
-  });
-  // F8 can keep stepping during a load or after looking elsewhere.
-  // Returning to a stop in history resumes stepping from that stop.
-  createEffect(() => {
-    if (list()?.by && index() >= 0) setCursor(index());
-  });
-  function show(next?: LocationList, card?: Preview) {
-    preview = card;
-    const old = list();
-    if (old?.locations.length)
-      setEarlier([old, ...earlier().filter((x) => x !== next)].slice(0, 8));
-    else setEarlier(earlier().filter((x) => x !== next));
-    setCursor(-1);
-    setList(next);
-  }
-  // More uses can finish after its list has moved into history. Update
-  // only that entry, even if another list is now open at the same name.
-  function replace(previous: LocationList, next: LocationList) {
-    if (list() === previous) setList(next);
-    else
-      setEarlier((saved) =>
-        saved.map((item) => (item === previous ? next : item)),
-      );
-  }
+  };
   function select(i: number) {
     const current = list();
     if (!current?.locations[i] || current.locations[i].status === "unverified")
       return;
+    current.pending?.abort();
     setCursor(i);
     visit(current.snapshot, current.locations[i], current.origin?.());
   }
@@ -105,18 +73,138 @@ export function locationLists(
     }
   }
   return {
+    panel: undefined as HTMLElement | undefined,
     list,
-    earlier,
+    update,
     index,
-    show,
-    replace,
-    takePreview,
-    update: setList,
-    select,
+    setCursor,
     step,
-    beginJump,
-    jumped: () => sequence,
-    landed,
+    select,
+    load(next?: LocationList, card?: Preview) {
+      preview = card;
+      setCursor(-1);
+      update(next);
+    },
+    takePreview,
   };
 }
-export type Locations = ReturnType<typeof locationLists>;
+
+// Producers can replace a streaming list without making each batch a history entry.
+export function locationLists(
+  checkedId: () => string | undefined,
+  visit: (snapshot: Comparison, location: Location, from?: Place) => void,
+) {
+  const [earlier, setEarlier] = createSignal<LocationList[]>([]);
+  const [limit, setLimit] = createSignal(3);
+  const [rows, setRows] = createSignal(8);
+  // Invalidate older Find requests as soon as a jump starts. Wait until
+  // its row has been painted before measuring the space for the list.
+  let sequence = 0;
+  const [landed, setLanded] = createSignal(0);
+  function beginJump() {
+    const id = ++sequence;
+    return () => setLanded(id);
+  }
+  // Jump completion and history belong to the reader, including jumps from older pins.
+  const slot = () => ({
+    ...single(checkedId, visit),
+    earlier,
+    landed,
+    show,
+    rows,
+  });
+  type Slot = ReturnType<typeof slot>;
+  const regular = slot();
+  const [pins, setPins] = createSignal<Slot[]>([]);
+  const newest = () => pins().at(-1) ?? regular;
+  const pointed = () => pins().find((pin) => pin.panel?.matches(":hover"));
+  const active = () => pointed() ?? newest();
+  createEffect(() => {
+    if (regular.list()?.by && regular.index() >= 0)
+      regular.setCursor(regular.index());
+  });
+  function retire(pin: Slot, next?: LocationList) {
+    const old = pin.list();
+    old?.pending?.abort();
+    setEarlier((saved) => {
+      const rest = saved.filter((x) => x !== next && x !== old);
+      return old?.locations.length && !old.pending
+        ? [old, ...rest].slice(0, 8)
+        : rest;
+    });
+  }
+  function close(pin: Slot) {
+    retire(pin);
+    setPins((all) => all.filter((p) => p !== pin));
+  }
+  function trim() {
+    while (pins().length > limit()) close(pins()[0]);
+  }
+  createEffect(trim);
+  onCleanup(() => {
+    for (const pin of pins()) pin.list()?.pending?.abort();
+  });
+  function show(next?: LocationList, card?: Preview) {
+    batch(() => {
+      if (!next?.origin) {
+        for (const pin of pins()) close(pin);
+        retire(regular, next);
+        regular.load(next);
+        return;
+      }
+      if (regular.list()) {
+        retire(regular);
+        regular.load();
+      }
+      const pin =
+        pins().find((p) => sameSource(p.list()?.source, next.source)) ?? slot();
+      retire(pin, next);
+      pin.load(next, card);
+      setPins((all) => [...all.filter((p) => p !== pin), pin]);
+      trim();
+    });
+  }
+  const find = (list: LocationList) => pins().find((p) => p.list() === list);
+  // More uses can finish after its list has moved into history. Update
+  // only that entry, even if another list is now open at the same name.
+  function replace(previous: LocationList, next: LocationList) {
+    const pin = find(previous);
+    if (pin) pin.update(next);
+    else
+      setEarlier((saved) =>
+        saved.map((item) => (item === previous ? next : item)),
+      );
+  }
+  return {
+    ...regular,
+    pins,
+    active,
+    command: () =>
+      pointed() ??
+      (!document.querySelector(".code:hover") ? pins().at(-1) : undefined),
+    find,
+    close,
+    replace,
+    setLimit,
+    setRows,
+    list: () => newest().list(),
+    step: (delta: number) => active().step(delta),
+    beginJump,
+    jumped: () => sequence,
+  };
+}
+export function sameSource(
+  a?: LocationList["source"],
+  b?: LocationList["source"],
+) {
+  return (
+    a &&
+    b &&
+    a.path === b.path &&
+    a.side === b.side &&
+    a.line === b.line &&
+    a.columns[0] === b.columns[0]
+  );
+}
+export type Lists = ReturnType<typeof locationLists>;
+export type Locations = ReturnType<Lists["active"]>;

@@ -12,6 +12,8 @@ export interface Placement {
   // Minimum width beside the code, and the width above or below it.
   width: number;
   wide?: number;
+  // A usage list can move up in the same column to show all its rows.
+  fullHeight?: boolean;
   // A list can show fewer rows to fit; called with the height available.
   fit?: (room: number) => void;
   // A card can float over the toolbar in a short reader.
@@ -114,7 +116,7 @@ export function placeCard(
   name: DOMRect,
   pane: Pane,
   edge: (top: number, bottom: number, from: number) => number,
-  { width: least, wide = 560, fit, float }: Placement,
+  { width: least, wide = 560, fit, float, fullHeight }: Placement,
   keep?: Kept,
 ): Kept | undefined {
   const style = card.style;
@@ -179,16 +181,17 @@ export function placeCard(
     ) {
       style.maxWidth = `${pane.right - keep.left}px`;
       style.left = `${keep.left}px`;
-      // Shorten a long list rather than move it, while a few rows fit.
+      // A definition list can stay put while a few rows fit. Keep the
+      // new offset when a list of uses moves up to make room.
       let h = card.offsetHeight;
       let top = Math.max(pane.top, name.top + keep.dy);
-      if (pane.bottom - top >= Math.min(h, 200)) {
+      if (!fullHeight && pane.bottom - top >= Math.min(h, 200)) {
         room(pane.bottom - top);
         h = Math.min(h, pane.bottom - top);
       } else top = clamp(top, pane.top, pane.bottom - h);
       style.top = `${top}px`;
       arrow("left", clamp(y - top, 12, h - 12));
-      return keep;
+      return fullHeight ? { ...keep, dy: top - name.top } : keep;
     }
     const tries: [number, number, number][] = [24, height / 2, height - 24].map(
       (offset) => {

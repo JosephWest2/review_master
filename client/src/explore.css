@@ -238,7 +238,7 @@
   contain: layout;
   will-change: transform;
 }
-.popover.usagePanel > :is(.locationHeader, .usageDeclaration),
+:where(.popover.usagePanel) > .usageDeclaration,
 .popover .usageResults > div {
   will-change: transform;
 }
@@ -302,6 +302,11 @@
 .usagePanel .locationHeader::after {
   display: none;
 }
+.usagePanel .locationHeader .provenance {
+  min-height: 1.85rem;
+  display: inline-flex;
+  align-items: center;
+}
 .usagePanel .locationHeader select {
   flex: 1 1 4rem;
 }
@@ -310,6 +315,23 @@
 }
 .usagePanel .locationHeader:has(.provenance, small, select, .link)::after {
   display: block;
+}
+.locations.navigationResults button[aria-label="Close locations"] {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  justify-content: center;
+  background: var(--highlight);
+  color: var(--strong);
+  font-size: 18px;
+  z-index: 1;
+}
+.navigationResults:is(.popover, .locations)
+  :is(.candidateHeading, .usageDeclaration, .locationHeader:first-child),
+.usagePanel.short .locationHeader {
+  padding-right: 32px;
 }
 .usagePanel .usageResults {
   border-radius: 0 0 0.45rem 0.45rem;
