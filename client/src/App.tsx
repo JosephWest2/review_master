@@ -38,6 +38,7 @@ import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
+import { loadMouse, mouseKeys } from "./viewer/mouse";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Launcher } from "./Launcher";
@@ -256,6 +257,8 @@ export function App() {
     },
   );
   function setting(event: Notice) {
+    if (event.changes?.some((c) => mouseKeys.includes(c.key)))
+      loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
@@ -1340,6 +1343,7 @@ export function App() {
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
+    loadMouse().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -1783,7 +1787,11 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={() => follow.follow()}
+                  follow={(action) =>
+                    action === "search"
+                      ? search.findName()
+                      : follow.follow(action)
+                  }
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                 >
@@ -1947,6 +1955,7 @@ export function App() {
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
+          unflag={(review_id) => act("unflag", { review_id })}
           undo={undo}
         />
       </Show>

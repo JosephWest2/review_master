@@ -19,6 +19,7 @@ import type { LocationList, Locations } from "./locations";
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
+import { nameClicks, wordAt } from "./viewer/mouse";
 import { ordered, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
@@ -342,20 +343,6 @@ function LocationPanel(props: PanelProps) {
   );
 }
 
-// The name around a UTF-16 offset, if the offset touches one. A name is
-// what Whole word treats as one: word characters (as the server's regex
-// \w) and `$`. A caret between characters also touches the name that
-// ends there.
-function wordAt(text: string, offset: number, caret = false) {
-  const name = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}$]+/gu;
-  for (const match of text.matchAll(name)) {
-    const end = match.index + match[0].length;
-    if (match.index <= offset && (offset < end || (caret && offset === end)))
-      return { word: match[0], index: match.index };
-    if (match.index > offset) return;
-  }
-}
-
 type Mode = "file" | "all";
 export function searchTools(
   snapshot: () => Comparison,
@@ -427,6 +414,25 @@ export function searchTools(
           : { side, line, column };
     return { word: found.word, at };
   }
+  const clicks = new AbortController();
+  onCleanup(() => clicks.abort());
+  nameClicks(document.body, clicks.signal, (e, action) => {
+    if (
+      e.button !== 1 ||
+      action !== "search" ||
+      !(e.target instanceof Element) ||
+      !e.target.closest(".peek .excerpt code") ||
+      !getSelection()?.isCollapsed
+    )
+      return;
+    track(e);
+    const hit = peekWord();
+    if (hit)
+      return (up) => {
+        track(up);
+        if (peekWord()?.word === hit.word) findName();
+      };
+  });
   function pick() {
     const at = current;
     current = undefined;
@@ -882,5 +888,5 @@ export function searchTools(
       </Show>
     </Show>
   );
-  return { commands, start, Bar, Panel, key, stop: () => setMode() };
+  return { commands, findName, start, Bar, Panel, key, stop: () => setMode() };
 }
