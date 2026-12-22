@@ -1807,6 +1807,8 @@ export async function visibleDestinations(page, review, phase, window) {
     return box;
   }
   try {
+    await openFile(1180, 800, false, "main.ts");
+    await pinnedSplit(page);
     await previewPick(1440, 900);
     const paths = await preview.locator(".candidatePath bdi").allTextContents();
     assert.equal(paths.length, 5);
@@ -2686,6 +2688,41 @@ export async function rowKeys(page, row, peek, opened) {
   await page.keyboard.press("g");
   await opened.waitFor();
   assert.equal(await page.locator(".peek").count(), 0);
+}
+
+// Moving the split changes the name's position without resizing the code area.
+async function pinnedSplit(page) {
+  const edge = page.getByRole("separator", { name: "Left diff width" });
+  const panel = page.locator(".locations");
+  await point(page, "obj.pick", "pick");
+  await page.keyboard.press("g");
+  await panel.locator("button.candidateRow").first().waitFor();
+  async function aligned() {
+    await frames(page);
+    const name = await nameBox(page.locator(".code"), "obj.pick", "pick", "head");
+    const tip = await panel.evaluate((el) => {
+      if (!["up", "down"].includes(el.dataset.arrow)) return null;
+      return el.getBoundingClientRect().left + parseFloat(el.style.getPropertyValue("--tip"));
+    });
+    assert.ok(tip >= name.left && tip <= name.right, JSON.stringify({ tip, name }));
+    return name.x;
+  }
+  const start = await aligned();
+  const box = await edge.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height - 55;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 104, y, { steps: 8 });
+  await aligned();
+  await page.mouse.up();
+  const moved = await aligned();
+  assert.ok(moved < start - 90);
+  await edge.press("ArrowRight");
+  assert.ok((await aligned()) > moved);
+  await edge.dblclick();
+  assert.ok(Math.abs((await aligned()) - start) < 1);
+  await page.keyboard.press("Escape");
 }
 
 // The unwrapped file scrolls as one, or each split line independently.

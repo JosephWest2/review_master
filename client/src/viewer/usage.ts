@@ -358,6 +358,9 @@ export function placeNavigation(
   observer.observe(surface);
   // The Find bar or a banner changes the pane without resizing the surface.
   observer.observe(code);
+  // Moving the split resizes the track without resizing the code area.
+  const track = canvas.querySelector(".splitTrack");
+  if (track) observer.observe(track);
   // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
   // Rows arriving can need another place. Place before they are painted.
