@@ -645,10 +645,44 @@ impl Api {
         action: &str,
         mut v: Value,
     ) -> Result<Value> {
-        if let Some(op) = operations::OPERATIONS
-            .iter()
-            .find(|o| (o.settings() || o.action == Action::Amend) && o.name == action)
-        {
+        use Action::{
+            BuildIndex, CancelBuild, DetachIndex, InstallIndexer, ListIndexers, RemoveIndexer,
+        };
+        let operation = operations::OPERATIONS.iter().find(|o| o.name == action);
+        if let Some(op) = operation.filter(|o| {
+            matches!(
+                o.action,
+                ListIndexers
+                    | DetachIndex
+                    | BuildIndex
+                    | CancelBuild
+                    | InstallIndexer
+                    | RemoveIndexer
+            )
+        }) {
+            let fields = v
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected a JSON object"))?;
+            let (repo, revision) = self.viewer_subject(fields).await?;
+            if matches!(op.action, ListIndexers | DetachIndex) {
+                return self.window_indexes(op.action, repo, revision, v).await;
+            }
+
+            // Derive the working tree from the viewer. The window supplies no shell environment.
+            let mut args = json!({});
+            if matches!(op.action, BuildIndex | CancelBuild) {
+                if self.scope(&repo, op.action).await? != repo {
+                    return Err(invalid("Reopen the repository before indexing"));
+                }
+                args["repo"] = json!(repo);
+            }
+            if let Some(language) = fields.remove("language") {
+                args["language"] = language;
+            }
+            validate(op, &args)?;
+            return self.indexing(op.action, repo, args).await;
+        }
+        if let Some(op) = operation.filter(|o| o.settings() || o.action == Action::Amend) {
             validate(op, &v)?;
             if v.get("caller").is_some() {
                 return Err(invalid("The browser session identifies this request"));

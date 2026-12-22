@@ -180,6 +180,14 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   and `v` shows it in Peek. On the code these keys still act on the name or selection there.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
+- Click **Parser** or **SCIP** on the status line or press `Shift-i` for *Repository indexes*.
+  The panel opens on the side you were reading. Choose *head* or *base* to see that snapshot's
+  indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
+  `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
+- *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
+  *Detach* removes one language's index from the selected snapshot. *Build* and *Rebuild*
+  always use the working tree on disk and reuse a current result. Only matching snapshots
+  gain its answers. *Cancel build* also cancels queued languages in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   Where exactly one current index covers a file, it answers for the names it knows and
@@ -189,7 +197,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Possible uses from the parser follow in files without a unique index.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
   and Go project recognized at the root, one at a time. The first build fetches the
-  indexer and a private Node runtime where needed. Builds can run project code.
+  indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`. `rvw index detach <rev>` clears them all.
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
