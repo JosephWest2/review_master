@@ -16,6 +16,16 @@ pub(super) fn namespace_export(f: &File, d: &Definition) -> bool {
             .any(|(r, s)| d.owner.as_ref() == Some(s) && r.end == d.scope.end)
 }
 
+// A type parameter has no value, even in a `typeof` query. Conversely
+// a parameter or variable cannot hide the type side of an enum.
+pub(super) fn binds(d: &Definition, n: &Occurrence) -> bool {
+    if n.role == Role::Type || n.qualified {
+        matches!(d.kind, Kind::Type | Kind::Module)
+    } else {
+        !d.type_parameter
+    }
+}
+
 impl Index {
     pub(super) fn ts_member<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
         let mut segments = n.receiver.as_deref()?.split('.');
@@ -25,7 +35,7 @@ impl Index {
         // may name something else.
         let mut unsure = false;
         let bound = (f.named(root))
-            .filter(|d| d.visible_at(n))
+            .filter(|d| d.visible_at(n) && binds(d, n))
             .min_by_key(|d| d.scope.len());
         let mut decls = match bound {
             Some(d) => vec![(f, d)],

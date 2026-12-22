@@ -45,9 +45,17 @@ pub(crate) struct ExportMap {
 }
 
 impl ExportMap {
+    pub(in crate::navigation) fn add_ambient(&mut self, name: &str, file: usize, pos: u32) {
+        self.names
+            .entry(name.into())
+            .or_default()
+            .decls
+            .push((file as u32, pos));
+    }
+
     /// What the module exports as `name`. Nothing is certain about a map
     /// that was cut short, so it answers nothing for any name.
-    fn get(&self, name: &str) -> Exported {
+    pub(super) fn get(&self, name: &str) -> Exported {
         if self.cut {
             return Exported {
                 uncertain: true,

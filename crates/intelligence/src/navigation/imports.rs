@@ -43,7 +43,7 @@ fn query(g: Grammar) -> &'static Query {
     }
 }
 
-fn unquote(s: &str) -> Option<&str> {
+pub(super) fn unquote(s: &str) -> Option<&str> {
     let s = s.trim().trim_end_matches(';').trim();
     let quote = s.chars().next()?;
     if !matches!(quote, '\'' | '"' | '`') {

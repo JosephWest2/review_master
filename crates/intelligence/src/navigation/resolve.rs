@@ -279,6 +279,7 @@ fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
     (accepts_use(g, n, d.kind)
         || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type
         || d.java_accessor && n.role == Role::Call)
+        && (family(g) != Grammar::Typescript || typescript::binds(d, n))
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
         // A qualified name, as in `ns::N<1>`, is never a template parameter,
         // nor a global where the file declares a type of that name in a
@@ -1116,6 +1117,15 @@ impl Index {
             .chain(c.filter(|d| d.local && c_enum_constant(f, d)))
             .peekable();
         // An enum member is named only through its enum.
+        // A local value hiding Color also rules out Color.Red in a list.
+        let shadow = family(g) == Grammar::Typescript
+            && n.receiver.as_deref().is_some_and(|root| {
+                f.named(root).any(|d| {
+                    matches!(d.kind, Kind::Variable | Kind::Parameter)
+                        && d.visible_at(n)
+                        && typescript::binds(d, n)
+                })
+            });
         let bare_enum = |d: &Definition| typescript::enum_member(d) && n.receiver.is_none();
         let known = known
             && (g != Grammar::Rust
@@ -1155,8 +1165,8 @@ impl Index {
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
-                let scope =
-                    (g == Grammar::CSharp || replacements.peek().is_some()).then_some(n.byte);
+                let scope = (g == Grammar::CSharp || shadow || replacements.peek().is_some())
+                    .then_some(n.byte);
                 let key = RankKey {
                     path: &f.path,
                     name,
@@ -1183,6 +1193,13 @@ impl Index {
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
             .collect::<Vec<_>>();
+        if shadow
+            && hits
+                .iter()
+                .any(|(_, d)| typescript::enum_member(d) && d.owner == n.receiver)
+        {
+            hits.retain(|(_, d)| !typescript::enum_member(d));
+        }
         if hits.is_empty() {
             return Answer::None;
         }

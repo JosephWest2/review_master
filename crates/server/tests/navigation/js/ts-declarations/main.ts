@@ -34,7 +34,7 @@ const q = Q.Q.x;
 //            ^ jump q-x
 function shadow(Color: { Red: number }) { return Color.Red; }
 //                       ^ def shadow-red
-//                                                     ^ jump shadow-red; known failure: gets list shadow-red, k-red, red
+//                                                     ^ jump shadow-red; known failure: gets list shadow-red, k-red
 const ak = Ambient.k;
 //                 ^ jump ambient-k
 // The module does not export a namespace's members.

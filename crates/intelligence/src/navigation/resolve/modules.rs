@@ -324,7 +324,13 @@ impl Index {
                 } else {
                     wanted
                 };
-                let exported = self.js_imported(origin, &i.module, wanted);
+                let exported = if receiver.is_none()
+                    && let Some(module) = self.js_ambient.get(i.module.as_str())
+                {
+                    module.get(wanted)
+                } else {
+                    self.js_imported(origin, &i.module, wanted)
+                };
                 unresolved |= exported.uncertain;
                 for hit in exported
                     .decls

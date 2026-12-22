@@ -1195,6 +1195,21 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && std::iter::successors(p.prev_named_sibling(), |s| s.prev_named_sibling())
                     .take_while(|s| s.kind() == "attribute_item")
                     .any(|s| self.source[s.byte_range()].contains("macro_export"));
+        // Only direct declarations belong to a quoted module. In particular
+        // a var inside its global block does not, whatever its lexical scope.
+        if let Some(i) = namespace
+            && let Some((module, implicit)) = namespaces.modules.get(&outer[i].node.start_byte())
+            && (*implicit || exported)
+            && inner.iter().skip(1).all(|e| {
+                matches!(
+                    e.node.kind(),
+                    "export_statement" | "lexical_declaration" | "variable_declaration"
+                )
+            })
+        {
+            out.js_ambient
+                .push((module.clone(), out.names.len() as u32));
+        }
         // A Go type keeps what a key in its literal is looked up through.
         let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
@@ -1360,7 +1375,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
-            type_parameter: generic.is_some() || template_value,
+            type_parameter: generic.is_some() || template_value || js && k == "type_parameter",
             class_global: None,
             c_key: if g != Grammar::C {
                 0

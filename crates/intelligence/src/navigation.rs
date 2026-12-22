@@ -287,6 +287,7 @@ pub struct Symbols {
     cpp: CppScopes,
     imports: Vec<Import>,
     js_exports: Vec<JsExport>,
+    js_ambient: Vec<(Name, u32)>,
     // A limit dropped part of the module's exports when it was read.
     js_exports_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
@@ -662,6 +663,8 @@ pub struct Index {
     rust_crates: HashMap<String, cargo::Package>,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
+    // Direct exports of TypeScript ambient modules by package name.
+    js_ambient: HashMap<Name, resolve::ExportMap>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
     pub incomplete: bool,
@@ -882,6 +885,12 @@ impl Index {
         }
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
+        for (module, pos) in &symbols.js_ambient {
+            self.js_ambient
+                .entry(module.clone())
+                .or_default()
+                .add_ambient(&symbols.names[*pos as usize].name, id, *pos);
+        }
         for (name, defs) in &symbols.definitions {
             if symbols.grammar == Grammar::CSharp {
                 for (j, d) in defs.iter().enumerate().filter(|(_, d)| !d.local) {

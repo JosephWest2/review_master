@@ -356,6 +356,7 @@ impl Grammar {
             cpp: Default::default(),
             imports: vec![],
             js_exports: vec![],
+            js_ambient: vec![],
             js_exports_cut: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
@@ -513,6 +514,21 @@ impl Grammar {
                 binding_scopes.insert(name, range(node));
             }
             if let Some(owner) = container(self, node, source) {
+                // In an external module, a quoted module augments an import
+                // rather than declaring the package here.
+                if kind == "module"
+                    && let Some(name) = imports::unquote(owner)
+                    && let Some(body) = node.child_by_field_name("body")
+                    && !tree
+                        .root_node()
+                        .named_children(&mut tree.walk())
+                        .any(|c| matches!(c.kind(), "import_statement" | "export_statement"))
+                {
+                    namespaces.modules.insert(
+                        node.start_byte(),
+                        (intern(&mut pool, name), implicit_exports(body)),
+                    );
+                }
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
             if self == Grammar::Cpp && node.has_error() {
@@ -807,11 +823,18 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 // time so A.B and A { export namespace B ... } share the same identity.
 #[derive(Default)]
 struct Namespaces {
+    modules: HashMap<usize, (Name, bool)>,
     ids: HashMap<(usize, usize, Name), usize>,
     owner: HashMap<usize, usize>,
     implicit: HashSet<usize>,
     bodies: Vec<(std::ops::Range<u32>, usize)>,
     exports: HashMap<usize, HashSet<Name>>,
+}
+
+fn implicit_exports(body: Node<'_>) -> bool {
+    !body.named_children(&mut body.walk()).any(|child| {
+        child.kind() == "export_statement" && child.child_by_field_name("declaration").is_none()
+    })
 }
 
 impl Namespaces {
@@ -850,10 +873,7 @@ impl Namespaces {
         // modifier on a declaration leaves that default in place.
         if first
             && outer.iter().any(|e| e.node.kind() == "ambient_declaration")
-            && !body.named_children(&mut body.walk()).any(|child| {
-                child.kind() == "export_statement"
-                    && child.child_by_field_name("declaration").is_none()
-            })
+            && implicit_exports(body)
         {
             self.implicit.insert(body.start_byte());
         }
@@ -2996,6 +3016,9 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let p = parent.node;
         let k = p.kind();
+        if k == "nested_type_identifier" && field == "module" {
+            n.qualified = true;
+        }
         if self.grammar == Grammar::CSharp {
             match (k, field) {
                 ("qualified_name" | "alias_qualified_name", "name") => {

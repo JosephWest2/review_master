@@ -5474,3 +5474,19 @@ fn references_include_enum_member_types() {
         );
     }
 }
+
+#[test]
+fn enum_type_references_exclude_calls_variables_and_other_languages() {
+    for (path, source, name) in [
+        ("dir.ts", "enum Dir { Up }\nother.Up();", "Up"),
+        ("dir.ts", "const Up = 1;\nlet t: Dir.Up;", "Up"),
+        ("dir.c", "enum Dir { Up };\nstruct Up *p;", "Up"),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        assert!(
+            uses(&index, path, source, name).is_empty(),
+            "{path} {source}"
+        );
+    }
+}
