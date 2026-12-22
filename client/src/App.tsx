@@ -271,6 +271,8 @@ export function App() {
       };
     }
   }
+  // Only a response sent from this reader should take it back to the launcher.
+  let awaitingDelivery = false;
   let latestRefresh: Promise<void>;
   function refresh() {
     latestRefresh = loadState(++refreshId);
@@ -318,6 +320,15 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
+      if (awaitingDelivery && !entry()?.held) {
+        awaitingDelivery = false;
+        if (
+          review()?.status === "responded" &&
+          review()?.latest_revision === num() &&
+          updated.view.response
+        )
+          setLauncher(true);
+      }
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -503,7 +514,13 @@ export function App() {
         here &&
         scope() === data.entry?.review.scope;
       let keepFile: Place | undefined;
-      if (enteringReview && !route.target && here.target) {
+      if (
+        enteringReview &&
+        !launcher() &&
+        !route.item &&
+        !route.target &&
+        here.target
+      ) {
         const target = { path: here.target.path };
         try {
           await openRows(
@@ -531,7 +548,10 @@ export function App() {
       const revision = data.revision;
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
-        : revision.items[0];
+        : route.review_id && !route.target
+          ? (revision.items.find((item) => !checked(data.checks, item)) ??
+            revision.items[0])
+          : revision.items[0];
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
       const next: Place =
@@ -579,6 +599,7 @@ export function App() {
         setShot(exploration);
         setPending();
         setWatchError("");
+        awaitingDelivery = false;
         setView(data);
         setRendered(initial?.lines || initial?.base_lines ? false : undefined);
         setExpanded(false);
@@ -1567,7 +1588,13 @@ export function App() {
                   view={data() as View}
                   option={choice()}
                   close={closePanel}
-                  sent={() => {
+                  sent={(submitted) => {
+                    if (
+                      submitted.entry.review.id !== review()?.id ||
+                      submitted.revision.revision !== num()
+                    )
+                      return;
+                    awaitingDelivery = true;
                     closePanel();
                     refresh().catch(fail);
                   }}

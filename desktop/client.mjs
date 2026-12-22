@@ -812,6 +812,8 @@ Count all three.`,
   await button("Record response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(await find(".top .answerDivider").count(), 0);
+  await find(".launcher").waitFor();
+  await press("Escape");
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
   await button("Summary").click();
