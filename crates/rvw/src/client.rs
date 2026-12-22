@@ -6,37 +6,50 @@ use hyper::{Request, body::Bytes, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use rvw_server::operations::{Action, Operation};
 use serde_json::Value;
-use std::{fs, time::Duration};
+use std::{fs, sync::LazyLock, time::Duration};
 use tokio::{sync::OnceCell, time::timeout};
 
 static STARTED: OnceCell<()> = OnceCell::const_new();
 
-fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String> {
+pub enum Interface {
+    Cli,
+    Mcp,
+}
+
+fn identify(
+    op: &Operation,
+    args: &Value,
+    caller: Option<&str>,
+    interface: Interface,
+) -> Result<String> {
     let fields = args
         .as_object()
         .context("Expected an object of arguments")?;
-    let caller = caller
+    let Some(caller) = caller
         .or_else(|| fields.get("caller").and_then(Value::as_str))
         .or_else(|| {
             (op.action == Action::Submit)
                 .then(|| fields.get("session")?.as_str())
                 .flatten()
         })
-        .or_else(|| (op.action == Action::Gate).then_some("gate"))
-        .or_else(|| {
-            matches!(
-                op.action,
-                Action::AttachIndex
-                    | Action::DetachIndex
-                    | Action::BuildIndex
-                    | Action::ListIndexers
-                    | Action::CancelBuild
-                    | Action::InstallIndexer
-                    | Action::RemoveIndexer
-            )
-            .then_some("index")
-        })
-        .context("Supply RVW_SESSION, --session or caller to identify this session")?;
+    else {
+        // Retryable writes record a session even without a key. Sets have
+        // owners, waits renew claims, and open threads depend on the caller.
+        if matches!(interface, Interface::Cli)
+            && (op.optional.contains(&"key")
+                || matches!(op.action, Action::Annotate | Action::Wait)
+                || args["open_threads"] == true)
+        {
+            anyhow::bail!("Supply RVW_SESSION, --session or caller to identify this session");
+        }
+        // One process serves one MCP connection or one CLI invocation.
+        static DEFAULT: LazyLock<Result<String, getrandom::Error>> = LazyLock::new(|| {
+            let mut bytes = [0; 16];
+            getrandom::fill(&mut bytes)?;
+            Ok(format!("session-{:032x}", u128::from_le_bytes(bytes)))
+        });
+        return DEFAULT.clone().map_err(Into::into);
+    };
     ensure!(
         !caller.trim().is_empty()
             && caller.trim() == caller
@@ -46,7 +59,12 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
     Ok(caller.to_owned())
 }
 
-pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Result<Value> {
+pub async fn call(
+    op: &Operation,
+    mut args: Value,
+    caller: Option<&str>,
+    interface: Interface,
+) -> Result<Value> {
     // The daemon keeps a short environment. A build uses the caller's
     // toolchain, the way a build in the caller's own shell would.
     if matches!(op.action, Action::BuildIndex | Action::InstallIndexer)
@@ -68,7 +86,7 @@ pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Resu
         }
         fields.insert("environment".into(), found.into());
     }
-    let session = match identify(op, &args, caller) {
+    let session = match identify(op, &args, caller, interface) {
         Ok(name) => name,
         Err(e) => {
             return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
@@ -169,4 +187,28 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
         rvw_server::navigation_requirements(status);
     }
     Ok(value)
+}
+
+#[test]
+fn mcp_tools_share_the_process_session_unless_named() {
+    use rvw_server::operations::OPERATIONS;
+    use serde_json::json;
+
+    let session = identify(&OPERATIONS[0], &json!({}), None, Interface::Mcp).unwrap();
+    for op in OPERATIONS {
+        assert_eq!(
+            identify(op, &json!({}), None, Interface::Mcp).unwrap(),
+            session,
+            "{}",
+            op.name
+        );
+        assert_eq!(
+            identify(op, &json!({"caller":"named"}), None, Interface::Mcp).unwrap(),
+            "named"
+        );
+        assert_eq!(
+            identify(op, &json!({}), Some("explicit"), Interface::Mcp).unwrap(),
+            "explicit"
+        );
+    }
 }

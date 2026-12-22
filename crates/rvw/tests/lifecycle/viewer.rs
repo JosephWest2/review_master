@@ -537,11 +537,18 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         (&attached["skipped"], &attached["skipped_files"]),
         (&json!(0), &json!([]))
     );
+    let index = |args: &[&str]| {
+        parse(&success(
+            h.agent()
+                .env_remove("RVW_SESSION")
+                .arg("index")
+                .args(args)
+                .output()
+                .unwrap(),
+        ))
+    };
     let revision = attached["commit"].as_str().unwrap();
-    assert_eq!(
-        h.rvw(&["index", "attach", revision, "../index.scip"]),
-        attached
-    );
+    assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
     // A clean working copy can use the commit's index, a change anywhere
     // in the tree (even outside a.rs) must not carry the answer along.
     let clean = h.rvw(&["submit", "--head", "WORKTREE"]);
@@ -579,7 +586,7 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         true
     );
     assert_ne!(query(&clean["review_id"], "head")["badge"], "scip");
-    assert_eq!(h.rvw(&["index", "detach", revision])["removed"], false);
+    assert_eq!(index(&["detach", revision])["removed"], false);
 }
 
 #[test]
@@ -754,9 +761,12 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
             .output()
             .unwrap(),
     );
+    // A fresh CLI caller per command and one unnamed MCP connection.
+    let mut command = h.agent();
+    command.env_remove("RVW_SESSION");
     let mut mcp = Agent {
         home: &h,
-        mcp: Some(Mcp::new(&h)),
+        mcp: Some(Mcp::spawn(command)),
         pending: None,
     };
     let mut cli = Agent {
@@ -791,10 +801,33 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         (&json!("failed"), &json!("cargo, from a Rust toolchain"))
     );
     assert!(failed["supply"].as_str().unwrap().contains("rustup"));
-    let listed = cli.call("list_indexers", json!({}))["indexers"][0].clone();
+    let index = |args: &[&str]| {
+        parse(&success(
+            h.agent()
+                .env_remove("RVW_SESSION")
+                .env("PATH", "../bin")
+                .arg("index")
+                .args(args)
+                .output()
+                .unwrap(),
+        ))
+    };
+    let listed = index(&["list"])["indexers"][0].clone();
     assert_eq!(
         (&listed["installed"], &listed["version"]),
         (&json!(true), &json!("test"))
+    );
+
+    // Attachments belong to the snapshot across both interfaces.
+    mcp.call(
+        "attach_index",
+        json!({"repo":repo,"commit":"HEAD","file":fixture}),
+    );
+    assert_eq!(index(&["detach", "HEAD"])["removed"], true);
+    index(&["attach", "HEAD", "../fixture.scip"]);
+    assert_eq!(
+        mcp.call("detach_index", json!({"repo":repo,"commit":"HEAD"}))["removed"],
+        true
     );
 
     // Supplied, the next build attaches to the working tree.
@@ -803,14 +836,9 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     fs::write(bin.join("cargo"), "#!/bin/sh\n").unwrap();
     fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
     // Relative entries refer to the caller's working directory.
-    success(
-        h.agent()
-            .env("PATH", "../bin")
-            .args(["index", "build"])
-            .output()
-            .unwrap(),
-    );
-    let built = settle(&mut cli);
+    let started = index(&["build"]);
+    let built = &index(&["list", "--wait"])["builds"][0];
+    assert_eq!(built["id"], started["build"]["id"]);
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(built["attached"]["occurrences"], 2);
     let opener = git.join(if cfg!(target_os = "macos") {
@@ -837,6 +865,18 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     );
     assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
 
+    // The installed program belongs to the language, even across callers.
+    assert_eq!(
+        mcp.call("remove_indexer", json!({"language":"rust"}))["removed"],
+        true
+    );
+    assert_eq!(index(&["install", "rust"])["indexer"]["installed"], true);
+    assert_eq!(index(&["remove", "rust"])["removed"], true);
+    assert_eq!(
+        mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
+        true
+    );
+
     // A generated module is missing from the saved tree but can change
     // the resolution of names in it. Even the reader's warm cache must yield.
     fs::write(repo.join("generated.rs"), "pub use crate::b::pick;").unwrap();
@@ -861,19 +901,21 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     assert!(result["error"].as_str().unwrap().contains("Build again"));
     fs::remove_file(repo.join("edit")).unwrap();
 
-    // A build does not outlive the daemon.
+    // Cancel a CLI build over MCP, then stop the daemon during the next build.
     fs::write(repo.join("slow"), "").unwrap();
-    success(
-        h.agent()
-            .env("PATH", &bin)
-            .args(["index", "build"])
-            .output()
-            .unwrap(),
-    );
     let start = Instant::now();
-    while !pid.exists() {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        std::thread::sleep(Duration::from_millis(20));
+    for cancel in [true, false] {
+        let started = index(&["build"]);
+        while !pid.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if cancel {
+            let cancelled = mcp.call("cancel_index_build", json!({"repo":repo}));
+            assert_eq!(cancelled["build"]["id"], started["build"]["id"]);
+            assert_eq!(settle(&mut mcp)["state"], "cancelled");
+            fs::remove_file(&pid).unwrap();
+        }
     }
     drop(mcp);
     h.stop();
@@ -954,13 +996,16 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
             ready.send(()).unwrap();
             assert_eq!(stream.read(&mut [0]).unwrap(), 0);
         });
-        assert_eq!(start_build(&mut cli)["state"], "installing");
+        assert_eq!(index(&["build"])["build"]["state"], "installing");
         pending.recv_timeout(Duration::from_secs(5)).unwrap();
         if stop {
             h.stop();
         } else {
-            h.rvw(&["index", "cancel"]);
-            assert_eq!(settle(&mut cli)["state"], "cancelled");
+            index(&["cancel"]);
+            assert_eq!(
+                index(&["list", "--wait"])["builds"][0]["state"],
+                "cancelled"
+            );
         }
         server.join().unwrap();
         assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
