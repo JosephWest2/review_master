@@ -168,7 +168,7 @@ impl Index {
             && (module
                 .named(name)
                 .any(|d| d.kind == Kind::Module && Self::rust_top(d))
-                || (s.rust_open.iter()).any(|&(_, open)| open & 8 != 0))
+                || s.rust_open & 8 != 0)
     }
 
     /// The file of `mod name;` in a module's file.
@@ -304,15 +304,10 @@ impl Index {
         own.sure = spaces_of(&own.hits) & !unsure;
         // A nested group at module level, which is not read, may bind it.
         let unread = s.rust_unread.iter().filter(|(r, _)| r.start == 0);
-        if unread.into_iter().any(|(_, w)| &**w == name || &**w == "*") {
+        if unread.into_iter().any(|(_, w)| &**w == name) {
             own.absent = 0;
         }
-        own.open |= if s.uncertain_bindings { ALL } else { 0 };
-        for &(b, open) in &s.rust_open {
-            if Self::rust_outside(m, b) {
-                own.open |= open;
-            }
-        }
+        own.open |= s.rust_open & ALL | if s.uncertain_bindings { ALL } else { 0 };
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
         let globs = globs.map(|j| {
             (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {

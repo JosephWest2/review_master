@@ -23,7 +23,7 @@ static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
     result
 });
 
-pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'static str> {
+pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     if n.receiver.is_some() && n.role != Role::Key
         || n.kind != OccurrenceKind::Reference
         || matches!(
@@ -40,7 +40,6 @@ pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'stati
     let scope = f.rust_at(n.byte);
     let rust = symbols.grammar == Grammar::Rust;
     if scope.prelude_overridden
-        || rust && index.rust_glob_may(f, n, &n.name)
         || scope.slice_shadowed && &*n.name == "str"
         || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)

@@ -458,10 +458,8 @@ impl Index {
         // but not to a name in a `use`, one a nested group that is not read
         // may import, or a macro a `macro_rules!` in the crate may name first.
         let spaces = rust_modules::spaces(f, n, false);
-        let grouped = || {
-            (f.symbols.rust_unread.iter())
-                .any(|(s, w)| s.contains(&n.byte) && (&**w == name || &**w == "*"))
-        };
+        let grouped =
+            || (f.symbols.rust_unread.iter()).any(|(s, w)| s.contains(&n.byte) && &**w == name);
         let textual = || {
             n.role == Role::Macro && (self.candidates(f, name)).any(|(_, d)| d.kind == Kind::Macro)
         };

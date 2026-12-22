@@ -15,6 +15,12 @@ macro_rules! mac {
     () => {};
 }
 
+#[macro_export]
+macro_rules! shout {
+//           ^ def dep-shout
+    () => {};
+}
+
 pub use inner::Thing;
 pub use shop::*;
 pub use attrs::*;

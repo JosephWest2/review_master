@@ -43,3 +43,9 @@ fn show() {
     let _ = vec![convert::<u8>()];
 //               ^ jump convert
 }
+
+fn admit() {
+    // A unit struct is also a value.
+    let _ = Ticket;
+//          ^ jump model-ticket
+}

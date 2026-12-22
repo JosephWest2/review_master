@@ -29,3 +29,12 @@ use attrs::fmt::{self, Debug};
 #[derive(Clone, Debug)]
 //              ^ jump fmt-debug-macro or list fmt-debug-macro; known failure: gets list fmt-debug-trait
 struct Shown;
+
+// A trait in an `impl` is a type, never the derive macro.
+impl Debug for Shown {}
+//   ^ jump fmt-debug-trait
+
+// A derive inside `cfg_attr` names the macro too.
+#[cfg_attr(test, derive(Component))]
+//                      ^ jump derive-component; known failure: gets list component-trait
+struct Gated;

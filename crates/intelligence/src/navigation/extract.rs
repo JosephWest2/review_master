@@ -359,7 +359,7 @@ impl Grammar {
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
             rust_unread: Vec::new(),
-            rust_open: Vec::new(),
+            rust_open: 0,
             rust_inline: Vec::new(),
             rust_paths: Vec::new(),
             rust_vague: Vec::new(),
@@ -435,10 +435,7 @@ impl Grammar {
                 {
                     methods.includes.push((rust::scope(&stack), path));
                 }
-                let open = rust::opens(node, &stack, source);
-                if open != 0 {
-                    out.rust_open.push((node.start_byte() as u32, open));
-                }
+                out.rust_open |= rust::opens(node, &stack, source);
                 rust::record_root(&mut out, node, &stack, source);
             }
             if self == Grammar::CSharp {

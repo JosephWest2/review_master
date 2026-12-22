@@ -282,9 +282,9 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
-    // Where a module-level Rust macro or attribute can add items, by
-    // position, with the namespaces it can add them in.
-    rust_open: Vec<(u32, u8)>,
+    // The namespaces a module-level Rust macro or attribute can add items
+    // in, as bits, with 8 for a macro call.
+    rust_open: u8,
     // The bodies of Rust inline modules.
     rust_inline: Vec<std::ops::Range<u32>>,
     // Rust names before `::`, which name a module or type, by position.
@@ -373,7 +373,6 @@ impl Symbols {
                 .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
-            + self.rust_open.capacity() * 8
             + self.rust_inline.capacity() * size_of::<std::ops::Range<u32>>()
             + (self.rust_paths.capacity()
                 + self.rust_vague.capacity()

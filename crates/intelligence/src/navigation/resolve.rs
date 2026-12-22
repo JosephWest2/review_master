@@ -833,7 +833,7 @@ impl Index {
                 };
             }
             return if !self.incomplete
-                && let Some(key) = builtin(self, f, n)
+                && let Some(key) = builtin(f, n)
             {
                 Answer::Outside {
                     path: None,
