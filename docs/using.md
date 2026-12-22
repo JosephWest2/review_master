@@ -30,9 +30,11 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
 - `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
-  filter by repository or blocking, and search; each entry shows who asked and from which session.
+  search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
+  asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
-  Reopen one as you left it, or close a review yourself.
+  Expand *Message* to read the note sent with an answer without reopening the review.
+  You can also reopen a review or close one yourself.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
