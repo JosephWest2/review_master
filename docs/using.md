@@ -184,8 +184,12 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   Where exactly one current index covers a file, it answers for the names it knows and
   the status line shows **SCIP**. Elsewhere, including files held by two indexes, the
-  parser answers. *Where used* combines uses across indexes only for identical global
+  parser answers. Definitions and *Where used* combine indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
+  When another index supplies a definition, Review Master keeps the parser's choices
+  too. The same path and span count once. Two copies of a package can share a symbol,
+  so a jump needs one place confirmed by the calling file's index or a complete parser
+  result. Otherwise you get a list, even for one unconfirmed place.
   Possible uses from the parser follow in files without a unique index.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
   and Go project recognized at the root, one at a time. The first build fetches the

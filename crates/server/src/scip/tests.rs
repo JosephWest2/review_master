@@ -614,13 +614,17 @@ impl Navigation {
         base: Option<&str>,
         external: &[&str],
     ) -> Result<Self> {
-        let repo = f.dir.path().canonicalize()?.join("source");
         let tool = if docs[0].relative_path.ends_with(".rs") {
             "rust-analyzer"
         } else {
             "scip-typescript"
         };
         let index = f.write_index(docs, Some(tool), external)?;
+        Self::open(f, index, base, &docs[0].relative_path).await
+    }
+
+    async fn open(f: &Fixture, index: PathBuf, base: Option<&str>, path: &str) -> Result<Self> {
+        let repo = f.dir.path().canonicalize()?.join("source");
         let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
         for at in ["WORKTREE"].into_iter().chain(base) {
             api.change_index(
@@ -635,7 +639,7 @@ impl Navigation {
         Ok(Self {
             api,
             exploration: shot["exploration_id"].clone(),
-            path: docs[0].relative_path.clone(),
+            path: path.to_owned(),
         })
     }
 
@@ -1936,6 +1940,7 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
     )?;
     let file = f.write_index(&[symbols("b.py", 0)], Some("scip-python"), &[])?;
     nav.api.attach_built(scope.into(), file, inputs).await?;
+    assert_eq!(nav.refreshed("head").await?["scip"], true);
     let open = nav.api.explore(json!({"path":root})).await?;
     for entry in open["navigation"].as_array().unwrap() {
         assert_eq!(entry["tree"], f.snapshot.tree());
@@ -1971,7 +1976,7 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
 }
 
 #[test]
-fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
+fn only_qualified_symbols_share_definitions_and_uses_between_indexes() -> Result<()> {
     let f = Fixture::new(&[
         ("lib.ts", "export function find() {}\n"),
         ("main.ts", "find()\n"),
@@ -2009,10 +2014,15 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
         let indexes: Vec<_> = indexes.iter().collect();
         for (path, line, definition) in [("main.ts", 1, "lib.ts"), ("a.py", 3, "a.py")] {
             let file = File::at(&indexes, path, Some(line)).unwrap();
-            let (_, Answer::Jump { target, .. }) = file.lookup(line, 1, false, 0).unwrap() else {
-                panic!("missing definition for {key} in {path}");
-            };
-            assert_eq!(target.path, definition);
+            match file.lookup(line, 1, false, 0).unwrap().1 {
+                Answer::Jump { target, .. } if !shared => assert_eq!(target.path, definition),
+                Answer::Matches { targets, .. } if shared => {
+                    let mut paths = targets.iter().map(|d| d.path).collect::<Vec<_>>();
+                    paths.sort_unstable();
+                    assert_eq!(paths, ["a.py", "lib.ts"]);
+                }
+                answer => panic!("wrong definition for {key} in {path}: {answer:?}"),
+            }
             let (
                 _,
                 Answer::Matches {
@@ -2414,6 +2424,10 @@ fn skipped_scip_source_marks_other_indexes_even_past_a_full_page() -> Result<()>
     let other = dbs.iter().find(|d| d.covers("a.ts")).unwrap();
     let both = [&old, other];
     let file = File::at(&both, "b.ts", None).unwrap();
+    assert!(matches!(
+        file.lookup(1, 1, false, 0).unwrap().1,
+        Answer::Jump { .. }
+    ));
     for offset in [0, 64] {
         let (_, _, count, incomplete) = file.page(1, 1, true, offset).unwrap();
         assert_eq!(count, if offset == 0 { 65 } else { 66 });
@@ -2451,5 +2465,547 @@ fn skipped_scip_source_legacy_files_preserve_precise_signatures() -> Result<()> 
     };
     assert_eq!(target.signature, Some("let a: number"));
     assert!(!file.page(1, 5, true, 0).unwrap().3);
+    Ok(())
+}
+
+#[test]
+fn cross_index_definitions_keep_readable_and_skipped_choices() -> Result<()> {
+    let choose = "test npm app 1.0 choose().";
+    let calculate = "test npm app 1.0 calculate().";
+    let string = "declare function choose(s: string): string;";
+    let number = "declare function choose(n: number): number;";
+    for skipped in [false, true] {
+        let generated = format!(
+            "// header\n{number}\ndeclare function calculate(): number;\n{}",
+            if skipped {
+                "// generated\n".repeat(161_320)
+            } else {
+                String::new()
+            }
+        );
+        let f = Fixture::new(&[
+            ("main.ts", "choose(1);\ncalculate();"),
+            ("overloads.d.ts", string),
+            ("generated.d.ts", &generated),
+            ("side.ts", "side"),
+        ]);
+        f.export(
+            &[
+                doc(
+                    "main.ts",
+                    vec![
+                        record(choose, false, &[0, 0, 6]),
+                        record(calculate, false, &[1, 0, 9]),
+                    ],
+                ),
+                doc("overloads.d.ts", vec![record(choose, true, &[0, 17, 23])]),
+            ],
+            Some("scip-typescript"),
+        )?;
+        f.export(
+            &[
+                doc("side.ts", vec![record("local 0", true, &[0, 0, 4])]),
+                doc(
+                    "generated.d.ts",
+                    vec![
+                        record(choose, true, &[1, 17, 23]),
+                        record(calculate, true, &[2, 17, 26]),
+                    ],
+                ),
+            ],
+            Some("scip-go"),
+        )?;
+        let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+        let both: Vec<_> = dbs.iter().collect();
+        let a = owner(&both, "main.ts").unwrap();
+        for line in [None, Some(1)] {
+            let file = File::at(&both, "main.ts", line).unwrap();
+            let answer = file.links().next().unwrap().answer;
+            let Answer::Matches {
+                targets,
+                badge: Badge::Scip,
+                ..
+            } = answer
+            else {
+                panic!("wrong jump: {answer:?}")
+            };
+            assert_eq!(targets.len(), 2);
+            assert_eq!(targets[0].path, "overloads.d.ts");
+            assert_eq!(targets[0].signature, Some(string));
+            assert_eq!(targets[1].path, "generated.d.ts");
+            assert_eq!(targets[1].span.line, if skipped { 1 } else { 2 });
+            assert_eq!(targets[1].signature.unwrap().contains("too large"), skipped);
+        }
+        let file = File::at(&both, "main.ts", Some(2)).unwrap();
+        let answer = file.lookup(2, 1, false, 0).unwrap().1;
+        let Answer::Jump {
+            badge: Badge::Scip,
+            target,
+        } = answer
+        else {
+            panic!("missing: {answer:?}")
+        };
+        assert_eq!(target.path, "generated.d.ts");
+        assert_eq!(target.span.line, if skipped { 1 } else { 3 });
+        assert_eq!(target.signature.unwrap().contains("too large"), skipped);
+        let parser = Index::default();
+        let (span, mut lone) = file.lookup(2, 1, false, 0).unwrap();
+        file.reconcile("main.ts", span, &mut lone, &parser, false);
+        assert!(matches!(lone,Answer::Matches{targets,..} if targets.len()==1));
+        let only = [a];
+        let file = File::at(&only, "main.ts", None).unwrap();
+        assert!(matches!(
+            file.lookup(1, 1, false, 0).unwrap().1,
+            Answer::Jump { .. }
+        ));
+        assert!(matches!(
+            file.lookup(2, 1, false, 0).unwrap().1,
+            Answer::External { .. }
+        ));
+    }
+    Ok(())
+}
+
+impl Database {
+    fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
+        self.load(path, line, &[])
+    }
+}
+
+#[test]
+fn cross_index_definitions_deduplicate_shared_sites_and_recheck_current_indexes() -> Result<()> {
+    let key = "scip-typescript npm fixture 1.0.0 `shared.ts`/shared().";
+    let f = Fixture::new(&[
+        ("main.ts", "shared();"),
+        ("shared.ts", "export function shared() {}"),
+        ("other.ts", "export function shared() {}"),
+    ]);
+    let definition = |path| doc(path, vec![record(key, true, &[0, 16, 22])]);
+    let common = definition("shared.ts");
+    f.export(
+        &[
+            doc("main.ts", vec![record(key, false, &[0, 0, 6])]),
+            common.clone(),
+        ],
+        Some("scip-typescript"),
+    )?;
+    f.export(std::slice::from_ref(&common), Some("scip-python"))?;
+    f.export(&[common, definition("other.ts")], Some("scip-go"))?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let find = |lang: &str| dbs.iter().find(|db| db.language == lang).unwrap();
+    let (a, b, c) = (find("typescript"), find("python"), find("go"));
+    for current in [&[a, b][..], &[a, b, c][..], &[c, b, a][..], &[b, a][..]] {
+        let f = File::at(current, "main.ts", None).unwrap();
+        let (span, mut answer) = f.lookup(1, 1, false, 0).unwrap();
+        let parser = Index::default();
+        assert!(f.reconcile("main.ts", span, &mut answer, &parser, true));
+        if let Answer::Matches { truncated, .. } = &mut answer {
+            *truncated = true;
+        }
+        f.reconcile("main.ts", span, &mut answer, &parser, false);
+        assert!(matches!(
+            answer,
+            Answer::Matches {
+                truncated: true,
+                ..
+            }
+        ));
+        f.reconcile("main.ts", span, &mut answer, &parser, true);
+        assert!(matches!(
+            answer,
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                ..
+            }
+        ));
+        let mut answer = f.lookup(1, 1, false, 0).unwrap().1;
+        assert!(f.reconcile("main.ts", span, &mut answer, &parser, false));
+        match answer {
+            Answer::Jump { target, .. } if current.len() == 2 => {
+                assert_eq!(target.path, "shared.ts")
+            }
+            Answer::Matches { targets, .. } if current.len() == 3 => assert_eq!(
+                targets.iter().map(|t| t.path).collect::<Vec<_>>(),
+                ["shared.ts", "other.ts"]
+            ),
+            _ => panic!("duplicate or stale definition: {answer:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_index_definitions_bound_choices_and_leave_local_symbols_private() -> Result<()> {
+    let key = "test npm app 1 choose().";
+    let f = Fixture::new(&[
+        ("a.ts", "choose();\nx"),
+        ("b.ts", &"choose();\n".repeat(70)),
+        ("c.ts", "choose();\nx"),
+    ]);
+    let local = || record("local 0", true, &[1, 0, 1]);
+    let use_site = || record(key, true, &[0, 0, 6]);
+    f.export(
+        &[doc("a.ts", vec![use_site(), local()])],
+        Some("scip-typescript"),
+    )?;
+    f.export(
+        &[doc(
+            "b.ts",
+            (0..70).map(|i| record(key, true, &[i, 0, 6])).collect(),
+        )],
+        Some("scip-python"),
+    )?;
+    f.export(&[doc("c.ts", vec![use_site(), local()])], Some("scip-go"))?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let current: Vec<_> = dbs.iter().collect();
+    let file = File::at(&current, "a.ts", None).unwrap();
+    let (
+        _,
+        Answer::Matches {
+            targets, truncated, ..
+        },
+    ) = file.lookup(1, 1, false, 0).unwrap()
+    else {
+        panic!()
+    };
+    assert!(truncated);
+    assert_eq!(targets.len(), LIMIT);
+    let sym = file.site(1, 1).unwrap().sym;
+    assert_eq!(file.data.symbols[&sym].definitions.len(), LIMIT + 1);
+    let (_, Answer::Jump { target, .. }) = file.lookup(2, 1, false, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(target.path, "a.ts");
+    Ok(())
+}
+
+// scip-typescript 0.6.2 output with the machine-specific metadata replaced
+// by the producer name. Each root used include ["*.ts"], noLib and strict.
+// The caller and b are lib@1.0.0, except that app imports a nested lib in
+// the last two cases. Export roots separately from the repository root.
+#[tokio::test]
+async fn package_relative_symbols_preserve_parser_and_index_choices() -> Result<()> {
+    let caller = include_bytes!("tests/decl-caller.scip").as_slice();
+    let packages = include_bytes!("tests/packages-caller.scip").as_slice();
+    let other = include_bytes!("tests/decl-other.scip").as_slice();
+    for (case, a, b, count) in [
+        (
+            "resolved",
+            include_bytes!("tests/impl-caller.scip").as_slice(),
+            include_bytes!("tests/impl-other.scip").as_slice(),
+            2,
+        ),
+        ("declarations", caller, other, 2),
+        ("unparsed", caller, other, 1),
+        (
+            "overloads",
+            caller,
+            include_bytes!("tests/overloads.scip").as_slice(),
+            3,
+        ),
+        (
+            "skipped",
+            caller,
+            include_bytes!("tests/large.scip").as_slice(),
+            2,
+        ),
+        ("copies", packages, other, 2),
+        (
+            "unique",
+            packages,
+            include_bytes!("tests/unique.scip").as_slice(),
+            1,
+        ),
+    ] {
+        let f = Fixture::new(&[]);
+        let root = f.dir.path().canonicalize()?.join("source");
+        let scope = root.to_str().unwrap();
+        let nested = matches!(case, "copies" | "unique");
+        let implementation = case == "resolved";
+        let api = if implementation { "api.ts" } else { "api.d.ts" };
+        let local = if nested {
+            format!("lib/{api}")
+        } else {
+            api.into()
+        };
+        let import = if nested { "lib/api" } else { "api" };
+        let function = |arg: &str, ty: &str| {
+            if implementation {
+                format!("export function choose({arg}: {ty}): {ty} {{ return {arg}; }}\n")
+            } else {
+                format!("export declare function choose({arg}: {ty}): {ty};\n")
+            }
+        };
+        fs::write(
+            root.join("main.ts"),
+            format!(
+                "import {{choose}} from './{import}';\nchoose('hello');\nexport const ours = 1;\n"
+            ),
+        )?;
+        if nested {
+            fs::create_dir(root.join("lib"))?;
+        }
+        // The producer omits the padded file with --max-file-byte-size 1kb.
+        let mut string = function("s", "string");
+        if !nested {
+            string.push_str(&format!(
+                "//{}\n",
+                "x".repeat(if case == "unparsed" { 1_100_000 } else { 1400 })
+            ));
+        }
+        fs::write(root.join(&local), string)?;
+        if case != "unique" {
+            fs::create_dir(root.join("b"))?;
+            fs::write(
+                root.join("b/main.ts"),
+                "import {choose} from './api';\nchoose(1);\n",
+            )?;
+            let mut body = format!("// header\n{}", function("n", "number"));
+            if case == "overloads" {
+                body.push_str(&function("s", "boolean"));
+            }
+            // Exported with --max-file-byte-size 4mb, skipped on import.
+            if case == "skipped" {
+                body.push_str(&format!("//{}\n", "x".repeat(2_100_000)));
+            }
+            fs::write(root.join("b").join(api), body)?;
+        }
+        let index = f.dir.path().join("source.scip");
+        fs::write(&index, a)?;
+        let nav = Navigation::open(&f, index.clone(), None, "main.ts").await?;
+        let before = nav.refreshed("head").await?;
+        fs::write(&index, b)?;
+        for language in if case == "copies" {
+            vec!["go", "python"]
+        } else {
+            vec!["go"]
+        } {
+            nav.api
+                .change_index(
+                    scope.into(),
+                    "WORKTREE".into(),
+                    Some(index.clone()),
+                    Some(language),
+                )
+                .await?;
+            let page = nav.refreshed("head").await?;
+            assert_ne!(page["attachment"], before["attachment"]);
+            let point = nav.point("head", "definition", 2, 1).await?;
+            let refs = nav.point("head", "references", 2, 1).await?;
+            assert_eq!(refs["answer"]["badge"], "scip_uses");
+            let answer = &point["answer"];
+            assert_eq!(&link(&page, 2, 1)["answer"], answer, "{case}");
+            if case == "unparsed" {
+                assert_eq!(point["incomplete"], true);
+                assert_eq!(answer["kind"], "matches", "{point}");
+                assert_eq!(answer["targets"].as_array().unwrap().len(), 1);
+            } else if count == 1 {
+                assert_eq!(answer["kind"], "jump", "{case} {point}");
+                assert_eq!(answer["target"]["path"], local);
+                assert_eq!(answer["badge"], "scip");
+            } else {
+                assert_eq!(answer["kind"], "matches", "{case} {point}");
+                let targets = answer["targets"].as_array().unwrap();
+                assert_eq!(targets.len(), count, "{case} {point}");
+                assert!(
+                    targets.iter().any(|t| t["path"] == local && t["line"] == 1),
+                    "{point}"
+                );
+                assert!(
+                    targets.iter().any(|t| t["path"] == format!("b/{api}")
+                        && if case == "skipped" {
+                            t["signature"].to_string().contains("too large")
+                        } else {
+                            t["line"] == 2
+                        }),
+                    "{point}"
+                );
+            }
+        }
+        nav.api.shutdown().await;
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_index_distinct_columns_on_one_line() -> Result<()> {
+    let key = "test npm lib 1.0 find().";
+    let f = Fixture::new(&[("main.ts", "find()"), ("lib.ts", "`find` find")]);
+    f.export(
+        &[
+            doc("main.ts", vec![record(key, false, &[0, 0, 4])]),
+            doc("lib.ts", vec![record(key, true, &[0, 1, 5])]),
+        ],
+        Some("scip-typescript"),
+    )?;
+    // Include just the opening or closing backtick. Changing either
+    // endpoint alone must distinguish two declarations on the same line.
+    let ranges = [[0, 0, 5], [0, 1, 6], [0, 7, 11]];
+    let sites = ranges.iter().map(|r| record(key, true, r)).collect();
+    f.export(&[doc("lib.ts", sites)], Some("scip-python"))?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let both: Vec<_> = dbs.iter().collect();
+    let file = File::at(&both, "main.ts", None).unwrap();
+    let Answer::Matches { targets, .. } = file.lookup(1, 1, false, 0).unwrap().1 else {
+        panic!("different columns collapsed")
+    };
+    assert_eq!(
+        targets.iter().map(|t| t.span.columns).collect::<Vec<_>>(),
+        [[2, 5], [1, 5], [2, 6], [8, 11]]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_index_stale_declaration_leaves_the_cached_choices() -> Result<()> {
+    let f = Fixture::new(&[
+        ("main.ts", "find();"),
+        ("lib.ts", "function find() {}"),
+        ("lib.py", "def find(): pass"),
+        ("pyproject.toml", ""),
+    ]);
+    let key = "test npm lib 1.0 find().";
+    let nav = Navigation::attach(
+        &f,
+        &[
+            doc("main.ts", vec![record(key, false, &[0, 0, 4])]),
+            doc("lib.ts", vec![record(key, true, &[0, 9, 13])]),
+        ],
+        None,
+        &[],
+    )
+    .await?;
+    let dir = f.dir.path().canonicalize()?;
+    let root = dir.join("source");
+    let env = dir.join("venv");
+    let packages = env.join("lib/python3.12/site-packages");
+    fs::create_dir_all(&packages)?;
+    let pth = packages.join("library.pth");
+    fs::write(&pth, "original")?;
+    let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
+    inputs.built.resolution.capture(
+        &root,
+        "python",
+        &[("VIRTUAL_ENV".into(), env.display().to_string())],
+    )?;
+    let file = f.write_index(
+        &[doc("lib.py", vec![record(key, true, &[0, 4, 8])])],
+        Some("scip-python"),
+        &[],
+    )?;
+    nav.api
+        .attach_built(root.to_str().unwrap().into(), file, inputs)
+        .await?;
+    let both = nav.refreshed("head").await?;
+    assert_eq!(
+        link(&both, 1, 1)["answer"]["targets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    fs::write(&pth, "changed")?;
+    let single = nav.refreshed("head").await?;
+    assert_ne!(single["attachment"], both["attachment"]);
+    assert_eq!(link(&single, 1, 1)["answer"]["target"]["path"], "lib.ts");
+    fs::write(&pth, "original")?;
+    assert_eq!(nav.refreshed("head").await?, both);
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn cross_index_legacy_globals_and_private_names() -> Result<()> {
+    let key = "test npm lib 1 find().";
+    let f = Fixture::new(&[
+        ("owner.ts", "find"),
+        ("other.ts", "find"),
+        ("private.ts", "x"),
+    ]);
+    f.export(
+        &[
+            doc("owner.ts", vec![record(key, true, &[0, 0, 4])]),
+            doc("private.ts", vec![record("local 0", true, &[0, 0, 1])]),
+        ],
+        Some("scip-typescript"),
+    )?;
+    f.export(
+        &[doc("other.ts", vec![record(key, true, &[0, 0, 4])])],
+        Some("scip-python"),
+    )?;
+    let base = path(f.dir.path(), "project", &f.snapshot);
+    let other = base.with_extension("python.sqlite");
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let mut keys = vec![];
+    dbs[0]
+        .reader
+        .lock()
+        .unwrap()
+        .load("owner.ts", None, false, &mut keys)?;
+    assert!(keys.is_empty());
+    drop(dbs);
+    // A private name must not query any sites from an unrelated export.
+    Connection::open(&other)?.execute_batch("DROP TABLE sites")?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    assert!(File::at(&[&dbs[0], &dbs[1]], "private.ts", None).is_some());
+    drop(dbs);
+    Connection::open(&other)?.execute_batch("DROP TABLE globals")?;
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let both = [&dbs[0], &dbs[1]];
+    let file = File::at(&both, "owner.ts", None).unwrap();
+    let (span, mut answer) = file.lookup(1, 1, false, 0).unwrap();
+    let parser = Index::default();
+    assert!(!file.reconcile("owner.ts", span, &mut answer, &parser, true));
+    assert!(matches!(answer, Answer::Jump { .. }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn different_spans_in_parser_and_scip_answers() -> Result<()> {
+    let f = Fixture::new(&[
+        ("main.ts", "find();\nfindMore();\nfunction findMore() {}"),
+        (
+            "one.d.ts",
+            "declare function find(): void; declare function find(s:string): void;",
+        ),
+        ("two.d.ts", "declare function find(n:number): void;"),
+    ]);
+    let key = "test npm lib 1 find().";
+    let nav = Navigation::attach(
+        &f,
+        &[doc(
+            "main.ts",
+            vec![
+                record(key, false, &[0, 0, 4]),
+                record(key, false, &[1, 0, 4]),
+            ],
+        )],
+        None,
+        &[],
+    )
+    .await?;
+    let root = f.dir.path().canonicalize()?.join("source");
+    let b = f.write_index(
+        &[doc("one.d.ts", vec![record(key, true, &[0, 17, 21])])],
+        Some("scip-go"),
+        &[],
+    )?;
+    nav.api
+        .change_index(
+            root.to_str().unwrap().into(),
+            "WORKTREE".into(),
+            Some(b),
+            None,
+        )
+        .await?;
+    let page = nav.refreshed("head").await?;
+    let first = &link(&page, 1, 1)["answer"];
+    assert_eq!(first["targets"].as_array().unwrap().len(), 3, "{first}");
+    // Only the prefix of findMore has a SCIP occurrence. Don't add the
+    // parser's definition of the longer token to that occurrence.
+    let prefix = &link(&page, 2, 1)["answer"];
+    assert_eq!(prefix["targets"].as_array().unwrap().len(), 1, "{prefix}");
+    assert_eq!(prefix["targets"][0]["path"], "one.d.ts");
+    nav.api.shutdown().await;
     Ok(())
 }

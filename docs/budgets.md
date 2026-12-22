@@ -32,6 +32,12 @@ milliseconds unless a row says otherwise.
 | Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | 2026-12-13, a77cdb08 |
 
 - Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
+- Cross-index definitions (2026-12-22, #656). In a Linux release build under a
+  three-core, 9 GB cap, two alternating TypeScript files each called 5,000 distinct
+  qualified names. With two current indexes, resolving and encoding all links took
+  8.85 / 9.23 / 9.45 ms, and with four it took 10.60 / 11.86 / 16.49 ms (median /
+  p95 / max over 60 requests after six warmups, excluding transport). The other
+  indexes had unrelated symbols. On f008dd8e the medians were 5.47 and 5.53 ms.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60
   warm requests. MCP `list_indexers` took 12.82 / 36.05 / 44.42 ms over 30 calls.

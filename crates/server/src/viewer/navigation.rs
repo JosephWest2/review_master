@@ -264,7 +264,7 @@ impl Subject {
         if matches!(req.action, Action::Links) {
             return links(side, &db, &req.path, req.offset);
         }
-        let attachment = identity(&db);
+        let attachment = scip::identity(&db);
         let (Some(line @ 1..), Some(column @ 1..)) = (req.line, req.column) else {
             return Err(invalid("Expected a positive line and column"));
         };
@@ -281,9 +281,9 @@ impl Subject {
                 "answer": answer,
             }))
         };
-        if let Some((span, mut answer, exact, incomplete)) = semantic
-            .as_ref()
-            .and_then(|file| file.page(line, column, uses, req.offset))
+        if let Some(file) = &semantic
+            && let Some((span, mut answer, exact, incomplete)) =
+                file.page(line, column, uses, req.offset)
         {
             // The export's uses are exact in the files it holds. Uses in the
             // others, such as skipped files, follow from the parser.
@@ -319,8 +319,10 @@ impl Subject {
                     return parser_response(Some(span.columns), local);
                 }
             }
-            // The parser may still find a local destination for this use.
-            // Attached definitions and exact use lists are already final.
+            // A foreign declaration can still conflict with a local parser answer.
+            if !uses && file.reconcile(&req.path, span, &mut answer, &index, pending) {
+                return parser_response(Some(span.columns), answer);
+            }
             let pending = pending && external;
             return json(serde_json::json!({
                 "pending": pending,
@@ -398,8 +400,8 @@ enum Entry<'a> {
     External(Identifier<'a>, Link<'a>),
 }
 
-// Merge before resolving syntax. Only an external answer on the same
-// name needs a parser lookup. Attached definitions always take precedence.
+// Merge before resolving syntax. Resolve external answers on the same name
+// here and check shared definitions against the parser before sending them.
 fn merged<'a>(
     syntax: impl Iterator<Item = Identifier<'a>>,
     semantic: impl Iterator<Item = Link<'a>>,
@@ -436,15 +438,6 @@ fn merged<'a>(
 // The choices a hover card lists before its count.
 const PREVIEW: usize = 5;
 
-fn identity(dbs: &[&scip::Database]) -> Option<String> {
-    (!dbs.is_empty()).then(|| {
-        dbs.iter()
-            .map(|db| db.id.as_str())
-            .collect::<Vec<_>>()
-            .join(":")
-    })
-}
-
 fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Result<Vec<u8>> {
     let pending = !side.done.load(Ordering::Acquire);
     let semantic = scip::File::at(db, path, None).filter(|f| f.links().next().is_some());
@@ -472,7 +465,16 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
         }
         let count = lists.answers().len();
         let mut link = match entry {
-            Entry::Ready(link) => link,
+            Entry::Ready(mut link) => {
+                semantic.as_ref().unwrap().reconcile(
+                    path,
+                    link.span,
+                    &mut link.answer,
+                    &index,
+                    pending,
+                );
+                link
+            }
             Entry::Syntax(id) => id.preload(&mut lists),
             Entry::External(id, link) => {
                 // Only a ranked list can hold the declaration a stale or
@@ -541,7 +543,7 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
         format!(
             "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
             semantic.is_some(),
-            serde_json::json!(identity(db)),
+            serde_json::json!(scip::identity(db)),
             pending || index.incomplete,
             serde_json::json!(next)
         )

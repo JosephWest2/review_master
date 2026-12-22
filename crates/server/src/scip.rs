@@ -252,9 +252,11 @@ struct Symbol {
     help: String,
     origin: String,
     owner: Option<String>,
+    shared: bool,
     definitions: Vec<Definition>,
 }
 struct Definition {
+    source: Option<usize>,
     file: usize,
     span: Span,
     declaration: Option<Box<str>>,
@@ -407,10 +409,13 @@ impl Database {
             .is_ok_and(|i| !self.paths[i].2)
     }
 
-    pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
-        let mut reader = self.reader.lock().unwrap();
+    fn load(&self, path: &str, line: Option<u32>, dbs: &[&Self]) -> rusqlite::Result<File<'_>> {
+        // Source slots refer to this exact ordered set of current indexes.
+        let ids = identity(dbs).unwrap_or_default();
+        let cache = format!("{path}\0{ids}");
+        let reader = self.reader.lock().unwrap();
         if let Some((cached, data)) = &reader.last
-            && cached == path
+            && cached == &cache
         {
             return Ok(File {
                 db: self,
@@ -418,15 +423,66 @@ impl Database {
                 data: data.clone(),
             });
         }
-        let data = Arc::new(reader.load(path, line)?);
+        let mut keys = Vec::new();
+        let mut data = reader.load(path, line, dbs.len() > 1, &mut keys)?;
+        drop(reader); // Never lock two index readers together.
+        if !keys.is_empty() {
+            for (slot, &db) in dbs.iter().enumerate() {
+                if !std::ptr::eq(db, self) {
+                    self.extend(&mut data, &keys, dbs, slot)?;
+                }
+            }
+        }
+        let data = Arc::new(data);
         if line.is_none() && data.bytes() <= 8 << 20 {
-            reader.last = Some((path.to_owned(), data.clone()));
+            self.reader.lock().unwrap().last = Some((cache, data.clone()));
         }
         Ok(File {
             db: self,
             data,
             indexes: &[],
         })
+    }
+
+    fn extend(
+        &self,
+        data: &mut Contents,
+        keys: &[(usize, String)],
+        dbs: &[&Self],
+        slot: usize,
+    ) -> rusqlite::Result<()> {
+        let db = dbs[slot];
+        let reader = db.reader.lock().unwrap();
+        if !reader.conn.table_exists(None, "globals")? {
+            return Ok(()); // Older exports have only private IDs.
+        }
+        let mut query = reader.conn.prepare_cached(
+            "SELECT max(line,1),col,last,file,coalesce(preview,'Defined in this file · too large to index')
+             FROM sites LEFT JOIN excerpts USING(file,line)
+             WHERE sym=(SELECT id FROM globals WHERE symbol=?) AND def=1 ORDER BY file,line,col LIMIT 65")?;
+        for (id, key) in keys {
+            let info = data.symbols.get_mut(id).unwrap();
+            let mut rows = query.query([key])?;
+            let defs = &mut info.definitions;
+            while defs.len() <= LIMIT
+                && let Some(row) = rows.next()?
+            {
+                info.shared = true;
+                let (file, span) = (row.get::<_, usize>(3)?, span(row)?);
+                if !defs.iter().any(|d| {
+                    let source = d.source.map_or(self, |i| dbs[i]);
+                    d.span == span && source.paths[d.file].0 == db.paths[file].0
+                }) {
+                    defs.push(Definition {
+                        source: Some(slot),
+                        file,
+                        span,
+                        declaration: row.get(4)?,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -460,7 +516,13 @@ impl Contents {
 }
 
 impl ReaderState {
-    fn load(&self, path: &str, line: Option<u32>) -> rusqlite::Result<Contents> {
+    fn load(
+        &self,
+        path: &str,
+        line: Option<u32>,
+        join: bool,
+        keys: &mut Vec<(usize, String)>,
+    ) -> rusqlite::Result<Contents> {
         let conn = &self.conn;
         let mut sites = Vec::new();
         let mut symbols = HashMap::new();
@@ -470,7 +532,11 @@ impl ReaderState {
              ORDER BY line,col,last,sym",
         )?;
         let mut descriptions =
-            conn.prepare_cached("SELECT signature,help,origin,owner FROM symbols WHERE id=?1")?;
+            conn.prepare_cached(if join && conn.table_exists(None, "globals")? {
+                "SELECT signature,help,origin,owner,symbol FROM symbols LEFT JOIN globals USING(id) WHERE id=?1"
+            } else {
+                "SELECT signature,help,origin,owner,NULL FROM symbols WHERE id=?1"
+            })?;
         let mut definitions = conn.prepare_cached(
             "SELECT line,col,last,file FROM sites WHERE sym=?1 AND def=1
              ORDER BY file,line,col LIMIT 65",
@@ -500,13 +566,19 @@ impl ReaderState {
             }
             overlap = (line, end);
             if let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(site.sym) {
-                let (signature, help, origin, owner) = descriptions
-                    .query_row([site.sym], |row| {
+                let (signature, help, origin, owner) =
+                    descriptions.query_row([site.sym], |row| {
+                        if let Some(key) = row.get::<_, Option<String>>(4)?
+                            && display::name(&key).is_some_and(|name| name.qualified)
+                        {
+                            keys.push((site.sym, key));
+                        }
                         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
                     })?;
                 let mut definitions: Vec<_> = definitions
                     .query_map([site.sym], |row| {
                         Ok(Definition {
+                            source: None,
                             file: row.get(3)?,
                             span: span(row)?,
                             declaration: None,
@@ -531,6 +603,7 @@ impl ReaderState {
                     }
                 }
                 e.insert(Symbol {
+                    shared: false,
                     signature,
                     help,
                     origin,
@@ -561,6 +634,15 @@ impl Database {
     }
 }
 
+pub(crate) fn identity(dbs: &[&Database]) -> Option<String> {
+    (!dbs.is_empty()).then(|| {
+        dbs.iter()
+            .map(|db| db.id.as_str())
+            .collect::<Vec<_>>()
+            .join(":")
+    })
+}
+
 pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Database> {
     let mut owners = indexes.iter().copied().filter(|db| db.covers(path));
     let first = owners.next()?;
@@ -569,7 +651,7 @@ pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Data
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
-        let mut file = owner(indexes, path)?.file(path, line).ok()?;
+        let mut file = owner(indexes, path)?.load(path, line, indexes).ok()?;
         file.indexes = indexes;
         Some(file)
     }
@@ -578,6 +660,7 @@ impl<'db> File<'db> {
         let help = site.note.as_deref().unwrap_or(&info.help);
         let documentation = (!help.is_empty()).then_some(help);
         let signature = (!info.signature.is_empty()).then_some(info.signature.as_str());
+        let source = |d: &Definition| d.source.map_or(self.db, |i| self.indexes[i]);
         match info.definitions.as_slice() {
             [] => (!info.origin.is_empty() || documentation.is_some() || signature.is_some())
                 .then_some(Answer::External {
@@ -591,7 +674,7 @@ impl<'db> File<'db> {
                     signature: place.declaration.as_deref().or(signature),
                     documentation,
                     container: info.owner.as_deref(),
-                    ..self.db.location((place.file, place.span))
+                    ..source(place).location((place.file, place.span))
                 },
             }),
             choices => Some(Answer::Matches {
@@ -600,13 +683,81 @@ impl<'db> File<'db> {
                     .iter()
                     .take(LIMIT)
                     .map(|p| Location {
-                        signature: p.declaration.as_deref(),
-                        ..self.db.location((p.file, p.span))
+                        signature: p.declaration.as_deref().or(signature),
+                        ..source(p).location((p.file, p.span))
                     })
                     .collect(),
                 truncated: choices.len() > LIMIT,
             }),
         }
+    }
+
+    // A SCIP path is relative to a package, which can occur twice in a
+    // snapshot. Keep the parser's choices even when the owner called the
+    // symbol external. Never jump on a foreign row alone.
+    pub(crate) fn reconcile<'a>(
+        &self,
+        path: &str,
+        span: Span,
+        answer: &mut Answer<'a>,
+        index: &'a Index,
+        pending: bool,
+    ) -> bool {
+        let column = span.columns[0];
+        let site = self
+            .site(span.line, column)
+            .expect("SCIP answer has a source");
+        let info = &self.data.symbols[&site.sym];
+        if !info.shared {
+            return false;
+        }
+        let (mut targets, mut truncated) = match std::mem::replace(answer, Answer::None) {
+            Answer::Jump { target, .. } => (vec![target], false),
+            Answer::Matches {
+                targets, truncated, ..
+            } => (targets, truncated),
+            _ => unreachable!(),
+        };
+        let mut confirmed = info.definitions[0].source.is_none();
+        if index.name_span(path, span.line, column) == Some(span) {
+            let extra = match index.lookup(path, span.line, column) {
+                Answer::Jump { target, .. } => vec![target],
+                Answer::Matches {
+                    targets,
+                    truncated: more,
+                    ..
+                } => {
+                    truncated |= more;
+                    targets
+                }
+                _ => vec![],
+            };
+            for t in extra {
+                if targets.iter().any(|d| d.path == t.path && d.span == t.span) {
+                    // A skipped source can make an unrelated guess look unique.
+                    confirmed |= !index.incomplete;
+                } else {
+                    targets.push(t);
+                }
+            }
+        }
+        *answer = if confirmed && !pending && !truncated && targets.len() == 1 {
+            Answer::Jump {
+                badge: Badge::Scip,
+                target: targets.pop().unwrap(),
+            }
+        } else {
+            Answer::Matches {
+                badge: if pending {
+                    Badge::BestMatches
+                } else {
+                    Badge::Scip
+                },
+                targets,
+                truncated,
+            }
+        };
+        true
     }
 
     pub(crate) fn links(&self) -> impl Iterator<Item = Link<'_>> {

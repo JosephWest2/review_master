@@ -368,6 +368,18 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.equal(await card.locator(".provenance").textContent(), "Definition");
     assert.doesNotMatch(await card.textContent(), /\bSCIP\b/);
     assert.equal(await top(), before);
+    // Change only the second slot. The existing hover must track both IDs.
+    writeFileSync(
+      path,
+      Buffer.from(file("extra.ts", occurrence(0, 16, 20, "test npm example 1.0 find().", true))),
+    );
+    run("attach", "HEAD", path, "--language", "go");
+    rmSync(path);
+    await card.locator(".candidateRow").nth(1).waitFor();
+    assert.equal(await card.locator(".candidateRow").count(), 2);
+    run("detach", "HEAD", "--language", "go");
+    await card.locator(".candidateRow").first().waitFor({ state: "hidden" });
+    await card.filter({ hasText: "more.ts · 1" }).waitFor();
     await point(page, "obj.find", "find", "base");
     await card.locator(".candidateRow").first().waitFor();
     await attached.waitFor({ state: "hidden" });
