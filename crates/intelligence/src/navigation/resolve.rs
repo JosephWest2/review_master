@@ -1,4 +1,5 @@
 mod builtins;
+mod cpp;
 mod cs;
 mod exports;
 mod go;
@@ -554,6 +555,9 @@ impl Index {
             if let Some(result) = self.lexical(f, n, known) {
                 return result;
             }
+        }
+        if let Some(result) = self.cpp_namespace_member(f, n) {
+            return result;
         }
         self.ranked(f, n, known, expand, hint)
     }
@@ -1203,6 +1207,9 @@ impl Index {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };
+        // From a use that reaches a namespace member, the uses are those its
+        // own declaration lists.
+        let namespace = self.cpp_namespace_member(file, at).is_some();
         let local = target.as_ref().and_then(|t| {
             file.named(&at.name).find(|d| {
                 d.local
@@ -1242,6 +1249,7 @@ impl Index {
                 }
                 let site = &f.symbols.names[pos as usize];
                 if local.is_none()
+                    && !namespace
                     && target
                         .as_ref()
                         .and_then(|t| t.kind)
