@@ -3024,8 +3024,9 @@ export async function listsAtTheName(page, review, window) {
     await page.locator(".code:not(.split)").waitFor();
     // A list that took a card's place above or below the name keeps that
     // side through small scrolls while its first result still shows there.
-    await resize(1100, 800);
-    await page.waitForFunction(() => innerWidth === 1100);
+    // Keep the toolbar on one line so there is room to scroll toward the list.
+    await resize(1280, 840);
+    await page.waitForFunction(() => innerWidth === 1280);
     const long = file.locator("[data-side=head] .source").filter({ hasText: "tally(17)" });
     await long.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await page.mouse.move(10, 10);
