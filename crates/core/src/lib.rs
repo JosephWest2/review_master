@@ -335,12 +335,23 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS scopes(name TEXT PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS review_flags(
+           review INTEGER PRIMARY KEY, revision INTEGER NOT NULL,
+           FOREIGN KEY(review,revision) REFERENCES responses ON DELETE CASCADE);
          CREATE TABLE IF NOT EXISTS browsers(
            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
            paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
          CREATE INDEX IF NOT EXISTS browser_expiry ON browsers(expires);
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
+    )?;
+    // The first pairing survives revocation and expiry. Backfill its public
+    // identifier for stores paired before pairing events included a nonce.
+    tx.execute(
+        "UPDATE events SET data=json_set(data,'$.nonce',hex(randomblob(16)))
+         WHERE seq=(SELECT min(seq) FROM events WHERE review IS NULL AND scope='' AND name='browser.paired')
+         AND data->>'nonce' IS NULL",
+        [],
     )?;
     tx.commit()?;
     Ok(())

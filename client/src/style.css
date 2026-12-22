@@ -241,6 +241,19 @@ header {
   padding: 0 0.65rem;
   border-color: var(--edge);
 }
+.brand.btn:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--strong);
+}
+.arrivals {
+  min-width: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 1rem;
+  background: var(--blue);
+  color: var(--paper);
+  font-size: 0.8rem;
+  line-height: 1.25rem;
+}
 .badge {
   text-transform: uppercase;
   font-size: 0.78rem;
@@ -699,6 +712,10 @@ main {
 }
 :where(.cell.range) .number:first-child {
   box-shadow: inset 4px 0 var(--amber);
+}
+.cell.currentRange .sign {
+  box-shadow: inset -5px 0 var(--blue);
+  background: color-mix(in srgb, var(--blue) 15%, transparent);
 }
 .source {
   display: block;
@@ -1180,6 +1197,12 @@ textarea {
 }
 .entry:hover {
   background: var(--raised);
+}
+.reviewFlag {
+  color: var(--amber);
+}
+.entry button.reviewFlag svg {
+  fill: currentColor;
 }
 .resolve {
   color: var(--muted);
