@@ -498,16 +498,19 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
             }
             // Send what the hover card shows. Pinning a longer list asks for
             // the whole of it, so every reader is not sent every choice.
-            let mut new =
-                serde_json::to_value(new).map_err(|_| invalid("Cannot encode candidates"))?;
-            if let Some(targets) = new.get_mut("targets").and_then(|t| t.as_array_mut())
-                && targets.len() > PREVIEW
-            {
-                let total = targets.len();
-                targets.truncate(PREVIEW);
-                new["total"] = total.into();
-                new["preview"] = true.into();
-            }
+            let new = match new {
+                Answer::Matches {
+                    badge,
+                    targets,
+                    truncated,
+                } if targets.len() > PREVIEW => {
+                    serde_json::json!({
+                        "kind": "matches", "badge": badge, "truncated": truncated,
+                        "targets": &targets[..PREVIEW], "total": targets.len(), "preview": true,
+                    })
+                }
+                _ => serde_json::to_value(new).map_err(|_| invalid("Cannot encode candidates"))?,
+            };
             serde_json::to_writer(&mut choices, &new)
                 .map_err(|_| invalid("Cannot encode candidates"))?;
         }

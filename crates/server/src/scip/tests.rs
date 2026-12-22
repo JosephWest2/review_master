@@ -578,6 +578,59 @@ fn a_bare_local_reference_leaves_both_commands_to_the_parser() {
 }
 
 #[test]
+fn repeated_dependency_links_do_not_query_each_parser_candidate() {
+    let source = format!("fn run() {{}}\n{}", "run();\n".repeat(128));
+    let f = Fixture::new(&[("main.rs", &source)]);
+    let external = "rust-analyzer cargo dep 1 run().";
+    let local = "rust-analyzer cargo app 1 run().";
+    let mut main = doc(
+        "main.rs",
+        (1..=128)
+            .map(|line| {
+                record(
+                    if line == 1 { local } else { external },
+                    false,
+                    &[line, 0, 3],
+                )
+            })
+            .collect(),
+    );
+    // A partial export knows this package but omits the declaration.
+    main.symbols.push(wire::Symbol {
+        symbol: local.into(),
+        ..Default::default()
+    });
+    f.attach(&[main]).unwrap();
+    let db = f.open();
+    let file = db.file("main.rs", None).unwrap();
+    let index = std::sync::RwLock::new(Index::default());
+    crate::navigation::Blobs::default()
+        .build(&f.reader, &f.snapshot, &Default::default(), &index, || {
+            false
+        })
+        .unwrap();
+    let index = index.read().unwrap();
+    let target = db.location((
+        0,
+        Span {
+            line: 1,
+            columns: [4, 6],
+        },
+    ));
+    assert_eq!(file.links().count(), 128);
+    for link in file.links() {
+        assert_eq!(
+            file.can_define(link.span, &index, &target),
+            link.span.line == 2
+        );
+    }
+    let reader = db.reader.lock().unwrap();
+    let query = reader.conn.prepare_cached(CHECK_TARGET).unwrap();
+    assert_eq!(query.get_status(rusqlite::StatementStatus::Run), 1);
+    assert_eq!(query.get_status(rusqlite::StatementStatus::RePrepare), 0);
+}
+
+#[test]
 fn bare_library_symbols_verify_the_name_in_the_saved_source() {
     let f = Fixture::new(&[("src.rs", "map()\nzip()\n")]);
     let id = "rust-analyzer cargo core 1.0 option/impl#[`Option<T>`]map().";
