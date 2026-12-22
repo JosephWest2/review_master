@@ -427,6 +427,7 @@ impl Builds {
                 .envs(environment.iter().map(|(k, v)| (k, v)));
         };
         configure(&mut command);
+        let work;
         match recipe.language {
             "go" => {
                 // scip-go can exit successfully with unresolved packages.
@@ -449,6 +450,9 @@ impl Builds {
                     if !ok {
                         return Err(Outcome::Failed(format!("Go setup failed. {}", log.tail())));
                     }
+                    if !args.contains(&"-json") {
+                        return Ok(Value::Null);
+                    }
                     serde_json::from_reader(out.reopen()?)
                         .map_err(|e| Outcome::Failed(e.to_string()))
                 };
@@ -462,6 +466,45 @@ impl Builds {
                 let mut check = tokio::process::Command::new("go");
                 offline(&mut check);
                 offline(&mut command);
+                // Even readonly go list writes go.work.sum beside the workspace.
+                let file = info["GOWORK"].as_str().unwrap_or_default();
+                if !file.is_empty() && file != "off" {
+                    work = tempfile::tempdir_in(output.parent().unwrap())?;
+                    let copy = work.path().join("go.work");
+                    let dest = copy
+                        .to_str()
+                        .ok_or_else(|| Outcome::Failed("Expected UTF-8".into()))?;
+                    let base = Path::new(file).parent().unwrap();
+                    std::fs::copy(file, &copy)?;
+                    let sum = PathBuf::from(format!("{file}.sum"));
+                    resolution.record(sum.clone())?;
+                    if sum.exists() {
+                        std::fs::copy(sum, work.path().join("go.work.sum"))?;
+                    }
+                    let vendor = base.join("vendor");
+                    resolution.record(vendor.join("modules.txt"))?;
+                    if vendor.is_dir() {
+                        std::os::unix::fs::symlink(vendor, work.path().join("vendor"))?;
+                    }
+                    let spec = go(&["work", "edit", "-json", dest]).await?;
+                    let edits = relocate(&spec, base)?;
+                    if !edits.is_empty() {
+                        let mut args = vec!["work", "edit"];
+                        args.extend(edits.iter().map(String::as_str));
+                        args.push(dest);
+                        go(&args).await?;
+                    }
+                    command.env("GOWORK", dest);
+                    check.env("GOWORK", dest);
+                } else {
+                    let flags = info["GOFLAGS"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace("-mod=mod", "-mod=readonly");
+                    for cmd in [&mut check, &mut command] {
+                        cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
+                    }
+                }
                 check
                     .args(["list", "-deps", "-test", "./..."])
                     .stdout(Stdio::null());
@@ -646,6 +689,39 @@ impl Builds {
         }
         Ok((status.success(), log))
     }
+}
+
+// Let Go parse and rewrite the workspace, preserving its other directives.
+fn relocate(spec: &Value, base: &Path) -> std::io::Result<Vec<String>> {
+    let mut edits = vec![];
+    for entry in spec["Use"].as_array().into_iter().flatten() {
+        if let Some(path) = entry["DiskPath"]
+            .as_str()
+            .filter(|p| Path::new(p).is_relative())
+        {
+            edits.push(format!("-dropuse={path}"));
+            // Go compares module roots literally, including a trailing "/.".
+            let absolute = base.join(path).canonicalize()?;
+            edits.push(format!("-use={}", absolute.display()));
+        }
+    }
+    for entry in spec["Replace"].as_array().into_iter().flatten() {
+        let new = &entry["New"];
+        if new["Version"].is_null()
+            && let Some(path) = new["Path"].as_str().filter(|p| Path::new(p).is_relative())
+        {
+            let old = &entry["Old"];
+            let version = old["Version"]
+                .as_str()
+                .map_or(String::new(), |v| format!("@{v}"));
+            edits.push(format!(
+                "-replace={}{version}={}",
+                old["Path"].as_str().unwrap(),
+                base.join(path).display()
+            ));
+        }
+    }
+    Ok(edits)
 }
 
 fn private_config(output: &Path, value: Value) -> Result<tempfile::NamedTempFile, Outcome> {

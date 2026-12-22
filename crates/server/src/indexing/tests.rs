@@ -901,3 +901,151 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn go_workspace_keeps_checksum_writes_out_of_the_checkout() -> anyhow::Result<()> {
+    use crate::operations::Action;
+    use std::{fs, process::Command};
+    let recipe = super::recipe("go").unwrap();
+    let Some(platform) = recipe.platform() else {
+        return Ok(());
+    };
+    let data = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let repo = root.to_str().unwrap().to_owned();
+    fs::write(
+        root.join("go.mod"),
+        "module example.org/demo\n\ngo 1.23\nrequire github.com/google/uuid v1.6.0\n",
+    )?;
+    fs::write(
+        root.join("a.go"),
+        "package demo\nimport \"github.com/google/uuid\"\nvar ID = uuid.New()\n",
+    )?;
+    fs::write(
+        root.join("go.work"),
+        "go 1.23\nuse .\nreplace example.org/other => \"../local path\"\n",
+    )?;
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8(o.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "workspace"]);
+    // A local Go stand-in models offline package loading and its checksum
+    // write. Both commands must see exactly the same relocated workspace.
+    let go = data.path().join("go");
+    fs::write(
+        &go,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+env)
+    if test -f "${PATH%%:*}/plain"; then
+        echo '{"GOWORK":"","GOFLAGS":"-mod=mod"}'
+    else
+        printf '{"GOWORK":"%s/go.work"}' "$PWD"
+    fi ;;
+work)
+    if test -e "${PATH%%:*}/bad"; then
+        echo '{}'
+        echo 'invalid workspace' >&2
+        exit 1
+    fi
+    if test "$3" = -json; then
+        test "$4" != "$PWD/go.work"
+        echo '{"Use":[{"DiskPath":"."}],"Replace":[{"Old":{"Path":"example.org/other"},"New":{"Path":"../local path"}}]}'
+    else
+        test "$3" = -dropuse=.
+        test "$4" = "-use=$PWD"
+        test "$5" = "-replace=example.org/other=$PWD/../local path"
+        echo relocated > "$6"
+    fi ;;
+list)
+    echo called > "${PATH%%:*}/list"
+    if test "$GOWORK" = off; then
+        test "$GOFLAGS" = -mod=readonly
+        echo "missing go.sum entry for module providing package github.com/google/uuid" >&2
+        exit 1
+    fi
+    test "$GOWORK" != "$PWD/go.work"
+    read line < "$GOWORK"
+    test "$line" = relocated
+    echo checksum > "$GOWORK.sum"
+    echo "$GOWORK" > "${PATH%%:*}/work" ;;
+*) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755))?;
+    fs::write(
+        data.path().join("fixture"),
+        b"\x12\x18\x0a\x04a.go\x12\x10\x0a\x03\0\x08\x0c\x12\x07local 1\x18\x01",
+    )?;
+    let (url, hash) = tar_pin(
+        "scip-go",
+        br#"#!/bin/sh
+set -eu
+read file < "${PATH%%:*}/work"
+test "$GOWORK" = "$file"
+test -s "$GOWORK.sum"
+/bin/cp "${PATH%%:*}/fixture" "$3"
+"#,
+    );
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+    api.settings.execute(Action::Change,"test".into(),None,json!({"changes":[{"key":"index.go","value":{"url":url,"version":"1","sha256":{(platform):hash}}}]})).await?;
+    let run = async || -> anyhow::Result<Value> {
+        api.indexing(
+            Action::BuildIndex,
+            repo.clone(),
+            json!({"environment":{"PATH":data.path()}}),
+        )
+        .await?;
+        Ok(api
+            .indexing(Action::ListIndexers, repo.clone(), json!({"wait":true}))
+            .await?["builds"][0]
+            .clone())
+    };
+    fs::write(data.path().join("bad"), "")?;
+    let bad = run().await?;
+    assert_eq!(bad["state"], "failed");
+    assert!(bad["error"].as_str().unwrap().contains("invalid workspace"));
+    assert!(!data.path().join("list").exists());
+    fs::remove_file(data.path().join("bad"))?;
+    fs::write(data.path().join("plain"), "")?;
+    let missing = run().await?;
+    assert!(
+        missing["missing"].as_str().unwrap_or("").contains("go.sum"),
+        "{missing}"
+    );
+    assert!(
+        missing["supply"]
+            .as_str()
+            .unwrap()
+            .contains("go mod download all")
+    );
+    fs::remove_file(data.path().join("plain"))?;
+    let built = run().await?;
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert!(!Path::new(fs::read_to_string(data.path().join("work"))?.trim()).exists());
+    fs::write(root.join("go.work.sum"), "new checksum")?;
+    let stale = api.indexing(Action::ListIndexers, repo, json!({})).await?;
+    assert_eq!(stale["builds"][0]["state"], "stale");
+    api.shutdown().await;
+    Ok(())
+}

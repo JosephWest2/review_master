@@ -193,6 +193,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   One index fits a snapshot. [Choose the language](agents.md#which-operations-are-where)
   or let Review Master pick it.
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
+  Go workspace checksum writes go to a private copy. For missing module checksums, run
+  `go mod download all` in the module to populate `go.sum`, then build again.
   Install the project's JavaScript packages or activate its Python environment for names
   from dependencies. The result says what was missing and how to retry. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.

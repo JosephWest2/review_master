@@ -100,6 +100,11 @@ pub(super) const GO: Recipe = Recipe {
     }],
     causes: &[
         Cause {
+            text: "missing go.sum entry",
+            missing: "a go.sum entry for a required Go module",
+            supply: "Run go mod download all in the module and build again.",
+        },
+        Cause {
             text: "requires go",
             missing: "the Go version required by go.mod",
             supply: "Put that Go toolchain on PATH and build again.",
