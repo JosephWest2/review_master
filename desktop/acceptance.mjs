@@ -315,10 +315,19 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.deepEqual([event.revision, event.option.id, event.note], [revision, id, note]);
     return result.cursor;
   };
+  const reopen = async (id) => {
+    await button("Launcher").click();
+    await find(".entry button").filter({ hasText: submission.title }).click();
+    await find(`.reading .item.current[data-item="${id}"]`).waitFor();
+    await find(`.file.current[data-path="${items.find((item) => item.id === id).path}"]`).waitFor();
+  };
   await check("call");
   await progress(2);
+  await reopen("expected");
   await check("expected");
   await progress(3);
+  await reopen("call");
+  await item("offset").locator(".itemLink").click();
   await respond("Request changes", "Withdraw this request.");
   await find(".top .hold button").click();
   await find(".top .answer").first().waitFor();
@@ -326,10 +335,17 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Keep both real deliveries short on CI. The first undo used the full default.
   cli("config", "set", "review.undo_ms=1500");
   await respond("Request changes", "Fix the offset.");
+  await find(".top .hold").waitFor();
+  await page.goBack();
+  await find('.reading .item.current[data-item="call"]').waitFor();
   const cursor = delivered(feedback.cursor, 1, "adjust", "Fix the offset.");
   gate(head, 1, false);
   await find(".top .response").filter({ hasText: "Request changes" }).waitFor();
 
+  await find(".launcher").waitFor();
+  await page.keyboard.press("Escape");
+  await page.goForward();
+  await find('.reading .item.current[data-item="offset"]').waitFor();
   const revisedHead = commit(3);
   const revised = agent("revise", {
     review_id,
@@ -350,13 +366,14 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await progress(3);
   const message = "Ready. The offset is correct now.\nThe sample matches the new total.";
   await respond("Approve", message);
+  await find(".top .hold").waitFor();
+  await page.reload();
   delivered(cursor, 2, "ready", message);
   gate(revisedHead, 2, true);
   gate(revisedHead, 1, false);
   await find(".top .response").filter({ hasText: "Approve" }).waitFor();
 
   // 7. Reopen the resolved entry and inspect the earlier code and check-offs.
-  await button("Launcher").click();
   await find(".queue").getByText("No pending reviews").waitFor();
   await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
   const mode = page.getByLabel("Blocking filter");
