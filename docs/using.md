@@ -137,7 +137,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Right-click a name for *Where used* (`w`), even if there are no uses. On a selection or
   outside a name, the usual menu stays available. Clicking a selection clears it.
 - Middle-click a name to search this file (`f`) without pasting or starting autoscroll.
-  In Peek only middle-click search works.
+  In Peek, click or press `g` to follow a name in the excerpt. Right-click or press `w` for
+  its uses. The list follows the name as you scroll the excerpt. `Esc` closes the list first.
+  Middle-click still searches the file open in the reader. Drag to select and copy as usual.
 - Modifiers keep their usual actions, including Shift to extend a selection and Ctrl or Cmd
   to follow. Alt-double-click selects a word without following it.
 - Set `viewer.left_click`, `viewer.right_click` or `viewer.middle_click` to `definition`,

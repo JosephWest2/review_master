@@ -45,7 +45,14 @@ export function sourceRange(
   const code =
     line.querySelector(`[data-side=${side}] code`) ??
     (line.childElementCount === 1 ? line.querySelector("code") : null);
-  if (!code) return;
+  if (code) return codeRange(code, text, first, end);
+}
+export function codeRange(
+  code: Element,
+  text: string,
+  first?: number,
+  end?: number,
+) {
   const range = document.createRange();
   range.selectNodeContents(code);
   const boundary = (column: number, start: boolean) => {

@@ -1,4 +1,12 @@
-import { inkEdge, type Kept, type Pane, paneOf, placeCard } from "./popover";
+import {
+  inkEdge,
+  type Kept,
+  type Pane,
+  paneOf,
+  placeCard,
+  visibleInk,
+} from "./popover";
+import { codeRange } from "./selection";
 import type { Source, Viewer } from "./target";
 
 // Read all anchors and following boxes before moving the first panel.
@@ -52,6 +60,26 @@ export function placeNavigation(
   const canvas = surface?.querySelector<HTMLElement>(".canvas");
   const code = canvas?.querySelector<HTMLElement>(".code");
   if (!surface || !canvas || !code) return;
+  const peek =
+    source?.excerpt &&
+    surface.closest("main")?.querySelector<HTMLElement>(".peek");
+  const excerpt =
+    peek &&
+    peek.dataset.path === source?.path &&
+    peek.dataset.side === source?.side
+      ? peek.querySelector<HTMLElement>(".excerpt")
+      : undefined;
+  const nameRect = () => {
+    if (!source?.excerpt) return source && viewer()?.nameRect(source);
+    const node = excerpt?.querySelector(`[data-line="${source.line}"] code`);
+    if (!node || !excerpt?.isConnected) return;
+    const [start, end] = source.columns;
+    const range = codeRange(node, node.textContent ?? "", start, end + 1);
+    const ink = visibleInk(excerpt, range);
+    const box = excerpt.getBoundingClientRect();
+    if (ink.bottom > box.top && ink.top < box.top + excerpt.clientHeight)
+      return ink;
+  };
   let closed = false;
   const batch = groups.get(code) ?? group();
   groups.set(code, batch);
@@ -60,7 +88,7 @@ export function placeNavigation(
   const definition = panel.classList.contains("definitionPanel");
   // A card beside its name, or showing these choices, becomes the list in
   // place. A card above or below only showed what fit there.
-  const opening = pinned && source && viewer()?.nameRect(source);
+  const opening = pinned && nameRect();
   const arrow = panel.dataset.arrow;
   let kept: Kept | undefined =
     pinned &&
@@ -216,9 +244,11 @@ export function placeNavigation(
         panel,
         name,
         pane,
-        others.length
-          ? (_, __, right) => Math.max(right, ...others.map((r) => r.right))
-          : inkEdge(code, source?.side ?? "head"),
+        source?.excerpt
+          ? () => Infinity
+          : others.length
+            ? (_, __, right) => Math.max(right, ...others.map((r) => r.right))
+            : inkEdge(code, source?.side ?? "head"),
         {
           width,
           wide,
@@ -306,6 +336,11 @@ export function placeNavigation(
     others = rest;
     if (!source || !panel.isConnected) return () => {};
     const pane = paneOf(code, source.side);
+    if (excerpt?.isConnected) {
+      // Peek spans both columns. Use the space above it for the list.
+      const bounds = paneOf(excerpt, source.side);
+      Object.assign(pane, bounds, { top: pane.top });
+    }
     const shown =
       name?.width && name.bottom > pane.top && name.top < pane.bottom;
     if (shown && name.left !== lastX) {
@@ -334,7 +369,7 @@ export function placeNavigation(
     panel.style.visibility = code.clientHeight ? "" : "hidden";
     if (panel.style.visibility) return;
     panel.classList.toggle("short", short);
-    const seen = visible()(name);
+    const seen = source?.excerpt ? name : visible()(name);
     const layout = () => {
       if (shown && name && atName(name, pane)) docked = "";
       else dock(pane, seen);
@@ -400,7 +435,7 @@ export function placeNavigation(
     });
   };
   pins.set(panel, {
-    name: () => source && viewer()?.nameRect(source),
+    name: nameRect,
     measure,
   });
   place();
@@ -417,6 +452,11 @@ export function placeNavigation(
   observer.observe(code);
   // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
+  const scrollExcerpt = () => schedule();
+  if (excerpt) {
+    observer.observe(excerpt);
+    excerpt.addEventListener("scroll", scrollExcerpt);
+  }
   // Rows arriving can need another place. Place before they are painted.
   const rows = new MutationObserver(place);
   rows.observe(panel, { childList: true, subtree: true });
@@ -427,6 +467,7 @@ export function placeNavigation(
       closed = true;
       pins.delete(panel);
       schedule();
+      excerpt?.removeEventListener("scroll", scrollExcerpt);
       observer.disconnect();
       rows.disconnect();
       if (!pins.size) code.removeEventListener("scroll", schedule, true);

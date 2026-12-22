@@ -1,8 +1,8 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
-import type { Comparison, Interval, Side, Target } from "./api";
+import type { Comparison, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
-import type { Preview } from "./viewer/target";
+import type { Preview, Source } from "./viewer/target";
 
 export interface Location {
   target: Target;
@@ -27,7 +27,7 @@ export interface LocationList {
   usage?: string;
   definition?: string;
   attachment?: string | null;
-  source?: { path: string; side: Side; line: number; columns: Interval };
+  source?: Source;
   pending?: AbortController;
   more?: () => void;
   by?: string;
@@ -200,6 +200,7 @@ export function sameSource(
   return (
     a &&
     b &&
+    a.excerpt === b.excerpt &&
     a.path === b.path &&
     a.side === b.side &&
     a.line === b.line &&
