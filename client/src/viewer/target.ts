@@ -32,6 +32,7 @@ export interface Preview {
 }
 // A name a list was opened from, in the file it was opened in.
 export interface Source {
+  excerpt?: true;
   path: string;
   side: Side;
   line: number;

@@ -15,6 +15,7 @@ import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
+import type { followCode } from "./Follow";
 import {
   type Lists,
   type LocationList,
@@ -25,7 +26,8 @@ import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
 import { nameClicks, wordAt } from "./viewer/mouse";
-import { ordered, type Viewer } from "./viewer/target";
+import { codeRange } from "./viewer/selection";
+import { ordered, type Source, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
 interface PanelProps {
@@ -127,8 +129,10 @@ function declarationOf(card?: HTMLElement) {
   return copy;
 }
 
-function NavigationPanel(props: PanelProps) {
-  const l = props.locations;
+function NavigationPanel(
+  props: PanelProps & Pick<ReturnType<typeof followCode>, "anchor">,
+) {
+  const { locations: l, viewer } = props;
   // A preview lives outside the virtualized source. Hand the same node
   // to the result list so it survives jumping to another file, and keep
   // its declaration above the uses of that name.
@@ -190,10 +194,11 @@ function NavigationPanel(props: PanelProps) {
     </Show>,
   );
   const origin = createMemo(() => l.list()?.origin);
+  const anchor = createMemo(() => props.anchor(l.list()));
   let first = true;
   let last: LocationList["source"];
   createEffect(
-    on(origin, () => {
+    on([origin, anchor], ([, here]) => {
       const source = l.list()?.source;
       // Another list for the same name opens where this one is.
       const same = sameSource(source, last);
@@ -207,7 +212,7 @@ function NavigationPanel(props: PanelProps) {
         if (card !== panel) card?.remove();
       }
       first = false;
-      const position = placeNavigation(panel, props.viewer, source, pinned);
+      const position = placeNavigation(panel, viewer, source, !!here, pinned);
       pinned = undefined;
       if (!position) return;
       createEffect(
@@ -372,6 +377,7 @@ export function searchTools(
   compared: () => boolean,
   newOnly: () => boolean,
   locations: Lists,
+  { follow, anchor }: Pick<ReturnType<typeof followCode>, "follow" | "anchor">,
   source: () => void,
   fail: (e: unknown) => void,
 ) {
@@ -425,22 +431,38 @@ export function searchTools(
     // the base of a renamed file is its old path. Search reports an
     // unchanged line once, on the head side.
     const side = peek?.dataset.side;
+    const pathName = peek?.dataset.path;
+    if (!pathName || (side !== "base" && side !== "head") || !line || !pointer)
+      return;
+    const end = column + [...found.word].length;
+    const ink = codeRange(
+      code,
+      code.textContent ?? "",
+      column,
+      end,
+    ).getBoundingClientRect();
+    if (pointer[0] < ink.left || pointer[0] > ink.right) return;
+    const source: Source = {
+      path: pathName,
+      side,
+      line,
+      columns: [column, end - 1],
+      excerpt: true,
+    };
     const open =
       side === "base" ? (viewer()?.rows.page?.previous ?? path()) : path();
     const at =
-      !open || peek?.dataset.path !== open || !side || !line
+      pathName !== open
         ? undefined
         : head
           ? { side: "head", line: head, column }
           : { side, line, column };
-    return { word: found.word, at };
+    return { word: found.word, at, source };
   }
   const clicks = new AbortController();
   onCleanup(() => clicks.abort());
   nameClicks(document.body, clicks.signal, (e, action) => {
     if (
-      e.button !== 1 ||
-      action !== "search" ||
       !(e.target instanceof Element) ||
       !e.target.closest(".peek .excerpt code") ||
       !getSelection()?.isCollapsed
@@ -451,7 +473,13 @@ export function searchTools(
     if (hit)
       return (up) => {
         track(up);
-        if (peekWord()?.word === hit.word) findName();
+        if (
+          !sameSource(peekWord()?.source, hit.source) ||
+          !getSelection()?.isCollapsed
+        )
+          return;
+        if (action === "search") findName();
+        else follow(action, hit.source);
       };
   });
   function pick() {
@@ -707,6 +735,18 @@ export function searchTools(
       locations.step(e.key === "ArrowUp" ? -1 : 1);
       return true;
     }
+    if (e.key === "Escape" && e.target !== field) {
+      const pin =
+        locations.pointed() ??
+        [...locations.pins()]
+          .reverse()
+          .find((p) => p.list()?.source?.excerpt && anchor(p.list()));
+      if (pin) {
+        e.preventDefault();
+        dismissPin(pin);
+        return true;
+      }
+    }
     if (e.key === "F8" && locations.list()) {
       e.preventDefault();
       stepLocation(e.shiftKey ? -1 : 1);
@@ -916,6 +956,7 @@ export function searchTools(
         {(pin) => (
           <NavigationPanel
             locations={pin}
+            anchor={anchor}
             viewer={viewer}
             close={() => dismissPin(pin)}
           />
@@ -923,5 +964,14 @@ export function searchTools(
       </For>
     </>
   );
-  return { commands, findName, start, Bar, Panel, key, stop: () => setMode() };
+  return {
+    commands,
+    peekWord,
+    findName,
+    start,
+    Bar,
+    Panel,
+    key,
+    stop: () => setMode(),
+  };
 }

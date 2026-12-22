@@ -36,6 +36,7 @@ import {
   lateAnswers,
   listsAtTheName,
   mouseNames,
+  peekNames,
   pinnedLists,
   point,
   primaryPaste,
@@ -656,6 +657,8 @@ async function installed(t, phase) {
   await visibleDestinations(page, code.review, phase, window);
   phase("desktop lists at the name");
   await listsAtTheName(page, code.review, window);
+  phase("desktop Peek names");
+  await peekNames(page, code.review);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
   phase("installed reference");
@@ -1235,6 +1238,8 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review, phase);
   phase("browser lists at the name");
   await listsAtTheName(tab, code.review);
+  phase("browser Peek names");
+  await peekNames(tab, code.review);
   phase("browser pinned lists");
   await pinnedLists(tab, code.review);
   phase("browser late answers");

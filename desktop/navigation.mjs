@@ -18,6 +18,20 @@ export function codeFixture(root, env, rvw) {
   const file = (path, body) => writeFileSync(join(repo, path), body);
   file("extra.ts", "export function find() {}\nexport function only() {}\n");
   file("more.ts", "export function find() {}\n");
+  file("print.ts", "import { receipt } from './receipt';\nreceipt(order);");
+  file(
+    "receipt.ts",
+    [
+      "function subtotal(n: number) { return n * 2; }",
+      "export function receipt(order: any) {",
+      "  // totals",
+      "  /* 🍐 */ const amount = subtotal(order.net);",
+      "  return order.deduct(amount);",
+      "}",
+      `// ${"comment ".repeat(100)}`,
+      ...Array(18).fill("//"),
+    ].join("\n"),
+  );
   for (let n = 1; n <= 7; n++)
     file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
@@ -594,7 +608,7 @@ export async function mouseNames(page) {
   };
   try {
     await bind("search", "none", "search");
-    // Only middle-click is wired in Peek, even with search on both other buttons.
+    // Peek honours remapped buttons and leaves disabled ones alone.
     await twice();
     await press("v");
     const peek = page.locator(".peek code").filter({ hasText: "function twice" });
@@ -604,10 +618,11 @@ export async function mouseNames(page) {
       const box = range.getBoundingClientRect();
       return [box.left + 12, box.top + box.height / 2];
     });
-    await page.mouse.click(...coords);
-    await right(coords, "native");
     await page.mouse.click(...coords, { button: "middle" });
     await stayed();
+    await right(coords, "taken");
+    await page.locator(".findBar").waitFor();
+    await press("Escape");
     await press("Escape");
     await page.locator(".peek").waitFor({ state: "hidden" });
     await page.mouse.click(...(await twice()));
@@ -633,6 +648,31 @@ async function selectWord(page, x, y) {
     await page.keyboard.up("Alt");
   }
 }
+
+// The box of the nth occurrence of text in an element's text.
+const textBox = (scope, text, nth = 0) =>
+  scope.evaluate(
+    (node, { text, nth }) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) nodes.push(t);
+      const whole = nodes.map((t) => t.data).join("");
+      let at = -1;
+      for (let i = 0; i <= nth; i++) at = whole.indexOf(text, at + 1);
+      const place = (offset) => {
+        for (const t of nodes) {
+          if (offset <= t.data.length) return [t, offset];
+          offset -= t.data.length;
+        }
+      };
+      const range = document.createRange();
+      range.setStart(...place(at));
+      range.setEnd(...place(at + text.length));
+      const box = range.getBoundingClientRect();
+      return { left: box.left, right: box.right, y: (box.top + box.bottom) / 2 };
+    },
+    { text, nth },
+  );
 
 export async function followNames(page) {
   const press = (key) => page.keyboard.press(key);
@@ -701,30 +741,6 @@ export async function followNames(page) {
       await press("Escape");
       await bar.waitFor({ state: "detached" });
     };
-    // The box of the nth occurrence of text in an element's text.
-    const textBox = (scope, text, nth = 0) =>
-      scope.evaluate(
-        (node, { text, nth }) => {
-          const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-          const nodes = [];
-          for (let t = walker.nextNode(); t; t = walker.nextNode()) nodes.push(t);
-          const whole = nodes.map((t) => t.data).join("");
-          let at = -1;
-          for (let i = 0; i <= nth; i++) at = whole.indexOf(text, at + 1);
-          const place = (offset) => {
-            for (const t of nodes) {
-              if (offset <= t.data.length) return [t, offset];
-              offset -= t.data.length;
-            }
-          };
-          const range = document.createRange();
-          range.setStart(...place(at));
-          range.setEnd(...place(at + text.length));
-          const box = range.getBoundingClientRect();
-          return { left: box.left, right: box.right, y: (box.top + box.bottom) / 2 };
-        },
-        { text, nth },
-      );
     const line = page
       .locator("[data-side=head] .source")
       .filter({ hasText: "const $el = $;" })
@@ -2728,6 +2744,8 @@ export async function rowKeys(page, row, peek, opened) {
   await page.keyboard.press("v");
   await page.locator(".peek").filter({ hasText: peek }).waitFor();
   assert.equal(await page.locator(".peek").count(), 1);
+  // Leave the row so Escape closes Peek and keeps the list for g.
+  await page.mouse.move(8, 8);
   await page.keyboard.press("Escape");
   await page.locator(".peek").waitFor({ state: "hidden" });
   await row.hover();
@@ -4286,4 +4304,284 @@ export async function pinnedLists(page, review, window) {
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }
+}
+
+export async function peekNames(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const code = page.locator(".code");
+  const peek = page.locator(".peek");
+  const panel = page.locator(".navigationResults");
+  const word = async (line, name) => {
+    const row = peek.locator(".excerpt code").filter({ hasText: line });
+    await row.waitFor();
+    return textBox(row, name);
+  };
+  const center = (box) => [(box.left + box.right) / 2, box.y];
+  const aimed = async (line, name) => {
+    await panel.locator(".results button").first().waitFor();
+    await frames(page);
+    const box = await word(line, name);
+    const r = await panel.boundingBox();
+    const tip = await panel.evaluate((el) => parseFloat(el.style.getPropertyValue("--tip")));
+    assert.equal(await panel.getAttribute("data-arrow"), "down");
+    assert.ok(
+      r.y + r.height < box.y && r.x + tip >= box.left && r.x + tip <= box.right,
+      JSON.stringify({ r, box, tip }),
+    );
+  };
+  await page.goto(review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+  await point(page, "twice(local)", "twice");
+  await press("v");
+  const same = await word("twice(local)", "local");
+  await page.mouse.click(...center(same), { button: "right" });
+  await aimed("twice(local)", "local");
+  assert.match(await panel.textContent(), /Where used · local/);
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await page.mouse.click(...center(same));
+  await code.locator(".row.active").filter({ hasText: "const local" }).waitFor();
+  await peek.waitFor({ state: "hidden" });
+
+  await press("Control+p");
+  await page.getByRole("textbox", { name: "Find a file" }).fill("print.ts");
+  await page.locator(".finder .option").filter({ hasText: "print.ts" }).first().click();
+  await page.locator('.code[aria-label="print.ts"] .source').first().waitFor();
+  if (!(await page.locator(".code.split").count())) await press("s");
+  await page.locator(".code.split").waitFor();
+  await point(page, "receipt(order)", "receipt", "base");
+  await press("v");
+  // Keep the excerpt scrollable even on a very tall display.
+  await peek.locator(".excerpt").evaluate((el) => {
+    el.style.maxHeight = "10rem";
+  });
+  await frames(page);
+  const line = "subtotal(order.net)";
+  const box = await word(line, "subtotal");
+  const selection = () => page.evaluate(() => String(getSelection()));
+  await page.mouse.move(box.left + 1, box.y);
+  await page.mouse.down();
+  await page.mouse.move(box.right - 1, box.y, { steps: 5 });
+  await page.mouse.up();
+  assert.equal(await selection(), "subtotal");
+  await page.evaluate(() => {
+    document.addEventListener("contextmenu", (e) => {
+      document.body.dataset.menu = e.defaultPrevented ? "taken" : "native";
+      e.preventDefault();
+    });
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  await page.mouse.click(...center(box), { button: "right" });
+  assert.equal(await page.locator("body").getAttribute("data-menu"), "native");
+  assert.equal(await selection(), "subtotal");
+  await press("l");
+  await page.waitForFunction(() => window.copied?.includes("receipt.ts:4"));
+  await page.mouse.click(...center(box));
+  assert.equal(await panel.count(), 0);
+  assert.equal(await code.getAttribute("aria-label"), "print.ts");
+  const request = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+  );
+  await page.mouse.click(...center(box), { button: "right" });
+  const { path, side, line: row, column } = (await request).postDataJSON();
+  assert.deepEqual(
+    [path, side, row, column],
+    ["receipt.ts", "base", 4, [..."  /* 🍐 */ const amount = "].length + 1],
+  );
+  await aimed(line, "subtotal");
+  assert.equal(await page.locator("body").getAttribute("data-menu"), "taken");
+  const scroll = async (x, y) => {
+    await peek.locator(".excerpt").evaluate((el, args) => el.scrollTo(...args), [x, y]);
+    await frames(page);
+  };
+  await scroll(60, 22);
+  await aimed(line, "subtotal");
+  await scroll(0, 140);
+  await page.locator('.navigationResults[data-arrow=""]').waitFor();
+  await scroll(0, 0);
+  await aimed(line, "subtotal");
+  await scroll(500, 22);
+  await page.locator('.navigationResults[data-arrow=""]').waitFor();
+  await scroll(0, 0);
+  await aimed(line, "subtotal");
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await page.mouse.click(...center(await word("order.deduct", "deduct")));
+  await aimed("order.deduct", "deduct");
+  assert.equal(await panel.locator(".candidateRow").count(), 2);
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await page.mouse.move(...center(await word("order.deduct", "deduct")));
+  await press("g");
+  await aimed("order.deduct", "deduct");
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await page.mouse.move(...center(box));
+  await press("w");
+  await aimed(line, "subtotal");
+  await press("Escape");
+  await panel.waitFor({ state: "hidden" });
+  await page.mouse.click(...center(box));
+  await page
+    .locator('.code[aria-label="receipt.ts"] .row.active[data-active=base]')
+    .filter({ hasText: "function subtotal" })
+    .waitFor();
+  await peekLists(page, review);
+}
+
+async function peekLists(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const peek = page.locator(".peek");
+  const panels = page.locator(".navigationResults");
+  const away = () => page.mouse.move(8, 8);
+  const row = panels.last().locator(".results button").first();
+  const ready = () => row.waitFor();
+  const open = async (path) => {
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    if (path !== "main.ts") {
+      await press("Control+p");
+      await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+      await page.locator(".finder .option").filter({ hasText: path }).first().click();
+      await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+    }
+    if (!(await page.locator(".code.split").count())) await press("s");
+    await page.locator(".code.split").waitFor();
+  };
+  const earlier = async () => {
+    const at = page.getByRole("button", { name: "At", exact: true });
+    await at.click();
+    const search = page.getByPlaceholder("Search…");
+    await search.fill("earlier");
+    await search.press("Enter");
+    await at.filter({ hasText: "earlier" }).waitFor();
+  };
+  const recall = async (name, index = 0) => {
+    const select = panels.last().getByLabel("Earlier lists");
+    const value = await select
+      .locator("option")
+      .filter({ hasText: name })
+      .nth(index)
+      .getAttribute("value");
+    await select.selectOption(value);
+    await ready();
+    await frames(page);
+  };
+  const firstRow = async () => {
+    await row.hover();
+    await press("v");
+    await peek.waitFor();
+  };
+  const inPeek = async (line, name) => {
+    const row = peek.locator(".excerpt code").filter({ hasText: line });
+    await row.waitFor();
+    const box = await textBox(row, name);
+    await page.mouse.move((box.left + box.right) / 2, box.y);
+    return box;
+  };
+  const uses = async (line, name) => {
+    await moveToName(page, line, name, "head");
+    await frames(page);
+    await press("w");
+    await ready();
+  };
+
+  // A recalled Peek list keeps the comparison it came from, even at identical coordinates.
+  await open("contrast.ts");
+  await uses("const cost", "unitPrice");
+  await firstRow();
+  await inPeek("const sum", "unitPrice");
+  await press("w");
+  await ready();
+  await away();
+  for (let i = 0; i < 3; i++) await press("Escape");
+  await earlier();
+  await uses("const cost = order.itemPrice", "itemPrice");
+  await firstRow();
+  await inPeek("const sum", "itemPrice");
+  await recall("unitPrice", 1);
+  assert.equal(await panels.last().getAttribute("data-arrow"), "");
+  await panels.last().locator(".locationHeader strong").hover();
+  const request = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+  );
+  await press("w");
+  const sent = (await request).postDataJSON();
+  assert.equal(sent.exploration_id, undefined);
+  assert.equal(sent.revision, 1);
+  assert.equal(sent.line, 2);
+  await ready();
+  assert.match(await panels.last().locator("strong").textContent(), /unitPrice/);
+
+  // A first page from another snapshot cannot use this reader’s cached source lines.
+  await open("main.ts");
+  await uses("math.compute", "compute");
+  await away();
+  await press("Escape");
+  await earlier();
+  await uses("local + 1", "compute");
+  await recall("compute");
+  await firstRow();
+  await inPeek("local + 2", "compute");
+  await press("w");
+  await ready();
+  assert.match(await row.textContent(), /compute/);
+  assert.doesNotMatch(await row.textContent(), /local \+ 1/);
+  // The same name in two snapshots and in Peek has three distinct pins.
+  assert.equal(await panels.count(), 3);
+
+  // A replacement Peek reuses the origin but mounts a new scrollable excerpt.
+  await open("print.ts");
+  await point(page, "receipt(order)", "receipt", "base");
+  await press("v");
+  const call = () => inPeek("subtotal(order.net)", "subtotal");
+  await call();
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await ready();
+  const old = await peek.elementHandle();
+  await call();
+  await press("v");
+  await old.waitForElementState("hidden");
+  await frames(page);
+  assert.equal(await panels.getAttribute("data-arrow"), "down");
+  await call();
+  await press("w");
+  await ready();
+  const excerpt = peek.locator(".excerpt");
+  await excerpt.evaluate((el) => {
+    el.style.maxHeight = "10rem";
+  });
+  await frames(page);
+  const before = await panels.boundingBox();
+  await excerpt.evaluate((el) => el.scrollTo(70, 15));
+  await frames(page);
+  const after = await panels.boundingBox();
+  const box = await call();
+  const tip = await panels.evaluate((el) => parseFloat(el.style.getPropertyValue("--tip")));
+  assert.equal(await panels.getAttribute("data-arrow"), "down");
+  assert.ok(Math.abs(before.y - after.y - 15) < 1, JSON.stringify({ before, after }));
+  assert.ok(after.x + tip >= box.left && after.x + tip <= box.right);
+
+  // The list under the pointer closes first, even with a list pinned inside Peek.
+  await open("print.ts");
+  await uses("receipt(order)", "receipt");
+  await point(page, "receipt(order)", "receipt", "base");
+  await press("v");
+  await inPeek("subtotal(order.net)", "subtotal");
+  await press("w");
+  await ready();
+  await panels.first().locator(".locationHeader strong").hover();
+  await press("Escape");
+  assert.equal(await peek.count(), 1);
+  assert.equal(await panels.count(), 1);
+  assert.match(await panels.locator("strong").textContent(), /subtotal/);
+  await away();
+  await press("Escape");
+  assert.equal(await panels.count(), 0);
+  assert.equal(await peek.count(), 1);
+  await press("Escape");
+  await peek.waitFor({ state: "hidden" });
 }

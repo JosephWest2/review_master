@@ -968,6 +968,7 @@ export function App() {
     compared,
     showingNew,
     locations,
+    follow,
     () => {
       setRendered(false);
       setChanges(false);
@@ -1195,7 +1196,7 @@ export function App() {
     const compareOn = compared();
     return [
       ...comments.commands(),
-      ...follow.commands(),
+      ...follow.commands(search.peekWord),
       ...session.commands(),
       ...search.commands(),
       { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },

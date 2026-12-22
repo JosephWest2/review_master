@@ -1,8 +1,8 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
-import type { Comparison, Interval, Side, Target } from "./api";
+import type { Comparison, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
-import type { Preview } from "./viewer/target";
+import type { Preview, Source } from "./viewer/target";
 
 export interface Location {
   target: Target;
@@ -27,7 +27,7 @@ export interface LocationList {
   usage?: string;
   definition?: string;
   attachment?: string | null;
-  source?: { path: string; side: Side; line: number; columns: Interval };
+  source?: Source;
   pending?: AbortController;
   more?: () => void;
   by?: string;
@@ -157,7 +157,14 @@ export function locationLists(
         regular.load();
       }
       const pin =
-        pins().find((p) => sameSource(p.list()?.source, next.source)) ?? slot();
+        pins().find((p) => {
+          const list = p.list();
+          return (
+            list &&
+            sameSource(list.source, next.source) &&
+            sameSnapshot(list.snapshot, next.snapshot)
+          );
+        }) ?? slot();
       retire(pin, next);
       pin.load(next, card);
       setPins((all) => [...all.filter((p) => p !== pin), pin]);
@@ -179,6 +186,7 @@ export function locationLists(
     ...regular,
     pins,
     active,
+    pointed,
     command: () =>
       pointed() ??
       (!document.querySelector(".code:hover") ? pins().at(-1) : undefined),
@@ -193,6 +201,9 @@ export function locationLists(
     jumped: () => sequence,
   };
 }
+export function sameSnapshot(a: Comparison, b: Comparison) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 export function sameSource(
   a?: LocationList["source"],
   b?: LocationList["source"],
@@ -200,6 +211,7 @@ export function sameSource(
   return (
     a &&
     b &&
+    a.excerpt === b.excerpt &&
     a.path === b.path &&
     a.side === b.side &&
     a.line === b.line &&

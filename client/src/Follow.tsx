@@ -1,7 +1,12 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
-import type { Lists, Location, LocationList } from "./locations";
+import {
+  type Lists,
+  type Location,
+  type LocationList,
+  sameSnapshot,
+} from "./locations";
 import type { Place } from "./navigation";
 import { openReference, reference } from "./reference";
 import {
@@ -12,7 +17,7 @@ import {
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
-import { units, type Viewer } from "./viewer/target";
+import { type Source, units, type Viewer } from "./viewer/target";
 import "./follow.css";
 
 // Parser references carry a position. Reuse text already in this viewer
@@ -62,6 +67,7 @@ function location(
 }
 
 interface Peek {
+  snapshot: Comparison;
   location: Location;
   attachment: string | null;
   origin: () => Place | undefined;
@@ -146,7 +152,12 @@ export function followCode(
     }),
   );
   createEffect(() => {
-    viewer()?.holdPreview(lists.pins().flatMap((p) => p.list()?.source ?? []));
+    viewer()?.holdPreview(
+      lists
+        .pins()
+        .flatMap((p) => p.list()?.source ?? [])
+        .filter((s) => !s.excerpt),
+    );
   });
   onCleanup(close);
 
@@ -173,7 +184,22 @@ export function followCode(
       const same = side === "base" && row.head && !row.changed;
       return [{ ...cell, head: same ? row.head?.line : undefined }];
     });
-    setPeek({ location: found, origin, side, cells, attachment });
+    setPeek({ snapshot: at, location: found, origin, side, cells, attachment });
+  }
+
+  // The mounted excerpt can change without changing the origin of a list.
+  function anchor(list?: LocationList) {
+    const source = list?.source;
+    if (!list || !source) return;
+    if (!source.excerpt) return sameSnapshot(list.snapshot, snapshot());
+    const shown = peek();
+    if (
+      shown &&
+      shown.location.target.path === source.path &&
+      shown.side === source.side &&
+      sameSnapshot(list.snapshot, shown.snapshot)
+    )
+      return shown;
   }
 
   // A row under the pointer, or focused, is the place g and v act on.
@@ -194,8 +220,10 @@ export function followCode(
       return { pin, list, index, found };
   }
 
-  async function follow(action: Action = "definition") {
-    const chosen = action !== "references" ? chosenRow() : undefined;
+  async function follow(action: Action = "definition", excerpt?: Source) {
+    if (!excerpt && document.querySelector(".peek .excerpt:hover")) return;
+    const chosen =
+      !excerpt && action !== "references" ? chosenRow() : undefined;
     if (chosen) {
       const { list, index, found } = chosen;
       if (action === "definition") return chosen.pin.select(index);
@@ -224,45 +252,65 @@ export function followCode(
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
-    const list = lists.command()?.list();
-    if (list?.source) {
+    const list = excerpt ? undefined : lists.command()?.list();
+    if (list?.source?.excerpt) excerpt = list.source;
+    else if (list?.source) {
       const { side, line, columns } = list.source;
+      if (!anchor(list)) return;
       if (!v?.nameRect(list.source) || !v.restoreName(side, line, columns[0]))
         return;
     }
-    const point = v?.target();
-    if (!v || !point) return close();
-    const at = snapshot();
-    const { cell, path, side } = point;
-    const { link, column, complete } = v.rows.links.name(point);
-    const preview = v.takePreview(column);
+    // A Peek can be in another file, even on the other side of the comparison.
+    // Only the main viewer's target can use its cached links and preview.
+    const saved = list?.source?.excerpt ? list : undefined;
+    const shown = peek();
+    const point = excerpt ? undefined : v?.target();
+    const target = excerpt ?? point;
+    if (!v || !target) return;
+    const { path, side } = target;
+    const cell =
+      point?.cell ??
+      saved?.source ??
+      (shown?.location.target.path === path && shown.side === side
+        ? shown.cells.find((c) => c.line === excerpt?.line)
+        : undefined);
+    if (!cell) return;
+    const from = excerpt && (saved ?? shown);
+    const at = from?.snapshot ?? snapshot();
+    const { link, column, complete } = point
+      ? v.rows.links.name(point)
+      : { link: undefined, column: excerpt?.columns[0] ?? 1, complete: false };
+    const preview = point && v.takePreview(column);
     if (complete && !link) {
       close();
       setMessage("Point at a name or use the arrow keys to select one.");
       return;
     }
     const uses = action === "references";
-    close();
+    if (excerpt) moved();
+    else close();
     let opening: LocationList | undefined;
-    const origin = originFor(column);
-    function describe(columns?: Interval) {
-      const name = columns
-        ? cell.text.slice(
-            units(cell.text, columns[0]),
-            units(cell.text, columns[1] + 1),
-          )
-        : "";
+    const origin = from?.origin ?? originFor(column);
+    const describe = (columns?: Interval) => {
+      const name =
+        columns && "text" in cell
+          ? cell.text.slice(
+              units(cell.text, columns[0]),
+              units(cell.text, columns[1] + 1),
+            )
+          : (saved?.usage ?? saved?.definition ?? "");
       return {
         snapshot: at,
         origin,
         usage: uses ? name : undefined,
         definition: uses ? undefined : name,
-        source: columns && { path, side, line: cell.line, columns },
+        source:
+          excerpt ?? (columns && { path, side, line: cell.line, columns }),
         title: [uses ? "Where used" : "Definitions", name, side]
           .filter(Boolean)
           .join(" · "),
       };
-    }
+    };
     const controller = new AbortController();
     task = controller;
     const { signal } = controller;
@@ -300,7 +348,9 @@ export function followCode(
           : undefined;
       if (uses || partial) {
         const start = describe(
-          link?.columns ?? v.rows.links.occurrence(point)?.columns,
+          excerpt?.columns ??
+            link?.columns ??
+            (point && v.rows.links.occurrence(point)?.columns),
         );
         opening = {
           ...start,
@@ -315,7 +365,7 @@ export function followCode(
         task = undefined;
         lists.show(opening, preview);
       }
-      if (!uses) {
+      if (!uses && point) {
         const current = await links.definition(side, cell.line, column, signal);
         if (signal.aborted) return;
         if (!current) {
@@ -340,7 +390,9 @@ export function followCode(
       }
       if (signal.aborted) return;
       setMessage("");
-      const description = describe(result.columns ?? link?.columns);
+      const description = describe(
+        result.columns ?? link?.columns ?? excerpt?.columns,
+      );
       const name = description.usage ?? description.definition ?? "";
       const answer = result.answer;
       if (uses && answer.kind !== "matches") {
@@ -365,14 +417,19 @@ export function followCode(
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
         if (action !== "peek") {
+          if (excerpt) setPeek();
           visit(at, found, origin());
           return;
         }
         await showPeek(at, found, side, origin, result.attachment, signal);
       } else if (answer.kind === "matches") {
         const { badge } = answer;
+        // The excerpt or a recalled list can be from a different revision.
+        const cachedRows = () =>
+          sameSnapshot(snapshot(), at) ? viewer()?.rows : undefined;
+        const cached = cachedRows();
         const rows = answer.targets.map((t) =>
-          location(t, side, badge, name, v.rows),
+          location(t, side, badge, name, cached),
         );
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
@@ -420,11 +477,7 @@ export function followCode(
             } else {
               const next = result.answer;
               pageBadge = next.badge;
-              // An earlier list can be reopened in another revision.
-              const cached =
-                JSON.stringify(snapshot()) === JSON.stringify(at)
-                  ? viewer()?.rows
-                  : undefined;
+              const cached = cachedRows();
               list = {
                 ...list,
                 status: limited,
@@ -496,24 +549,26 @@ export function followCode(
     }
   }
 
-  const commands = (): Command[] => [
+  const commands = (
+    pointed: () => { source: Source } | undefined,
+  ): Command[] => [
     {
       name: "Go to definition",
       key: "g",
       enabled: !!viewer(),
-      run: () => follow(),
+      run: () => follow("definition", pointed()?.source),
     },
     {
       name: "Peek definition",
       key: "v",
       enabled: !!viewer(),
-      run: () => follow("peek"),
+      run: () => follow("peek", pointed()?.source),
     },
     {
       name: "Where used",
       key: "w",
       enabled: !!viewer(),
-      run: () => follow("references"),
+      run: () => follow("references", pointed()?.source),
     },
     {
       name: "Close definition",
@@ -530,7 +585,7 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ location, origin, side, cells }) => (
+        {({ snapshot: at, location, origin, side, cells }) => (
           <section
             class="peek"
             aria-label="Peek definition"
@@ -551,7 +606,7 @@ export function followCode(
                 class="link"
                 onClick={() => {
                   close();
-                  visit(snapshot(), location, origin());
+                  visit(at, location, origin());
                 }}
               >
                 Open definition
@@ -585,6 +640,7 @@ export function followCode(
   );
   return {
     commands,
+    anchor,
     Panel,
     follow,
     moved,
