@@ -1,4 +1,5 @@
 import type { Interval, Side } from "../api";
+import type { Place } from "../navigation";
 import type { Cell, Page, Row, Token } from "./rows";
 
 export function element(name: string, cls: string, text?: string) {
@@ -53,7 +54,13 @@ export function highlight(
     if (word && word[1] < column) w++;
   }
 }
-export function paintRow(row: Row, index: number, page: Page, split: boolean) {
+export function paintRow(
+  row: Row,
+  index: number,
+  page: Page,
+  split: boolean,
+  current?: Place["range"],
+) {
   const line = element("div", "row");
   line.id = `row-${index}`;
   line.role = "option";
@@ -69,6 +76,11 @@ export function paintRow(row: Row, index: number, page: Page, split: boolean) {
       "div",
       `cell ${changed ? side : ""}${range ? " range" : ""}`,
     );
+    if (range && current && (!split || side === current.side)) {
+      const line = row[current.side]?.line;
+      if (line && current.first <= line && line <= current.last)
+        box.classList.add("currentRange");
+    }
     box.dataset.side = side;
     line.append(box);
     if (!c) return;

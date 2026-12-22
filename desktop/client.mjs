@@ -653,6 +653,18 @@ Count all three.`,
   await page.goto(receipt.items[1].url);
   await active(1);
   const code = find(".code");
+  await press("Shift+k");
+  await active(1);
+  await press("Shift+j");
+  await active(1189);
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 1190–1191" }).waitFor();
+  assert.equal(await code.locator(".currentRange").count(), 2);
+  await press("Shift+j");
+  await active(1189);
+  await press("Shift+k");
+  await active(1);
+  await find("#row-3 .currentRange").waitFor();
+  await find('[data-item="rows"].current').waitFor();
   // The second range is far outside the first file_rows response. Click
   // the actual amber pixel, independent of scale and viewport height.
   const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
@@ -1103,6 +1115,33 @@ Count all three.`,
     await page.waitForFunction(() => typeof window.copied === "string");
     assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
   }
+  await press("Shift+j");
+  assert.equal(await find(".currentRange").count(), 0);
+  agent("amend", {
+    review_id: comparison.review_id,
+    revision: 1,
+    items: [
+      {
+        id: "jump",
+        path: "src/compare.txt",
+        base_lines: [
+          [400, 400],
+          [900, 902],
+        ],
+      },
+    ],
+  });
+  await page.goto(comparison.url);
+  await find(".code:focus .active .base.range").waitFor();
+  await press("s");
+  await find(".code.split:focus").waitFor();
+  await press("z");
+  await button("Whole file").waitFor();
+  await find(".code.split:focus .active .base.range").waitFor();
+  await press("Shift+j");
+  await button("Changes only").waitFor();
+  await find('.split .active [data-side="base"].currentRange').waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 900–902" }).waitFor();
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
@@ -1292,6 +1331,102 @@ Count all three.`,
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
+  phase("empty working tree side");
+  const emptySide = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Empty side",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "src/compare.txt",
+        lines: [[1, 1]],
+        base_lines: [
+          [100, 102],
+          [700, 702],
+        ],
+      },
+    ],
+  });
+  put("src/compare.txt", "");
+  await page.goto(emptySide.items[0].url);
+  await find(".code .source").filter({ hasText: "Added first" }).waitFor();
+  await button("At").click();
+  await find(".picker .choices button").filter({ hasText: "Working tree" }).click();
+  await find("#row-99 .base .source").filter({ hasText: "Original line 100" }).waitFor();
+  await press("Shift+j");
+  await find("#row-699.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find("#row-99.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find(".banner").filter({ hasText: "Range 1 of 2 · base lines 100–102" }).waitFor();
+  assert.equal(await find(".currentRange").count(), 3);
+  put("src/compare.txt", newSide);
+
+  phase("deleted Markdown ranges");
+  unlinkSync(join(repo, "guide.md"));
+  const deleted = agent("submit", {
+    repo,
+    base: head,
+    head: commit(),
+    title: "Removed guide",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "guide.md",
+        base_lines: [
+          [3, 5],
+          [705, 707],
+        ],
+      },
+    ],
+  });
+  await page.goto(deleted.items[0].url);
+  await find(".code:focus .active .range").waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await press("Shift+k");
+  assert.ok(await find(".document h1").isVisible());
+  await press("Shift+j");
+  await find("#row-704.active .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+
+  phase("shortened reading list file");
+  run(rvw, [
+    "reading-list",
+    "set",
+    "--repo",
+    repo,
+    "--title",
+    "Shortened",
+    "--items",
+    JSON.stringify([
+      {
+        id: "short",
+        path: "src/rows.txt",
+        lines: [
+          [2, 3],
+          [50, 52],
+          [900, 903],
+        ],
+      },
+    ]),
+  ]);
+  put("src/rows.txt", rows.slice(0, 80).join("\n"));
+  const exploration = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    return (await (await owner("explore", { repo })).json()).exploration_id;
+  }, repo);
+  await page.goto(`${new URL(page.url()).origin}/#explore=${exploration}`);
+  await find('[data-item="short"] .itemLink').click();
+  await find(".code:focus .row").first().waitFor();
+  await press("Shift+j");
+  await active(49);
+  await find("#row-51 .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
+  await press("Shift+j");
+  await active(49);
   assert.deepEqual(errors, []);
 }
 

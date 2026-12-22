@@ -24,6 +24,7 @@ export interface Position {
 export interface Place extends Comparison {
   item?: string;
   itemJump?: boolean;
+  range?: { index: number; side: Side; first: number; last: number };
   target?: Target;
   position?: Position;
   reading?: Pick<Item, "id" | "target">;
