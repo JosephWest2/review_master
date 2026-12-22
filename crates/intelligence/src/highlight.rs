@@ -82,10 +82,15 @@ impl Grammar {
         self.highlight_tree(source, &tree, deadline)
     }
 
-    /// Highlights a `.h` file with the grammar navigation reads it with.
-    pub fn highlight_header(source: &str, deadline: Instant) -> Result<Styles, Limit> {
-        let (grammar, tree) = Self::header(source, deadline)?;
-        grammar.highlight_tree(source, &tree, deadline)
+    /// Highlights a `.h` file with the grammar navigation reads it with, and
+    /// says whether that grammar is decided. See [`Grammar::header`].
+    pub fn highlight_header(
+        source: &str,
+        deadline: Instant,
+        quick: bool,
+    ) -> Result<(Styles, bool), Limit> {
+        let (grammar, tree, decided) = Self::header(source, deadline, quick)?;
+        Ok((grammar.highlight_tree(source, &tree, deadline)?, decided))
     }
 
     fn highlight_tree(self, source: &str, tree: &Tree, deadline: Instant) -> Result<Styles, Limit> {
@@ -504,8 +509,8 @@ mod tests {
     fn headers_use_the_grammar_navigation_reads() {
         let deadline = || Instant::now() + Duration::from_secs(3);
         let cpp = "namespace a { template<class T> class B {}; }\n";
-        let styles = Grammar::highlight_header(cpp, deadline()).unwrap();
-        assert_eq!(styles.grammar(), Grammar::Cpp);
+        let (styles, decided) = Grammar::highlight_header(cpp, deadline(), true).unwrap();
+        assert_eq!((styles.grammar(), decided), (Grammar::Cpp, true));
         let classes = styles.tokens(1, cpp.lines().next().unwrap());
         for word in ["namespace", "template", "class"] {
             let start = cpp.find(word).unwrap() + 1;
@@ -517,12 +522,50 @@ mod tests {
             );
         }
         let c = "struct point { int x; };\nint area(const struct point *p);\n";
-        let styles = Grammar::highlight_header(c, deadline()).unwrap();
-        assert_eq!(styles.grammar(), Grammar::C);
+        let (styles, decided) = Grammar::highlight_header(c, deadline(), false).unwrap();
+        assert_eq!((styles.grammar(), decided), (Grammar::C, true));
         assert_eq!(
             styles.classes,
             Grammar::C.highlight(c, deadline()).unwrap().classes
         );
+    }
+
+    #[test]
+    fn a_header_is_decided_at_once_only_where_that_is_quick() {
+        let deadline = || Instant::now() + Duration::from_secs(3);
+        let read = |source: &str, quick| {
+            let (styles, decided) = Grammar::highlight_header(source, deadline(), quick).unwrap();
+            (styles.grammar(), decided)
+        };
+        // C with errors and no sign of C++, and a C++ parse with errors,
+        // paint as C until the whole decision runs.
+        for source in [
+            "struct A { int f() const; };\n",
+            "struct A { int f() const; }; // template <class T> in A::f\n",
+            "struct A { int f() const; }; const char *s = \"A::f\";\n",
+            "struct A { int f() const; int namespaces; };\n",
+            "struct A { int f() const; };\n#error needs A::f\n",
+            "namespace a { int x = ; }\n",
+        ] {
+            assert_eq!(read(source, true), (Grammar::C, false), "{source}");
+            assert_eq!(read(source, false), (Grammar::Cpp, true), "{source}");
+        }
+        for source in [
+            "struct A { int f() const; };\nint A::f() const { return 0; }\n",
+            "template <class T> struct B { T x; };\n",
+            "namespace a { int f() const; }\n",
+            "using namespace std;\nstruct A { int f() const; };\n",
+            "decltype(1) x;\n",
+        ] {
+            assert_eq!(read(source, true), (Grammar::Cpp, true), "{source}");
+        }
+        // Clean C that mentions a C++ keyword is C, but only the whole
+        // decision can say so.
+        for named in ["int namespace_count;\n", "int *p = 0;\n"] {
+            assert_eq!(read(named, true), (Grammar::C, false), "{named}");
+            assert_eq!(read(named, false), (Grammar::C, true), "{named}");
+        }
+        assert_eq!(read("int x;\n", true), (Grammar::C, true));
     }
 
     #[test]

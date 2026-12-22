@@ -79,4 +79,4 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | C source | `constexpr int f(){ return 42; }` | Coloured. | Works | `c.hl.upstream-query` |
-| A `.h` file with C++ in it | `namespace a { template<class T> class B {}; }` in `x.h` | Coloured and labelled as the grammar navigation reads it with. A header over 64 KiB paints as C first and changes to C++ a moment later. | Works | `c.hl.header-uses-c-query` |
+| A `.h` file with C++ in it | `namespace a { template<class T> class B {}; }` in `x.h` | Coloured and labelled as the grammar navigation reads it with. Where that needs the whole decision, as for C++ the C++ grammar cannot parse cleanly, it paints as C first and changes to C++ a moment later. | Works | `c.hl.header-uses-c-query` |

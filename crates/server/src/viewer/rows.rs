@@ -111,7 +111,9 @@ impl<K: PartialEq, V> Lru<K, V> {
 #[derive(Default)]
 pub(super) struct Cache {
     files: Lru<FileKey, File>,
-    tokens: Lru<(String, Grammar, u32), Styles>,
+    /// Blob, grammar from the path, whether it is a header, query version.
+    tokens: Lru<(String, Grammar, bool, u32), Styles>,
+    settle: Mutex<()>,
 }
 
 impl Cache {
@@ -165,6 +167,8 @@ impl Cache {
         settle: bool,
     ) -> Result<Arc<File>> {
         let key = FileKey::new(reader, revision, path)?;
+        // A second request to settle the same file reuses the first answer.
+        let _settle = settle.then(|| self.settle.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(file) = self.files.get(&key)
             && !(settle && (file.base.settling || file.head.settling))
         {
@@ -249,24 +253,18 @@ impl Cache {
         if side.lines == 0 || file.notices.contains(&Notice::InvalidUtf8) {
             return side;
         }
-        let key = (entry.id.clone(), grammar, QUERY_VERSION);
+        let header = Grammar::is_header(path);
+        let key = (entry.id.clone(), grammar, header, QUERY_VERSION);
         if let Some(styles) = self.tokens.get(&key) {
             side.language = Some(styles.grammar());
             side.styles = Some(styles);
             return side;
         }
         let source = source(rows());
-        let deadline = Instant::now() + Duration::from_millis(500);
-        let header = Grammar::is_header(path);
-        // Deciding whether a header is C or C++ costs about three parses.
-        // Above this size that no longer fits the time to paint, so the
-        // header paints as C and the client asks for the decision next.
-        side.settling = header && !settle && source.len() > 64 << 10;
-        match if header && !side.settling {
-            Grammar::highlight_header(&source, deadline)
-        } else {
-            grammar.highlight(&source, deadline)
-        } {
+        let settle = settle.then(|| Instant::now() + Duration::from_secs(5));
+        let styles;
+        (styles, side.settling) = colour(grammar, header, &source, settle);
+        match styles {
             Ok(styles) if side.settling => side.styles = Some(Arc::new(styles)),
             Ok(styles) => {
                 side.language = Some(styles.grammar());
@@ -405,6 +403,30 @@ impl Cache {
             file.path.clone(),
             file.previous.clone().unwrap_or_else(|| file.path.clone()),
         ))
+    }
+}
+
+/// A header is coloured as C until its grammar is decided: at once where
+/// that is quick, otherwise by a settle request, which keeps the C colours
+/// if it cannot decide by its deadline. Returns whether it is still open.
+fn colour(
+    grammar: Grammar,
+    header: bool,
+    source: &str,
+    settle: Option<Instant>,
+) -> (std::result::Result<Styles, Limit>, bool) {
+    let paint = || Instant::now() + Duration::from_millis(500);
+    if !header {
+        return (grammar.highlight(source, paint()), false);
+    }
+    if let Some(deadline) = settle
+        && let Ok((styles, _)) = Grammar::highlight_header(source, deadline, false)
+    {
+        return (Ok(styles), false);
+    }
+    match Grammar::highlight_header(source, paint(), true) {
+        Ok((styles, decided)) => (Ok(styles), !decided),
+        Err(reason) => (Err(reason), false),
     }
 }
 
@@ -548,4 +570,22 @@ struct Page<'a> {
     rows: Vec<DisplayRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     marks: Option<Marks>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_settle_that_cannot_decide_keeps_the_c_colours() {
+        let source = "struct A { int f() const; };\n";
+        let read = |settle| {
+            let (styles, open) = colour(Grammar::C, true, source, settle);
+            (styles.unwrap().grammar(), open)
+        };
+        assert_eq!(read(None), (Grammar::C, true));
+        assert_eq!(read(Some(Instant::now())), (Grammar::C, true));
+        let later = Instant::now() + Duration::from_secs(5);
+        assert_eq!(read(Some(later)), (Grammar::Cpp, false));
+    }
 }

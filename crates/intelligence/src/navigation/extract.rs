@@ -214,10 +214,80 @@ fn cpp_tokens<'a>(
     }
 }
 
+/// Code outside comments and literals that reads as C++: a qualified name,
+/// a template, a named namespace or a using directive, or decltype.
+fn cpp_syntax(source: &str) -> bool {
+    let code = code_only(source);
+    let source = code.as_str();
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let bytes = source.as_bytes();
+    let after = |i: usize| source[i..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+    // The text after each use of a keyword, as a whole word.
+    let keyword = |k: &'static str| {
+        source.match_indices(k).filter_map(move |(i, _)| {
+            let end = i + k.len();
+            let whole =
+                (i == 0 || !word(bytes[i - 1])) && !bytes.get(end).is_some_and(|&c| word(c));
+            whole.then(|| after(end))
+        })
+    };
+    source
+        .match_indices("::")
+        .any(|(i, _)| i > 0 && word(bytes[i - 1]) && bytes.get(i + 2).is_some_and(|&c| word(c)))
+        || keyword("template").any(|rest| rest.starts_with('<'))
+        || keyword("decltype").any(|rest| rest.starts_with('('))
+        || keyword("namespace").any(|rest| {
+            let name = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            name.len() < rest.len() && after(source.len() - name.len()).starts_with(['{', ';'])
+        })
+}
+
+/// The source with comments, string and character literals, and the text of
+/// `#error` and `#warning` blanked.
+fn code_only(source: &str) -> String {
+    let message = |directive: &str| {
+        let name = directive.trim_start_matches([' ', '\t']);
+        name.starts_with("error") || name.starts_with("warning")
+    };
+    let mut out = source.as_bytes().to_vec();
+    let mut i = 0;
+    while i < out.len() {
+        let end = match &source.as_bytes()[i..] {
+            [b'/', b'/', ..] => source[i..].find('\n').map_or(source.len(), |n| i + n),
+            [b'/', b'*', ..] => source[i + 2..]
+                .find("*/")
+                .map_or(source.len(), |n| i + n + 4),
+            [b'#', ..] if message(&source[i + 1..]) => {
+                source[i..].find('\n').map_or(source.len(), |n| i + n)
+            }
+            [quote @ (b'"' | b'\''), ..] => {
+                let mut j = i + 1;
+                while j < out.len() && out[j] != *quote && out[j] != b'\n' {
+                    j += if out[j] == b'\\' { 2 } else { 1 };
+                }
+                (j + 1).min(out.len())
+            }
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out[i..end].iter_mut().for_each(|b| {
+            if *b != b'\n' {
+                *b = b' '
+            }
+        });
+        i = end;
+    }
+    String::from_utf8(out).expect("only ASCII bytes were replaced")
+}
+
 /// How a `.h` file is read, with the trees the decision parsed.
 enum Header {
     C(Tree),
     Cpp(Tree, Option<Tree>, conditions::Bindings),
+    /// Not decided yet, with the C parse.
+    Open(Tree),
 }
 
 impl Grammar {
@@ -246,42 +316,66 @@ impl Grammar {
 
     /// Reads a `.h` file as C or as C++, as [`Grammar::header`] decides.
     pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
-        match Self::read_header(source, deadline)? {
-            Header::C(tree) => Grammar::C.extract(source, &tree, deadline),
+        match Self::read_header(source, deadline, false)? {
+            Header::C(tree) | Header::Open(tree) => Grammar::C.extract(source, &tree, deadline),
             Header::Cpp(tree, recovered, bindings) => {
                 Grammar::Cpp.extract_tree(source, &tree, recovered, bindings, deadline)
             }
         }
     }
 
-    /// The grammar a `.h` file is read with, C or C++, and its parse in that
-    /// grammar. Navigation and highlighting both use this decision.
-    pub fn header(source: &str, deadline: Instant) -> Result<(Grammar, Tree), Limit> {
-        Ok(match Self::read_header(source, deadline)? {
-            Header::C(tree) => (Grammar::C, tree),
-            Header::Cpp(tree, ..) => (Grammar::Cpp, tree),
+    /// The grammar a `.h` file is read with, C or C++, its parse in that
+    /// grammar, and whether that is decided. Navigation and highlighting both
+    /// use this decision. With `quick`, a header that needs the slow part of
+    /// the decision comes back as C and undecided.
+    pub fn header(
+        source: &str,
+        deadline: Instant,
+        quick: bool,
+    ) -> Result<(Grammar, Tree, bool), Limit> {
+        Ok(match Self::read_header(source, deadline, quick)? {
+            Header::C(tree) => (Grammar::C, tree, true),
+            Header::Cpp(tree, ..) => (Grammar::Cpp, tree, true),
+            Header::Open(tree) => (Grammar::C, tree, false),
         })
     }
 
     /// Try likely C++ declarations first to avoid parsing large templates
     /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
     /// Text alone never selects C++: confirm syntax after capture recovery.
-    fn read_header(source: &str, deadline: Instant) -> Result<Header, Limit> {
-        let c = if source.contains("template")
+    fn read_header(source: &str, deadline: Instant, quick: bool) -> Result<Header, Limit> {
+        let marked = source.contains("template")
             || source.contains("namespace")
-            || source.contains("decltype")
-        {
+            || source.contains("decltype");
+        // Quickly, parse C first: it is painted whenever the answer is open,
+        // and a C++ parse is only worth trying for C with errors and C++
+        // syntax in the text. An early C tree gives the same answer as a late one.
+        let c = if marked && !quick {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
-            if !(tree.root_node().has_error()
-                || source.contains(['=', '*', '&']) && conditions::possible(&tree, deadline)?)
-            {
+            let errors = tree.root_node().has_error();
+            let pointers = source.contains(['=', '*', '&']);
+            if !marked && !errors && !pointers {
+                return Ok(Header::C(tree));
+            }
+            if quick && !(errors && cpp_syntax(source)) {
+                return Ok(Header::Open(tree));
+            }
+            if !marked && !(errors || pointers && conditions::possible(&tree, deadline)?) {
                 return Ok(Header::C(tree));
             }
             Some(tree)
         };
         let cpp = Grammar::Cpp.parse(source, deadline)?;
+        // Recovery and the token walk below are the slow part, and they
+        // mostly end at C.
+        if quick
+            && cpp.root_node().has_error()
+            && let Some(c) = c
+        {
+            return Ok(Header::Open(c));
+        }
         let (recovered, bindings) = conditions::recover(source, &cpp, deadline)?;
         let tree = recovered.as_ref().unwrap_or(&cpp);
         // Prefer a clean alternative to C error recovery, even for a

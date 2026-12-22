@@ -248,12 +248,20 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
 }
 
 #[test]
-fn a_large_header_paints_as_c_until_its_grammar_is_decided() {
+fn a_header_paints_as_c_until_its_grammar_is_decided() {
     let h = Home::repo();
-    let line = "namespace a { template<class T> class B {}; }\n";
     let repo = h.root.path().join("repo");
-    fs::write(repo.join("small.h"), line).unwrap();
-    fs::write(repo.join("large.h"), line.repeat(1500)).unwrap();
+    let cpp = |name: &str| format!("namespace {name} {{ template<class T> class B {{}}; }}\n");
+    for (path, text) in [
+        ("cpp.h", cpp("a")),
+        ("open.h", "struct A { int f() const; };\n".into()),
+        ("one.h", cpp("one")),
+        ("one.c", cpp("one")),
+        ("two.h", cpp("two")),
+        ("two.c", cpp("two")),
+    ] {
+        fs::write(repo.join(path), text).unwrap();
+    }
     let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
     let rows = |path: &str, settle: bool| {
         let page = h.owner(
@@ -261,13 +269,35 @@ fn a_large_header_paints_as_c_until_its_grammar_is_decided() {
             json!({"review_id":receipt["review_id"],"revision":1,"path":path,"settle":settle}),
         );
         let head = &page["head"];
-        let keyword = page["rows"][0]["head"]["tokens"][0] == json!([1, 9, "keyword"]);
-        (head["language"].clone(), head["settling"].clone(), keyword)
+        let tokens = page["rows"][0]["head"]["tokens"].clone();
+        (head["language"].clone(), head["settling"].clone(), tokens)
     };
-    assert_eq!(rows("small.h", false), (json!("cpp"), Value::Null, true));
-    assert_eq!(rows("large.h", false), (json!("c"), json!(true), false));
-    assert_eq!(rows("large.h", true), (json!("cpp"), Value::Null, true));
-    assert_eq!(rows("large.h", false), (json!("cpp"), Value::Null, true));
+    let keyword = json!([1, 9, "keyword"]);
+    let (language, settling, tokens) = rows("cpp.h", false);
+    assert_eq!(
+        (language, settling, tokens[0].clone()),
+        (json!("cpp"), Value::Null, keyword)
+    );
+    // A header that needs the whole decision paints as C until it is settled.
+    let (language, settling, painted) = rows("open.h", false);
+    assert_eq!((language, settling), (json!("c"), json!(true)));
+    let (language, settling, settled) = rows("open.h", true);
+    assert_eq!((language, settling), (json!("cpp"), Value::Null));
+    assert_ne!(painted, settled);
+    assert_eq!(rows("open.h", false), (json!("cpp"), Value::Null, settled));
+    // The same blob as a header and as a C file is coloured for each.
+    for order in [["one.h", "one.c"], ["two.c", "two.h"]] {
+        for path in order {
+            let (language, _, tokens) = rows(path, false);
+            let cpp = path.ends_with(".h");
+            assert_eq!(language, json!(if cpp { "cpp" } else { "c" }), "{path}");
+            assert_eq!(
+                tokens[0] == json!([1, 9, "keyword"]),
+                cpp,
+                "{path} {tokens}"
+            );
+        }
+    }
 }
 
 #[test]
