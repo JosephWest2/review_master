@@ -380,6 +380,9 @@ impl Grammar {
         if !self.navigable() {
             return Ok(out);
         }
+        if self == Grammar::Cpp {
+            out.cpp.branches = cpp_branches(source);
+        }
         let js_receivers = out.read_imports(source, tree, deadline)?;
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
@@ -2185,6 +2188,31 @@ fn cpp_misread<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut
             }
         }
     }
+}
+/// Each branch of each `#if`, `#ifdef` or `#ifndef`, numbered within its
+/// conditional, read from the directive lines alone.
+fn cpp_branches(src: &str) -> Vec<(std::ops::Range<u32>, u32, u32)> {
+    let (mut out, mut open, mut conditionals, mut at) = (vec![], vec![], 0, 0);
+    for line in src.split_inclusive('\n') {
+        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        let word = directive.and_then(|d| d.split(|c: char| !c.is_ascii_alphabetic()).next());
+        match word {
+            Some("if" | "ifdef" | "ifndef") => {
+                open.push((at, conditionals, 0));
+                conditionals += 1;
+            }
+            Some("elif" | "elifdef" | "elifndef" | "else") => {
+                if let Some((start, c, b)) = open.last_mut() {
+                    out.push((*start..at, *c, *b));
+                    (*start, *b) = (at, *b + 1);
+                }
+            }
+            Some("endif") => out.extend(open.pop().map(|(start, c, b)| (start..at, c, b))),
+            _ => {}
+        }
+        at += line.len() as u32;
+    }
+    out
 }
 fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
     let namespace = node.kind() == "namespace_definition";

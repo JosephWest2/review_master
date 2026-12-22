@@ -55,6 +55,14 @@ impl Index {
         if misread && d.kind != Kind::Type {
             return None;
         }
+        // A declaration in another branch of an `#if` around the use is
+        // never compiled with it.
+        let branch = |at: u32| cpp.branches.iter().filter(move |(r, ..)| r.contains(&at));
+        if std::ptr::eq(f, other)
+            && branch(n.byte).any(|(_, c, b)| branch(site.byte).any(|(_, d, e)| c == d && b != e))
+        {
+            return None;
+        }
         // Another file's declaration is visible only through an include.
         if !std::ptr::eq(f, other) && !self.included(f).contains(&self.paths[&other.path]) {
             return None;

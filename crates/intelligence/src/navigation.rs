@@ -332,6 +332,9 @@ struct CppScopes {
     // `struct S;`, and whether each declares its name in the namespace
     // around it rather than in a class.
     forward: HashMap<u32, bool>,
+    // Each branch of a conditional, with the conditional's number and the
+    // branch's.
+    branches: Vec<(std::ops::Range<u32>, u32, u32)>,
 }
 
 impl Symbols {
