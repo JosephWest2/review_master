@@ -82,6 +82,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | A `require` binding that changes | `let api = require('./dep'); api = o; api.read();` | A list. | List | `js.imp.require-binding-validity` |
 | Destructured `require` | `const {read, write: save} = require('./dep'); read()` | Jump to what `dep` exports, as for an ES import. The local line for a package, `let` or `var`, a `require` inside a function or block, and a default value. | Works | `js.imp.commonjs-destructured-require` |
 | CommonJS export forms | `module.exports = {a, b: c, m() {}, ...require('./x')}`, `= require('./x')`, `= fn`, `= class {}` | Jump through one top-level `module.exports =`. A module that uses its export object any other way (set twice or in a function, an alias, `Object.assign`, an ES `export` beside it, a local `module` or `exports`) gives the local line. | Works | `js.imp.commonjs-export-shapes` |
+| A CommonJS export of another name | `exports.a = b`, `exports.a = require('./x').b`, `defineProperty(exports, 'a', …)` | Jump to the `exports.a =` line, not to `b`. `defineProperty` is not read: the local line. † | Gap, to fix | `js.imp.commonjs-export-values` [#596](https://github.com/JosephWest2/review_master/issues/596) |
 
 ## Reference cards
 
