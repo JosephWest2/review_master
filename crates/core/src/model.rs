@@ -358,9 +358,19 @@ pub struct AgentReview {
     pub threads: Vec<Thread>,
 }
 
+#[derive(Deserialize)]
+pub struct ReaderAnswer {
+    pub option: String,
+    pub displayed: Option<Choice>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub flag: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub review: Summary,
+    pub flagged: bool,
     pub held: Option<Held>,
     pub new_activity: bool,
     pub hold_comments: bool,
@@ -434,6 +444,8 @@ pub struct Comment {
     pub body: String,
     pub at: Time,
     pub draft: bool,
+    #[serde(default)]
+    pub push: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

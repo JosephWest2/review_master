@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { point as pointAtName } from "./navigation.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -38,6 +39,12 @@ export function fixture(root, env, rvw) {
         Array.from({ length: 5000 }, (_, i) => `label ${i}\n`).join(""),
     );
     const files = selectionFiles(side);
+    if (side === "head")
+      files["selection-peek.js"] = [
+        "function twice(x) { return x * 2; }",
+        "",
+        "const result = twice(20);",
+      ];
     for (const [name, lines] of Object.entries(files)) {
       writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
     }
@@ -134,15 +141,23 @@ export async function browserComments(page, { agent, review, path, common, remov
     return t.id;
   };
   await source("new value").hover();
+  const push = page.getByRole("checkbox", { name: "Push" });
+  await press("p");
+  assert.equal(await push.isChecked(), true);
+  await field.press("Escape");
   await press("c");
+  assert.equal(await push.isChecked(), false);
   await field.fill("Line one");
   await field.press("Enter");
   await page.keyboard.type("Line two");
+  await push.check();
   await press("Escape");
   const draft = code.locator(".draft");
   await draft.hover();
-  await page.getByText(/Draft · Line one/).waitFor();
+  await page.getByText(/Draft push · Line one/).waitFor();
   await draft.click();
+  assert.equal(await push.isChecked(), true);
+  await push.uncheck();
   assert.equal(await field.inputValue(), "Line one\nLine two");
   await field.press("Control+Enter");
   await field.waitFor({ state: "detached" });
@@ -161,8 +176,17 @@ export async function browserComments(page, { agent, review, path, common, remov
   await page.mouse.down();
   await page.mouse.move(...(await boundary(source("second line"), 6)), { steps: 6 });
   await page.mouse.up();
+  await press("p");
+  await field.fill("Selection");
+  await field.press("Escape");
+  await press("Escape"); // Clear the selection before resuming its draft from the line.
+  await source("result").hover();
   await press("c");
-  await post("Selection");
+  assert.equal(await field.inputValue(), "Selection");
+  assert.equal(await push.isChecked(), true);
+  await push.uncheck();
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
   check("Selection", "head", [1, 2], `${common.slice(1)}second`, [2, 6]);
 
   await press("s");
@@ -175,8 +199,21 @@ export async function browserComments(page, { agent, review, path, common, remov
   await post("Removed");
   const thread_id = check("Removed", "base", [3, 3], removed);
   const marker = code.locator(".base .marker");
+  async function preserveReply(line, body) {
+    await field.fill(body);
+    await field.press("Escape");
+    await line.hover();
+    await press("p");
+    assert.equal(await push.isChecked(), true);
+    assert.equal(await field.inputValue(), "");
+    await field.press("Escape");
+    await line.hover();
+    await press("c");
+    assert.equal(await field.getAttribute("aria-label"), "Reply");
+    assert.equal(await field.inputValue(), body);
+  }
   await marker.click();
-  await field.fill("Still typing");
+  await preserveReply(left, "Still typing");
   await page.keyboard.press("ArrowLeft");
   const row = await left.boundingBox();
   const point = [row.x + row.width - 15, row.y + 35];
@@ -246,6 +283,11 @@ export async function browserComments(page, { agent, review, path, common, remov
   await press("ArrowDown");
   await press("Shift+ArrowDown");
   await press("p");
+  assert.equal(await push.isChecked(), true);
+  await push.uncheck();
+  assert.equal(await page.getByRole("button", { name: /^Post/ }).isDisabled(), true);
+  await field.press("Escape");
+  await press("Control+Shift+p");
   await page.getByLabel("Find a command").fill("Comment on target");
   await press("Enter");
   await post("By keyboard");
@@ -333,6 +375,25 @@ export async function browserComments(page, { agent, review, path, common, remov
   assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
   await feedback.filter({ hasText: "2 held" }).waitFor();
   await code.focus();
+  await press("ArrowDown");
+  await press("Shift+ArrowDown");
+  await press("p");
+  await push.uncheck();
+  await page.getByRole("button", { name: /^Hold / }).waitFor();
+  await push.check();
+  await field.press("Control+Enter");
+  await page.getByText("You · Push").waitFor();
+  const { events: pushes } = agent("wait", { reviews: [review.review_id], until: "push" });
+  assert.equal(pushes.length, 1);
+  const pushed = pushes[0].thread;
+  assert.equal(pushed.comments[0].body, "");
+  assert.equal(pushed.comments[0].push, true);
+  assert.equal(pushed.original.quote, "label 3997\nlabel 3998");
+  agent("reply", { thread_id: pushed.id, claim: true, body: "Beside the selection" });
+  await page.locator(".reply .markdown").filter({ hasText: "Beside the selection" }).waitFor();
+  await press("Escape");
+  await feedback.filter({ hasText: "2 held" }).waitFor();
+  await code.focus();
   await press("r");
   await page
     .getByText("Agents can read your 2 held comments once this response is recorded.")
@@ -350,12 +411,73 @@ export async function browserComments(page, { agent, review, path, common, remov
   assert.equal(events.at(-1).thread.anchor.data, null);
   assert.equal(events.at(-1).thread.comments[0].body, "Whole review");
   assert.ok(events.every((e) => !("intent" in e.thread)));
+
+  await code.focus();
+  await press("Escape");
+  const held = source("label 3999");
+  await held.hover();
+  await press("c");
+  await field.fill("Held line");
+  await field.press("Escape");
+  await held.hover();
+  await press("p");
+  assert.equal(await field.inputValue(), "Held line");
+  assert.equal(await push.isChecked(), false);
+  await field.press("Control+Enter");
+  await feedback.filter({ hasText: "1 held" }).waitFor();
+  await code.locator(".marker.draft").click();
+  await preserveReply(held, "Private reply");
+  await field.fill("");
+  await field.press("Escape");
+  assert.ok(!author().some((t) => t.comments[0].body === "Held line"));
+  await feedback.click();
+  await page.getByRole("button", { name: "Publish held comments (1)" }).click();
+  await feedback.filter({ hasNotText: "held" }).waitFor();
+  check("Held line", "base", [4003, 4003], "label 3999");
   // Restore the saved wrap preference before exploring the repository.
   if (await code.evaluate((el) => el.classList.contains("wrap"))) {
     await code.focus();
     await press("y");
     await page.locator(".code:not(.wrap) .row").first().waitFor();
   }
+  // Peek has its own selection. Neither key should target the call underneath.
+  await page.goto(review.items.at(-1).url);
+  await pointAtName(page, "twice(20)", "twice");
+  await press("v");
+  const twice = page
+    .locator(".peek .excerpt code")
+    .filter({ hasText: "function twice" })
+    .getByText("twice", { exact: true });
+  for (const key of ["c", "p"]) {
+    await page.mouse.move(...(await boundary(twice, 0)));
+    await page.mouse.down();
+    await page.mouse.move(...(await boundary(twice, 5)), { steps: 5 });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => getSelection().toString()), "twice");
+    await press(key);
+    assert.equal(
+      await page.locator(".blurbTitle b").textContent(),
+      "selection-peek.js · head line 1 · 10–14",
+    );
+    assert.equal(await push.isChecked(), key === "p");
+    if (key === "c") await field.press("Escape");
+  }
+  await field.press("Control+Enter");
+  await page.getByText("You · Push").waitFor();
+  const sent = agent("wait", { reviews: [review.review_id], until: "push" }).events.at(-1).thread;
+  assert.deepEqual(sent.original.data, {
+    path: "selection-peek.js",
+    side: "head",
+    lines: [1, 1],
+    columns: [10, 14],
+  });
+  assert.equal(sent.original.quote, "twice");
+  await press("Escape");
+  await twice.dblclick();
+  await source("twice(20)").dblclick({ position: { x: 8, y: 8 } });
+  await press("p");
+  assert.match(await page.locator(".blurbTitle b").textContent(), /head line 3 · 1–5$/);
+  await field.press("Escape");
   assert.deepEqual(errors, []);
 }
 

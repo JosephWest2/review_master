@@ -75,6 +75,10 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 
 ## Agents and settings
 
+- A push publishes the selected code, its location and the optional question immediately to
+  any agent holding the agent token that watches the review. The thread stays readable to
+  later listeners. A claim coordinates who answers. It does not restrict who can read.
+  Other held comments stay private.
 - Any agent holding the agents' token can see what you have open and show things in your window.
   That is what the tools are for, and such an agent already runs as you. What it shows names its
   source ([D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent)).

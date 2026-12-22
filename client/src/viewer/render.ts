@@ -1,9 +1,10 @@
 import type { Interval, Side } from "../api";
-import type { Position } from "../navigation";
+import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { markerLayer } from "./markers";
+import { type NameAction, nameClicks, wordAt } from "./mouse";
 import { element, Heights, paintRow, strip } from "./paint";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word } from "./selection";
@@ -12,6 +13,7 @@ import {
   type Selection,
   selectionBounds,
   selectionContext,
+  units,
   type Viewer,
 } from "./target";
 
@@ -50,8 +52,9 @@ interface Options {
   position?: Position;
   active?: number;
   snippet?: { side: Side; last: number };
+  range?: Place["range"];
   checkedSide?: Side;
-  follow: () => void;
+  follow: (action: NameAction) => void;
   moved: () => void;
   beginJump: () => () => void;
   fail: (e: unknown) => void;
@@ -361,6 +364,8 @@ export function renderCode(
       };
   }
   function markName() {
+    // Keep the preview for a click to reuse. The first drag update clears it.
+    if (drag && !selection && click.pending()) return;
     const current =
       !drag && (pinned || pointer) && visible(active) ? target() : undefined;
     const sameLine = previous?.row === active && previous.side === side;
@@ -589,7 +594,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, page, split);
+        node = paintRow(row, i, page, split, options.range);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -713,12 +718,21 @@ export function renderCode(
     side = p.side;
     column = p.column;
     if (drag) {
+      // Returning to the anchor clears the selection, but it was still a drag.
+      if (drag.row !== p.row || drag.column !== p.column) click.cancel();
       selection = { anchor: drag, focus: p, whole: false };
       shade(rows, lines, selection);
     }
     announce();
   }
+  // The viewer draws its own selection, so the browser won't clear Peek's.
+  function clearPeekSelection() {
+    const text = document.getSelection();
+    if (text?.anchorNode?.parentElement?.closest(".peek"))
+      text.removeAllRanges();
+  }
   function selectLines(anchor: Point, end: number) {
+    clearPeekSelection();
     openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
@@ -954,6 +968,34 @@ export function renderCode(
     },
     { signal },
   );
+  const click = nameClicks(host, signal, (e, action) => {
+    if (!(e.target instanceof Element) || !e.target.closest(".source")) return;
+    const p = at(e.clientX, e.clientY);
+    const cell = p && rows.data.get(p.row)?.[p.side];
+    if (!p || !cell || selectionAt(p.row)?.anchor.side === p.side) return;
+    const hit =
+      action === "search"
+        ? wordAt(cell.text, units(cell.text, p.column))
+        : rows.links.occurrence({ ...p, cell, path: page.path });
+    if (!hit) return;
+    return (up) => {
+      if (selectionAt(p.row)?.anchor.side === p.side) return;
+      const end = at(up.clientX, up.clientY);
+      if (
+        !end ||
+        end.row !== p.row ||
+        end.side !== p.side ||
+        end.column !== p.column
+      )
+        return;
+      drag = undefined;
+      cancelAnimationFrame(frame);
+      pinned = false;
+      pointer = pointerAt(up);
+      point(up.clientX, up.clientY);
+      options.follow(action);
+    };
+  });
   host.addEventListener(
     "pointerdown",
     (e) => {
@@ -965,7 +1007,7 @@ export function renderCode(
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) options.follow();
+        if (at(e.clientX, e.clientY)) options.follow("definition");
         return;
       }
       if (e.shiftKey && selection?.pendingSide) return;
@@ -975,6 +1017,7 @@ export function renderCode(
       pinned = false;
       blank = false;
       e.preventDefault();
+      clearPeekSelection();
       focus();
       host.setPointerCapture(e.pointerId);
       active = p.row;
@@ -1029,6 +1072,7 @@ export function renderCode(
   host.addEventListener(
     "lostpointercapture",
     () => {
+      if (!drag) return;
       drag = undefined;
       cancelAnimationFrame(frame);
       if (pointer) point(pointer.x, pointer.y);

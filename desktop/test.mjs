@@ -27,7 +27,9 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  mouseNames,
   point,
+  primaryPaste,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
@@ -621,6 +623,7 @@ async function installed(t, phase) {
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
+  if (process.env.RVW_TEST_XVFB === "1") await primaryPaste(page, app);
   await followNames(page);
   phase("desktop SCIP navigation");
   await attachedNavigation(page, code, cli, root);
@@ -1136,6 +1139,8 @@ async function installed(t, phase) {
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
   await tab.goto(code.review.items[0].url);
+  await mouseNames(tab);
+  await tab.reload();
   await followNames(tab);
   phase("browser SCIP navigation");
   await attachedNavigation(tab, code, cli, root);
