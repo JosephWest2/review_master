@@ -186,17 +186,20 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   uses, then the parser's possible uses in files the index does not hold. Each side of a
   comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
   current working tree. `rvw index detach <rev>` returns to the parser.
-- When an agent opens a Rust project, Review Master reports whether navigation has an index.
-  If it doesn't, the agent sees how to build one (`rvw index build` or MCP `build_index`),
-  what that costs and whether Cargo is missing. Review Master fetches rust-analyzer into its
-  data directory on first use and uses your Rust toolchain, which it never installs. The build
-  runs in the background while the parser keeps answering. If the checkout or an input differs
-  at the end, the build discards the result and asks you to build again. Cargo can create a new
-  lock file. An edit to an ignored source that is undone during indexing can still leave
-  a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes later,
-  the reader falls back to the parser and the next build makes a fresh index. A build that
-  cannot run says what is missing, such as `cargo`, and what would supply it. A build that
-  finishes without a dependency warns that names from it will not resolve.
+- When an agent opens a Rust, TypeScript, JavaScript, Python or Go project, Review Master
+  reports whether navigation has an index. `rvw index build` (MCP `build_index`) fetches the
+  indexer on first use, including a private Node runtime for TypeScript, JavaScript and Python.
+  The build can run project code. It runs in the background while the parser keeps answering.
+  One index fits a snapshot. [Choose the language](agents.md#which-operations-are-where)
+  or let Review Master pick it.
+- The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
+  Install the project's JavaScript packages or activate its Python environment for names
+  from dependencies. The result says what was missing and how to retry. With no TypeScript
+  or JavaScript config, Review Master uses a temporary one outside the repository.
+- If the checkout or an input differs at the end, the build discards the result and asks you
+  to build again. Cargo can create a new lock file. An edit to an ignored source that is
+  undone during indexing can still leave a wrong jump marked **SCIP**. If an indexed
+  generated file outside the saved tree changes later, the reader falls back to the parser.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.

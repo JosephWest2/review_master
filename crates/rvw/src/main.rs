@@ -525,6 +525,7 @@ async fn run() -> Result<ExitCode> {
                 "{language} navigation: {}",
                 entry["guidance"]
                     .as_str()
+                    .or_else(|| entry["reason"].as_str())
                     .unwrap_or("Precise index attached.")
             );
             if let Some(missing) = entry["missing"].as_str() {

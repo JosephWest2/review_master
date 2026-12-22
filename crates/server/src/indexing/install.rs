@@ -32,7 +32,59 @@ pub(crate) fn installed(recipe: &Recipe, data: &Path, release: &Value) -> Option
 fn fingerprint(program: &Path) -> Result<String> {
     let mut hash = blake3::Hasher::new();
     hash.update_reader(fs::File::open(program)?)?;
+    if program.file_name().is_some_and(|n| n == "node") {
+        let root = program.parent().unwrap();
+        let mut dirs = vec![root.to_owned()];
+        while let Some(dir) = dirs.pop() {
+            let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+            entries.sort_by_key(|e| e.file_name());
+            for e in entries {
+                let path = e.path();
+                if path == program.with_extension("hash") || path == program {
+                    continue;
+                }
+                let kind = e.file_type()?;
+                ensure!(kind.is_file() || kind.is_dir(), "Unexpected indexer file");
+                hash.update(path.strip_prefix(root)?.as_os_str().as_encoded_bytes())
+                    .update(&[0]);
+                if kind.is_dir() {
+                    dirs.push(path)
+                } else {
+                    hash.update(
+                        blake3::Hasher::new()
+                            .update_reader(fs::File::open(path)?)?
+                            .finalize()
+                            .as_bytes(),
+                    );
+                }
+            }
+        }
+    }
     Ok(hash.finalize().to_string())
+}
+
+// Serialize directory creation and sweeping, but allow concurrent downloads.
+// The OS releases an install's directory lock even if the daemon is killed.
+fn staging(home: &Path) -> Result<(tempfile::TempDir, fs::File)> {
+    fs::create_dir_all(home)?;
+    let guard = fs::File::open(home)?;
+    guard.lock()?;
+    for e in fs::read_dir(home)? {
+        let e = e?;
+        if e.file_name().as_encoded_bytes().starts_with(b".install-")
+            && e.file_type()?.is_dir()
+            && let Ok(dir) = fs::File::open(e.path())
+            && dir.try_lock().is_ok()
+        {
+            fs::remove_dir_all(e.path())?;
+        }
+    }
+    let work = tempfile::Builder::new()
+        .prefix(".install-")
+        .tempdir_in(home)?;
+    let lock = fs::File::open(work.path())?;
+    lock.lock()?;
+    Ok((work, lock))
 }
 
 // Dropping a spawn_blocking task does not stop it. Close its sockets and
@@ -89,7 +141,7 @@ pub(crate) fn install(
     data: &Path,
     environment: &[(String, String)],
 ) -> Result<PathBuf> {
-    let version = release["version"].as_str().context("No indexer version")?;
+    let (work, _lock) = staging(&recipe.home(data))?;
     if let Some(program) = installed(recipe, data, release) {
         ensure!(
             fs::read_to_string(program.with_extension("hash")).ok() == Some(fingerprint(&program)?),
@@ -102,28 +154,53 @@ pub(crate) fn install(
     let platform = recipe
         .platform()
         .with_context(|| format!("{} publishes no build for {os} on {arch}", recipe.indexer))?;
-    let expected = release["sha256"][platform]
-        .as_str()
-        .with_context(|| format!("No pinned checksum for {platform} in {}", recipe.setting()))?;
-    let url = release["url"]
-        .as_str()
-        .unwrap_or_default()
-        .replace("{version}", version)
-        .replace("{platform}", platform);
-    let home = recipe.home(data);
-    fs::create_dir_all(&home)?;
-    let work = tempfile::Builder::new()
-        .prefix(".install-")
-        .tempdir_in(&home)?;
-    let archive = work.path().join("download");
-    let actual = download(transfer, &url, &archive, environment)?;
-    ensure!(
-        actual.eq_ignore_ascii_case(expected),
-        "The download from {url} does not match the pinned checksum (expected {expected}, got {actual}). Nothing was installed."
-    );
     let unpacked = work.path().join("unpacked");
     fs::create_dir(&unpacked)?;
-    unpack(&recipe.format, &archive, &unpacked, recipe.program)?;
+    let archive = work.path().join("download");
+    let mut budget = 512 << 20;
+    let mut fetch = |pin: &Value, platform: &str, into: &Path, part: Part| -> Result<()> {
+        ensure!(!transfer.cancelled(), "Install cancelled");
+        let version = pin["version"].as_str().context("No indexer version")?;
+        let expected = pin["sha256"][platform].as_str().with_context(|| {
+            format!("No pinned checksum for {platform} in {}", recipe.setting())
+        })?;
+        let url = pin["url"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("{version}", version)
+            .replace("{platform}", platform);
+        let actual = download(transfer, &url, &archive, environment)?;
+        ensure!(
+            actual.eq_ignore_ascii_case(expected),
+            "The download from {url} does not match the pinned checksum (expected {expected}, got {actual}). Nothing was installed."
+        );
+        unpack(&archive, into, part, &mut budget)
+    };
+    match recipe.format {
+        Format::Gzip => fetch(release, platform, &unpacked, Part::Gzip(recipe.program))?,
+        Format::TarGz => fetch(release, platform, &unpacked, Part::Tar)?,
+        Format::Node(script) => {
+            ensure!(
+                super::valid_release(recipe.language, release),
+                "Invalid Node release"
+            );
+            fetch(&release["node"], platform, &unpacked, Part::Node)?;
+            let package = unpacked.join("package");
+            fetch(release, "any", &package, Part::Package)?;
+            ensure!(
+                package.join(script).is_file(),
+                "Missing indexer script {script}"
+            );
+            for (name, pin) in release["packages"].as_object().unwrap() {
+                fetch(
+                    pin,
+                    "any",
+                    &unpacked.join("node_modules").join(name),
+                    Part::Package,
+                )?;
+            }
+        }
+    }
     let program = unpacked.join(recipe.program);
     ensure!(
         program.is_file(),
@@ -217,6 +294,7 @@ fn download(
             .lock()
             .map_err(|_| anyhow::anyhow!("Install stopped"))?;
         ensure!(!state.cancelled, "Install cancelled");
+        ensure!(!state.cancelled, "Install cancelled");
         state.agent = Some(agent.clone());
     }
     let mut response = agent
@@ -245,41 +323,88 @@ fn download(
     Ok(format!("{:x}", hash.finalize()))
 }
 
-fn unpack(format: &Format, archive: &Path, into: &Path, program: &str) -> Result<()> {
-    let gzip = flate2::read::GzDecoder::new(fs::File::open(archive)?);
-    match format {
-        Format::Gzip => {
-            let mut out = fs::File::create(into.join(program))?;
-            std::io::copy(&mut gzip.take(MAX_DOWNLOAD * 4), &mut out)?;
-        }
-        Format::TarGz => {
-            let mut tar = tar::Archive::new(gzip);
-            for entry in tar.entries()? {
-                let mut entry = entry?;
-                let path = entry.path()?.into_owned();
-                // Only plain files and directories, each strictly inside.
-                let kind = entry.header().entry_type();
-                let inside = path
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-                if !inside || !(kind.is_file() || kind.is_dir()) {
-                    bail!(
-                        "The archive holds {} outside plain files. Nothing was installed.",
-                        path.display()
-                    );
-                }
-                let target = into.join(&path);
-                if kind.is_dir() {
-                    fs::create_dir_all(&target)?;
-                } else {
-                    if let Some(parent) = target.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    let mut out = fs::File::create(&target)?;
-                    std::io::copy(&mut entry, &mut out)?;
-                }
+enum Part {
+    Gzip(&'static str),
+    Tar,
+    Node,
+    Package,
+}
+
+fn unpack(archive: &Path, into: &Path, part: Part, remaining: &mut u64) -> Result<()> {
+    // Count the entire expanded stream (including tar headers and ignored
+    // members) before extracting anything. Share one budget across packages.
+    let gzip = || Ok::<_, std::io::Error>(flate2::read::GzDecoder::new(fs::File::open(archive)?));
+    let size = std::io::copy(&mut gzip()?.take(*remaining + 1), &mut std::io::sink())?;
+    ensure!(size <= *remaining, "Expanded indexer release is too large");
+    *remaining -= size;
+    let mut reader = gzip()?.take(size);
+    if let Part::Gzip(name) = part {
+        std::io::copy(&mut reader, &mut fs::File::create(into.join(name))?)?;
+        return Ok(());
+    }
+    let mut tar = tar::Archive::new(reader);
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let kind = entry.header().entry_type();
+        let inside = path
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        // Node's distribution also contains npm and symlinks. Only the
+        // runtime itself is selected, never unpack the rest.
+        let relative = match part {
+            Part::Node if !path.ends_with("bin/node") => continue,
+            Part::Node => Path::new("node"),
+            Part::Package => {
+                path.strip_prefix(path.components().next().context("Empty package path")?)?
             }
+            _ => path.as_path(),
+        };
+        if !inside || !(kind.is_file() || kind.is_dir()) {
+            bail!(
+                "The archive holds {} outside plain files. Nothing was installed.",
+                path.display()
+            );
+        }
+        let target = into.join(relative);
+        if kind.is_dir() {
+            fs::create_dir_all(target)?;
+        } else {
+            fs::create_dir_all(target.parent().unwrap())?;
+            let mut out = fs::File::create_new(target)?;
+            std::io::copy(&mut entry, &mut out)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn refuses_expansion_before_writing_and_only_sweeps_abandoned_installs() {
+        let home = tempfile::tempdir().unwrap();
+        let (live, _lock) = staging(home.path()).unwrap();
+        let old = home.path().join(".install-abandoned");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("download"), "partial").unwrap();
+        let (other, _lock2) = staging(home.path()).unwrap();
+        assert!(live.path().exists() && !old.exists());
+        let archive = live.path().join("archive");
+        let mut gz = flate2::write::GzEncoder::new(
+            fs::File::create(&archive).unwrap(),
+            flate2::Compression::fast(),
+        );
+        gz.write_all(&[0; 1024]).unwrap();
+        gz.finish().unwrap();
+        for part in [Part::Gzip("binary"), Part::Tar, Part::Package, Part::Node] {
+            assert!(
+                unpack(&archive, other.path(), part, &mut 1023)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("too large")
+            );
+            assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
+        }
+    }
 }

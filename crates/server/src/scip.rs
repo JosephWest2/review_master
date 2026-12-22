@@ -99,6 +99,7 @@ pub(crate) struct Database {
     // or a daemon restart cannot invalidate a continuation on its own.
     pub(crate) id: String,
     extra: Option<HashMap<String, String>>,
+    pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
     paths: Vec<(String, bool)>,
 }
@@ -208,7 +209,14 @@ impl Database {
         } else {
             None
         };
+        let built = conn
+            .query_row("SELECT build FROM inputs", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
         Some(Self {
+            built,
             extra,
             id,
             reader: Mutex::new(ReaderState {

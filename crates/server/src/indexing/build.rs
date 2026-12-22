@@ -1,7 +1,7 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own process group so that cancelling, a bound or stopping the
 //! daemon ends the processes still in that group.
-use super::{Cause, Recipe, install::Transfer};
+use super::{Cause, Format, Recipe, install::Transfer};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -274,12 +274,20 @@ impl Builds {
             let root = root.clone();
             move || {
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
-                let inputs =
-                    crate::scip::Inputs::capture(&root, reader.snapshot("WORKTREE")?, transfer)?;
+                let mut inputs = crate::scip::Inputs::capture(
+                    &root,
+                    reader.snapshot("WORKTREE")?,
+                    transfer,
+                    recipe.language,
+                )?;
+                inputs.built.version = release["version"].as_str().unwrap_or_default().into();
+                if recipe.language == "python" {
+                    inputs.built.python_environment = super::python_environment(&env);
+                }
                 anyhow::Ok((program, inputs))
             }
         });
-        let (program, inputs) = tokio::select! {
+        let (program, mut inputs) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -326,6 +334,7 @@ impl Builds {
             .await;
         let result = match result {
             Ok(warnings) => {
+                inputs.built.warnings = warnings.clone();
                 self.update(id, |b| {
                     b.state = "attaching";
                     b.progress = "Attaching the index".into();
@@ -385,15 +394,142 @@ impl Builds {
         memory: u64,
         time: Duration,
     ) -> Result<Vec<String>, Outcome> {
+        let start = Instant::now();
         let mut command = tokio::process::Command::new(program);
+        let mut warnings = vec![];
+        let mut configs = vec![];
+        let mut config = |value| {
+            let file = private_config(output, value)?;
+            let path = file.path().to_owned();
+            configs.push(file);
+            Ok::<_, Outcome>(path)
+        };
+        if let Format::Node(script) = recipe.format {
+            command.arg(program.parent().unwrap().join("package").join(script));
+        }
+        command.args((recipe.args)(root, output));
+        let configure = |cmd: &mut tokio::process::Command| {
+            cmd.current_dir(root)
+                .envs(environment.iter().map(|(k, v)| (k, v)));
+        };
+        configure(&mut command);
+        match recipe.language {
+            "go" => {
+                // scip-go can exit successfully with unresolved packages.
+                // Check the same package set, without fetching missing modules.
+                let mut check = tokio::process::Command::new("go");
+                configure(&mut check);
+                for cmd in [&mut check, &mut command] {
+                    cmd.env("GOPROXY", "off")
+                        .env("GONOPROXY", "none")
+                        .env("GOTOOLCHAIN", "local");
+                }
+                check
+                    .args(["list", "-deps", "-test", "./..."])
+                    .stdout(Stdio::null());
+                let (ok, log) = self
+                    .run_command(id, cancel, recipe, check, memory, time)
+                    .await?;
+                if !ok {
+                    if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+                        return Err(Outcome::Lacks(cause, line));
+                    }
+                    return Err(Outcome::Lacks(
+                        &Cause {
+                            text: "",
+                            missing: "Go packages required by this module",
+                            supply: "Run go mod download with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+                        },
+                        log.tail(),
+                    ));
+                }
+            }
+            "typescript" => {
+                if !root.join("node_modules").is_dir() && root.join("package.json").is_file() {
+                    warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
+                }
+                if !root.join("tsconfig.json").is_file() {
+                    // --infer-tsconfig writes into the repository. The indexer
+                    // also treats jsconfig as tsconfig without implicit allowJs.
+                    let defaults = config(serde_json::json!({
+                        "compilerOptions":{"allowJs":true,"noEmit":true},
+                        "include":[root.join("**/*")],
+                        "exclude":[root.join("**/node_modules")]
+                    }))?;
+                    let js = root.join("jsconfig.json");
+                    command.arg(if js.is_file() {
+                        // Let TypeScript merge the project's own paths and
+                        // options over the defaults, including JSON comments.
+                        config(serde_json::json!({"extends":[defaults,js]}))?
+                    } else {
+                        defaults
+                    });
+                }
+            }
+            "python" => {
+                if super::python_environment(environment).is_none() {
+                    command
+                        .arg("--environment")
+                        .arg(config(serde_json::json!([]))?);
+                    warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
+                }
+            }
+            _ => {}
+        }
+        command.stdout(Stdio::piped());
+        let (success, log) = self
+            .run_command(
+                id,
+                cancel,
+                recipe,
+                command,
+                memory,
+                time.saturating_sub(start.elapsed()),
+            )
+            .await?;
+        drop(configs);
+        warnings.extend(
+            log.causes(recipe.warnings)
+                .into_iter()
+                .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply)),
+        );
+        if let Some(line) = log
+            .head
+            .iter()
+            .find(|l| l.contains("succeeded result with `--no-deps`"))
+        {
+            let dependency = line
+                .split_once("failed to get `")
+                .and_then(|(_, s)| s.split_once('`'))
+                .map_or("project dependencies", |(name, _)| name);
+            warnings.push(format!("Cargo could not load {dependency}. Names from it will not resolve. Restore the dependency or fetch it with Cargo, then build again."));
+        }
+        if success && output.is_file() {
+            Ok(warnings)
+        } else if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+            Err(Outcome::Lacks(cause, line))
+        } else {
+            Err(Outcome::Failed(format!(
+                "{} stopped without an index. Its last output:\n{}",
+                recipe.indexer,
+                log.tail()
+            )))
+        }
+    }
+
+    async fn run_command(
+        &self,
+        id: u64,
+        cancel: &Notify,
+        recipe: &'static Recipe,
+        mut command: tokio::process::Command,
+        memory: u64,
+        time: Duration,
+    ) -> Result<(bool, Log), Outcome> {
         command
-            .args((recipe.args)(root, output))
-            .current_dir(root)
-            .envs(environment.iter().map(|(k, v)| (k, v)))
             .env("RUST_BACKTRACE", "0")
             .env("RUST_LIB_BACKTRACE", "0")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
@@ -456,38 +592,22 @@ impl Builds {
         };
         // Let the readers take the last lines.
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let log = log.lock().unwrap();
-        let mut warnings: Vec<_> = log
-            .causes(recipe.warnings)
-            .into_iter()
-            .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply))
-            .collect();
-        if let Some(line) = log
-            .head
-            .iter()
-            .find(|l| l.contains("succeeded result with `--no-deps`"))
-        {
-            let dependency = line
-                .split_once("failed to get `")
-                .and_then(|(_, s)| s.split_once('`'))
-                .map_or("project dependencies", |(name, _)| name);
-            warnings.push(format!("Cargo could not load {dependency}. Names from it will not resolve. Restore the dependency or fetch it with Cargo, then build again."));
+        let mut log = std::mem::take(&mut *log.lock().unwrap());
+        let status = status.map_err(|e| Outcome::Failed(e.to_string()))?;
+        if !status.success() {
+            log.push(status.to_string());
         }
-        match status {
-            Ok(s) if s.success() && output.is_file() => Ok(warnings),
-            status => {
-                let tail = log.tail();
-                match log.causes(recipe.causes).into_iter().next() {
-                    Some((cause, line)) => Err(Outcome::Lacks(cause, line)),
-                    None => Err(Outcome::Failed(format!(
-                        "{} stopped ({}) without an index. Its last output:\n{tail}",
-                        recipe.indexer,
-                        status.map_or_else(|e| e.to_string(), |s| s.to_string())
-                    ))),
-                }
-            }
-        }
+        Ok((status.success(), log))
     }
+}
+
+fn private_config(output: &Path, value: Value) -> Result<tempfile::NamedTempFile, Outcome> {
+    let file = tempfile::Builder::new()
+        .suffix(".json")
+        .tempfile_in(output.parent().unwrap())
+        .map_err(|e| Outcome::Failed(e.to_string()))?;
+    serde_json::to_writer(&file, &value).map_err(|e| Outcome::Failed(e.to_string()))?;
+    Ok(file)
 }
 
 enum Outcome {

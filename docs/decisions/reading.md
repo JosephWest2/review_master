@@ -7,7 +7,7 @@ an optional live language server. When the parser is unsure, it shows a ranked l
 jumping.
 
 **Status.** Accepted 2026-12-19. The parser tier, an attached SCIP index and building one for
-Rust (D38) are built. Other languages and the language-server tier are not (see
+Rust, TypeScript, JavaScript, Python and Go (D38) are built. Other languages and the language-server tier are not (see
 [planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
@@ -169,8 +169,8 @@ see. Calling `cargo metadata`: needs a toolchain and can run build code.
 
 **Decision.** Each language's indexer is a release Review Master fetches itself, at the version,
 URL and SHA-256 its `index.<language>` setting pins, into its data directory. Changing any
-part of the release selects a separate installation. For Rust the release is rust-analyzer's
-own binary. The daemon runs one build at a time with the caller's toolchain variables.
+part of the release selects a separate installation. A runtime needed by the indexer is pinned and
+installed with it. The project supplies its own toolchain and dependencies. The daemon runs one build at a time with the caller's toolchain variables.
 Cancelling a build or stopping the daemon ends the indexer's process group and prevents
 publication of an index still being imported.
 
@@ -179,10 +179,9 @@ project opens. The caller checks for the toolchain in the same places a build wo
 Opening a window needs no build or paired browser to report this. The default guidance asks the
 agent to build on opening unless the person opts out, because people expect precise navigation.
 
-Before starting the indexer, capture the checkout and working tree, and hash ignored Rust
-sources, Cargo manifests, lock files and `rust-project.json` under the repository root.
-Check the checkout, existing saved Rust sources, existing manifests and locks, and every
-exported document against the end of the build. If an input differs or a document has no
+Before starting the indexer, capture the checkout and working tree, and hash ignored
+sources and configuration for the language under the repository root. Check the checkout,
+saved sources, manifests, locks and every exported document against the end of the build. If an input differs or a document has no
 starting identity, discard the whole export and report that the agent should build again.
 A new `Cargo.lock` is allowed. Attach to the final snapshot, checking it again after import.
 
@@ -190,11 +189,13 @@ Compare file metadata too for paths in the starting snapshot, so a checkout and 
 rewrites a file invalidates the export. Ignored sources use content alone because build
 scripts can rewrite identical generated code on every run.
 Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
-created beside a manifest. Recheck them before reuse and on each navigation request.
+created beside a manifest. Recheck them before reuse. On navigation, check
+exported files and Cargo metadata. Reading an entire dependency tree on every hover would
+put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.
 
-**Status.** Proposed; built for Rust ([#491](https://github.com/JosephWest2/review_master/issues/491)).
+**Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 
 **Reason.** A pinned binary behaves the same on every machine and needs nothing from the person's
 toolchain, which Review Master never changes. The working tree is what the indexer can read

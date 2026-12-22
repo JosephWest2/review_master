@@ -350,7 +350,7 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
 #[test]
 fn a_release_setting_needs_a_version_a_url_and_checksums() {
     let pinned = RECIPES[0].release();
-    assert!(valid_release(&pinned));
+    assert!(valid_release("rust", &pinned));
     for (key, value) in [
         ("version", json!("../up")),
         ("url", json!("file:///tmp/x")),
@@ -359,7 +359,7 @@ fn a_release_setting_needs_a_version_a_url_and_checksums() {
     ] {
         let mut changed = pinned.clone();
         changed[key] = value;
-        assert!(!valid_release(&changed), "{key}");
+        assert!(!valid_release("rust", &changed), "{key}");
     }
 }
 
@@ -575,4 +575,224 @@ async fn cancellation_and_shutdown_before_publication_discard_the_import() {
         let result = builds.list(None).unwrap();
         assert_eq!(result[0].state, "cancelled", "{:?}", result[0].error);
     }
+}
+
+#[test]
+fn script_releases_check_each_part_and_verify_the_installed_tree() {
+    let data = tempfile::tempdir().unwrap();
+    let r = super::recipe("javascript").unwrap();
+    assert_eq!(r.language, "typescript");
+    for recipe in RECIPES {
+        assert!(valid_release(recipe.language, &recipe.release()));
+    }
+    let (node_url, node_hash) = tar_pin("runtime/bin/node", b"runtime");
+    let (url, hash) = tar_pin("package/dist/src/main.js", b"index");
+    let (dep_url, dep_hash) = tar_pin("package/index.js", b"dep");
+    let mut pin = json!({"url":url,"version":"1","sha256":{"any":hash},
+        "node":{"url":node_url,"version":"2","sha256":{(r.platform().unwrap()):node_hash}},
+        "packages":{"@scope/dep":{"url":dep_url,"version":"3","sha256":{"any":"0".repeat(64)}}}});
+    for name in ["../escape", "@scope/..", "/root", "@scope/a/b"] {
+        let mut bad = pin.clone();
+        bad["packages"][name] = pin["packages"]["@scope/dep"].clone();
+        assert!(!valid_release("typescript", &bad));
+    }
+    assert!(
+        install(r, &pin, data.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("checksum")
+    );
+    assert!(leftovers(&r.home(data.path())).is_empty());
+    pin["packages"]["@scope/dep"]["sha256"]["any"] = json!(dep_hash);
+    let node = install(r, &pin, data.path(), &[]).unwrap();
+    let module = node
+        .parent()
+        .unwrap()
+        .join("node_modules/@scope/dep/index.js");
+    assert_eq!(std::fs::read(&module).unwrap(), b"dep");
+    std::fs::write(module, "changed").unwrap();
+    assert!(
+        install(r, &pin, data.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
+}
+
+#[test]
+fn repository_markers_and_unsupported_platforms() {
+    let root = tempfile::tempdir().unwrap();
+    for (file, expected) in [
+        ("go.mod", "go"),
+        ("pyproject.toml", "python"),
+        ("package.json", "typescript"),
+        ("Cargo.toml", "rust"),
+    ] {
+        std::fs::write(root.path().join(file), "").unwrap();
+        assert_eq!(
+            RECIPES
+                .iter()
+                .find(|r| r.present(root.path()))
+                .unwrap()
+                .language,
+            expected
+        );
+    }
+    let r = Recipe {
+        platforms: &[],
+        ..languages::GO
+    };
+    let pin = r.release();
+    assert_eq!(describe(&r, &pin, root.path())["available"], false);
+    assert!(
+        install(&r, &pin, root.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("publishes no build")
+    );
+}
+
+#[tokio::test]
+async fn a_script_build_uses_private_node_and_keeps_the_first_language() {
+    use crate::operations::Action;
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    let scope = root.to_str().unwrap().to_owned();
+    std::fs::write(root.join("package.json"), "{}").unwrap();
+    std::fs::write(root.join("pyproject.toml"), "").unwrap();
+    std::fs::write(root.join("a.js"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    std::fs::write(root.join("fixture"),b"\x12\x28\x0a\x04a.js\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64))
+        .await
+        .unwrap();
+    for (language, script, marker) in [
+        ("typescript", "dist/src/main.js", "node_modules"),
+        ("python", "index.js", "virtual environment"),
+    ] {
+        let r = super::recipe(language).unwrap();
+        let mut pin = r.release();
+        let (url, hash) = tar_pin(&format!("package/{script}"), b"script");
+        pin["url"] = json!(url);
+        pin["sha256"]["any"] = json!(hash);
+        pin["packages"] = json!({});
+        let (url, hash) = tar_pin(
+            "node/bin/node",
+            br#"#!/bin/sh
+set -e
+test -f "$1"
+test "$2" = index
+test "$3" = --output
+test -f "$5" || { test "$5" = --environment && test -f "$6"; }
+/bin/cp fixture "$4"
+"#,
+        );
+        pin["node"]["url"] = json!(url);
+        pin["node"]["sha256"][r.platform().unwrap()] = json!(hash);
+        api.settings
+            .execute(
+                Action::Change,
+                "test".into(),
+                None,
+                json!({"changes":[{"key":r.setting(),"value":pin}]}),
+            )
+            .await
+            .unwrap();
+        let args = if language == "typescript" {
+            json!({})
+        } else {
+            json!({"language":language})
+        };
+        let build = api
+            .indexing(Action::BuildIndex, scope.clone(), args)
+            .await
+            .unwrap();
+        assert_eq!(build["build"]["language"], language);
+        let result = api
+            .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap();
+        let built = &result["builds"][0];
+        assert_eq!(built["state"], "attached", "{built}");
+        assert!(built["warnings"].to_string().contains(marker), "{built}");
+        assert!(!root.join("tsconfig.json").exists());
+        if language == "typescript" {
+            let kept = api
+                .indexing(
+                    Action::BuildIndex,
+                    scope.clone(),
+                    json!({"language":"python"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(kept["build"]["language"], "typescript");
+            assert_eq!(kept["build"]["state"], "attached");
+            api.change_index(scope.clone(), "WORKTREE".into(), None)
+                .await
+                .unwrap();
+        }
+    }
+    api.shutdown().await;
+}
+
+fn tar_pin(path: &str, content: &[u8]) -> (String, String) {
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(content.len() as u64);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, path, content).unwrap();
+    let body = gzip(&tar.into_inner().unwrap());
+    (
+        serve(body.clone(), body.len()),
+        format!("{:x}", Sha256::digest(body)),
+    )
+}
+
+#[tokio::test]
+async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
+    use crate::operations::Action;
+    let r = super::recipe("go").unwrap();
+    let Some(platform) = r.platform() else { return };
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    std::fs::write(root.join("go.mod"), "module example").unwrap();
+    let scope = root.to_str().unwrap().to_owned();
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64))
+        .await
+        .unwrap();
+    let (url, hash) = tar_pin("scip-go", b"#!/bin/sh\nexit 1");
+    let pin = json!({"url":url,"version":"1","sha256":{(platform):hash}});
+    api.settings
+        .execute(
+            Action::Change,
+            "test".into(),
+            None,
+            json!({"changes":[{"key":"index.go","value":pin}]}),
+        )
+        .await
+        .unwrap();
+    for remedy in ["go.dev", "go mod download"] {
+        api.indexing(
+            Action::BuildIndex,
+            scope.clone(),
+            json!({"environment":{"PATH":data.path()}}),
+        )
+        .await
+        .unwrap();
+        let result = api
+            .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap();
+        let build = &result["builds"][0];
+        assert_eq!(build["state"], "failed");
+        assert!(
+            build["supply"].as_str().unwrap().contains(remedy),
+            "{build}"
+        );
+        let go = data.path().join("go");
+        std::fs::write(&go,"#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\necho 'module lookup disabled' >&2\nexit 1").unwrap();
+        std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    api.shutdown().await;
 }

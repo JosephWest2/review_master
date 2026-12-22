@@ -1193,7 +1193,8 @@ fn built_index_requires_the_original_sources_and_manifests() {
     ]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
-    let capture = || Inputs::capture(&root, f.snapshot.clone(), Default::default()).unwrap();
+    let capture =
+        || Inputs::capture(&root, f.snapshot.clone(), Default::default(), "rust").unwrap();
     let file = f
         .write_index(
             &[
@@ -1234,10 +1235,10 @@ fn built_index_requires_the_original_sources_and_manifests() {
     attach(&f.snapshot, &capture()).unwrap();
     let open = || Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
     let cached = open();
-    assert!(cached.reusable(scope));
+    assert!(cached.reusable(scope, &f.snapshot));
     fs::remove_file(root.join("generated.rs")).unwrap();
     assert!(!cached.current(scope));
-    assert!(!open().reusable(scope));
+    assert!(!open().reusable(scope, &f.snapshot));
 }
 
 #[test]
@@ -1249,7 +1250,7 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
     ]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
-    let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default()).unwrap();
+    let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "rust").unwrap();
     let file = f
         .write_index(
             &[doc("a.rs", vec![record("local 1", true, &[0, 0, 4])])],
@@ -1269,9 +1270,9 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
     )
     .unwrap();
     let db = Database::open(f.dir.path(), scope, &after, None).unwrap();
-    assert!(db.reusable(scope));
+    assert!(db.reusable(scope, &f.snapshot));
     fs::write(root.join("Cargo.lock"), "updated").unwrap();
-    assert!(!db.reusable(scope));
+    assert!(!db.reusable(scope, &f.snapshot));
 }
 
 fn git_at(root: &Path) -> impl Fn(&[&str]) {
@@ -1302,7 +1303,7 @@ fn changing_the_checkout_rejects_even_an_identical_tree() {
     git(&["add", "a.rs"]);
     git(&["commit", "-qm", "start"]);
     let before = f.reader.snapshot("WORKTREE").unwrap();
-    let inputs = Inputs::capture(&root, before.clone(), Default::default()).unwrap();
+    let inputs = Inputs::capture(&root, before.clone(), Default::default(), "rust").unwrap();
     git(&["switch", "-qc", "second"]);
     git(&["commit", "-q", "--allow-empty", "-m", "another checkout"]);
     let after = f.reader.snapshot("WORKTREE").unwrap();
@@ -1354,7 +1355,7 @@ fn restored_during_indexing(ignored: bool) {
     }
     let before = f.reader.snapshot("WORKTREE").unwrap();
     assert_eq!(before.files().contains_key("exports.rs"), !ignored);
-    let inputs = Inputs::capture(&root, before.clone(), Default::default()).unwrap();
+    let inputs = Inputs::capture(&root, before.clone(), Default::default(), "rust").unwrap();
     if ignored {
         fs::write(&source, right).unwrap();
     } else {
@@ -1398,11 +1399,49 @@ fn restored_during_indexing(ignored: bool) {
         // can be checked here, even when the indexer saw another version.
         result.unwrap();
         let db = open().unwrap();
-        assert!(db.reusable(scope));
+        assert!(db.reusable(scope, &f.snapshot));
         fs::write(source, right).unwrap();
-        assert!(!db.reusable(scope));
+        assert!(!db.reusable(scope, &f.snapshot));
     } else {
         assert!(result.unwrap_err().to_string().contains("Build again"));
         assert!(open().is_none());
+    }
+}
+
+#[test]
+fn changed_ignored_inputs_invalidate_script_and_go_exports() {
+    for (language, input) in [
+        ("typescript", "node_modules/pkg/a.d.ts"),
+        ("python", ".venv/stubs.pyi"),
+        ("go", "generated/file.go"),
+    ] {
+        let f = Fixture::new(&[
+            ("a.rs", "pick();"),
+            (".gitignore", "node_modules\n.venv\ngenerated\n"),
+        ]);
+        let root = f.dir.path().join("source");
+        let path = root.join(input);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "before").unwrap();
+        let before =
+            Inputs::capture(&root, f.snapshot.clone(), Default::default(), language).unwrap();
+        fs::write(path, "after").unwrap();
+        let file = f
+            .write_index(
+                &[doc("a.rs", vec![record("local 1", true, &[0, 0, 4])])],
+                None,
+                &[],
+            )
+            .unwrap();
+        let error = change(
+            f.dir.path(),
+            root.to_str().unwrap(),
+            &f.reader,
+            &f.snapshot,
+            Some(&file),
+            Some(&before),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Build again"), "{error}");
     }
 }

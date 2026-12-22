@@ -47,7 +47,12 @@ to the displayed snapshot. Without one, `guidance.navigation` explains the worki
 build and its cost. A tool missing from the caller's path and its usual install directory
 appears in `missing` with its remedy in `supply`.
 
-A Rust build reuses an index only when its saved tree and the hashes of inputs outside the
+The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
+A build chooses the first project it recognizes at the root in that order. Set `language`
+(`--language` on the command line) to choose. One index fits a snapshot. Detach the first
+to switch languages. The parser still answers for uncovered files.
+
+A build reuses an index only when its saved tree and the hashes of inputs outside the
 tree still match. If inputs change while indexing, `list_indexers` reports a failed build.
 Build again once the files settle. A cached result for the same repository leaves any running
 build visible to `list_indexers` and `cancel_index_build`. Both install and build use the

@@ -215,7 +215,7 @@ fn field(name: &str) -> Value {
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
         "language" => {
-            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).collect::<Vec<_>>(),"description":"Language whose indexer to use. Omit to choose from the files at the repository root."})
+            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Language whose indexer to use. Omit to choose from the files at the repository root."})
         }
         "wait" => json!({"type":"boolean"}),
         "environment" => {
