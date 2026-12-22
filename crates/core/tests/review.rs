@@ -573,6 +573,41 @@ async fn two_revisions_step_by_step() {
 }
 
 #[tokio::test]
+async fn flags_follow_delivered_reviews_and_stay_private() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "flag").await;
+    let answer = || ReaderAnswer {
+        option: "approve".into(),
+        displayed: None,
+        note: None,
+        flag: true,
+    };
+    db.respond_from(None, id, 1, answer(), Value::Null)
+        .await
+        .unwrap();
+    assert!(!db.view(id, None).await.unwrap().entry.flagged);
+    db.undo(id).await.unwrap();
+    approve(&db, id, 1).await;
+    clock.advance(15000);
+    assert!(!db.view(id, None).await.unwrap().entry.flagged);
+
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    db.respond_from(None, id, 2, answer(), Value::Null)
+        .await
+        .unwrap();
+    clock.advance(15000);
+    assert!(db.inbox().await.unwrap().1[0].flagged);
+    let snapshot = json!(db.get_review(id).await.unwrap());
+    assert!(snapshot["review"].get("flagged").is_none());
+    assert!(snapshot["response"].get("flag").is_none());
+    db.revise("s".into(), None, next(id)).await.unwrap();
+    assert!(db.inbox().await.unwrap().0[0].flagged);
+    db.unflag(id).await.unwrap();
+    assert!(!db.view(id, None).await.unwrap().entry.flagged);
+}
+
+#[tokio::test]
 async fn undo_replacement_and_drafts() {
     let clock = Clock::default();
     let db = clock.memory().await;

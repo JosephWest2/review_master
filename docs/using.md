@@ -33,6 +33,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   filter by repository or blocking, and search; each entry shows who asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Reopen one as you left it, or close a review yourself.
+- Select *Flag this review* when answering to mark it for later. The flag appears on delivery
+  and stays through new revisions. Choose *Flagged* in the launcher to see only marked reviews.
+  Click a review’s flag to remove it. Agents cannot see your flags.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if

@@ -302,9 +302,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.equal(result.status, allowed ? 0 : 1, result.stderr);
     assert.equal(JSON.parse(result.stdout).allowed, allowed);
   };
-  const respond = async (label, note) => {
+  const respond = async (label, note, flag = false) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
+    if (flag) await page.getByLabel("Flag this review").check();
     await button("Record response").click();
   };
   const delivered = (cursor, revision, id, note) => {
@@ -348,7 +349,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   gate(revisedHead, 2, false);
   await check("offset");
   await progress(3);
-  await respond("Approve", "Ready.");
+  await respond("Approve", "Ready.", true);
   delivered(cursor, 2, "ready", "Ready.");
   gate(revisedHead, 2, true);
   gate(revisedHead, 1, false);
@@ -357,7 +358,11 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // 7. Reopen the resolved entry and inspect the earlier code and check-offs.
   await button("Launcher").click();
   await find(".queue").getByText("No pending reviews").waitFor();
-  await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
+  await button("Flagged").click();
+  await button(`Remove flag from ${submission.title}`).click();
+  await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
+  await button("Flagged").click();
+  await find(".resolved").filter({ hasText: "Resolved · 1" }).waitFor();
   await find(".entry button").filter({ hasText: submission.title }).click();
   await page.getByLabel("Revision", { exact: true }).selectOption("1");
   // Both revisions have an offset item. The old list remains clickable

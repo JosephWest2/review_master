@@ -98,6 +98,7 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
+  const [flag, setFlag] = createSignal(false);
   function key(e: KeyboardEvent) {
     if (e.isComposing || e.target === note || !/^\d$/.test(e.key)) return;
     const option = props.view.revision.options[Number(e.key) - 1];
@@ -121,6 +122,7 @@ export function Respond(props: {
         option: option.id,
         displayed: option,
         note: note.value || null,
+        flag: flag(),
       });
       props.sent();
     } catch (e) {
@@ -176,6 +178,15 @@ export function Respond(props: {
         <label>
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
+        </label>
+        <label class="flex">
+          <input
+            type="checkbox"
+            checked={flag() || props.view.entry.flagged}
+            onChange={(e) => setFlag(e.currentTarget.checked)}
+            disabled={props.view.entry.flagged}
+          />
+          Flag this review
         </label>
         <Show when={props.view.held_comments > 0}>
           <small>
