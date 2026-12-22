@@ -3,135 +3,60 @@ import { reference } from "../reference";
 import { candidateContent } from "./candidate";
 import { type Answer, badges, type Link } from "./links";
 import { element } from "./paint";
+import { inkEdge, paneOf, placeCard, visibleInk } from "./popover";
 import type { Rows } from "./rows";
 import { sourceRange } from "./selection";
 import { signatureCard } from "./signature";
 import type { CodeTarget, Preview } from "./target";
 
-// Measure the ink, since the source elements fill their cells. Keep the
-// card within its own pane, including when the other pane has shorter lines.
-function place(
-  hint: HTMLElement,
-  range: Range,
-  lines: Map<number, HTMLElement>,
-) {
+// Alternatives are one-line previews and can use a narrower gap than a
+// full signature. Show as many as fit, at least one.
+function place(hint: HTMLElement, range: Range) {
   const cell =
     range.startContainer.parentElement?.closest<HTMLElement>(".cell");
   const host = cell?.closest<HTMLElement>(".code");
+  const side = cell?.dataset.side ?? "head";
   if (!cell || !host) return;
-  const box = range.getBoundingClientRect();
-  const view = host.getBoundingClientRect();
-  const pane = cell.getBoundingClientRect();
-  const left = Math.max(view.left, pane.left) + 8;
-  const right = Math.min(view.left + host.clientWidth, pane.right) - 8;
-  const top = view.top + 6;
-  const bottom = view.top + host.clientHeight - 6;
-  // Alternatives are one-line previews. They can use a narrower gap than
-  // a full signature, keeping the list beside the name in wide files.
   const candidate = hint.classList.contains("candidateCard");
-  const width = Math.min(candidate ? 260 : 320, innerWidth - 16);
-  if (candidate) {
-    hint.style.minWidth = `${width}px`;
-    showChoices(hint, 5);
+  // Choices are narrower than a signature's minimum width.
+  if (candidate) hint.style.minWidth = `${Math.min(260, innerWidth - 16)}px`;
+  // A card above or below the source has its own layout. Measure it so.
+  const at = () =>
+    placeCard(
+      hint,
+      visibleInk(host, range),
+      paneOf(host, side),
+      inkEdge(host, side),
+      {
+        width: candidate ? 260 : 320,
+        // Peek occupies the area below this reader. A card can still use
+        // the code pane without covering the excerpt or its controls.
+        float: !document.querySelector(".peek"),
+        fit: candidate
+          ? (room) => {
+              for (let n = 5; n > 1; n--) {
+                showChoices(hint, n);
+                if (hint.offsetHeight <= room) return;
+              }
+              showChoices(hint, 1);
+            }
+          : undefined,
+      },
+    );
+  hint.style.height = "";
+  const was = hint.classList.contains("aboveSource");
+  at();
+  const above = hint.dataset.arrow !== "left";
+  if (above !== was) {
+    hint.classList.toggle("aboveSource", above);
+    at();
+    hint.classList.toggle("aboveSource", hint.dataset.arrow !== "left");
   }
-  const clamp = (x: number, low: number, high: number) =>
-    Math.max(low, Math.min(x, high));
-  const y = (box.top + box.bottom) / 2;
-  const measure = document.createRange();
-  const selector = host.classList.contains("split")
-    ? `[data-side=${cell.dataset.side}] .source`
-    : ".source";
-  function rightEdge(from: number, to: number) {
-    let edge = box.right;
-    for (const row of lines.values()) {
-      if (edge + 16 + width > right) break;
-      const rect = row.getBoundingClientRect();
-      if (rect.bottom <= from || rect.top >= to) continue;
-      const source = row.querySelector(selector);
-      if (!source) continue;
-      measure.selectNodeContents(source);
-      edge = Math.max(edge, measure.getBoundingClientRect().right);
-    }
-    return edge;
-  }
-  // Prefer a consistent right edge as the pointer moves. A distant long
-  // line needn't force a card above the file if it fits beside nearby rows.
-  let edge = rightEdge(view.top, view.bottom);
-  let offset = 24;
-  if (
-    right - left >= 2 * width &&
-    right - edge - 16 < width &&
-    right - box.right - 16 >= width
-  ) {
-    hint.style.maxWidth = `${width}px`;
-    const height = hint.offsetHeight;
-    // A tall choices list can extend up or down from the name. At its
-    // narrowest width it needs the most vertical space.
-    for (offset of [24, height / 2, height - 24]) {
-      const start = clamp(y - offset, top, bottom - height);
-      edge = rightEdge(start - 8, start + height + 8);
-      if (right - edge - 16 >= width) break;
-    }
-  }
-  const room = right - edge - 16;
-  if (room >= width) hint.style.maxWidth = `${room}px`;
-  if (room >= width && bottom - top >= hint.offsetHeight) {
-    const height = hint.offsetHeight;
-    const y0 = clamp(y - Math.min(offset, height - 12), top, bottom - height);
-    hint.style.left = `${edge + 16}px`;
-    hint.style.top = `${y0}px`;
-    hint.style.setProperty("--tip", `${clamp(y - y0, 12, height - 12)}px`);
-    return;
-  }
-  // Float above the source without reserving space or changing wrapping.
-  // If the name is at the very top, use the free side of its painted line.
-  hint.style.maxWidth = "";
-  hint.classList.add("aboveSource");
-  // Above the code we can use the pane's width for the name and arguments.
-  const compact = Math.min(560, innerWidth - 16, Math.max(width, right - left));
-  hint.style.width = `${compact}px`;
-  const x = clamp(box.left - 32, left, right - compact);
-  hint.style.left = `${clamp(x, 8, innerWidth - compact - 8)}px`;
-  const height = hint.offsetHeight;
-  const above = box.top - 8;
-  const below = box.bottom + 8;
-  if (candidate) {
-    // Size the preview where the pinned list will open. Leave enough
-    // room for the path under each declaration, even in a short pane.
-    const choices = hint.querySelector<HTMLElement>(".candidateRows");
-    if (!choices) return;
-    const before = above - top;
-    const after = bottom - below;
-    const space = Math.max(before, after);
-    if (height > space) {
-      const end = choices.getBoundingClientRect().bottom + space - height;
-      const shown = Array.from(choices.children).filter(
-        (row) => row.getBoundingClientRect().bottom <= end,
-      ).length;
-      showChoices(hint, Math.max(1, shown));
-    }
-    const h = hint.getBoundingClientRect().height;
-    // On a very short screen the first row can borrow room from the
-    // reading note above the code. Never drop the last preview.
-    const up = before >= h || (after < h && above >= h + 6);
-    hint.style.top = `${up ? above - h : Math.min(below, innerHeight - h - 6)}px`;
-    return;
-  }
-  if (above >= height + 6) {
-    hint.style.top = `${above - height}px`;
-    return;
-  }
-  // Peek occupies the area below this viewer. A fresh hover can still
-  // use the code pane, without obscuring the excerpt or its controls.
-  const under =
-    (document.querySelector(".peek") ? view.bottom : innerHeight) - below;
-  hint.style.top = under >= above ? `${below}px` : "6px";
-  const space = Math.max(under, above) - 6;
-  if (height <= space) return;
-
-  hint.style.height = `${Math.max(0, space)}px`;
+  const cap = Number.parseFloat(hint.style.maxHeight);
+  if (candidate || !(hint.offsetHeight >= cap - 1)) return;
   // In a short viewport the declaration itself can run out of space.
   // Scroll only its own box, leaving the source and the path in place.
+  hint.style.height = hint.style.maxHeight;
   const code = hint.querySelector<HTMLElement>(".declaration");
   if (!code || code.scrollHeight <= code.clientHeight) return;
   const functions = code.querySelectorAll(".t-function");
@@ -139,13 +64,12 @@ function place(
   const symbol =
     Array.from(functions).find((span) => span.textContent === name) ??
     (functions.length === 1 ? functions[0] : undefined);
-  if (symbol) {
-    const box = symbol.getBoundingClientRect();
-    code.scrollTop +=
-      box.top -
-      code.getBoundingClientRect().top -
-      (code.clientHeight - box.height) / 2;
-  }
+  if (!symbol) return;
+  const box = symbol.getBoundingClientRect();
+  code.scrollTop +=
+    box.top -
+    code.getBoundingClientRect().top -
+    (code.clientHeight - box.height) / 2;
 }
 
 // A new index page creates fresh links, even for an unchanged occurrence.
@@ -359,11 +283,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
     )
       return;
     const element = visible.hint;
-    return {
-      element,
-      box: element.getBoundingClientRect(),
-      beside: !element.classList.contains("aboveSource"),
-    };
+    return { element, box: element.getBoundingClientRect() };
   }
   function show(target: CodeTarget | undefined, rest: boolean) {
     const node = target && lines.get(target.row);
@@ -390,11 +310,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       if (visible?.dirty) {
         const { hint, range } = visible;
         visible.dirty = false;
-        hint.classList.remove("aboveSource");
-        hint.style.width = "";
-        hint.style.height = "";
-        hint.style.maxWidth = "";
-        place(hint, range, lines);
+        place(hint, range);
       }
       return;
     }
@@ -429,10 +345,17 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         rows.page?.[side].language ?? undefined,
       );
       hint.classList.add("signature");
+      // A settled declaration stays above the uses list for this name.
+      if (
+        !link.provisional &&
+        !link.unavailable &&
+        ["jump", "outside", "external"].includes(link.answer.kind)
+      )
+        hint.dataset.declaration = "";
       hint.role = "tooltip";
       document.body.append(hint);
       visible = { hint, range, dirty: false };
-      place(hint, visible.range, lines);
+      place(hint, visible.range);
     };
     if (delay === 0 || replace) return display();
     pending = { since, display };

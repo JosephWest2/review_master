@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stallFileLinks } from "./documentation.mjs";
-import { moveToName, point } from "./navigation.mjs";
+import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -270,7 +270,7 @@ async function partialUses(page, path, run) {
   for (const file of ["lib.ts", "main.ts"])
     assert.doesNotMatch(await rows(file).first().textContent(), /Possible uses/);
   for (const row of await rows("uses.ts").allTextContents()) assert.match(row, /Possible uses/);
-  assert.equal(await panel.locator(".provenance").count(), 0);
+  assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
   run("detach", "HEAD");
   await panel.waitFor({ state: "hidden" });
   await point(page, "math.compute", "compute");
@@ -401,7 +401,9 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
       () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
     );
     assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
-    assert.equal(await panel.locator(".provenance").count(), 0);
+    // The declaration stays above its uses, in the same pop-up.
+    assert.match(await panel.locator(".usageDeclaration").textContent(), /find\(\): Item/);
+    assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
     await attached.waitFor();
     const uses = await results.locator("button").allTextContents();
@@ -428,6 +430,22 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.getByRole("button", { name: "Close locations" }).click();
+    // Index answers open in the same pop-up as the parser's.
+    await point(page, "obj.find", "find");
+    await card.filter({ hasText: "more.ts · 1" }).waitFor();
+    await press("w");
+    await results.locator("button").nth(1).waitFor();
+    await atTheName(page, panel);
+    await rowKeys(
+      page,
+      results.locator("button").first(),
+      /more\.ts/,
+      page.locator('.code[aria-label="more.ts"] .row.active'),
+    );
+    await page.goBack();
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    if (await panel.isVisible())
+      await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "obj.find", "find");
     await press("g");
     await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();

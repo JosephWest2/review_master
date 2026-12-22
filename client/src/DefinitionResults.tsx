@@ -43,6 +43,7 @@ export function DefinitionResults(props: { locations: Locations }) {
             <button
               type="button"
               class="candidateRow"
+              data-index={index()}
               classList={{ chosen: locations.index() === index() }}
               title={label}
               aria-label={label}

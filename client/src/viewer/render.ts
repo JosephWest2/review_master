@@ -6,6 +6,7 @@ import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { type NameAction, nameClicks, wordAt } from "./mouse";
 import { element, Heights, paintRow, strip } from "./paint";
+import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word } from "./selection";
 import {
@@ -166,10 +167,23 @@ export function renderCode(
     lastColumn: restored.lastColumn,
     whole: false,
   };
+  // Where the last move by key, Find or a jump went. The pointer moves the
+  // active row too, without pinning it.
+  let went = options.position?.passive ? options.position.went : undefined;
+  function goneTo() {
+    // Restoring a hover on a layout change is not a new destination.
+    if (went && followsMouse()) return;
+    const at = destinationSpan();
+    if (!at) return;
+    const path = side === "base" ? (page.previous ?? page.path) : page.path;
+    const last = (at.end ?? at.cell.text.length + 1) - 1;
+    went = { path, side, line: at.cell.line, columns: [at.first, last] };
+  }
   function destinationBounds(columns?: Interval) {
     const line = lines.get(active);
-    const cell = rows.data.get(active)?.[side];
-    if (!line || !cell) return;
+    const at = destinationSpan(columns);
+    if (!line || !at) return;
+    const { cell, first, end } = at;
     const bounds = (first: number, end?: number) => {
       const ink = sourceRange(
         line,
@@ -189,6 +203,12 @@ export function renderCode(
         first + 1,
       )?.getBoundingClientRect();
     };
+    return bounds(first, end);
+  }
+  // The span the destination covers. Go to Line covers the whole line.
+  function destinationSpan(columns?: Interval) {
+    const cell = rows.data.get(active)?.[side];
+    if (!cell) return;
     // A selected name wins even if the pointer has moved to a different
     // visual line of this row. Use the same choice as the lookup.
     const point = selection && target();
@@ -204,7 +224,7 @@ export function renderCode(
         // Go to Line has no name or match. Measure the addressed side's
         // text, skipping indentation that can wrap onto lines of its own.
         const first = cell.text.search(/\S/) + 1;
-        return first ? bounds(first) : undefined;
+        return first ? { cell, first } : undefined;
       } else if (destination.lastColumn !== undefined)
         span = [column, destination.lastColumn];
     }
@@ -215,7 +235,7 @@ export function renderCode(
       const { anchor, focus } = word({ row: active, side, column }, cell.text);
       span = [anchor.column, focus.column - 1];
     }
-    return bounds(span[0], span[1] + 1);
+    return { cell, first: span[0], end: span[1] + 1 };
   }
   function rect(row: number, columns?: Interval) {
     // A followed name can be several visual lines into a wrapped row.
@@ -273,6 +293,7 @@ export function renderCode(
         // Carry the viewport through layout changes without turning a
         // default row or a hover into a deliberate keyboard destination.
         passive: followsMouse(),
+        went,
         baseId: page.before?.id,
         headAnchor,
         headOffset,
@@ -445,6 +466,7 @@ export function renderCode(
       }
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
+      if (pinned) goneTo();
       // A distant row can take a second draw to arrive. Only the jump
       // that still owns the active row should reposition an open list.
       if (afterJump && pinned && !selection?.pendingSide) {
@@ -1496,6 +1518,29 @@ export function renderCode(
     },
     rect,
     destinationRect: destinationBounds,
+    destination() {
+      if (pinned) goneTo();
+      return went;
+    },
+    nameRect({ path, side: which, line, columns }) {
+      if (
+        (which === "base" ? (page.previous ?? page.path) : page.path) !== path
+      )
+        return;
+      const row = rows.loaded(which, line);
+      if (row === undefined) return;
+      const node = lines.get(row);
+      const cell = rows.data.get(row)?.[which];
+      const range =
+        node &&
+        cell &&
+        sourceRange(node, which, cell.text, columns[0], columns[1] + 1);
+      const ink = range && visibleInk(host, range);
+      if (ink?.height) return ink.width ? ink : undefined;
+      const box = host.getBoundingClientRect();
+      const top = box.top + heights.top(row) - host.scrollTop;
+      return new DOMRect(box.left, top, 0, heights.line);
+    },
     revealBetween,
     commands,
     signatureDelay: hint.setDelay,

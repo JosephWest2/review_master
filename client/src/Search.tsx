@@ -113,12 +113,25 @@ function LocationControls(props: Pick<PanelProps, "locations" | "close">) {
   );
 }
 
+// A hover card for a resolved name is its declaration. Choices are not.
+function declarationOf(card?: HTMLElement) {
+  if (card?.dataset.declaration === undefined) return;
+  const copy = document.createElement("div");
+  copy.className = "symbolCard";
+  copy.append(...card.childNodes);
+  return copy;
+}
+
 function NavigationPanel(props: PanelProps) {
   const l = props.locations;
   // A preview lives outside the virtualized source. Hand the same node
-  // to the result list so it survives jumping to another file.
-  let preview = l.takePreview();
-  const panel = preview?.element ?? document.createElement("div");
+  // to the result list so it survives jumping to another file, and keep
+  // its declaration above the uses of that name.
+  const taken = l.takePreview();
+  let pinned = taken?.box;
+  const preview = taken?.element;
+  const panel = preview ?? document.createElement("div");
+  const [declaration, setDeclaration] = createSignal(declarationOf(preview));
   panel.replaceChildren();
   panel.removeAttribute("style");
   panel.className = "locations navigationResults";
@@ -163,36 +176,42 @@ function NavigationPanel(props: PanelProps) {
         </>
       }
     >
+      <Show when={declaration()}>
+        {(card) => <div class="usageDeclaration">{card()}</div>}
+      </Show>
       <LocationHeader {...controls} />
       <UsageResults locations={l} />
     </Show>,
   );
   const origin = createMemo(() => l.list()?.origin);
+  let first = true;
   let last: LocationList["source"];
   createEffect(
     on(origin, () => {
       const source = l.list()?.source;
+      // Another list for the same name opens where this one is.
       const same =
         source &&
         last &&
-        source.side === last.side &&
         source.path === last.path &&
+        source.side === last.side &&
         source.line === last.line &&
         source.columns[0] === last.columns[0];
-      const pin =
-        preview ??
-        (same
-          ? {
-              box: panel.getBoundingClientRect(),
-              beside: panel.classList.contains("anchored"),
-            }
-          : undefined);
-      preview = undefined;
+      if (same && panel.dataset.arrow === "left")
+        pinned ??= panel.getBoundingClientRect();
       last = source;
-      const position = placeNavigation(panel, props.viewer, source, pin);
+      // A list for another name brings that name's card, if any.
+      if (!first) {
+        const card = l.takePreview()?.element;
+        if (card || !same) setDeclaration(declarationOf(card));
+        if (card !== panel) card?.remove();
+      }
+      first = false;
+      const position = placeNavigation(panel, props.viewer, source, pinned);
+      pinned = undefined;
       if (!position) return;
       createEffect(
-        on([props.viewer, l.landed], () => position.jump(), { defer: true }),
+        on([props.viewer, l.landed], () => position.moved(), { defer: true }),
       );
       onCleanup(position.destroy);
     }),
