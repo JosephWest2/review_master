@@ -15,6 +15,7 @@ import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
+import type { followCode } from "./Follow";
 import {
   type Lists,
   type LocationList,
@@ -128,8 +129,10 @@ function declarationOf(card?: HTMLElement) {
   return copy;
 }
 
-function NavigationPanel(props: PanelProps) {
-  const l = props.locations;
+function NavigationPanel(
+  props: PanelProps & Pick<ReturnType<typeof followCode>, "anchor">,
+) {
+  const { locations: l, viewer } = props;
   // A preview lives outside the virtualized source. Hand the same node
   // to the result list so it survives jumping to another file, and keep
   // its declaration above the uses of that name.
@@ -191,10 +194,11 @@ function NavigationPanel(props: PanelProps) {
     </Show>,
   );
   const origin = createMemo(() => l.list()?.origin);
+  const anchor = createMemo(() => props.anchor(l.list()));
   let first = true;
   let last: LocationList["source"];
   createEffect(
-    on(origin, () => {
+    on([origin, anchor], ([, here]) => {
       const source = l.list()?.source;
       // Another list for the same name opens where this one is.
       const same = sameSource(source, last);
@@ -208,7 +212,7 @@ function NavigationPanel(props: PanelProps) {
         if (card !== panel) card?.remove();
       }
       first = false;
-      const position = placeNavigation(panel, props.viewer, source, pinned);
+      const position = placeNavigation(panel, viewer, source, !!here, pinned);
       pinned = undefined;
       if (!position) return;
       createEffect(
@@ -371,7 +375,7 @@ export function searchTools(
   compared: () => boolean,
   newOnly: () => boolean,
   locations: Lists,
-  follow: (action: "definition" | "references", source: Source) => void,
+  { follow, anchor }: Pick<ReturnType<typeof followCode>, "follow" | "anchor">,
   source: () => void,
   fail: (e: unknown) => void,
 ) {
@@ -729,14 +733,17 @@ export function searchTools(
       locations.step(e.key === "ArrowUp" ? -1 : 1);
       return true;
     }
-    if (
-      e.key === "Escape" &&
-      locations.active().list()?.source?.excerpt &&
-      e.target !== field
-    ) {
-      e.preventDefault();
-      dismiss();
-      return true;
+    if (e.key === "Escape" && e.target !== field) {
+      const pin =
+        locations.pointed() ??
+        [...locations.pins()]
+          .reverse()
+          .find((p) => p.list()?.source?.excerpt && anchor(p.list()));
+      if (pin) {
+        e.preventDefault();
+        dismissPin(pin);
+        return true;
+      }
     }
     if (e.key === "F8" && locations.list()) {
       e.preventDefault();
@@ -947,6 +954,7 @@ export function searchTools(
         {(pin) => (
           <NavigationPanel
             locations={pin}
+            anchor={anchor}
             viewer={viewer}
             close={() => dismissPin(pin)}
           />

@@ -157,7 +157,14 @@ export function locationLists(
         regular.load();
       }
       const pin =
-        pins().find((p) => sameSource(p.list()?.source, next.source)) ?? slot();
+        pins().find((p) => {
+          const list = p.list();
+          return (
+            list &&
+            sameSource(list.source, next.source) &&
+            sameSnapshot(list.snapshot, next.snapshot)
+          );
+        }) ?? slot();
       retire(pin, next);
       pin.load(next, card);
       setPins((all) => [...all.filter((p) => p !== pin), pin]);
@@ -179,6 +186,7 @@ export function locationLists(
     ...regular,
     pins,
     active,
+    pointed,
     command: () =>
       pointed() ??
       (!document.querySelector(".code:hover") ? pins().at(-1) : undefined),
@@ -192,6 +200,9 @@ export function locationLists(
     beginJump,
     jumped: () => sequence,
   };
+}
+export function sameSnapshot(a: Comparison, b: Comparison) {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 export function sameSource(
   a?: LocationList["source"],

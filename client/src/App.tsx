@@ -968,7 +968,7 @@ export function App() {
     compared,
     showingNew,
     locations,
-    follow.follow,
+    follow,
     () => {
       setRendered(false);
       setChanges(false);

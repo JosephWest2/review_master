@@ -2713,6 +2713,8 @@ export async function rowKeys(page, row, peek, opened) {
   await page.keyboard.press("v");
   await page.locator(".peek").filter({ hasText: peek }).waitFor();
   assert.equal(await page.locator(".peek").count(), 1);
+  // Leave the row so Escape closes Peek and keeps the list for g.
+  await page.mouse.move(8, 8);
   await page.keyboard.press("Escape");
   await page.locator(".peek").waitFor({ state: "hidden" });
   await row.hover();
@@ -3953,4 +3955,160 @@ export async function peekNames(page, review) {
     .locator('.code[aria-label="receipt.ts"] .row.active[data-active=base]')
     .filter({ hasText: "function subtotal" })
     .waitFor();
+  await peekLists(page, review);
+}
+
+async function peekLists(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const peek = page.locator(".peek");
+  const panels = page.locator(".navigationResults");
+  const away = () => page.mouse.move(8, 8);
+  const row = panels.last().locator(".results button").first();
+  const ready = () => row.waitFor();
+  const open = async (path) => {
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    if (path !== "main.ts") {
+      await press("Control+p");
+      await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+      await page.locator(".finder .option").filter({ hasText: path }).first().click();
+      await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+    }
+    if (!(await page.locator(".code.split").count())) await press("s");
+    await page.locator(".code.split").waitFor();
+  };
+  const earlier = async () => {
+    const at = page.getByRole("button", { name: "At", exact: true });
+    await at.click();
+    const search = page.getByPlaceholder("Search…");
+    await search.fill("earlier");
+    await search.press("Enter");
+    await at.filter({ hasText: "earlier" }).waitFor();
+  };
+  const recall = async (name, index = 0) => {
+    const select = panels.last().getByLabel("Earlier lists");
+    const value = await select
+      .locator("option")
+      .filter({ hasText: name })
+      .nth(index)
+      .getAttribute("value");
+    await select.selectOption(value);
+    await ready();
+    await frames(page);
+  };
+  const firstRow = async () => {
+    await row.hover();
+    await press("v");
+    await peek.waitFor();
+  };
+  const inPeek = async (line, name) => {
+    const row = peek.locator(".excerpt code").filter({ hasText: line });
+    await row.waitFor();
+    const box = await textBox(row, name);
+    await page.mouse.move((box.left + box.right) / 2, box.y);
+    return box;
+  };
+  const uses = async (line, name) => {
+    await moveToName(page, line, name, "head");
+    await frames(page);
+    await press("w");
+    await ready();
+  };
+
+  // A recalled Peek list keeps the comparison it came from, even at identical coordinates.
+  await open("contrast.ts");
+  await uses("const cost", "unitPrice");
+  await firstRow();
+  await inPeek("const sum", "unitPrice");
+  await press("w");
+  await ready();
+  await away();
+  for (let i = 0; i < 3; i++) await press("Escape");
+  await earlier();
+  await uses("const cost = order.itemPrice", "itemPrice");
+  await firstRow();
+  await inPeek("const sum", "itemPrice");
+  await recall("unitPrice", 1);
+  assert.equal(await panels.last().getAttribute("data-arrow"), "");
+  await panels.last().locator(".locationHeader strong").hover();
+  const request = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+  );
+  await press("w");
+  const sent = (await request).postDataJSON();
+  assert.equal(sent.exploration_id, undefined);
+  assert.equal(sent.revision, 1);
+  assert.equal(sent.line, 2);
+  await ready();
+  assert.match(await panels.last().locator("strong").textContent(), /unitPrice/);
+
+  // A first page from another snapshot cannot use this reader’s cached source lines.
+  await open("main.ts");
+  await uses("math.compute", "compute");
+  await away();
+  await press("Escape");
+  await earlier();
+  await uses("local + 1", "compute");
+  await recall("compute");
+  await firstRow();
+  await inPeek("local + 2", "compute");
+  await press("w");
+  await ready();
+  assert.match(await row.textContent(), /compute/);
+  assert.doesNotMatch(await row.textContent(), /local \+ 1/);
+  // The same name in two snapshots and in Peek has three distinct pins.
+  assert.equal(await panels.count(), 3);
+
+  // A replacement Peek reuses the origin but mounts a new scrollable excerpt.
+  await open("print.ts");
+  await point(page, "receipt(order)", "receipt", "base");
+  await press("v");
+  const call = () => inPeek("subtotal(order.net)", "subtotal");
+  await call();
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await ready();
+  const old = await peek.elementHandle();
+  await call();
+  await press("v");
+  await old.waitForElementState("hidden");
+  await frames(page);
+  assert.equal(await panels.getAttribute("data-arrow"), "down");
+  await call();
+  await press("w");
+  await ready();
+  const excerpt = peek.locator(".excerpt");
+  await excerpt.evaluate((el) => {
+    el.style.maxHeight = "10rem";
+  });
+  await frames(page);
+  const before = await panels.boundingBox();
+  await excerpt.evaluate((el) => el.scrollTo(70, 15));
+  await frames(page);
+  const after = await panels.boundingBox();
+  const box = await call();
+  const tip = await panels.evaluate((el) => parseFloat(el.style.getPropertyValue("--tip")));
+  assert.equal(await panels.getAttribute("data-arrow"), "down");
+  assert.ok(Math.abs(before.y - after.y - 15) < 1, JSON.stringify({ before, after }));
+  assert.ok(after.x + tip >= box.left && after.x + tip <= box.right);
+
+  // The list under the pointer closes first, even with a list pinned inside Peek.
+  await open("print.ts");
+  await uses("receipt(order)", "receipt");
+  await point(page, "receipt(order)", "receipt", "base");
+  await press("v");
+  await inPeek("subtotal(order.net)", "subtotal");
+  await press("w");
+  await ready();
+  await panels.first().locator(".locationHeader strong").hover();
+  await press("Escape");
+  assert.equal(await peek.count(), 1);
+  assert.equal(await panels.count(), 1);
+  assert.match(await panels.locator("strong").textContent(), /subtotal/);
+  await away();
+  await press("Escape");
+  assert.equal(await panels.count(), 0);
+  assert.equal(await peek.count(), 1);
+  await press("Escape");
+  await peek.waitFor({ state: "hidden" });
 }

@@ -1,7 +1,12 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
-import type { Lists, Location, LocationList } from "./locations";
+import {
+  type Lists,
+  type Location,
+  type LocationList,
+  sameSnapshot,
+} from "./locations";
 import type { Place } from "./navigation";
 import { openReference, reference } from "./reference";
 import {
@@ -182,6 +187,21 @@ export function followCode(
     setPeek({ snapshot: at, location: found, origin, side, cells, attachment });
   }
 
+  // The mounted excerpt can change without changing the origin of a list.
+  function anchor(list?: LocationList) {
+    const source = list?.source;
+    if (!list || !source) return;
+    if (!source.excerpt) return sameSnapshot(list.snapshot, snapshot());
+    const shown = peek();
+    if (
+      shown &&
+      shown.location.target.path === source.path &&
+      shown.side === source.side &&
+      sameSnapshot(list.snapshot, shown.snapshot)
+    )
+      return shown;
+  }
+
   // A row under the pointer, or focused, is the place g and v act on.
   function chosenRow() {
     const row =
@@ -236,11 +256,13 @@ export function followCode(
     if (list?.source?.excerpt) excerpt = list.source;
     else if (list?.source) {
       const { side, line, columns } = list.source;
+      if (!anchor(list)) return;
       if (!v?.nameRect(list.source) || !v.restoreName(side, line, columns[0]))
         return;
     }
     // A Peek can be in another file, even on the other side of the comparison.
     // Only the main viewer's target can use its cached links and preview.
+    const saved = list?.source?.excerpt ? list : undefined;
     const shown = peek();
     const point = excerpt ? undefined : v?.target();
     const target = excerpt ?? point;
@@ -248,11 +270,13 @@ export function followCode(
     const { path, side } = target;
     const cell =
       point?.cell ??
+      saved?.source ??
       (shown?.location.target.path === path && shown.side === side
         ? shown.cells.find((c) => c.line === excerpt?.line)
         : undefined);
     if (!cell) return;
-    const at = excerpt && shown ? shown.snapshot : snapshot();
+    const from = excerpt && (saved ?? shown);
+    const at = from?.snapshot ?? snapshot();
     const { link, column, complete } = point
       ? v.rows.links.name(point)
       : { link: undefined, column: excerpt?.columns[0] ?? 1, complete: false };
@@ -266,14 +290,15 @@ export function followCode(
     if (excerpt) moved();
     else close();
     let opening: LocationList | undefined;
-    const origin = excerpt && shown ? shown.origin : originFor(column);
+    const origin = from?.origin ?? originFor(column);
     const describe = (columns?: Interval) => {
-      const name = columns
-        ? cell.text.slice(
-            units(cell.text, columns[0]),
-            units(cell.text, columns[1] + 1),
-          )
-        : "";
+      const name =
+        columns && "text" in cell
+          ? cell.text.slice(
+              units(cell.text, columns[0]),
+              units(cell.text, columns[1] + 1),
+            )
+          : (saved?.usage ?? saved?.definition ?? "");
       return {
         snapshot: at,
         origin,
@@ -399,8 +424,12 @@ export function followCode(
         await showPeek(at, found, side, origin, result.attachment, signal);
       } else if (answer.kind === "matches") {
         const { badge } = answer;
+        // The excerpt or a recalled list can be from a different revision.
+        const cachedRows = () =>
+          sameSnapshot(snapshot(), at) ? viewer()?.rows : undefined;
+        const cached = cachedRows();
         const rows = answer.targets.map((t) =>
-          location(t, side, badge, name, v.rows),
+          location(t, side, badge, name, cached),
         );
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
@@ -448,11 +477,7 @@ export function followCode(
             } else {
               const next = result.answer;
               pageBadge = next.badge;
-              // An earlier list can be reopened in another revision.
-              const cached =
-                JSON.stringify(snapshot()) === JSON.stringify(at)
-                  ? viewer()?.rows
-                  : undefined;
+              const cached = cachedRows();
               list = {
                 ...list,
                 status: limited,
@@ -615,6 +640,7 @@ export function followCode(
   );
   return {
     commands,
+    anchor,
     Panel,
     follow,
     moved,

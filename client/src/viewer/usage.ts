@@ -53,6 +53,7 @@ export function placeNavigation(
   panel: HTMLElement,
   viewer: () => Viewer | undefined,
   source: Source | undefined,
+  attached: boolean,
   // The box of a hover card that becomes this list.
   pinned?: DOMRect,
 ) {
@@ -60,16 +61,12 @@ export function placeNavigation(
   const canvas = surface?.querySelector<HTMLElement>(".canvas");
   const code = canvas?.querySelector<HTMLElement>(".code");
   if (!surface || !canvas || !code) return;
-  const peek =
-    source?.excerpt &&
-    surface.closest("main")?.querySelector<HTMLElement>(".peek");
   const excerpt =
-    peek &&
-    peek.dataset.path === source?.path &&
-    peek.dataset.side === source?.side
-      ? peek.querySelector<HTMLElement>(".excerpt")
+    source?.excerpt && attached
+      ? surface.closest("main")?.querySelector<HTMLElement>(".peek .excerpt")
       : undefined;
   const nameRect = () => {
+    if (!attached) return;
     if (!source?.excerpt) return source && viewer()?.nameRect(source);
     const node = excerpt?.querySelector(`[data-line="${source.line}"] code`);
     if (!node || !excerpt?.isConnected) return;
