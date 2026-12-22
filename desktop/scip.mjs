@@ -450,10 +450,14 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     if (await panel.isVisible())
       await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "obj.find", "find");
+    const beforeJump = requests.length;
     await press("g");
     await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
     assert.match(await page.locator(".banner").textContent(), /^Definition · head · line 1\b/);
-    assert.ok(!requests.includes("definition"), requests.join(","));
+    assert.ok(
+      requests.slice(beforeJump).includes("definition"),
+      "SCIP jumps recheck the attachment",
+    );
     await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await point(page, "obj.find", "find");
@@ -471,10 +475,62 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await attached.waitFor();
     await attachmentChanges(page, review, path, run);
     await earlyGo(page, attach);
+    await staleActions(page, review, run, attach);
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");
     run("detach", "earlier");
     rmSync(path, { force: true });
+  }
+}
+
+// Model an input change with a detached fixture and hold the event so the
+// command starts with the same cached links as a continuously focused window.
+async function staleActions(page, review, run, attach) {
+  const hold = await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = (url, init) =>
+      url === "/owner/events" ? new Promise(() => {}) : fetch(url, init);
+  });
+  try {
+    for (const action of ["g", "click", "w", "row", "peek"]) {
+      attach("HEAD", "more.ts");
+      if (page.url() === review.items[0].url) await page.reload();
+      else await page.goto(review.items[0].url);
+      const pos = await point(page, "obj.find", "find");
+      const card = page.locator(".signature");
+      await card.filter({ hasText: "more.ts · 1" }).waitFor();
+      const row = page.locator(".usagePanel button[data-index]").first();
+      const open = page.getByRole("button", { name: "Open definition", exact: true });
+      if (action === "row") {
+        await page.keyboard.press("w");
+        await row.waitFor();
+      }
+      if (action === "peek") {
+        await page.keyboard.press("v");
+        await open.waitFor();
+      }
+      run("detach", "HEAD");
+      const refreshed = page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/owner/navigation") &&
+          res.request().postDataJSON().action === "links" &&
+          res.request().postDataJSON().side === "head",
+      );
+      if (action === "click") await page.mouse.click(...pos);
+      else if (action === "row") await row.click();
+      else if (action === "peek") await open.click();
+      else await page.keyboard.press(action);
+      if (action === "w" || action === "row")
+        await page.locator(".usagePanel .provenance").getByText("Possible uses").waitFor();
+      else await page.locator(".definitionPanel button.candidateRow").nth(1).waitFor();
+      assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+      assert.equal((await (await refreshed).json()).attachment, null);
+      await page.keyboard.press("Escape");
+      await page.mouse.move(0, 0);
+    }
+  } finally {
+    await hold.dispose();
+    await page.reload();
   }
 }

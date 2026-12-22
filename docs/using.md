@@ -203,7 +203,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   undone during indexing can still leave a wrong jump marked **SCIP**. If an indexed
   generated file outside the saved tree changes later, the reader falls back to the parser.
 - Review Master rechecks resolution inputs when it serves links, definitions or uses, reports
-  navigation or build status, and refreshes indexed links on window focus. Hover uses cached
+  navigation or build status, and refreshes indexed links on window focus. A jump or selection
+  from an indexed list checks the source again before opening the destination. Hover uses cached
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
   gives way to the parser. Rebuild with `rvw index build`.
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
