@@ -1408,10 +1408,10 @@ export async function visibleDestinations(page, review, window) {
             sides &&
             (box.top >= top - 1 ||
               (!strict &&
-                // Rounding and the list's own 2 px make the boundary soft.
-                band < need + 4 &&
+                // The list keeps 2 px of its own and a 4 px margin.
+                band < need + 2 &&
                 box.top >= 0 &&
-                box.top >= Math.min(top, avoid[0]?.top ?? top) - 4 - need - 2)),
+                box.top >= top - need - 6)),
           arrow: !!name || !el.dataset.arrow,
           docked: !el.dataset.arrow && box.toJSON(),
           above: Math.round(top - box.top),
@@ -1446,6 +1446,14 @@ export async function visibleDestinations(page, review, window) {
       return out;
     });
     assert.deepEqual(covered, []);
+  }
+  // The file a jump went to shows, with its active row.
+  async function landed() {
+    await page.waitForFunction(() => {
+      const code = document.querySelector(".code");
+      return code?.clientHeight > 0 && code.querySelector(".row.active");
+    });
+    await painted();
   }
   async function visibleMatch(line, word = "countCalls", side = "head") {
     const active = file.locator(`.row.active[data-row="${line - 1}"]`);
@@ -1694,9 +1702,10 @@ export async function visibleDestinations(page, review, window) {
       await page.waitForFunction((w) => innerWidth === w, width + 80);
       await clear();
       await file.focus();
-      await press("b");
+      // [ shows and hides the left panel.
+      await press("[");
       await clear();
-      await press("b");
+      await press("[");
       await clear();
       await placed("locations.ts", "tally(2)");
       await press("Escape");
@@ -1724,6 +1733,7 @@ export async function visibleDestinations(page, review, window) {
           await placed(path, line, true);
           for (let i = 0; i < 2; i++) {
             await press("F8");
+            await landed();
             await placed(path, line, true);
           }
           await press("Control+f");
@@ -1739,6 +1749,83 @@ export async function visibleDestinations(page, review, window) {
           await press("Escape");
           await panel.waitFor({ state: "hidden" });
         }
+    // While a jump's file has no size yet, the list doesn't point at the
+    // name it left. Once the file shows, it is placed there.
+    const held = Promise.withResolvers();
+    const hold = async (route) => {
+      if (route.request().postDataJSON().path === "main.ts") return route.continue();
+      await held.promise;
+      // A later request can replace one held here.
+      await route.continue().catch(() => {});
+    };
+    await openFile(900, 600, false, "main.ts");
+    await point(page, "obj.pick", "pick");
+    await press("g");
+    await results.locator("button").first().waitFor();
+    await page.route("**/owner/file_rows", hold);
+    try {
+      await press("F8");
+      await page.waitForFunction(() => !document.querySelector(".code")?.clientHeight);
+      await painted();
+      assert.ok(
+        await panel.evaluate(
+          (el) => getComputedStyle(el).visibility === "hidden" || !el.dataset.arrow,
+        ),
+        "the list pointed at a name no longer shown",
+      );
+    } finally {
+      held.resolve();
+      await page.unroute("**/owner/file_rows", hold);
+    }
+    await landed();
+    await placed("main.ts", "obj.pick", true);
+    await press("Escape");
+    // The destination is where the reader last went, not the line the
+    // pointer rests on.
+    for (const split of [true, false]) {
+      await openFile(520, 385, false, "locations.ts");
+      if (!split) {
+        await press("s");
+        await page.locator(".code:not(.split)").waitFor();
+      }
+      await point(page, "tally(6)", "tally");
+      await press("w");
+      await results.locator("button").first().waitFor();
+      for (let i = 0; i < 4; i++) {
+        await press("F8");
+        await landed();
+        const row = Number(await file.locator(".row.active").getAttribute("data-row"));
+        const rest = await file
+          .locator(`.row[data-row="${row + 3}"] [data-side=head] .source`)
+          .boundingBox();
+        await page.mouse.move(rest.x + 30, rest.y + rest.height / 2);
+        await page.mouse.wheel(0, 40);
+        await painted();
+        await painted();
+        const covered = await file.evaluate((code, row) => {
+          const source = code.querySelector(`.row[data-row="${row}"] [data-side=head] .source`);
+          const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+          for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+            const at = t.data.indexOf("tally");
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(t, at);
+            range.setEnd(t, at + 5);
+            const r = range.getBoundingClientRect();
+            const view = code.getBoundingClientRect();
+            if (r.top < view.top || r.bottom > view.top + code.clientHeight) return false;
+            return [
+              [r.left + 1, r.top + 1],
+              [r.right - 1, r.bottom - 1],
+            ].some(([x, y]) => document.elementFromPoint(x, y)?.closest(".locations"));
+          }
+          return false;
+        }, row);
+        assert.ok(!covered, `the list covered line ${row + 1}, where F8 went`);
+      }
+      await file.focus();
+      await press("Escape");
+    }
     // Opened in a short pane, the list stays inside it.
     await open(520, 300, false);
     await placed("locations.ts", "tally(2)");

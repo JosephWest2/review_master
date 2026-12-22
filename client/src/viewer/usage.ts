@@ -45,9 +45,6 @@ export function placeNavigation(
           fixed: definition ? pinned.height : undefined,
         }
       : undefined;
-  // Whether the reader has gone somewhere since the list opened. The
-  // destination is the cursor's place, measured afresh at each placement.
-  let going = false;
   let docked = "";
 
   const overlaps = (a: DOMRect, b: DOMRect) =>
@@ -89,15 +86,25 @@ export function placeNavigation(
     const at = first();
     return !!at && at.list.clientHeight + 1 < at.end;
   };
-  // The destination now, if it is in the pane.
-  const spot = (pane: Pane) => {
-    const ink = going ? viewer()?.destinationRect() : undefined;
-    return ink && ink.bottom > pane.top && ink.top < pane.bottom
-      ? ink
-      : undefined;
+  // The part of the code view in the window. A name there can be read,
+  // even in the pane's margin.
+  const visible = () => {
+    const view = code.getBoundingClientRect();
+    const top = Math.max(view.top, 0);
+    const bottom = Math.min(
+      view.top + code.clientHeight,
+      document.documentElement.clientHeight,
+    );
+    return (r?: DOMRect) =>
+      r && r.bottom > top && r.top < bottom ? r : undefined;
   };
-  const hidden = (pane: Pane) => {
-    const ink = spot(pane);
+  // The destination now, if it can be read.
+  const spot = () => {
+    const went = viewer()?.destination();
+    return visible()(went && viewer()?.nameRect(went));
+  };
+  const hidden = () => {
+    const ink = spot();
     return !!ink && overlaps(panel.getBoundingClientRect(), ink);
   };
   const atName = (name: DOMRect, pane: Pane) => {
@@ -127,7 +134,7 @@ export function placeNavigation(
     const tries = [undefined, across("up"), across("down")];
     for (const keep of kept ? [kept, ...tries] : tries) {
       const result = at(keep);
-      if (!panel.dataset.arrow || outside(pane) || clipped() || hidden(pane))
+      if (!panel.dataset.arrow || outside(pane) || clipped() || hidden())
         continue;
       const to = panel.dataset.arrow;
       kept =
@@ -150,7 +157,8 @@ export function placeNavigation(
       definition ? 464 : Math.max(528, Math.min(768, across * 0.48)),
     );
     const tall = pane.bottom - pane.top;
-    const h = Math.min(tall, Math.max(208, tall * 0.46), 512);
+    // Tall enough for the controls and first result where the pane is.
+    const h = Math.min(tall, Math.max(208, tall * 0.46, need()), 512);
     panel.dataset.arrow = "";
     Object.assign(style, { left: `${pane.right - w}px`, width: `${w}px` });
     Object.assign(style, { maxWidth: "", bottom: "" });
@@ -159,7 +167,7 @@ export function placeNavigation(
       style.setProperty("--room", style.maxHeight);
       style.top = `${top}px`;
     };
-    const avoid = [spot(pane), name].filter((r): r is DOMRect => !!r);
+    const avoid = [spot(), name].filter((r): r is DOMRect => !!r);
     const free = () => {
       const box = panel.getBoundingClientRect();
       return !avoid.some((r) => overlaps(box, r));
@@ -191,22 +199,26 @@ export function placeNavigation(
     if (closed || !panel.isConnected || !source) return;
     panel.classList.add("popover");
     const pane = paneOf(code, source.side);
-    if (pane.bottom <= pane.top) return;
+    // A file that has no size yet has nothing to place the list against.
+    panel.style.visibility = code.clientHeight ? "" : "hidden";
+    if (panel.style.visibility) return;
     // A short reader leaves no room to read results under a declaration.
     panel.classList.toggle("short", pane.bottom - pane.top < 360);
     const name = viewer()?.nameRect(source);
     const shown = name && name.bottom > pane.top && name.top < pane.bottom;
+    const seen = visible()(name);
     const layout = () => {
       if (shown && atName(name, pane)) docked = "";
-      else dock(pane, shown ? name : undefined);
+      else dock(pane, seen);
     };
     layout();
     // Only where no place in the pane shows the controls and first result
     // clear of the name and the destination does the list extend above
     // the pane, by as much as they need.
     if (clipped()) {
-      const ends = [spot(pane), shown ? name : undefined].map((r) =>
-        r ? r.top - 4 : pane.bottom,
+      const top = Math.max(code.getBoundingClientRect().top, 0);
+      const ends = [spot(), seen].map((r) =>
+        r ? Math.max(r.top, top) - 4 : pane.bottom,
       );
       pane.top = Math.max(6, Math.min(pane.top, Math.min(...ends) - need()));
       layout();
@@ -258,7 +270,6 @@ export function placeNavigation(
     queueMicrotask(() => {
       if (closed) return;
       inView();
-      going = true;
       cancelAnimationFrame(frame);
       place();
     });
