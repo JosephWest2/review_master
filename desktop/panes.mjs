@@ -23,7 +23,7 @@ export async function resizePanes(page, review) {
       await action();
       assert.ok((await response).ok());
     }
-    async function drag(delta, handle = edge) {
+    async function drag(delta, handle = edge, blocked = false) {
       const box = await handle.boundingBox();
       const x = box.x + box.width / 2;
       const y = box.y + box.height / 2;
@@ -32,6 +32,11 @@ export async function resizePanes(page, review) {
       await page.mouse.move(x + (across ? delta : 0), y + (across ? 0 : delta), { steps: 4 });
       const guide = await handle.boundingBox();
       const offset = across ? guide.x - box.x : guide.y - box.y;
+      if (blocked) {
+        await page.mouse.up();
+        assert.ok(Math.abs(offset) < 0.1, String(offset));
+        return;
+      }
       assert.equal(Math.sign(offset), Math.sign(delta), name);
       await change(() => page.mouse.up());
     }
@@ -49,7 +54,11 @@ export async function resizePanes(page, review) {
         [selector, axis, resized],
       );
       await drag(-2000);
+      const minimum = await edge.getAttribute("aria-valuenow");
       assert.ok((await measure()) > 50, name);
+      if (across) assert.equal(minimum, selector === "aside" ? "200" : "20");
+      await edge.press(across ? "ArrowLeft" : "ArrowUp");
+      assert.equal(await edge.getAttribute("aria-valuenow"), minimum);
       await drag(2000);
       assert.ok((await measure(other)) > 50, name);
       if (selector === "aside") {
@@ -72,18 +81,37 @@ export async function resizePanes(page, review) {
           assert.equal(widths.length, 2);
           assert.ok(Math.min(...widths) >= 60, widths.join(", "));
         };
+        // At either extreme a narrower window clamps the displayed sizes.
+        // An outward step or a click must leave both preferences intact.
         await change(() => edge.dblclick());
+        for (const direction of [-1, 1]) {
+          await drag(direction * 2000, split);
+          const wide = await measure(".split .cell:first-child");
+          const preference = direction < 0 ? "20" : "80";
+          assert.equal(await split.getAttribute("aria-valuenow"), preference);
+          await drag(2000);
+          const panel = await measure();
+          await page.setViewportSize({ width: 1024, height: 720 });
+          await usable();
+          await split.press(direction < 0 ? "ArrowLeft" : "ArrowRight");
+          await split.click();
+          await drag(direction * 2000, split, true);
+          assert.equal(await split.getAttribute("aria-valuenow"), preference);
+          await edge.press("ArrowRight");
+          await drag(2000, edge, true);
+          await page.setViewportSize(viewport);
+          assert.equal(await measure(), panel);
+          await change(() => edge.dblclick());
+          assert.ok(Math.abs((await measure(".split .cell:first-child")) - wide) < 1);
+        }
+        // With some room to move, the saved limits track the gutter width.
+        await drag(2000);
         await drag(-2000, split);
-        const wide = await measure(".split .cell:first-child");
-        await page.setViewportSize({ width: 1024, height: 720 });
-        await drag(2000);
+        const min = Number(await split.getAttribute("aria-valuenow"));
+        assert.ok(min > 20 && min < 50);
         await usable();
-        await change(() => edge.dblclick());
-        await page.setViewportSize(viewport);
-        assert.ok(Math.abs((await measure(".split .cell:first-child")) - wide) < 1);
-        await page.setViewportSize({ width: 1024, height: 720 });
-        await drag(2000);
         await drag(2000, split);
+        assert.equal(Number(await split.getAttribute("aria-valuenow")), 100 - min);
         await usable();
         await change(() => split.dblclick());
         await page.setViewportSize(viewport);

@@ -106,8 +106,19 @@ export function Divider(props: {
     }
     return { unit, initial, min, max };
   }
-  const limit = (n: number, min: number, max: number) =>
-    Math.max(min, Math.min(max, Math.round(n)));
+  function move(
+    { initial, unit, min, max }: ReturnType<typeof measure>,
+    delta: number,
+  ) {
+    const next = Math.max(
+      min,
+      Math.min(max, Math.round((initial + delta) / unit)),
+    );
+    // A window limit can put the displayed edge outside the whole-number
+    // range. Never snap it back in the opposite direction or save that limit.
+    const offset = next * unit - initial;
+    return offset * Math.sign(delta) > 0.02 ? next : undefined;
+  }
   return (
     <hr
       ref={handle}
@@ -130,12 +141,9 @@ export function Divider(props: {
       onPointerMove={(e) => {
         if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
         // Move only the guide during a drag. Rewrap the code once on release.
-        drag.next = limit(
-          (drag.initial + coordinate(e) - drag.start) / drag.unit,
-          drag.min,
-          drag.max,
-        );
-        const offset = drag.next * drag.unit - drag.initial;
+        drag.next = move(drag, coordinate(e) - drag.start);
+        const offset =
+          drag.next === undefined ? 0 : drag.next * drag.unit - drag.initial;
         handle.style.translate = vertical ? `${offset}px` : `0 ${offset}px`;
       }}
       onPointerUp={(e) => {
@@ -155,10 +163,12 @@ export function Divider(props: {
         if (index < 0) return;
         e.preventDefault();
         e.stopPropagation();
-        const { initial, unit, min, max } = measure();
-        save(
-          limit(initial / unit + (index ? 1 : -1) * (panel ? 10 : 1), min, max),
+        const bounds = measure();
+        const next = move(
+          bounds,
+          (index ? 1 : -1) * (panel ? 10 : bounds.unit),
         );
+        if (next !== undefined) save(next);
       }}
     />
   );
