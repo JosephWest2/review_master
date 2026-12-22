@@ -438,6 +438,8 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     for expected in [
         "rust navigation",
         "approximate",
+        "build the index now",
+        "before browser pairing",
         "rvw index build",
         "build_index",
         "minutes",

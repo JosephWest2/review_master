@@ -655,6 +655,7 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // fetches the indexer, then says what is missing.
     let empty = h.root.path().join("empty");
     fs::create_dir(&empty).unwrap();
+    fs::write(empty.join("cargo"), "not executable").unwrap();
     let started = mcp.call(
         "build_index",
         json!({"repo":repo,"environment":{"PATH":empty}}),
@@ -677,10 +678,10 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     fs::create_dir(&bin).unwrap();
     fs::write(bin.join("cargo"), "#!/bin/sh\n").unwrap();
     fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
-    // The command sends its own PATH.
+    // Relative entries refer to the caller's working directory.
     success(
         h.agent()
-            .env("PATH", &bin)
+            .env("PATH", "../bin")
             .args(["index", "build"])
             .output()
             .unwrap(),
@@ -802,6 +803,44 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         "{failed}"
     );
     assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
+    // Hold a valid release just after its headers. Cancellation and shutdown
+    // must close the socket even when the server never sends another byte.
+    drop(mcp);
+    for stop in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stalled = release.clone();
+        stalled["url"] = json!(format!(
+            "http://{}/{{version}}/{{platform}}.gz",
+            listener.local_addr().unwrap()
+        ));
+        cli.call(
+            "change_settings",
+            json!({"changes":[{"key":"index.rust","value":stalled}]}),
+        );
+        let (ready, pending) = std::sync::mpsc::channel();
+        let len = body.len();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = BufReader::new(&stream);
+            while request.read_line(&mut String::new()).unwrap() > 2 {}
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n").unwrap();
+            ready.send(()).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        assert_eq!(start_build(&mut cli)["state"], "installing");
+        pending.recv_timeout(Duration::from_secs(5)).unwrap();
+        if stop {
+            h.stop();
+        } else {
+            h.rvw(&["index", "cancel"]);
+            assert_eq!(settle(&mut cli)["state"], "cancelled");
+        }
+        server.join().unwrap();
+        assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+    }
 }
 
 #[test]

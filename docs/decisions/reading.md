@@ -175,8 +175,8 @@ Stopping the daemon ends the indexer's process group.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
-Opening a window needs no build or paired browser to report this. The default guidance
-explains what a working-tree build provides and costs. The agent chooses whether to start it.
+Opening a window needs no build or paired browser to report this. The default guidance asks the
+agent to build on opening unless the person opts out, because people expect precise navigation.
 
 Before starting the indexer, capture the checkout and working tree, and hash ignored Rust
 sources, Cargo manifests, lock files and `rust-project.json` under the repository root.

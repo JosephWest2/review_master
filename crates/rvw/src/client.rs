@@ -53,10 +53,19 @@ pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Resu
         && let Some(fields) = args.as_object_mut()
         && !fields.contains_key("environment")
     {
-        let found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT
+        let mut found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT
             .iter()
             .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?.into())))
             .collect();
+        // The detached daemon starts in its data directory.
+        if let Some(path) = found.get("PATH").and_then(Value::as_str) {
+            let cwd = std::env::current_dir()?;
+            let dirs = std::env::split_paths(path).map(|dir| cwd.join(dir));
+            found.insert(
+                "PATH".into(),
+                std::env::join_paths(dirs)?.to_string_lossy().into(),
+            );
+        }
         fields.insert("environment".into(), found.into());
     }
     let session = match identify(op, &args, caller) {

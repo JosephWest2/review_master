@@ -306,10 +306,11 @@ impl crate::Api {
             InstallIndexer => {
                 let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
                 let release = release(recipe);
+                let transfer = self.builds.transfer()?;
                 let program = {
                     let (release, data) = (release.clone(), data.clone());
                     tokio::task::spawn_blocking(move || {
-                        install(recipe, &release, &data, &environment)
+                        install(&transfer, recipe, &release, &data, &environment)
                     })
                     .await
                     .map_err(|_| Error::Panic)?

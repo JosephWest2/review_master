@@ -120,7 +120,8 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   input during indexing, the build discards the result and asks you to build again. Cargo can
   create a new lock file. If an indexed generated file outside the saved tree changes later,
   the reader falls back to the parser and the next build makes a fresh index. A build that
-  cannot run says what is missing, such as `cargo`, and what would supply it.
+  cannot run says what is missing, such as `cargo`, and what would supply it. A build that
+  finishes without a dependency warns that names from it will not resolve.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.

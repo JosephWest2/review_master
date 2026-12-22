@@ -9,6 +9,15 @@ use std::{
     time::Duration,
 };
 
+fn install(
+    recipe: &Recipe,
+    release: &Value,
+    data: &Path,
+    env: &[(String, String)],
+) -> anyhow::Result<PathBuf> {
+    super::install(&Default::default(), recipe, release, data, env)
+}
+
 fn recipe(format: Format, needs: &'static [Need]) -> &'static Recipe {
     Box::leak(Box::new(Recipe {
         language: "test",
@@ -228,10 +237,19 @@ const GIB: u64 = 1 << 30;
 
 #[tokio::test]
 async fn a_finished_build_hands_its_output_to_attach() {
-    let run = Run::new("echo 'step one'\nprintf index > \"$1\"", &[]);
+    let run = Run::new(
+        "echo 'step one'\necho 'WARN `cargo metadata` failed and returning succeeded result with `--no-deps` error=error: failed to get `missing-path-dep` as a dependency of package `fixture`' >&2\nprintf index > \"$1\"",
+        &[],
+    );
     let build = run.run(GIB, MINUTE, None).await;
     assert_eq!(build.state, "attached", "{:?}", build.error);
     assert_eq!(build.attached, Some(json!({"bytes":5})));
+    assert!(
+        build
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing-path-dep") && w.contains("will not resolve"))
+    );
     assert!(
         leftovers(&run.data.path().join("indexers"))
             .iter()
@@ -402,4 +420,27 @@ fn the_installer_uses_the_callers_trust_and_proxy_settings() {
     assert!(install(recipe, &pin, data.path(), &env).is_err());
     env.push(("NO_PROXY".into(), "127.0.0.1".into()));
     install(recipe, &pin, data.path(), &env).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_or_missing_memory_samples_leave_a_visible_time_only_limit() {
+    let builds = Builds::default();
+    let (b, _) = builds
+        .start(Build::new("repo".into(), &RECIPES[0], "1".into()))
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    assert!(builds.measure(b.id, std::future::pending()).await.is_none());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(builds.list(None).unwrap()[0].warnings[0].contains("memory limit is not enforced"));
+    assert!(!builds.list(None).unwrap()[0].finished());
+    assert!(builds.cancel("repo").unwrap().is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_reads_the_group_without_ps() {
+    // SAFETY: getpgrp takes no arguments and changes nothing.
+    let group = unsafe { libc::getpgrp() };
+    assert!(build::resident(Some(group)).await.unwrap() > 0);
+    assert!(build::resident(Some(-2)).await.is_none());
 }

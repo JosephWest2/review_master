@@ -59,7 +59,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   The daemon runs one build at a time. Cancellation, daemon shutdown, `index.timeout_minutes`
   and the sampled `index.memory_mb` bound cover the indexer's process group. A child that
   leaves the group, such as a compiler cache server starting a separate session, can keep running
-  and its memory no longer counts toward the limit.
+  and its memory no longer counts toward the limit. If memory cannot be measured, the build
+  reports that only the time limit is enforced.
 - The installer identifies a release by its version, URL and pinned checksums. It checks the
   download against its pinned SHA-256 before unpacking and the executable against its recorded
   hash before reuse. An archive entry other than a plain file or directory inside the indexer's

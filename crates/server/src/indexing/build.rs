@@ -1,7 +1,7 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own process group so that cancelling, a bound or stopping the
 //! daemon ends the processes still in that group.
-use super::{Cause, Recipe};
+use super::{Cause, Recipe, install::Transfer};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -77,9 +77,23 @@ impl Build {
 #[derive(Default)]
 struct State {
     next: u64,
+    stopping: bool,
+    downloads: Vec<std::sync::Weak<Transfer>>,
     /// The latest build for each repository.
     builds: Vec<Build>,
-    running: Option<(Build, Arc<Notify>)>,
+    running: Option<(Build, Arc<Transfer>)>,
+}
+
+impl State {
+    fn transfer(&mut self) -> rvw_core::Result<Arc<Transfer>> {
+        if self.stopping {
+            return Err(rvw_core::Error::Invalid("The daemon is stopping".into()));
+        }
+        let transfer = Arc::new(Transfer::default());
+        self.downloads.retain(|d| d.strong_count() > 0);
+        self.downloads.push(Arc::downgrade(&transfer));
+        Ok(transfer)
+    }
 }
 
 pub(crate) struct Builds {
@@ -110,6 +124,23 @@ pub(crate) struct Plan {
 }
 
 impl Builds {
+    pub(super) fn transfer(&self) -> rvw_core::Result<Arc<Transfer>> {
+        self.state
+            .lock()
+            .map_err(|_| rvw_core::Error::Panic)?
+            .transfer()
+    }
+
+    pub(crate) fn stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopping = true;
+        let downloads = std::mem::take(&mut state.downloads);
+        drop(state);
+        for transfer in downloads.into_iter().filter_map(|d| d.upgrade()) {
+            transfer.cancel();
+        }
+    }
+
     pub(crate) fn list(&self, repo: Option<&str>) -> rvw_core::Result<Vec<Build>> {
         let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         Ok(state
@@ -144,7 +175,10 @@ impl Builds {
 
     /// Record a build, or return the one already running for this repository.
     /// Another repository's running build refuses it, naming that repository.
-    pub(crate) fn start(&self, mut build: Build) -> rvw_core::Result<(Build, Option<Arc<Notify>>)> {
+    pub(crate) fn start(
+        &self,
+        mut build: Build,
+    ) -> rvw_core::Result<(Build, Option<Arc<Transfer>>)> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         if let Some((running, _)) = &state.running {
             return if running.repo == build.repo {
@@ -158,7 +192,7 @@ impl Builds {
         }
         state.next += 1;
         build.id = state.next;
-        let cancel = Arc::new(Notify::new());
+        let cancel = state.transfer()?;
         state.running = Some((build.clone(), cancel.clone()));
         state.builds.retain(|b| b.repo != build.repo);
         drop(state);
@@ -210,7 +244,7 @@ impl Builds {
             .as_ref()
             .filter(|(b, _)| b.repo == repo)
             .map(|(build, cancel)| {
-                cancel.notify_one();
+                cancel.cancel();
                 build.clone()
             }))
     }
@@ -219,7 +253,7 @@ impl Builds {
     pub(crate) async fn run<F, Fut>(
         self: Arc<Self>,
         id: u64,
-        cancel: Arc<Notify>,
+        cancel: Arc<Transfer>,
         plan: Plan,
         attach: F,
     ) where
@@ -238,21 +272,23 @@ impl Builds {
         } = plan;
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
+            let transfer = cancel.clone();
             let env = environment.clone();
             let root = root.clone();
             move || {
-                let program = super::install(recipe, &release, &data, &env)?;
+                let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let inputs = crate::scip::Inputs::capture(&root, reader.snapshot("WORKTREE")?)?;
                 anyhow::Ok((program, inputs))
             }
         });
         let (program, inputs) = tokio::select! {
+            biased;
+            _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
             result = installing => match result {
                 Ok(Ok(program)) => program,
                 Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
                 Err(_) => return self.update(id, |b| b.fail("The install stopped")),
             },
-            _ = cancel.notified() => return self.update(id, |b| b.state = "cancelled"),
         };
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
@@ -280,7 +316,7 @@ impl Builds {
         let result = self
             .index(
                 id,
-                &cancel,
+                &cancel.notify,
                 &program,
                 recipe,
                 &root,
@@ -295,7 +331,7 @@ impl Builds {
                 self.update(id, |b| {
                     b.state = "attaching";
                     b.progress = "Attaching the index".into();
-                    b.warnings = warnings;
+                    b.warnings.extend(warnings);
                 });
                 attach(output.clone(), inputs)
                     .await
@@ -320,6 +356,21 @@ impl Builds {
                 ));
             }
         });
+    }
+
+    pub(super) async fn measure(
+        &self,
+        id: u64,
+        sample: impl Future<Output = Option<u64>>,
+    ) -> Option<u64> {
+        let used = tokio::time::timeout(Duration::from_millis(500), sample)
+            .await
+            .ok()
+            .flatten();
+        if used.is_none() {
+            self.update(id, |b| b.warnings.push("Cannot measure memory. The memory limit is not enforced. The time limit still applies.".into()));
+        }
+        used
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -379,6 +430,7 @@ impl Builds {
         let deadline = tokio::time::sleep(time);
         tokio::pin!(deadline);
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut enforcing = true;
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status,
@@ -387,9 +439,12 @@ impl Builds {
                     "{} ran longer than {} minutes and was stopped. Raise index.timeout_minutes to allow more.",
                     recipe.indexer, time.as_secs() / 60
                 ))),
-                _ = tick.tick() => {
-                    let used = group.map(resident).unwrap_or(0);
-                    if used > memory {
+                used = async {
+                    tick.tick().await;
+                    if enforcing { self.measure(id, resident(group)).await } else { None }
+                } => {
+                    enforcing = used.is_some();
+                    if used.is_some_and(|bytes| bytes > memory) {
                         return Err(Outcome::Failed(format!(
                             "{} used more than {} MB and was stopped. Raise index.memory_mb to allow more.",
                             recipe.indexer, memory >> 20
@@ -403,11 +458,22 @@ impl Builds {
         // Let the readers take the last lines.
         tokio::time::sleep(Duration::from_millis(50)).await;
         let log = log.lock().unwrap();
-        let warnings = log
+        let mut warnings: Vec<_> = log
             .causes(recipe.warnings)
             .into_iter()
             .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply))
             .collect();
+        if let Some(line) = log
+            .head
+            .iter()
+            .find(|l| l.contains("succeeded result with `--no-deps`"))
+        {
+            let dependency = line
+                .split_once("failed to get `")
+                .and_then(|(_, s)| s.split_once('`'))
+                .map_or("project dependencies", |(name, _)| name);
+            warnings.push(format!("Cargo could not load {dependency}. Names from it will not resolve. Restore the dependency or fetch it with Cargo, then build again."));
+        }
         match status {
             Ok(s) if s.success() && output.is_file() => Ok(warnings),
             status => {
@@ -476,32 +542,65 @@ impl Log {
 
 /// The directory holding `program`, on PATH or where its installer puts it.
 pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     std::env::split_paths(path)
         .chain(homes.iter().filter_map(|h| Some(home.as_ref()?.join(h))))
-        .find(|dir| dir.join(program).is_file())
+        .find(|dir| {
+            dir.join(program)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+        })
 }
 
-/// Resident memory of a process group in bytes, from ps on Linux and macOS.
-fn resident(group: i32) -> u64 {
-    // The daemon may run with an empty PATH. A bound that cannot measure
-    // would never stop anything.
-    let Ok(out) = std::process::Command::new("/bin/ps")
+#[cfg(target_os = "linux")]
+pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
+    let group = group?;
+    tokio::task::spawn_blocking(move || {
+        // SAFETY: sysconf has no pointer arguments and getpgid only queries a PID.
+        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let mut total = 0;
+        for entry in std::fs::read_dir("/proc").ok()? {
+            let entry = entry.ok()?;
+            let Ok(pid) = entry.file_name().to_str()?.parse::<i32>() else {
+                continue;
+            };
+            if unsafe { libc::getpgid(pid) } != group {
+                continue;
+            }
+            let stat = match std::fs::read_to_string(entry.path().join("statm")) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            total += stat.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+        }
+        (total > 0).then_some(total * page)
+    })
+    .await
+    .ok()?
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
+    let group = group?;
+    let out = tokio::process::Command::new("/bin/ps")
         .args(["-A", "-o", "pgid=,rss="])
-        .stderr(Stdio::null())
+        .kill_on_drop(true)
         .output()
-    else {
-        return 0;
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let pgid: i32 = fields.next()?.parse().ok()?;
-            let rss: u64 = fields.next()?.parse().ok()?;
-            (pgid == group).then_some(rss << 10)
-        })
-        .sum()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut total = 0;
+    for line in std::str::from_utf8(&out.stdout).ok()?.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next()?.parse::<i32>().ok()? == group {
+            total += fields.next()?.parse::<u64>().ok()? << 10;
+        }
+    }
+    (total > 0).then_some(total)
 }
 
 fn kill(group: i32) {

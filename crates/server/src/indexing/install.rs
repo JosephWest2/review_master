@@ -35,8 +35,29 @@ fn fingerprint(program: &Path) -> Result<String> {
     Ok(hash.finalize().to_string())
 }
 
+// Dropping a spawn_blocking task does not stop it. Close its sockets and
+// serialize cancellation with the one rename that publishes the executable.
+#[derive(Default)]
+pub(crate) struct Transfer {
+    pub(super) notify: tokio::sync::Notify,
+    state: std::sync::Mutex<(bool, Option<ureq::Agent>)>,
+}
+
+impl Transfer {
+    pub(super) fn cancel(&self) {
+        self.notify.notify_one();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = true;
+        if let Some(agent) = state.1.take() {
+            drop(state);
+            agent.shutdown();
+        }
+    }
+}
+
 /// Install the release a setting names and return the executable.
 pub(crate) fn install(
+    transfer: &Transfer,
     recipe: &Recipe,
     release: &Value,
     data: &Path,
@@ -69,7 +90,7 @@ pub(crate) fn install(
         .prefix(".install-")
         .tempdir_in(&home)?;
     let archive = work.path().join("download");
-    let actual = download(&url, &archive, environment)?;
+    let actual = download(transfer, &url, &archive, environment)?;
     ensure!(
         actual.eq_ignore_ascii_case(expected),
         "The download from {url} does not match the pinned checksum (expected {expected}, got {actual}). Nothing was installed."
@@ -88,6 +109,11 @@ pub(crate) fn install(
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
     fs::write(program.with_extension("hash"), fingerprint(&program)?)?;
     let target = target(recipe, data, release);
+    let state = transfer
+        .state
+        .lock()
+        .map_err(|_| anyhow::anyhow!("Install stopped"))?;
+    ensure!(!state.0, "Install cancelled");
     // Another install of the same version may have finished first.
     if let Err(e) = fs::rename(&unpacked, &target)
         && installed(recipe, data, release).is_none()
@@ -106,7 +132,12 @@ pub(crate) fn remove(recipe: &Recipe, data: &Path) -> Result<bool> {
 }
 
 /// Save the response body and return its SHA-256 in hex.
-fn download(url: &str, to: &Path, environment: &[(String, String)]) -> Result<String> {
+fn download(
+    transfer: &Transfer,
+    url: &str,
+    to: &Path,
+    environment: &[(String, String)],
+) -> Result<String> {
     use ureq::tls::{PemItem, RootCerts, TlsConfig, TlsProvider, parse_pem};
     let get = |key: &str| {
         environment
@@ -154,6 +185,14 @@ fn download(url: &str, to: &Path, environment: &[(String, String)]) -> Result<St
         .timeout_global(Some(Duration::from_secs(600)))
         .build()
         .into();
+    {
+        let mut state = transfer
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Install stopped"))?;
+        ensure!(!state.0, "Install cancelled");
+        state.1 = Some(agent.clone());
+    }
     let mut response = agent
         .get(url)
         .call()

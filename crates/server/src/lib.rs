@@ -138,6 +138,7 @@ pub async fn serve(
     let settings = api.settings.clone();
     let (stop, drain) = watch::channel(());
     let polls = drain.clone();
+    let builds = api.builds.clone();
     let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
@@ -263,6 +264,7 @@ pub async fn serve(
             }
         }
     }
+    builds.stop();
     drop(listener);
     drop(stop);
     while connections.join_next().await.is_some() {}

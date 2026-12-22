@@ -138,5 +138,5 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
-| The indexer's process group | `index.memory_mb`, `index.timeout_minutes`; one at a time | Stopped and reported as failed; a second repository's build is refused while one runs |
+| The indexer's process group | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
 | Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |
