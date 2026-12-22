@@ -2884,6 +2884,25 @@ async function sideways(page) {
   }
 }
 
+async function pinSettings(page, limit, rows) {
+  const keys = ["viewer.pin_limit", "viewer.usage_rows"];
+  const read = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/find_settings") &&
+      r.request().postDataJSON().keys?.includes(keys[0]),
+  );
+  await page.evaluate(
+    async (changes) => {
+      const { owner } = await import("/session.js");
+      const r = await owner("change_settings", { changes });
+      if (!r.ok) throw Error("Changing pin settings failed");
+    },
+    keys.map((key, i) => ({ key, value: [limit, rows][i] })),
+  );
+  await read;
+  await frames(page);
+}
+
 // In Chrome, compare the same scroll with and without a following list.
 // Allow one layout for the resized list per frame and rounding at the ends.
 async function followingLayouts(page) {
@@ -2896,11 +2915,12 @@ async function followingLayouts(page) {
     await frames(page);
     const start = await count();
     await page.locator(".code").evaluate(async (code, sideways) => {
+      const start = code.scrollTop;
       for (let i = 1; i <= 40; i++) {
         await new Promise(requestAnimationFrame);
         const step = 20 - Math.abs(20 - i);
         if (sideways) code.scrollLeft = step * 4;
-        else code.scrollTop = step * 10;
+        else code.scrollTop = start + step * 10;
         if (i === 20 && sideways && code.scrollLeft < 79) throw Error("No horizontal scroll");
       }
     }, sideways);
@@ -2921,6 +2941,30 @@ async function followingLayouts(page) {
     const sideways = await scroll(true);
     assert.ok(await panel.getAttribute("data-arrow"));
     assert.ok(following <= baseline + 42, JSON.stringify({ following, baseline }));
+    // Thirty uses exceed the pane. A full-height list moves its arrow
+    // vertically each frame. Three arrows should share the same layout.
+    const tall = async () => {
+      try {
+        await pinSettings(page, 3, 30);
+        assert.ok(
+          await panel.evaluateAll((nodes) =>
+            nodes.every((node) => {
+              const list = node.querySelector(".usageResults");
+              return (
+                list.clientHeight > 300 && list.clientHeight < parseFloat(list.style.maxHeight)
+              );
+            }),
+          ),
+        );
+        const vertical = await scroll();
+        const horizontal = await scroll(true);
+        assert.ok(await panel.evaluateAll((nodes) => nodes.every((el) => el.dataset.arrow)));
+        return { vertical, horizontal };
+      } finally {
+        await pinSettings(page, 3, 8);
+      }
+    };
+    const one = await tall();
     await page.keyboard.press("F8");
     await panel.locator(".chosen").waitFor();
     const stepped = await scroll();
@@ -2945,9 +2989,55 @@ async function followingLayouts(page) {
     assert.ok(across <= sideways + 3, JSON.stringify({ sideways, across }));
     assert.ok(together <= following + 3, JSON.stringify({ following, together }));
     assert.ok(await panel.evaluateAll((nodes) => nodes.every((el) => el.dataset.arrow)));
+    const three = await tall();
+    assert.ok(one.vertical <= baseline + 42 && one.horizontal <= sideways + 3, JSON.stringify(one));
+    assert.ok(
+      three.vertical <= one.vertical + 3 && three.horizontal <= one.horizontal + 3,
+      JSON.stringify({ one, three }),
+    );
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
+    // A single list in a narrow split has to move between above and
+    // below. Crossing the middle may shorten it, without trial layouts.
+    const size = page.viewportSize();
+    const file = page.locator(".code");
+    await page.setViewportSize({ width: 960, height: 900 });
+    await frames(page);
+    await point(page, "tally(25)", "tally");
+    await page.keyboard.press("w");
+    await panel.locator(".results button").first().waitFor();
+    await page.mouse.move(10, 10);
+    await page.keyboard.press("s");
+    await page.locator(".code.split").waitFor();
+    for (const wrap of [false, true]) {
+      if (wrap) await page.keyboard.press("y");
+      await frames(page);
+      // Wrapping a long line above tally(25) moves the name down.
+      // Start it 100 px below the middle in both layouts.
+      const name = await nameBox(file, "tally(25)", "tally", "head");
+      await file.evaluate(
+        (el, y) => {
+          el.scrollTop += y - el.getBoundingClientRect().top - el.clientHeight / 2 - 100;
+        },
+        (name.top + name.bottom) / 2,
+      );
+      await frames(page);
+      assert.equal(await panel.getAttribute("data-arrow"), "down");
+      const layouts = await scroll();
+      assert.ok(layouts <= baseline + 62, JSON.stringify({ wrap, layouts, baseline }));
+      await file.evaluate((el) => {
+        el.scrollTop += 200;
+      });
+      await frames(page);
+      assert.equal(await panel.getAttribute("data-arrow"), "up");
+    }
     await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
+    await page.keyboard.press("y");
+    await page.keyboard.press("s");
+    await page.setViewportSize(size);
+    await file.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await frames(page);
   } finally {
     await cdp.detach();
   }
@@ -3527,6 +3617,39 @@ export async function setupPins(page, review, window) {
   return { file, press, panels, pin, resize };
 }
 
+// All three lists can show their first use above the highest pinned name.
+async function smallPins(page, review, window) {
+  const { pin, panels, resize, press, file } = await setupPins(page, review, window);
+  await file.evaluate((el) => {
+    el.scrollTop = 230;
+  });
+  await frames(page);
+  for (const n of [30, 35, 40]) await pin(`invoice(order${n})`, "invoice");
+  await page.mouse.move(8, 8);
+  await press("s");
+  await page.locator(".code.split").waitFor();
+  for (const width of [700, 620]) {
+    await resize(width, 500);
+    await file.evaluate((el) => {
+      el.scrollTop = 560;
+    });
+    await frames(page);
+    const whole = await panels.evaluateAll((nodes) =>
+      nodes.map((node, i) => {
+        const list = node.querySelector(".usageResults");
+        const box = list.getBoundingClientRect();
+        const row = list.querySelector("button").getBoundingClientRect();
+        const topmost =
+          i !== nodes.length - 1 ||
+          node.contains(document.elementFromPoint(row.left + 12, row.top + 12));
+        return topmost && row.top >= box.top - 1 && row.bottom <= box.bottom + 1;
+      }),
+    );
+    assert.deepEqual(whole, [true, true, true], JSON.stringify({ width, whole }));
+  }
+  for (let i = 0; i < 3; i++) await press("Escape");
+}
+
 // Each occurrence has its own card, cursor, request and attachment.
 export async function pinnedLists(page, review, window) {
   const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
@@ -3565,24 +3688,6 @@ export async function pinnedLists(page, review, window) {
     );
     assert.deepEqual(ok, [true, true, true]);
   }
-  const settings = async (limit, rows) => {
-    const keys = ["viewer.pin_limit", "viewer.usage_rows"];
-    const read = page.waitForResponse(
-      (r) =>
-        r.url().endsWith("/owner/find_settings") &&
-        r.request().postDataJSON().keys?.includes(keys[0]),
-    );
-    await page.evaluate(
-      async (changes) => {
-        const { owner } = await import("/session.js");
-        const r = await owner("change_settings", { changes });
-        if (!r.ok) throw Error("Changing pin settings failed");
-      },
-      keys.map((key, i) => ({ key, value: [limit, rows][i] })),
-    );
-    await read;
-    await frames(page);
-  };
   try {
     for (const name of names) await pin(...name);
     await away();
@@ -3790,11 +3895,11 @@ export async function pinnedLists(page, review, window) {
     }
     assert.equal(await shown(), 8);
     await away();
-    await settings(2, 4);
+    await pinSettings(page, 2, 4);
     await panels.nth(2).waitFor({ state: "detached" });
     assert.equal(await shown(), 4);
     assert.deepEqual(await panels.locator(".candidateHeading code").allTextContents(), ["levy"]);
-    await settings(3, 8);
+    await pinSettings(page, 3, 8);
     await press("Escape");
     await pin(...names[2]);
     const row = panels.first().locator(".candidateRow").first();
@@ -3810,6 +3915,7 @@ export async function pinnedLists(page, review, window) {
     await away();
     await press("Escape");
     await press("Escape");
+    await smallPins(page, review, window);
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }

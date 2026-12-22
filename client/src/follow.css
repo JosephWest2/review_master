@@ -24,6 +24,12 @@
   max-width: none;
   user-select: none;
 }
+/* Moving an arrow on a full-height list should not restyle all its rows. */
+@property --tip {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
 /* One arrow for every card and list that opens from a name. */
 :is(.signature, .popover):is(
   [data-arrow="left"],
@@ -31,6 +37,7 @@
   [data-arrow="down"]
 )::before {
   content: "";
+  --tip: inherit;
   pointer-events: none;
   position: absolute;
   width: 10px;
