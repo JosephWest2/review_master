@@ -93,11 +93,18 @@ export function App() {
   let seen = Number(sessionStorage.getItem("rvw.launcher"));
   let cursor = 0;
   const [arrivals, setArrivals] = createSignal(0);
+  function rememberSeen(position: number) {
+    seen = position;
+    try {
+      sessionStorage.setItem("rvw.launcher", String(position));
+    } catch {
+      // This window still tracks arrivals when storage is full.
+    }
+  }
   function seenLauncher() {
     if (!launcher() || !document.hasFocus() || document.hidden || !cursor)
       return;
-    sessionStorage.setItem("rvw.launcher", String(cursor));
-    seen = cursor;
+    rememberSeen(cursor);
     setArrivals(0);
   }
   createEffect(seenLauncher);
@@ -291,17 +298,17 @@ export function App() {
     const shown = place();
     const after = seen;
     const [next, updated] = await Promise.all([
-      request<Inbox & { cursor: number; arrivals: number }>("inbox", { after }),
+      request<Inbox & { cursor: number; baseline: number; arrivals: number }>(
+        "inbox",
+        { after },
+      ),
       shown ? loadView(shown) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
     // The launcher may have been opened and closed during this request.
     if (after !== seen) return refresh();
     cursor = next.cursor;
-    if (!seen) {
-      seen = cursor;
-      sessionStorage.setItem("rvw.launcher", String(cursor));
-    }
+    if (next.baseline !== seen) rememberSeen(next.baseline);
     setArrivals(next.arrivals);
     if (initialized)
       for (const item of next.queue) {

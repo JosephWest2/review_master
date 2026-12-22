@@ -872,12 +872,16 @@ impl Store {
 
     /// Human queue and history. A hold moves only its own latest revision.
     pub async fn inbox(&self) -> Result<(Vec<Entry>, Vec<Entry>)> {
-        let (queue, history, ..) = self.inbox_since(0).await?;
+        let (queue, history, ..) = self.inbox_since(0, None).await?;
         Ok((queue, history))
     }
 
-    /// Count submissions in the same snapshot as the list. Zero establishes a baseline.
-    pub async fn inbox_since(&self, after: i64) -> Result<(Vec<Entry>, Vec<Entry>, i64, i64)> {
+    /// Count submissions in the same snapshot as the list.
+    pub async fn inbox_since(
+        &self,
+        after: i64,
+        opened: Option<Time>,
+    ) -> Result<(Vec<Entry>, Vec<Entry>, i64, i64, i64)> {
         self.run(move |db| {
             let mut stmt = db
                 .sql
@@ -908,12 +912,25 @@ impl Store {
             let cursor = db
                 .sql
                 .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
+            // A new window or a tab paired to a replacement store has no usable
+            // cursor. Include submissions during loading, even before this read.
+            let baseline = if after > 0 && after <= cursor {
+                after
+            } else if let Some(opened) = opened {
+                db.sql.query_row(
+                    "SELECT coalesce(max(seq),0) FROM events WHERE at<?",
+                    [opened],
+                    |r| r.get(0),
+                )?
+            } else {
+                cursor
+            };
             let arrivals = db.sql.query_row(
                 "SELECT count(*) FROM events WHERE seq>? AND name='review.submitted'",
-                [if after == 0 { cursor } else { after }],
+                [baseline],
                 |r| r.get(0),
             )?;
-            Ok((queue, history, cursor, arrivals))
+            Ok((queue, history, cursor, baseline, arrivals))
         })
         .await
     }

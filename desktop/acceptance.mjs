@@ -455,7 +455,24 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await page.keyboard.press("Shift+Tab");
   assert.ok(await launcher.evaluate((el) => el.matches(":focus-visible")));
   assert.notEqual(await background(), resting);
+
+  // A new window can already be showing code when its first inbox read starts.
+  await page.evaluate(() => sessionStorage.removeItem("rvw.launcher"));
+  const release = Promise.withResolvers();
+  const firstRead = page.waitForRequest("**/owner/inbox/0");
+  await page.route(
+    "**/owner/inbox/0",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto(link);
+  await firstRead;
+  await source("return value + 3;").waitFor();
   const fresh = submitMcp(server, env, viaMcp);
+  release.resolve();
   assert.notEqual(fresh.review_id, review_id);
   assert.deepEqual(fresh.stats, receipt.stats);
   assert.deepEqual(fresh.warnings, receipt.warnings);
@@ -466,18 +483,42 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   assert.deepEqual(agent("submit", viaMcp), fresh);
   const count = launcher.locator(".arrivals");
   await count.filter({ hasText: /^1$/ }).waitFor();
+  // A revision of the review already counted must not add another arrival.
+  agent("revise", { review_id: fresh.review_id, head: revisedHead, items, notes: "Another pass." });
   const reading = page.waitForResponse(
     async (response) =>
-      response.url().includes("/owner/inbox/") && (await response.json()).arrivals === 2,
+      response.url().includes("/owner/inbox/") &&
+      (await response.json()).queue.some((entry) => entry.review.title === "Another review"),
   );
-  agent("submit", { ...submission, key: "another", mode: "non_blocking" });
-  assert.equal((await reading).request().method(), "GET");
+  agent("submit", { ...submission, key: "another", title: "Another review", mode: "non_blocking" });
+  const inbox = await reading;
+  assert.equal(inbox.request().method(), "GET");
+  assert.equal((await inbox.json()).arrivals, 2);
   await count.filter({ hasText: /^2$/ }).waitFor();
+
+  // Re-pairing on the same origin can leave a cursor from a larger store.
+  await page.evaluate(() => sessionStorage.setItem("rvw.launcher", "999999"));
+  await page.reload();
+  await source("return value + 3;").waitFor();
+  await page.waitForFunction(() => Number(sessionStorage.getItem("rvw.launcher")) < 999999);
+  assert.equal(await count.count(), 0);
+  agent("submit", { ...submission, key: "after-reset" });
+  await count.filter({ hasText: /^1$/ }).waitFor();
+
+  // A full storage area must not prevent an in-memory acknowledgement.
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "rvw.launcher") throw new DOMException("Full", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+  });
   await launcher.click();
   await find(".launcher").waitFor();
   await page.keyboard.press("Escape");
   await launcher.waitFor();
   assert.equal(await count.count(), 0);
+
   assert.equal(app.windows().length, 1);
   assert.deepEqual(errors, []);
 });

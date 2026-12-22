@@ -31,7 +31,13 @@ export async function owner(action, input, signal) {
     mode: "same-origin",
     credentials: "omit",
     redirect: "error",
-    headers: { "X-Rvw-Browser": session, "Content-Type": "application/json" },
+    headers: {
+      "X-Rvw-Browser": session,
+      "Content-Type": "application/json",
+      ...(inbox && {
+        "X-Rvw-Opened": String(Math.floor(performance.timeOrigin)),
+      }),
+    },
     body: inbox ? undefined : JSON.stringify(input),
   });
   if (response.status === 401 && localStorage.getItem(storageKey) === session)

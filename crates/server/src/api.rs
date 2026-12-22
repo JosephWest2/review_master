@@ -459,12 +459,17 @@ async fn inbox(State(api): State<Api>, Path(after): Path<u64>, headers: HeaderMa
     };
     api.respond(
         async {
-            let (queue, history, cursor, arrivals) = api.store.inbox_since(after).await?;
+            let opened = headers
+                .get("x-rvw-opened")
+                .and_then(|v| v.to_str().ok()?.parse().ok());
+            let (queue, history, cursor, baseline, arrivals) =
+                api.store.inbox_since(after, opened).await?;
             Ok(json!({
                 "queue": queue,
                 "history": history,
                 "repositories": api.store.repositories().await?,
                 "cursor": cursor,
+                "baseline": baseline,
                 "arrivals": arrivals,
             }))
         }
