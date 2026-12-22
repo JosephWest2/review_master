@@ -53,6 +53,12 @@ impl Index {
     /// A navigable source file the index skipped, with its bytes when they
     /// were read.
     pub fn add_unread(&mut self, path: &str, grammar: Grammar, text: Option<&[u8]>) {
+        self.unread_paths.insert(path.into());
+        if resolve::family(grammar) == Grammar::C {
+            for file in &mut self.files {
+                file.included.take();
+            }
+        }
         self.unread_lines(path, grammar, text, |_| true);
     }
 
@@ -186,7 +192,7 @@ impl Index {
             || self.unsure(g, &last.to_lowercase())
     }
 
-    /// Whether an unread file could add a declaration or a use of a name
+    /// Whether an unread file could add a declaration of a name
     /// spelled in `f`: it may spell it too, or be the module an import alias
     /// names. An answer is also marked when its resolution consulted unread
     /// files (`noting`).

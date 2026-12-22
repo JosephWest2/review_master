@@ -78,13 +78,17 @@ impl Index {
     /// The files that relative module path `module` names from `f`: the path
     /// itself, with an extension, or its `index` file. `./x.js` also names
     /// `x.ts`, which compiles to it.
-    fn js_modules(&self, f: &File, module: &str) -> Vec<usize> {
+    fn js_modules(&self, f: &File, module: &str) -> (Vec<usize>, bool) {
         let Some(target) = relative(directory(&f.path), module) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let mut files = Vec::new();
         let mut path = String::with_capacity(target.len() + 12);
+        // Keep the mark with the cached export, using exactly the paths
+        // we try, including extension substitutions and directory indexes.
+        let mut unread = false;
         let mut add = |path: &str| {
+            unread |= self.unread_paths.contains(path);
             if let Some(&id) = self.paths.get(path)
                 && !files.contains(&id)
             {
@@ -107,20 +111,19 @@ impl Index {
             path.extend([&*target, "/index.", e]);
             add(&path);
         }
-        files
+        (files, unread)
     }
 
     /// What the modules `module` names from `f` export as `name`.
     pub(super) fn js_imported(&self, f: &File, module: &str, name: &str) -> Exported {
         let mut found = Exported::default();
         if module.starts_with('.') {
-            let targets = self.js_modules(f, module);
+            let (targets, skipped) = self.js_modules(f, module);
             found.uncertain = targets.is_empty();
             for id in targets {
                 found.merge(&self.export_map(id, &mut Vec::new()).0.get(name));
             }
-            // `./a.js` names `a.ts`, which the import's own check misses.
-            found.unread |= self.js_unread(f, module);
+            found.unread |= skipped;
         }
         found
     }
@@ -203,9 +206,9 @@ impl Index {
                 uncertain = true;
                 continue;
             };
-            let targets = self.js_modules(f, module);
+            let (targets, skipped) = self.js_modules(f, module);
             uncertain |= targets.is_empty();
-            unread |= self.js_unread(f, module);
+            unread |= skipped;
             for t in targets {
                 let (child, l) = self.export_map(t, building);
                 low = low.min(l);
@@ -252,13 +255,13 @@ impl Index {
         low: &mut usize,
         out: &mut Exported,
     ) {
-        let targets = if module.starts_with('.') {
+        let (targets, skipped) = if module.starts_with('.') {
             self.js_modules(f, module)
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         out.uncertain |= targets.is_empty();
-        out.unread |= self.js_unread(f, module);
+        out.unread |= skipped;
         for t in targets {
             if name == "*" {
                 out.merge(&Exported {
@@ -275,70 +278,6 @@ impl Index {
                 out.merge(&x);
             }
         }
-    }
-
-    /// Whether an unread file may be one of the files `module` names from
-    /// `f`: its path holds the module's last file or directory name. Not
-    /// marked here, since export maps are kept; `Exported::unread` carries it
-    /// to each lookup.
-    fn js_unread(&self, f: &File, module: &str) -> bool {
-        let last = module.rsplit('/').next().unwrap_or(module);
-        let stem = last.split('.').next().filter(|s| !s.is_empty());
-        self.spelled_unread(f.symbols.grammar, stem.unwrap_or("index"))
-    }
-
-    /// Whether an unread file may use the declaration at `t` through a
-    /// default import or re-export. Such a use spells only a local name and
-    /// module names, so the check is whether an unread file spells the name
-    /// of a module whose default export it is.
-    pub(crate) fn unsure_default(&self, t: &Location) -> bool {
-        let Some(&id) = self.paths.get(t.path) else {
-            return false;
-        };
-        let g = self.files[id].symbols.grammar;
-        if family(g) != Grammar::Typescript || !self.unread.contains_key(&Grammar::Typescript) {
-            return false;
-        }
-        // The modules whose default export `t` is, by file stem, or
-        // directory for an `index` file.
-        let default = |m: usize| {
-            let decls = self.export_map(m, &mut Vec::new()).0.get("default").decls;
-            let at = |&(file, pos): &(u32, u32)| {
-                (
-                    file as usize,
-                    self.files[id].symbols.names[pos as usize].span,
-                )
-            };
-            decls.iter().any(|d| at(d) == (id, t.span))
-        };
-        let chain = (0..self.files.len())
-            .filter(|&m| family(self.files[m].symbols.grammar) == Grammar::Typescript && default(m))
-            .collect::<Vec<_>>();
-        let spelled = |&m: &usize| {
-            let mut parts = self.files[m].path.rsplit('/');
-            let stem = parts.next().unwrap_or_default().split('.').next();
-            let dir = parts.next().filter(|_| stem == Some("index"));
-            stem.into_iter()
-                .chain(dir)
-                .any(|n| self.spelled_unread(g, n))
-        };
-        if chain.is_empty() {
-            return false;
-        } else if chain.iter().any(spelled) {
-            return true;
-        }
-        // A use found through a default import is kept only where it resolves
-        // to `t`, which an unread file can change.
-        let f = &self.files[id];
-        let name = self
-            .at(t.path, t.span.line, t.span.columns[0])
-            .map(|(_, n)| &n.name);
-        name.is_some_and(|name| {
-            super::super::unread::noting(|| {
-                [true, false].map(|changed| self.aliases(f, name, t, changed))
-            })
-            .1
-        })
     }
 
     /// The declaration an export names, by its file and name position.

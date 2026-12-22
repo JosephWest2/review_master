@@ -5335,3 +5335,59 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
         assert!(!tree.root_node().has_error(), "{path} has a parse error");
     }
 }
+
+#[test]
+fn skipped_headers_still_compete_for_an_include() {
+    for skipped in ["decl.hpp", "alt/decl.hpp"] {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "dir/decl.hpp",
+            "namespace lib { int compute(); }",
+            false,
+        );
+        let source = "#include \"decl.hpp\"\nint x=lib::compute();";
+        add(&mut index, "use.cpp", source, false);
+        assert!(matches!(
+            lookup(&index, "use.cpp", source, "compute"),
+            Answer::Jump { .. }
+        ));
+        index.add_unread(skipped, Grammar::Cpp, Some(b"// unrelated"));
+        for _ in 0..2 {
+            assert!(matches!(
+                lookup(&index, "use.cpp", source, "compute"),
+                Answer::Matches { .. }
+            ));
+            assert!(index.unsure_at("use.cpp", 2, 12));
+        }
+    }
+}
+
+#[test]
+fn a_skipped_package_prefix_only_blocks_matching_java_imports() {
+    let mut index = Index::default();
+    let source = "package app; import ext.lib.Remote; class Use { Remote field; }";
+    add(&mut index, "Use.java", source, false);
+    index.add_unread(
+        "Other.java",
+        Grammar::Java,
+        Some(b"package foo; class Other {}"),
+    );
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::Outside { .. }
+    ));
+    assert!(!index.unsure_at("Use.java", 1, 49));
+    index.add_unread(
+        "Dummy.java",
+        Grammar::Java,
+        Some(b"package ext; class Dummy {}"),
+    );
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::None
+    ));
+    assert!(index.unsure_at("Use.java", 1, 49));
+    add(&mut index, "unrelated.ts", "const Y=1;", false);
+    assert!(!index.unsure_references("unrelated.ts"));
+}

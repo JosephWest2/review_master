@@ -95,12 +95,23 @@ fn main() -> ExitCode {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/navigation");
     let mut report = Report::default();
+    let mut skip_time = std::time::Duration::ZERO;
+    if filters.is_empty() {
+        let now = Instant::now();
+        skip_regressions(&mut report);
+        skip_time += now.elapsed();
+    }
     for (name, path) in discover(&root) {
         if !filters.is_empty() && !filters.iter().any(|f| name.contains(f.as_str())) {
             continue;
         }
-        run(&mut report, read_fixture(&name, &path));
+        let fixture = read_fixture(&name, &path);
+        let now = Instant::now();
+        check_skips(&name, fixture.files.clone(), &mut report);
+        skip_time += now.elapsed();
+        run(&mut report, fixture);
     }
+    println!("Forced skips: {skip_time:.2?}");
     if report.fixtures == 0 && filters.is_empty() {
         report
             .failures
@@ -743,4 +754,138 @@ fn check_the_harness() -> Result<(), String> {
     )?;
     only(&fixture(""), 0, &["no marked uses"])?;
     Ok(())
+}
+
+// An unmarked answer must survive rebuilding with any one file skipped.
+// Compare every identifier, including names without a fixture marker.
+fn check_skips(name: &str, mut files: Vec<(String, String)>, report: &mut Report) {
+    if files.len() < 2 {
+        return;
+    }
+    // Restore files deliberately padded past the line limit by a fixture.
+    for (_, text) in &mut files {
+        if text.contains("skip: ") {
+            *text = text
+                .split_inclusive('\n')
+                .filter(|line| !line.contains("skip: ") && line.len() < 16384)
+                .collect();
+        }
+    }
+    // Reuse each parse. Rust module ownership and manifests need the
+    // server's finalisation pass, so use real snapshots for those fixtures.
+    let sources = files
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (path, text))| {
+            let grammar = Grammar::detect(path, text.lines().next().unwrap_or(""))?;
+            if !grammar.navigable() {
+                return None;
+            }
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            let symbols = if path.ends_with(".h") {
+                Grammar::header_symbols(text, deadline)
+            } else {
+                grammar.symbols(text, deadline)
+            }
+            .unwrap();
+            Some((k, Arc::new(symbols)))
+        })
+        .collect::<Vec<_>>();
+    let snapshot =
+        sources.len() != files.len() || sources.iter().any(|(_, s)| s.grammar() == Grammar::Rust);
+    let index = |skip: Option<usize>| {
+        if snapshot {
+            let mut copy = files.clone();
+            if let Some(k) = skip {
+                copy[k].1.push_str("\n// skip: file or line too long\n// ");
+                copy[k].1.push_str(&"x".repeat(16500));
+            }
+            return build(&copy).unwrap();
+        }
+        let mut index = Index::default();
+        for (k, symbols) in &sources {
+            let (path, text) = &files[*k];
+            if Some(*k) == skip {
+                index.add_unread(path, symbols.grammar(), Some(text.as_bytes()));
+            } else {
+                index.insert(path.clone(), symbols.clone(), false);
+            }
+        }
+        index
+    };
+    let full = index(None);
+    for &(k, _) in &sources {
+        let partial = index(Some(k));
+        for (path, _) in &files {
+            if path == &files[k].0 {
+                continue;
+            }
+            for id in full.identifiers(path, 0) {
+                let span = id.span();
+                let (l, c) = (span.line, span.columns[0]);
+                let point = || format!("{name} skipping {} at {path}:{l}:{c}", files[k].0);
+                let before = full.lookup(path, l, c);
+                let after = partial.lookup(path, l, c);
+                let marked = partial.unsure_at(path, l, c);
+                if format!("{before:?}") != format!("{after:?}") && !marked {
+                    report
+                        .failures
+                        .push(format!("{}: {before:?} became {after:?}", point()));
+                }
+                let before = full.references(path, l, c, 0);
+                let after = partial.references(path, l, c, 0);
+                if format!("{before:?}") != format!("{after:?}") && !partial.unsure_references(path)
+                {
+                    report.failures.push(format!("{}: uses changed", point()));
+                }
+            }
+        }
+    }
+}
+
+fn skip_regressions(report: &mut Report) {
+    let mut check = |files: &[(&str, &str)]| {
+        check_skips(
+            "regression",
+            files.iter().map(|&(p, t)| (p.into(), t.into())).collect(),
+            report,
+        )
+    };
+    check(&[
+        ("a.ts", "const Y=1;"),
+        ("b.ts", "const Z=1; export default function Other(){}"),
+        ("skip.ts", "// unrelated"),
+    ]);
+    for (path, module) in [("a-b.ts", "a-b"), ("a-b/index.tsx", "a-b"), (".a.ts", ".a")] {
+        check(&[
+            (path, "export default function Shown(){}"),
+            ("u.ts", &format!("import X from './{module}'; X();")),
+        ]);
+    }
+    check(&[
+        ("a.ts", "export function Shown(){} export default Shown;"),
+        ("barrel.ts", "export {Shown} from './a';"),
+        ("u.ts", "import X from './a'; X();"),
+        ("s.ts", "import {Shown} from './barrel'; Shown();"),
+    ]);
+    for (import, body) in [
+        ("ext.lib.Remote", "Remote field;"),
+        ("static ext.lib.Remote.go", "void run(){ go(); }"),
+        ("ext.lib.Outer.Inner", "Inner field;"),
+    ] {
+        check(&[
+            (
+                "Use.java",
+                &format!("package app; import {import}; class Use {{ {body} }}"),
+            ),
+            ("Dummy.java", "package ext; class Dummy {}"),
+        ]);
+    }
+    for path in ["decl.hpp", "alt/decl.hpp"] {
+        check(&[
+            ("dir/decl.hpp", "namespace lib { int compute(); }"),
+            (path, "// unrelated"),
+            ("use.cpp", "#include \"decl.hpp\"\nint x=lib::compute();"),
+        ]);
+    }
 }

@@ -23,7 +23,7 @@ static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
     result
 });
 
-pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
+pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'static str> {
     if n.receiver.is_some() && n.role != Role::Key
         || n.kind != OccurrenceKind::Reference
         || matches!(
@@ -38,8 +38,13 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
     let scope = f.rust_at(n.byte);
-    if scope.prelude_overridden
-        || scope.slice_shadowed && &*n.name == "str"
+    // A missing source can change the prelude for its entire crate,
+    // independently of the names that source spells.
+    if scope.prelude_overridden {
+        index.unread_family(Grammar::Rust);
+        return None;
+    }
+    if scope.slice_shadowed && &*n.name == "str"
         || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
         || symbols.imports.iter().any(|i| {

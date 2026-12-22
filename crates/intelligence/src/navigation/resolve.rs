@@ -1108,7 +1108,7 @@ impl Index {
                 };
             }
             return if !self.unsure(g, name)
-                && let Some(key) = builtin(f, n)
+                && let Some(key) = builtin(self, f, n)
             {
                 Answer::Outside {
                     path: None,

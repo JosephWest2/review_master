@@ -97,7 +97,14 @@ impl Index {
                 .match_indices('.')
                 .map(|(i, _)| &path[..i])
                 .chain([path]))
-            .any(|prefix| self.packages.contains(prefix))
+            .any(|prefix| {
+                self.packages.contains(prefix)
+                    || self.note(
+                        prefix
+                            .split('.')
+                            .all(|part| self.spelled_unread(Grammar::Java, part)),
+                    )
+            })
     }
 
     /// Whether a declaration in the snapshot can take `n` before an import

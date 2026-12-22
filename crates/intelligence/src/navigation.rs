@@ -551,7 +551,7 @@ pub struct Link<'a> {
     pub answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<usize>,
-    /// A file the index could not read may change this answer or its uses.
+    /// A file the index could not read may change this definition.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub incomplete: bool,
 }
@@ -598,7 +598,7 @@ struct File {
     scopes: resolve::Scopes,
     // The C and C++ files this one includes, directly or not, as far as
     // the include paths resolve in the snapshot.
-    included: std::sync::OnceLock<HashSet<usize>>,
+    included: std::sync::OnceLock<(HashSet<usize>, bool)>,
 }
 
 // These bindings depend on the file's place in a snapshot. A literal
@@ -666,6 +666,7 @@ pub struct Index {
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
     unread: HashMap<Grammar, unread::Unread>,
+    unread_paths: HashSet<Box<str>>,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
     // What each JavaScript or TypeScript module exports, built on first use.
@@ -984,15 +985,21 @@ impl Index {
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
     }
-    /// Whether the answer or the uses at a point may be missing a
-    /// declaration or use in a file the index could not read.
+    /// An import alias can hide every spelling of the declaration in a
+    /// file that uses it. Any unread file in the family can hold uses.
+    pub fn unsure_references(&self, path: &str) -> bool {
+        self.incomplete
+            || self
+                .paths
+                .get(path)
+                .is_some_and(|&id| self.unread_family(self.files[id].symbols.grammar))
+    }
+    /// The definition mark follows the same checks as a streamed link.
     pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
         self.at(path, line, column)
             .map_or(self.incomplete, |(f, n)| {
-                let (answer, unsure) = unread::noting(|| self.resolve(f, n, Expansion::Full));
-                unsure
-                    || self.unsure_spelled(f, &n.name)
-                    || matches!(answer, Answer::Jump { target, .. } if self.unsure_default(&target))
+                self.unsure_spelled(f, &n.name)
+                    || unread::noting(|| self.resolve(f, n, Expansion::Full)).1
             })
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {

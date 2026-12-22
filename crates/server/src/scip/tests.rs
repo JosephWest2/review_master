@@ -1216,7 +1216,7 @@ async fn a_skipped_file_marks_only_the_names_it_spells() -> Result<()> {
     for action in ["definition", "references"] {
         let count = nav.point("head", action, 2, 1).await?;
         let total = nav.point("head", action, 2, 10).await?;
-        assert_eq!(count["incomplete"], false, "{count}");
+        assert_eq!(count["incomplete"], action == "references", "{count}");
         assert_eq!(total["incomplete"], true, "{total}");
     }
     assert_eq!(

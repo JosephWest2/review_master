@@ -1225,7 +1225,7 @@ impl Blobs {
             |dir| modern_rust_paths(&cargo.editions, dir),
             includes,
         );
-        // A skipped file marks only the names it spells.
+        // File skips are recorded separately for definitions and use lists.
         index.incomplete = snapshot.omitted_count() > 0;
         Ok(stats)
     }
@@ -3919,7 +3919,7 @@ mod tests {
                     continue;
                 }
                 let uses = format!("{:?}", index.references(path, line, column, 0));
-                let marked = index.unsure_at(path, line, column);
+                let marked = index.unsure_references(path);
                 if skip.is_empty() {
                     assert!(uses.contains("main.ts"), "{path}: {uses}");
                     assert!(!marked, "{path}");

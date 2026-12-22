@@ -255,10 +255,16 @@ impl Subject {
         let semantic = db.and_then(|db| db.file(&req.path, Some(line)).ok());
         let index = side.index.read().unwrap();
         let parser_response = |columns, answer| {
+            let incomplete = pending
+                || if uses {
+                    index.unsure_references(&req.path)
+                } else {
+                    index.unsure_at(&req.path, line, column)
+                };
             json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
-                "incomplete": pending || index.unsure_at(&req.path, line, column),
+                "incomplete": incomplete,
                 "columns": columns,
                 "answer": answer,
             }))

@@ -21,6 +21,12 @@ names in another. A file whose text says `skip: <limit>` must be skipped
 for that limit; no other file may be. To add a fixture, add a file or a directory. No Rust code
 changes.
 
+The runner also compares each multi-file fixture with each navigable file
+skipped in turn. At every identifier in the remaining files, a changed
+definition or use list must carry its own incomplete mark. This includes
+identifiers without a caret. The comparison restores deliberately skipped
+files by removing their skip markers and long padding lines.
+
 ## Markers
 
 A marker is a comment line of its own, under a line of code. The caret `^`
