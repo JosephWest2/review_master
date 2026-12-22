@@ -108,6 +108,17 @@ impl Drop for Waiting {
 }
 
 impl Store {
+    /// Whether a feedback wait for the session is registered and renewing its claims.
+    pub async fn waiting(&self, session: String) -> Result<bool> {
+        self.run(move |db| {
+            Ok(db
+                .sql
+                .prepare_cached("SELECT 1 FROM waiting WHERE session=?")?
+                .exists([session])?)
+        })
+        .await
+    }
+
     /// Subscribe before taking the snapshot. A commit during or just after the
     /// query makes changed() immediately ready, including for concurrent waiters.
     pub async fn wait(

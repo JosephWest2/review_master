@@ -5,6 +5,7 @@ mod csharp;
 mod extract;
 mod imports;
 mod includes;
+mod jvm;
 mod python;
 mod resolve;
 use crate::Grammar;
@@ -173,12 +174,21 @@ struct Definition {
     reach: Reach,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
+    // A Java record component, and whether its call names an implicit accessor.
+    java_component: bool,
+    java_accessor: bool,
     // Members do not introduce bare names in the enclosing lexical scope.
     js_member: bool,
     type_parameter: bool,
     // The depth of a class whose own scope declares this type parameter global.
     class_global: Option<u8>,
     rust_string: Option<RustString>,
+    // In C, two declarations with equal keys are one: the start of the
+    // innermost `#if` arm around the declaration whose conditional has another
+    // arm, or 0, mixed for a function with its parameter types. `u32::MAX`
+    // marks a function the grammar did not read as written, or whose
+    // parameters cannot be compared.
+    c_key: u32,
 }
 
 impl Definition {
@@ -264,6 +274,21 @@ impl Import {
     }
 }
 
+/// A top-level JavaScript or TypeScript export that no export keyword on a
+/// declaration states: an export list, a default export or a re-export.
+struct JsExport {
+    /// The name other modules import: `default`, or `*` for `export * from`.
+    name: Box<str>,
+    /// The local name, or the name in `module`. `*` is the whole module, and
+    /// an empty name is an anonymous default.
+    local: Box<str>,
+    /// The module a re-export reads from.
+    module: Option<Box<str>>,
+    /// The name of `export default function make`, which is not a named
+    /// export, although it has an export keyword.
+    declaration: Option<u32>,
+}
+
 // Only class declarations supply an identity for a jump (the byte of
 // the declared name). Class expressions can still supply instance fields.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -295,6 +320,9 @@ pub struct Symbols {
     // Rust attribute names and derive arguments: paths to a macro, which
     // can be a function or share a name with items in other namespaces.
     rust_attributes: Vec<u32>,
+    js_exports: Vec<JsExport>,
+    // A limit dropped part of the module's exports when it was read.
+    js_exports_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
@@ -316,6 +344,12 @@ pub struct Symbols {
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
     js_derived: HashSet<u32>,
+    // Java classes, including anonymous ones, with the supertypes they name
+    // (`Outer.Inner` without type arguments): an inherited member can hide
+    // a static import there.
+    java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
+    // Where a Java `case` label is a name, which can be an enum constant.
+    java_cases: Vec<u32>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -371,6 +405,16 @@ impl Symbols {
                 .iter()
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
                 .sum::<usize>()
+            + self
+                .js_exports
+                .iter()
+                .map(|e| {
+                    size_of::<JsExport>()
+                        + e.name.len()
+                        + e.local.len()
+                        + e.module.as_deref().map_or(0, str::len)
+                })
+                .sum::<usize>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
             + self.rust_inline.capacity() * size_of::<std::ops::Range<u32>>()
@@ -400,6 +444,12 @@ impl Symbols {
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8
+            + self
+                .java_derived
+                .iter()
+                .map(|(_, s)| 32 + s.capacity() * 16)
+                .sum::<usize>()
+            + self.java_cases.capacity() * 4
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -595,6 +645,12 @@ pub struct Index {
     go_renamed: HashMap<String, Vec<String>>,
     go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
+    // The Java packages that files declare, each also as the path its line
+    // spells, and the packages of Kotlin, Groovy and Scala files. A file of
+    // those that went unread or whose package could not be read can declare
+    // any package.
+    packages: HashSet<String>,
+    jvm_unread: bool,
     references: HashMap<Name, Vec<(u32, u32)>>,
     // Global usings by the namespace they are written in.
     globals: HashMap<String, Vec<(usize, usize)>>,
@@ -615,6 +671,8 @@ pub struct Index {
     rust_packages: HashSet<String>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    // What each JavaScript or TypeScript module exports, built on first use.
+    js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
     pub incomplete: bool,
 }
 
@@ -666,6 +724,16 @@ impl Index {
             (!d.is_empty()).then(|| resolve::directory(d))
         })
         .find(|d| self.rust_packages.contains(*d))
+    }
+
+    /// Records the package that the Kotlin, Groovy or Scala source at `path`
+    /// declares. Without `text`, the file went unread.
+    pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
+        let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
+        match text.and_then(|text| jvm::packages(text, nested)) {
+            Some(packages) => self.packages.extend(packages),
+            None => self.jvm_unread = true,
+        }
     }
 
     /// An unseen crate root can redirect imports or specify no_std. It
@@ -766,6 +834,7 @@ impl Index {
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        self.js_exports.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path
@@ -794,6 +863,9 @@ impl Index {
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());
+        }
+        if symbols.grammar == Grammar::Java {
+            self.packages.extend(jvm::path(&symbols.package, false));
         }
         self.rust_module_paths |= symbols.rust_module_paths;
         // Only a crate with out-of-line modules can supply another file's

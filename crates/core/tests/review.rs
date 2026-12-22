@@ -3466,11 +3466,14 @@ async fn restarted_replay_times_out_behind_an_earlier_pin() {
     )
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), kind.entered.notified())
+    // The earlier pin is held until release, so a replay that waits on it
+    // never returns. The bound only ends that wait; the replay itself takes
+    // the 100 ms effect timeout, which a loaded machine can stretch past 2 s.
+    tokio::time::timeout(Duration::from_secs(30), kind.entered.notified())
         .await
         .unwrap();
     let result = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(30),
         db.revise("s".into(), Some("revision".into()), next(id)),
     )
     .await;

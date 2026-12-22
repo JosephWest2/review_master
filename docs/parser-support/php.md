@@ -1,15 +1,15 @@
 # PHP
 
 Classes, interfaces, traits, functions, methods, variables and parameters are recognised. A class
-in the same namespace, or one a `use` names, jumps from any file. `$this->x`, `$this->m()` and
-`self::m()` jump to a member of the enclosing class, while a static property `self::$count`
-gives a list of one. A variable assigned more than once in a function gives a list of every
-assignment. Variables assigned by `[$a, $b] = …` or `list($a, $b) = …` get no answer.
+in the same namespace, or one a `use` names, jumps from any file. `$this->x`, `$this->m()`,
+`self::m()` and `self::$count` jump to a member of the enclosing class, and so does
+`static::$count` unless a subclass redeclares the property. A variable assigned more than once
+in a function gives a list of every assignment. Variables assigned by `[$a, $b] = …` or
+`list($a, $b) = …` get no answer.
 
 Any other method call is a list (`$w->draw()`, `Widget::make()`). A parameter type
 (`Widget $p`, `?Widget $p`) puts that class's methods first. A variable set by `new Widget()`, a
-typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not. Qualified names
-(`\App\Models\User`) and `include` forms other than a quoted relative path give a list.
+typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not.
 
 Constants, enum cases and catch variables are not recognised, and `composer.json` is not read.
 
@@ -32,8 +32,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 
 | You point at | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| `$this->x` and `self::m()` | `$this->total()`, `self::total()` | Jump to the member of the innermost class. Not found, `static::`, `parent::` and `$obj->x` give a list. | Works | `php.mem.this-and-self` |
-| A static property through `self::` | `self::$count` | A list of one. | Gap, to fix | `php.mem.self-static-property` [#356](https://github.com/JosephWest2/review_master/issues/356) |
+| `$this->x` and `self::m()` | `$this->total()`, `self::total()` | Jump to the member of the innermost class. Not found, `static::m()`, `parent::` and `$obj->x` give a list. | Works | `php.mem.this-and-self` |
+| A static property through `self::` | `self::$count`, `static::$count` | Jump to the property of the enclosing class, never to a method `count()`. Where a subclass redeclares it, `static::$count` lists the enclosing class's declaration and the redeclaring ones, since the code can run in the subclass. Through a class name (`Counter::$count`), a list of properties of that name. | Works | `php.mem.self-static-property` |
 | A trait method through `$this` | `$this->hello()` with `hello` from a used trait | A list. | Works | `php.mem.this-and-self` |
 | A method call on a parameter with a type | `function f(Widget $p) { $p->draw(); }`, `?Widget $p` | A list of every `draw`, with `Widget`'s first. Never a jump. | List | `all.mem.receiver-hint-orders-list` |
 | A method call on a typed property | `private Widget $w;` then `$this->w->draw()` | A list of every `draw`, in no particular order of class. | Gap, to fix | `php.mem.typed-property-receiver` [#327](https://github.com/JosephWest2/review_master/issues/327) |
@@ -52,9 +52,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | A class `use` in a type position | `use Pricing\Bill; function f(Bill $b)` | Jump to the imported class, ahead of one in the same namespace. `new Bill()` too. | Works | `php.imp.class-use-precedence` |
 | `extends`, `implements` and `instanceof` | `use Lib\Base; class Child extends Base {}` with `App\Base` beside it | Jump to the imported `Lib\Base`, as in a type position. | Works | `php.imp.use-in-extends-implements-instanceof` |
 | A trait `use` inside a class | `use Lib\Loggable; class Svc { use Loggable; }` with `App\Loggable` beside it | Jump to the imported `Lib\Loggable`. | Works | `php.imp.trait-use-in-class` |
-| `include` and `require` | `require_once 'helpers.php'; helper();` | Jump, for a quoted path relative to the file. `require('x.php')` and `__DIR__ . '/x.php'` are ignored: a list. † | Gap, to fix | `php.imp.literal-relative-include` [#326](https://github.com/JosephWest2/review_master/issues/326) |
+| `include` and `require` | `require_once 'helpers.php'; helper();` | Jump, for a quoted path relative to the file, also in parentheses or after `__DIR__ .`. Other paths are not read. | Works | `php.imp.literal-relative-include` |
 | `use function` and `use const` | `use function Pricing\total; total();` | `total()` jumps to `Pricing\total`, ahead of a same-namespace `total`. A built-in (`use function strlen;`) is outside. Until a function declared inside a `function_exists` guard is read ([#409](https://github.com/JosephWest2/review_master/issues/409)), a guarded namespaced function gets nothing, and a guarded global one (`use function tap;`) gets a list of methods of that name, or a wrong outside answer where there are none. `use const` waits on constants ([#329](https://github.com/JosephWest2/review_master/issues/329)). | Works | `php.imp.use-function-and-const` |
-| Qualified names | `new \App\Models\User()` | A list of every `User`, never a jump. † | Gap, to fix | `php.imp.qualified-names` [#326](https://github.com/JosephWest2/review_master/issues/326) |
+| Qualified names | `new \App\Models\User()`, `new Models\User()`, `use App\Models\User;` | Jump to `User` in that namespace, read through a `use` alias or the file's namespace when the name has no leading `\`. Several give a list, and one not in the repository the list of every `User`. The namespaces in the name (`App`, `Models`) get nothing, except a first one that is a `use` alias. | Works | `php.imp.qualified-names` |
 | Composer autoloading | `use Vendor\External;` | `composer.json` is not read. An outside answer for classes not in the repository; committed `vendor/` classes are found by namespace. | Not supported | `php.imp.composer-psr4` |
 
 ## Documentation on hover
