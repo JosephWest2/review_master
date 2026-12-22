@@ -24,6 +24,14 @@ function modified(e: MouseEvent) {
   return e.ctrlKey || e.metaKey || e.shiftKey || e.altKey;
 }
 
+// On Linux Chromium can paste the primary selection into a focused editor
+// after a cancelled auxclick. Cover only the rest of this mouse release.
+function preventPrimaryPaste() {
+  const cancel = (event: ClipboardEvent) => event.preventDefault();
+  document.addEventListener("paste", cancel, { capture: true, once: true });
+  setTimeout(() => document.removeEventListener("paste", cancel, true), 0);
+}
+
 // A context menu can arrive before or after release. Decide ownership on
 // press, but leave the viewer free to select until the gesture is over.
 export function nameClicks(
@@ -84,8 +92,10 @@ export function nameClicks(
         press.button === e.button &&
         !modified(e) &&
         !moved(e)
-      )
+      ) {
+        if (e.button === 1) preventPrimaryPaste();
         act?.(e);
+      }
     },
     { signal },
   );
@@ -98,7 +108,12 @@ export function nameClicks(
       },
       { signal },
     );
-  return () => !!run;
+  return {
+    pending: () => !!run,
+    cancel: () => {
+      run = undefined;
+    },
+  };
 }
 
 // The name around a UTF-16 offset, if the offset touches one. A name is

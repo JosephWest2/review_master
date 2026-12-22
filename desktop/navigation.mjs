@@ -414,6 +414,31 @@ async function readingPosition(page) {
   });
 }
 
+// Only the test display owns these clipboards. Use a real X11 primary
+// selection: cancelling auxclick alone does not prevent Chromium's paste.
+export async function primaryPaste(page, app) {
+  await point(page, "twice(local)", "twice");
+  await page.keyboard.press("Control+f");
+  const field = page.getByLabel("Search in the file", { exact: true });
+  await field.fill("");
+  await app.evaluate(({ clipboard }) => {
+    clipboard.writeText("PRIMARY-MARKER", "selection");
+  });
+  await page.mouse.click(...(await point(page, "twice(local)", "twice")), { button: "middle" });
+  await page.locator(".findBar").filter({ hasText: "2 / 2" }).waitFor();
+  assert.equal(await field.inputValue(), "twice");
+  await field.fill("");
+  await field.click({ button: "middle" });
+  assert.equal(await field.inputValue(), "PRIMARY-MARKER");
+  await field.fill("");
+  await app.evaluate(({ clipboard }) => clipboard.writeText("KEYBOARD"));
+  await page.keyboard.press("Control+v");
+  assert.equal(await field.inputValue(), "KEYBOARD");
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  await page.locator(".findBar").waitFor({ state: "hidden" });
+}
+
 export async function mouseNames(page) {
   const press = (key) => page.keyboard.press(key);
   const twice = () => point(page, "twice(local)", "twice");
@@ -421,6 +446,66 @@ export async function mouseNames(page) {
     page.evaluate(() => Array.from(CSS.highlights.get("selection") ?? [], String).join(""));
   const panel = page.locator(".locations");
   const [x, y] = await twice();
+  // Test the movement threshold along the line height, without crossing a
+  // caret. Even a cancelled gesture can finish where it started.
+  const excursion = async (dx, dy, expected) => {
+    const start = Math.ceil(x) - 1;
+    await page.mouse.move(start, y);
+    await page.mouse.down();
+    await page.mouse.move(start + dx, y + dy);
+    assert.equal(await selected(), expected);
+    await page.mouse.move(start, y);
+    assert.equal(await selected(), "");
+    await page.mouse.up();
+  };
+  const stayed = async () => {
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await page.locator(".banner, .findBar, .locations").count(), 0);
+  };
+  await excursion(2, 0, "i");
+  await stayed();
+  await excursion(0, 5, "");
+  await stayed();
+  await excursion(0, 4, "");
+  await page.locator(".row.active .source").filter({ hasText: "function twice" }).first().waitFor();
+  await page.goBack();
+  await page.locator(".row.active .source").filter({ hasText: "twice(local)" }).first().waitFor();
+
+  // Playwright's mouse cannot send a pen or mismatched button events.
+  const middle = (options = {}, release = 1) =>
+    page.evaluate(
+      ({ x, y, options, release }) => {
+        const node = document.elementFromPoint(x, y);
+        const send = (type, button) =>
+          node.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              button,
+              pointerId: 1,
+              pointerType: "mouse",
+              ...options,
+            }),
+          );
+        const native = send("pointerdown", 1);
+        send("pointerup", release);
+        return native;
+      },
+      { x, y, options, release },
+    );
+  for (const options of [
+    { ctrlKey: true },
+    { metaKey: true },
+    { shiftKey: true },
+    { pointerType: "touch" },
+    { pointerType: "pen" },
+  ])
+    assert.ok(await middle(options), JSON.stringify(options));
+  assert.equal(await middle({}, 2), false);
+  await stayed();
+  await twice();
   await page.mouse.down();
   await page.mouse.move(x + 24, y, { steps: 3 });
   await page.mouse.up();
@@ -458,27 +543,51 @@ export async function mouseNames(page) {
   await panel.locator(".results button").first().waitFor();
   await press("Escape");
   await panel.waitFor({ state: "hidden" });
-  const bind = async (value) => {
+  const bind = async (left, middle, right) => {
     const loaded = page.waitForResponse(
       (r) =>
         r.url().endsWith("/owner/find_settings") &&
         r.request().postDataJSON().keys?.includes("viewer.left_click"),
     );
-    await page.evaluate(async (value) => {
-      const { owner } = await import("/session.js");
-      const result = await owner("change_settings", {
-        changes: [{ key: "viewer.left_click", value }],
-      });
-      if (!result.ok) throw Error(await result.text());
-    }, value);
+    await page.evaluate(
+      async (changes) => {
+        const { owner } = await import("/session.js");
+        const result = await owner("change_settings", { changes });
+        if (!result.ok) throw Error(await result.text());
+      },
+      [
+        { key: "viewer.left_click", value: left },
+        { key: "viewer.middle_click", value: middle },
+        { key: "viewer.right_click", value: right },
+      ],
+    );
     await (await loaded).finished();
   };
   try {
-    await bind("search");
+    await bind("search", "none", "search");
+    // Only middle-click is wired in Peek, even with search on both other buttons.
+    await twice();
+    await press("v");
+    const peek = page.locator(".peek code").filter({ hasText: "function twice" });
+    const coords = await peek.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const box = range.getBoundingClientRect();
+      return [box.left + 12, box.top + box.height / 2];
+    });
+    await page.mouse.click(...coords);
+    await right(coords, "native");
+    await page.mouse.click(...coords, { button: "middle" });
+    await stayed();
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "hidden" });
     await page.mouse.click(...(await twice()));
     await page.locator(".findBar").filter({ hasText: "2 / 2" }).waitFor();
     await press("Escape");
-    await bind("none");
+    await bind("none", "none", "none");
+    assert.ok(await middle());
+    await right(await twice(), "native");
+    await stayed();
     await page.mouse.dblclick(...(await twice()));
     assert.equal(await selected(), "twice");
     await page.mouse.click(x, y);
@@ -1242,12 +1351,14 @@ async function anchoredDocumentation(page, review) {
     await pointBeforeScrollEvent(source, position, 24, 0);
     assert.equal(await docs.count(), 1);
     // Pointer capture sends the last move to the viewer instead of the
-    // source. A one-pixel drag stays in the same character.
+    // source. Hold Alt so the one-pixel tremor doesn't follow the name.
     const [x, y] = await point(page, "function fee", "fee");
     await page.mouse.move(x - 2, y);
+    await page.keyboard.down("Alt");
     await page.mouse.down();
     await page.mouse.move(x - 1, y);
     await page.mouse.up();
+    await page.keyboard.up("Alt");
     await docs.waitFor();
     // Scrolling this line changes the name under the stationary pointer.
     await source.evaluate((el, dx) => el.scrollBy(dx, 0), taxX - position[0]);

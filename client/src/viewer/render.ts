@@ -363,7 +363,7 @@ export function renderCode(
   }
   function markName() {
     // Keep the preview for a click to reuse. The first drag update clears it.
-    if (drag && !selection && pendingClick()) return;
+    if (drag && !selection && click.pending()) return;
     const current =
       !drag && (pinned || pointer) && visible(active) ? target() : undefined;
     const sameLine = previous?.row === active && previous.side === side;
@@ -715,6 +715,8 @@ export function renderCode(
     side = p.side;
     column = p.column;
     if (drag) {
+      // Returning to the anchor clears the selection, but it was still a drag.
+      if (drag.row !== p.row || drag.column !== p.column) click.cancel();
       selection = { anchor: drag, focus: p, whole: false };
       shade(rows, lines, selection);
     }
@@ -956,7 +958,7 @@ export function renderCode(
     },
     { signal },
   );
-  const pendingClick = nameClicks(host, signal, (e, action) => {
+  const click = nameClicks(host, signal, (e, action) => {
     if (!(e.target instanceof Element) || !e.target.closest(".source")) return;
     const p = at(e.clientX, e.clientY);
     const cell = p && rows.data.get(p.row)?.[p.side];
