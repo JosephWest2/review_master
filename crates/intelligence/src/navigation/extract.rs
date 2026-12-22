@@ -2176,7 +2176,7 @@ fn simple(s: &str) -> &str {
 /// type an anonymous class extends. None for any other node.
 fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
     let k = node.kind();
-    let types = if k == "object_creation_expression" {
+    let types = if matches!(k, "object_creation_expression" | "enum_constant") {
         node.named_children(&mut node.walk())
             .find(|c| c.kind() == "class_body")?;
         node.child_by_field_name("type").into_iter().collect()

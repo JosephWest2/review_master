@@ -354,6 +354,7 @@ impl Index {
             let (mut found, mut seen) = (Vec::new(), HashSet::new());
             let mut pending = vec![(f, r, true)];
             'walk: while let Some((o, range, same_package)) = pending.pop() {
+                let own = std::ptr::eq(o, f) && range == r;
                 for d in (o.named(&n.name)).filter(|d| d.kind == Kind::Type && !d.local) {
                     // The nearest body includes anonymous classes and excludes
                     // the member type's own header.
@@ -363,7 +364,7 @@ impl Index {
                     if owner.map(|(r, ..)| r) != Some(range) {
                         continue;
                     }
-                    if !std::ptr::eq(range, r)
+                    if !own
                         && match d.java_access {
                             JavaAccess::Private => true,
                             JavaAccess::Package => !same_package,
@@ -375,7 +376,7 @@ impl Index {
                     found.push((o, d));
                 }
                 // A type's own member types hide those it inherits.
-                if !found.is_empty() && range == r {
+                if !found.is_empty() && own {
                     break;
                 }
                 for s in supertypes(o, range) {
