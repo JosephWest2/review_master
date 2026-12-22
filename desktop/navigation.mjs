@@ -1260,10 +1260,19 @@ function wordContrast() {
       for (const side of ["head", "base"]) {
         const token = document.querySelector(`.${side} .t-property.word`);
         const word = getComputedStyle(token).backgroundColor;
-        for (const highlight of ["", "::highlight(found)", "::highlight(current-match)"]) {
-          const style = getComputedStyle(token, highlight);
-          luminance(word);
-          const background = luminance(style.backgroundColor);
+        for (const highlight of [
+          [],
+          ["found"],
+          ["current-match"],
+          ["selection"],
+          ["selection", "found"],
+        ]) {
+          let style = getComputedStyle(token);
+          let background = luminance(word);
+          for (const layer of highlight) {
+            style = getComputedStyle(token, `::highlight(${layer})`);
+            background = luminance(style.backgroundColor);
+          }
           const ink = luminance(style.color);
           const contrast = (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
           readings.push({ theme, side, highlight, contrast, background });
@@ -1688,11 +1697,19 @@ export async function visibleDestinations(page, review, window) {
     await page.waitForFunction(() => CSS.highlights.get("found")?.size >= 2);
     await price.press("Enter");
     await page.waitForFunction(() => CSS.highlights.get("current-match")?.size === 1);
+    const selected = file.locator(".head .t-property.word").filter({ hasText: "unitPrice" }).last();
+    await selected.dblclick();
+    await selected.evaluate((token) => {
+      for (const layer of ["selection", "found"]) {
+        if (![...CSS.highlights.get(layer)].some((range) => range.intersectsNode(token)))
+          throw Error(`Missing ${layer} on the selected property`);
+      }
+    });
     const colors = await page.evaluate(wordContrast);
     for (const sample of colors) assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
-    // Each side retains separate changed-word, Find and current-match backgrounds.
-    for (let i = 0; i < colors.length; i += 3) {
-      assert.equal(new Set(colors.slice(i, i + 3).map((c) => c.background)).size, 3);
+    // Each side retains distinct change, selection and Find backgrounds.
+    for (let i = 0; i < colors.length; i += 5) {
+      assert.equal(new Set(colors.slice(i, i + 5).map((c) => c.background)).size, 5);
     }
     await press("Escape");
 
