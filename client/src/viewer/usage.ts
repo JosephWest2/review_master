@@ -16,13 +16,19 @@ function group() {
     HTMLElement,
     {
       source?: Source;
+      destination: () => Source | undefined;
       name: () => DOMRect | undefined;
       measure: (name: DOMRect | undefined, others: DOMRect[]) => () => void;
     }
   >();
   let frame = 0;
-  const batch = { pins, place, schedule, scrolling: false };
-  function place() {
+  const batch = { pins, place, schedule, scrolling: false, jumpOnly: false };
+  function place(rows?: MutationRecord[]) {
+    batch.jumpOnly = false;
+    // Docking can reveal a different set of rows. Join its pending frame.
+    if (!rows || !frame) flush();
+  }
+  function flush() {
     cancelAnimationFrame(frame);
     frame = 0;
     const entries = [...pins.values()];
@@ -37,20 +43,21 @@ function group() {
     for (const apply of changes) apply();
   }
   function schedule(event?: Event) {
+    let jump = false;
     const target = event?.target;
     if (target instanceof HTMLElement && target !== event?.currentTarget) {
       const cell = target.closest<HTMLElement>("[data-side]");
       const line = Number(cell?.querySelector(".number")?.textContent);
       const side = cell?.dataset.side;
-      if (
-        ![...pins.values()].some(
-          ({ source }) => source?.line === line && source.side === side,
-        )
-      )
-        return;
+      const moves = (at?: Source) => at?.line === line && at.side === side;
+      const entries = [...pins.values()];
+      jump = !entries.some((p) => moves(p.source));
+      if (jump && !entries.some((p) => moves(p.destination()))) return;
     }
+    // A simultaneous pane scroll or resize still needs the whole group.
+    batch.jumpOnly = jump && (!frame || batch.jumpOnly);
     if (event) batch.scrolling = true;
-    if (!frame) frame = requestAnimationFrame(place);
+    if (!frame) frame = requestAnimationFrame(flush);
   }
   return batch;
 }
@@ -181,14 +188,16 @@ export function placeNavigation(
     return (r?: DOMRect) =>
       r && r.bottom > top && r.top < bottom ? r : undefined;
   };
-  // The destination now, if it can be read.
+  // Keep the line for scroll filtering, even when its ink is offscreen.
+  let target: Source | undefined;
   const spot = () => {
     const went = viewer()?.destination();
     going ||= key(went) !== before;
-    return going ? visible()(went && viewer()?.nameRect(went)) : undefined;
+    target = going ? went : undefined;
+    return target && visible()(viewer()?.nameRect(target));
   };
+  let ink: DOMRect | undefined;
   const hidden = (box = panel.getBoundingClientRect()) => {
-    const ink = spot();
     return (ink && overlaps(box, ink)) || others.some((r) => overlaps(box, r));
   };
   // Follow in the current box while it still fits. Measure before writing
@@ -299,7 +308,6 @@ export function placeNavigation(
     const width = definition || others.length ? 260 : 320;
     const wide = definition ? 464 : 768;
     // The space above the name can still win with a jump at its top.
-    const ink = spot();
     const at = (keep?: Kept) =>
       placeCard(
         panel,
@@ -389,7 +397,7 @@ export function placeNavigation(
       style.setProperty("--room", style.maxHeight);
       style.top = `${top}px`;
     };
-    const avoid = [spot(), name, ...others].filter(
+    const avoid = [ink, name, ...others].filter(
       (r): r is DOMRect =>
         !!r && r.right > pane.right - w && r.left < pane.right,
     );
@@ -435,6 +443,12 @@ export function placeNavigation(
   const measure = (name: DOMRect | undefined, rest: DOMRect[]) => {
     others = rest;
     if (!source || !panel.isConnected) return () => {};
+    ink = code.clientHeight ? spot() : undefined;
+    if (
+      batch.jumpOnly &&
+      (!ink || !overlaps(panel.getBoundingClientRect(), ink))
+    )
+      return () => {};
     const pane = paneOf(code, source.side);
     if (excerpt?.isConnected) {
       // Peek spans both columns. Use the space above it for the list.
@@ -462,7 +476,7 @@ export function placeNavigation(
     // dock clear of the moving names. Reconsider on the first idle frame.
     schedule();
     const box = panel.getBoundingClientRect();
-    const avoid = [spot(), visible()(name), ...others].filter(
+    const avoid = [ink, visible()(name), ...others].filter(
       (r): r is DOMRect => !!r && r.right > box.left && r.left < box.right,
     );
     if (!panel.dataset.arrow && !avoid.some((r) => overlaps(box, r)))
@@ -566,6 +580,7 @@ export function placeNavigation(
   };
   pins.set(panel, {
     source,
+    destination: () => target,
     name: nameRect,
     measure,
   });

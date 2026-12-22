@@ -51,6 +51,9 @@ export function codeFixture(root, env, rvw) {
   for (let i = 30; i < 47; i++) pins[i] = `invoice(order${i});`;
   pins[48] = `// ${"detail ".repeat(100)}`;
   file("invoice.ts", pins.join("\n"));
+  const scores = Array.from({ length: 50 }, (_, i) => `    score(${i + 1});`);
+  scores[14] = `${" ".repeat(47)}score(15); // ${"detail ".repeat(90)}`;
+  file("scores.ts", ["function score(x:number){return x;}", ...scores].join("\n"));
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   calls[24] = "            tally(25);";
   calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
@@ -3777,7 +3780,7 @@ export async function bundledReferences(page, { review, repo }, window) {
   }
 }
 
-export async function setupPins(page, review, window) {
+export async function setupPins(page, review, window, path = "invoice.ts") {
   const resize = async (width, height) => {
     if (window) await window.evaluate((w, size) => w.setContentSize(...size), [width, height]);
     else await page.setViewportSize({ width, height });
@@ -3789,9 +3792,9 @@ export async function setupPins(page, review, window) {
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
-  await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
-  const file = page.locator('.code[aria-label="invoice.ts"]');
+  await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+  await page.locator(".finder .option").filter({ hasText: path }).first().click();
+  const file = page.locator(`.code[aria-label="${path}"]`);
   await file.locator(".source").first().waitFor();
   await file.focus();
   if (await page.locator(".code.split").count()) await press("s");
@@ -3807,6 +3810,91 @@ export async function setupPins(page, review, window) {
     await frames(page);
   }
   return { file, press, panels, pin, resize };
+}
+
+// In Split, the line that moves can hold the last jump or another pin,
+// while the list it would pass under stays on a different line.
+async function sidewaysTarget(page, review, window) {
+  const { file, press, pin, panels } = await setupPins(page, review, window, "scores.ts");
+  const line = file.locator('[data-side="head"] .source').filter({ hasText: "score(15)" });
+  const name = () => nameBox(file, "score(15)", "score", "head");
+  async function cross(jump, trace = false) {
+    await pin("score(12)", "score");
+    await page.mouse.move(8, 8);
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    await page.getByRole("separator", { name: "Left diff width" }).dblclick();
+    await frames(page);
+    await line.evaluate((el) => {
+      el.scrollLeft = 340;
+    });
+    await frames(page);
+    if (jump) {
+      await panels.locator('button[aria-label*="line 16 ·"]').click();
+      await file.locator('.row.active[data-row="15"]').waitFor();
+    } else await pin("score(15)", "score");
+    await page.mouse.move(8, 8);
+    await frames(page);
+    const before = await name();
+    const box = await panels.first().boundingBox();
+    const y = (before.top + before.bottom) / 2;
+    assert.ok(
+      before.right < box.x && y > box.y && y < box.y + box.height,
+      JSON.stringify({ jump, before, box }),
+    );
+    // Small movements stay clear. A larger one crosses the list's old edge.
+    if (!window) {
+      await scrollLayouts(page, line, true, -2);
+      assert.deepEqual(await panels.first().boundingBox(), box);
+    }
+    if (trace) {
+      // Shortening the list reveals the selected row. Mounting its neighbors
+      // must not trigger a new placement during the crossing.
+      const layouts = await scrollLayouts(page, line, true, -7);
+      assert.ok(layouts <= 8, JSON.stringify({ layouts }));
+    } else {
+      await page.mouse.move(before.x, y);
+      await page.mouse.wheel(-140, 0);
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.row[data-row="15"] [data-side="head"] .source').scrollLeft < 260,
+      );
+      await frames(page);
+      const after = await name();
+      assert.ok(
+        after.x > box.x && after.x < box.x + box.width,
+        JSON.stringify({ jump, after, box }),
+      );
+      assert.equal(await panels.count(), jump ? 1 : 2);
+      assert.ok(
+        await panels.evaluateAll(
+          (nodes, ink) =>
+            nodes.every((el) => {
+              const r = el.getBoundingClientRect();
+              return (
+                r.bottom <= ink.top ||
+                r.top >= ink.bottom ||
+                r.right <= ink.left ||
+                r.left >= ink.right
+              );
+            }),
+          after,
+        ),
+        JSON.stringify({ jump, after }),
+      );
+    }
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    if (!jump) await press("Escape");
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+  }
+  await pinSettings(page, 3, 30);
+  await cross(false);
+  await cross(true);
+  if (!window) await cross(true, true);
+  await pinSettings(page, 3, 8);
+  await cross(true);
 }
 
 // All three lists can show their first use above the highest pinned name.
@@ -3965,6 +4053,12 @@ export async function pinnedLists(page, review, window) {
     // Both fit beside a more deeply indented name, even when a resize
     // puts that name where the second list would otherwise go.
     await pin("items.deduct", "deduct", "g");
+    if (!window) {
+      await away();
+      await panels.locator(".candidateRow").first().waitFor();
+      await scrollLayouts(page, file, false, 5);
+      await scrollLayouts(page, file, true, 4);
+    }
     await pin(...names[0]);
     await away();
     await resize(1190, 900);
@@ -4143,6 +4237,7 @@ export async function pinnedLists(page, review, window) {
     await press("Escape");
     await press("Escape");
     await smallPins(page, review, window);
+    await sidewaysTarget(page, review, window);
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }
