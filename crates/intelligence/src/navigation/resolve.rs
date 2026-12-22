@@ -333,7 +333,7 @@ impl Index {
         let declaring = (self.definitions.get(&g))
             .and_then(|by_name| by_name.get(name))
             .map_or(0, Vec::len);
-        let same = (self.packages.get(&g))
+        let same = (self.package_files.get(&g))
             .and_then(|by_package| by_package.get(&f.symbols.package))
             .filter(|ids| ids.len() < declaring);
         let files = same.into_iter().flatten().map(|&id| &self.files[id]);

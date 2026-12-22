@@ -160,6 +160,13 @@ mod tests {
                 "let err = 0;\n",
                 "function f{k}(err) {{ { let err = 1; err; } return err; }}\n",
             ),
+            // A hoisted `var` is listed after an inner parameter whose scope
+            // starts later: the index must give them in declaration order.
+            (
+                Grammar::Javascript,
+                "",
+                "function f{k}() {{ function g(err) {{ return err; }} var err = 1; return err; }}\n",
+            ),
         ];
         for (g, head, body) in cases {
             let mut text = head.to_owned();
@@ -202,7 +209,8 @@ mod tests {
             ("a/y.go", "package a\nvar Run = 1\n"),
             ("c/x.go", "package a\nfunc Run() {}\n"),
             ("b/y.go", "package b\nfunc Run() {}\nfunc Other() {}\n"),
-            ("a/z.go", "package a\nfunc Other() { Run() }\n"),
+            // A local is never a package member, here or in the narrower walk.
+            ("a/z.go", "package a\nfunc Other() { Run := 1; _ = Run }\n"),
         ] {
             index.insert(path.into(), symbols(Grammar::Go, text), false);
         }

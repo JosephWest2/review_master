@@ -590,7 +590,7 @@ pub struct Index {
     paths: HashMap<String, usize>,
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     // Go, Java and PHP files by their package name.
-    packages: HashMap<Grammar, HashMap<String, Vec<usize>>>,
+    package_files: HashMap<Grammar, HashMap<String, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
     // The package names declared in each directory, outside `_test.go` files,
@@ -850,7 +850,7 @@ impl Index {
         let id = self.files.len();
         assert!(self.paths.insert(path.clone(), id).is_none());
         if matches!(symbols.grammar, Grammar::Go | Grammar::Java | Grammar::Php) {
-            let packages = self.packages.entry(symbols.grammar).or_default();
+            let packages = self.package_files.entry(symbols.grammar).or_default();
             packages
                 .entry(symbols.package.clone())
                 .or_default()
