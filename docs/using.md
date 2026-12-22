@@ -70,8 +70,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list.
-- A comparison shows the whole file with changes inline and changed words marked; it can also be
-  split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
+- A comparison shows the whole file with changes inline. Within changed lines, red underlines
+  mark removed words and green underlines mark additions. You can split the view, show changes
+  only, or wrap lines. Reviews open in `viewer.default_layout`.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
@@ -119,16 +120,20 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Commenting
 
-- Point at a line or select text, press `c` and write in your own words; closing the box keeps
-  the draft. Comments can also go on a file or the review.
-- In a review, press `p` on a selection or pointed line to open the same box with **Push**
-  checked. With `c` it starts unchecked. Change it in the box or reopen a draft from its
-  marker to resume with the saved choice. In a custom comparison, push lines that map back
-  to the submitted review.
-- **Send now** (Ctrl or Cmd + Enter) publishes just that selection and any question immediately,
-  even while you hold other comments. Existing held comments stay held. The discussion stays
-  open for the reply. Ask a coding agent to listen for pushes on this review. If none is
-  listening, the next listener can still see the push.
+- Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
+- In a review, `p` opens the same box for the code with **Push** checked. A new comment with
+  `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
+  lines that map back to the submitted review.
+- Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
+  selection, `c` resumes the only draft marked on that side of the line, including a reply or
+  a comment on selected text. If several drafts share a marker, click it to cycle through them.
+  A new selection targets that selection. `p` leaves replies and held comments alone. If the
+  exact line or selection already has a comment draft, either key keeps its saved toggle.
+- Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
+- **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
+  even while you hold other comments. The discussion stays open for the reply. Ask a coding
+  agent to listen for pushes on this review. If none is listening, the next listener can still
+  see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*

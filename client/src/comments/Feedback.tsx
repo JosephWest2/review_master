@@ -158,7 +158,8 @@ export function feedback(
       dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
-    show({ destination: dest, anchor, push }, row);
+    const draft = { destination: dest, anchor, push };
+    show(saved[key(draft)] ?? draft, row);
   }
   async function comment(push = false) {
     const v = viewer();
@@ -167,7 +168,16 @@ export function feedback(
     try {
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
-        create(result.anchor, result.row, push);
+        // Only c resumes a selection or reply just because it starts here.
+        // p targets the code, leaving other drafts on the line alone.
+        const draftsHere = marks().filter(
+          (m) =>
+            m.localDraft &&
+            m.side === result.anchor?.side &&
+            m.line === result.anchor.lines?.[0],
+        );
+        if (!push && draftsHere.length === 1) draftsHere[0].open(result.row);
+        else create(result.anchor, result.row, push);
         return;
       }
       const { anchor, row } = await result;
@@ -266,7 +276,7 @@ export function feedback(
     const { base_revision, revision, review_id } = snapshot();
     const matches = (anchor: Anchor) =>
       anchor?.path === page.path || anchor?.path === page.previous;
-    const result: Marker[] = [];
+    const result: (Marker & { localDraft?: boolean })[] = [];
     function append(t: Thread, left = false) {
       const a = t.anchor.data;
       if (t.outdated || !a?.lines || !matches(a)) return;
@@ -289,6 +299,7 @@ export function feedback(
             : t.state === "resolved"
               ? "resolved"
               : "comment",
+        localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
@@ -321,6 +332,7 @@ export function feedback(
         side: left ? "base" : a.side,
         line: a.lines[0],
         kind: "draft",
+        localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
         open: (row) => show(d, row),
       });

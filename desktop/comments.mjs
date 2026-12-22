@@ -68,12 +68,47 @@ export function fixture(root, env, rvw) {
 }
 
 export async function desktopComment(page) {
-  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
-  await page.keyboard.press("c");
-  const field = page.getByRole("textbox", { name: "Comment", exact: true });
+  const line = page.locator(".source").filter({ hasText: "label 2" }).first();
+  const field = page.locator(".blurb textarea");
+  const marker = page.locator(".code .marker.comment");
+  const open = async () => {
+    await line.hover();
+    await page.keyboard.press("c");
+    await field.waitFor();
+  };
+  const close = async () => {
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  await line.dblclick({ position: { x: 8, y: 8 } });
+  await open();
+  const title = page.locator(".blurbTitle b");
+  const selection = await title.textContent();
+  assert.match(selection, /1–5$/);
   await field.fill("From the desktop");
+  await close();
+  await page.keyboard.press("Escape"); // Clear the selection.
+
+  await open();
+  assert.equal(await field.inputValue(), "From the desktop");
+  assert.equal(await title.textContent(), selection);
   await field.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
-  await page.locator(".code .marker.comment").waitFor();
+  await marker.waitFor();
+  await open();
+  assert.equal(await field.inputValue(), "");
+  await close();
+
+  await marker.click();
+  await field.fill("A reply in progress");
+  await close();
+  await open();
+  assert.equal(await field.inputValue(), "A reply in progress");
+  assert.equal(await field.getAttribute("aria-label"), "Reply");
+  await field.fill("");
+  await close();
+  await marker.click();
+  assert.equal(await field.inputValue(), "");
+  await close();
 }
 
 export async function browserComments(page, { agent, review, path, common, removed }) {
@@ -134,8 +169,17 @@ export async function browserComments(page, { agent, review, path, common, remov
   await page.mouse.down();
   await page.mouse.move(...(await boundary(source("second line"), 6)), { steps: 6 });
   await page.mouse.up();
+  await press("p");
+  await field.fill("Selection");
+  await field.press("Escape");
+  await press("Escape"); // Clear the selection before resuming its draft from the line.
+  await source("result").hover();
   await press("c");
-  await post("Selection");
+  assert.equal(await field.inputValue(), "Selection");
+  assert.equal(await push.isChecked(), true);
+  await push.uncheck();
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
   check("Selection", "head", [1, 2], `${common.slice(1)}second`, [2, 6]);
 
   await press("s");
@@ -148,8 +192,21 @@ export async function browserComments(page, { agent, review, path, common, remov
   await post("Removed");
   const thread_id = check("Removed", "base", [3, 3], removed);
   const marker = code.locator(".base .marker");
+  async function preserveReply(line, body) {
+    await field.fill(body);
+    await field.press("Escape");
+    await line.hover();
+    await press("p");
+    assert.equal(await push.isChecked(), true);
+    assert.equal(await field.inputValue(), "");
+    await field.press("Escape");
+    await line.hover();
+    await press("c");
+    assert.equal(await field.getAttribute("aria-label"), "Reply");
+    assert.equal(await field.inputValue(), body);
+  }
   await marker.click();
-  await field.fill("Still typing");
+  await preserveReply(left, "Still typing");
   await page.keyboard.press("ArrowLeft");
   const row = await left.boundingBox();
   const point = [row.x + row.width - 15, row.y + 35];
@@ -347,6 +404,29 @@ export async function browserComments(page, { agent, review, path, common, remov
   assert.equal(events.at(-1).thread.anchor.data, null);
   assert.equal(events.at(-1).thread.comments[0].body, "Whole review");
   assert.ok(events.every((e) => !("intent" in e.thread)));
+
+  await code.focus();
+  await press("Escape");
+  const held = source("label 3999");
+  await held.hover();
+  await press("c");
+  await field.fill("Held line");
+  await field.press("Escape");
+  await held.hover();
+  await press("p");
+  assert.equal(await field.inputValue(), "Held line");
+  assert.equal(await push.isChecked(), false);
+  await field.press("Control+Enter");
+  await feedback.filter({ hasText: "1 held" }).waitFor();
+  await code.locator(".marker.draft").click();
+  await preserveReply(held, "Private reply");
+  await field.fill("");
+  await field.press("Escape");
+  assert.ok(!author().some((t) => t.comments[0].body === "Held line"));
+  await feedback.click();
+  await page.getByRole("button", { name: "Publish held comments (1)" }).click();
+  await feedback.filter({ hasNotText: "held" }).waitFor();
+  check("Held line", "base", [4003, 4003], "label 3999");
   // Restore the saved wrap preference before exploring the repository.
   if (await code.evaluate((el) => el.classList.contains("wrap"))) {
     await code.focus();
