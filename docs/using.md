@@ -53,6 +53,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   and open threads, and its note above the code; the header counts what you have read.
   Reopen a review from the launcher to go to the first unchecked item. If all or none are checked,
   you start at the top. A link to a specific item still takes you there.
+- `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
+  forward and back by starting line, head ranges first, then base ranges. They stop at either
+  end. A jump opens the whole source, even from changes only, marks the range in blue and
+  shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
 - `x` checks the item off and moves to the next, and the eye hides checked items. A check means
   "read", not a verdict; the agent sees only counts.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
