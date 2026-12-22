@@ -54,6 +54,7 @@ pub struct Api {
     pub(super) directory: PathBuf,
     grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
+    pub(super) builds: Arc<indexing::Builds>,
 }
 
 impl Api {
@@ -88,11 +89,17 @@ impl Api {
             wait_limit: None,
             grants: Default::default(),
             desktop: Default::default(),
+            builds: Default::default(),
         })
     }
 
     pub fn settings(&self) -> settings::Snapshot {
         self.settings.snapshot()
+    }
+
+    /// End a running index build. It does not outlive the daemon.
+    pub fn stop_builds(&self) {
+        self.builds.stop();
     }
 
     pub async fn shutdown(self) {

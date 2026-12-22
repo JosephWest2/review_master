@@ -24,7 +24,17 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
         })
         .or_else(|| (op.action == Action::Gate).then_some("gate"))
         .or_else(|| {
-            matches!(op.action, Action::AttachIndex | Action::DetachIndex).then_some("index")
+            matches!(
+                op.action,
+                Action::AttachIndex
+                    | Action::DetachIndex
+                    | Action::BuildIndex
+                    | Action::ListIndexers
+                    | Action::CancelBuild
+                    | Action::InstallIndexer
+                    | Action::RemoveIndexer
+            )
+            .then_some("index")
         })
         .context("Supply RVW_SESSION, --session or caller to identify this session")?;
     ensure!(
@@ -36,7 +46,19 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
     Ok(caller.to_owned())
 }
 
-pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<Value> {
+pub async fn call(op: &Operation, mut args: Value, caller: Option<&str>) -> Result<Value> {
+    // The daemon keeps a short environment. A build uses the caller's
+    // toolchain, the way a build in the caller's own shell would.
+    if op.action == Action::BuildIndex
+        && let Some(fields) = args.as_object_mut()
+        && !fields.contains_key("environment")
+    {
+        let found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT
+            .iter()
+            .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?.into())))
+            .collect();
+        fields.insert("environment".into(), found.into());
+    }
     let session = match identify(op, &args, caller) {
         Ok(name) => name,
         Err(e) => {

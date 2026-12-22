@@ -73,6 +73,12 @@ fn operation(
             }));
             continue;
         }
+        if matches!(op.action, Action::InstallIndexer | Action::RemoveIndexer)
+            && field == "language"
+        {
+            cmd = cmd.arg(Arg::new(field).help("Language, such as rust"));
+            continue;
+        }
         let long = match field {
             "session" if op.action == Action::Wait => "watch-session".into(),
             "session" => "session-label".into(),
@@ -341,6 +347,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "tour"
                 | "clear"
                 | "close"
+                | "wait"
         ) {
             json!(true)
         } else {

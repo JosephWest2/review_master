@@ -22,7 +22,7 @@ const LIMIT: usize = 64;
 // A clean WORKTREE and the commit it was captured from share an index.
 // Any change to the saved tree (including imports outside the file) breaks
 // the match. The same commit in a separate repository stays independent.
-fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
+pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
     let mut key = blake3::Hasher::new();
     key.update(scope.as_bytes())
         .update(&[0])

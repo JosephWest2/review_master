@@ -3,12 +3,14 @@
 mod api;
 mod desktop;
 mod dispatch;
+mod indexing;
 pub mod operations;
 mod scip;
 pub mod settings;
 mod viewer;
 mod write_deadline;
 pub use api::Api;
+pub use indexing::ENVIRONMENT as INDEXER_ENVIRONMENT;
 use write_deadline::WriteDeadline;
 
 use std::net::{Ipv4Addr, SocketAddrV4};

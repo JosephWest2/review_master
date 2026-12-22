@@ -47,11 +47,18 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - A repository's guidance reaches agents only in a part of `get_guidelines` marked as from the
   repository, never in server instructions, tool descriptions or command help. Those are given
   at connect, before any repository is known, and an agent weighs repository text like a README.
-- Not built yet: anything that runs a repository's code (a precise index build, a language
-  server) is off until turned on for that repository, since it runs the change's build scripts
-  and macros. An index found inside a snapshot is repository content: checked against the files
-  at both ends of an answer, labelled as from the repository, and listed beside the parser's
-  answer where they differ through an import.
+- An index build runs the repository's build scripts and macros, as building it would. It runs
+  only when an agent or the person asks for it. The indexer runs as you, in the repository, with
+  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables, never the
+  daemon's own credentials; it can reach the network, for dependencies, and any file you can.
+  What bounds it: its own process group, `index.memory_mb`, `index.timeout_minutes`, one build at
+  a time, and the daemon stopping.
+- An indexer is fetched only at the version and SHA-256 its setting pins, and nothing from the
+  download is unpacked or run before the check passes. An archive entry other than a plain file
+  or directory inside the indexer's own directory refuses the install.
+- Not built yet: a language server, and indexes found inside a snapshot. A found index is
+  repository content: checked against the files at both ends of an answer, labelled as from the
+  repository, and listed beside the parser's answer where they differ through an import.
 
 ## The window
 

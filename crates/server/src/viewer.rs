@@ -77,12 +77,35 @@ impl Api {
         at: String,
         file: Option<std::path::PathBuf>,
     ) -> Result<Value> {
-        let viewer = self.viewer.clone();
-        let permit = viewer
+        let permit = self
+            .viewer
             .importing
             .clone()
             .try_acquire_owned()
             .map_err(|_| invalid("Another SCIP import is in progress"))?;
+        self.import(permit, scope, at, file).await
+    }
+
+    /// Attach a built index to the working tree as it is now, after any
+    /// import already running.
+    pub(crate) async fn attach_built(
+        &self,
+        scope: String,
+        file: std::path::PathBuf,
+    ) -> Result<Value> {
+        let permit = self.viewer.importing.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| Error::Panic)?;
+        self.import(permit, scope, "WORKTREE".into(), Some(file)).await
+    }
+
+    async fn import(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        scope: String,
+        at: String,
+        file: Option<std::path::PathBuf>,
+    ) -> Result<Value> {
+        let viewer = self.viewer.clone();
         let code = self.code.clone();
         let directory = self.directory.clone();
         tokio::task::spawn_blocking(move || {

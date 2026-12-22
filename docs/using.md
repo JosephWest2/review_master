@@ -99,6 +99,12 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   uses, then the parser's possible uses in files the index does not hold. Each side of a
   comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
   current working tree. `rvw index detach <rev>` returns to the parser.
+- An agent can also build one for Rust (`rvw index build` or MCP `build_index`); it is told to when
+  it opens a repository for you. Review Master fetches the pinned rust-analyzer release into its
+  data directory on first use and uses your Rust toolchain, which it never installs. The build
+  runs in the background, attaches to the working tree as it is when the build ends, and keeps
+  the parser's answers until then. A build that cannot run says what is missing, such as
+  `cargo`, and what would supply it.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.

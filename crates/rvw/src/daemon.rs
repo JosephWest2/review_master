@@ -208,6 +208,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
         _ = terminate.recv() => Ok(None),
         result = control::wait_for_stop(&control, build.greeting(address.port()), api.clone(), private) => result.map(Some),
     };
+    api.stop_builds();
     let _ = shutdown.send(());
     // Allow requests to finish, but a stalled HTTP peer cannot block a restart.
     let drained = timeout(Duration::from_secs(3), async {

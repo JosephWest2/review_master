@@ -562,6 +562,92 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
 }
 
 #[test]
+fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
+    use sha2::Digest;
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+    fs::write(repo.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "Rust"]);
+    // The released "indexer" writes the attach test's SCIP to its output.
+    let fixture = h.root.path().join("fixture.scip");
+    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
+    let script = format!("#!/bin/sh\n/bin/cp '{}' \"$4\"\n", fixture.display());
+    let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    gzip.write_all(script.as_bytes()).unwrap();
+    let body = gzip.finish().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/{{version}}/{{platform}}.gz", listener.local_addr().unwrap());
+    let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (served, count) = (body.clone(), downloads.clone());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", served.len());
+            let _ = stream.write_all(&[head.as_bytes(), &served].concat());
+        }
+    });
+    let hash = format!("{:x}", sha2::Sha256::digest(&body));
+    let platforms = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"];
+    let sha256: serde_json::Map<_, _> = platforms.iter().map(|p| (p.to_string(), json!(hash))).collect();
+    let release = json!({"version":"test","url":url,"sha256":sha256});
+    let mut mcp = Agent { home: &h, mcp: Some(Mcp::new(&h)), pending: None };
+    let mut cli = Agent { home: &h, mcp: None, pending: None };
+    mcp.call("change_settings", json!({"changes":[{"key":"index.rust","value":release}]}));
+    let settle = |agent: &mut Agent| {
+        let builds = agent.call("list_indexers", json!({"repo":repo,"wait":true}))["builds"].clone();
+        assert_eq!(builds.as_array().unwrap().len(), 1, "{builds}");
+        builds[0].clone()
+    };
+
+    // With no cargo where the caller or rustup would put it, the build
+    // fetches the indexer, then says what is missing.
+    let empty = h.root.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    let started = mcp.call("build_index", json!({"repo":repo,"environment":{"PATH":empty}}));
+    assert_eq!(started["build"]["language"], "rust");
+    let failed = settle(&mut mcp);
+    assert_eq!((&failed["state"], &failed["missing"]), (&json!("failed"), &json!("cargo, from a Rust toolchain")));
+    assert!(failed["supply"].as_str().unwrap().contains("rustup"));
+    let listed = cli.call("list_indexers", json!({}))["indexers"][0].clone();
+    assert_eq!((&listed["installed"], &listed["version"]), (&json!(true), &json!("test")));
+
+    // Supplied, the next build attaches to the working tree.
+    let bin = h.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("cargo"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    cli.call("build_index", json!({"repo":repo,"environment":{"PATH":bin}}));
+    let built = settle(&mut cli);
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(built["attached"]["occurrences"], 2);
+    let review = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
+    assert_eq!(answer["answer"]["badge"], "scip", "{answer}");
+
+    // Asking again keeps that index; installing again fetches nothing.
+    let again = mcp.call("build_index", json!({"repo":repo}))["build"].clone();
+    assert_eq!(again["state"], "attached");
+    assert_eq!(mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"], true);
+    assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
+    assert!(h.refused(&["index", "cancel"])["message"].as_str().unwrap().contains("No index build"));
+
+    // A release that does not match its pin installs nothing.
+    let mut changed = release.clone();
+    changed["sha256"][platforms[0]] = json!("0".repeat(64));
+    changed["sha256"][platforms[2]] = json!("0".repeat(64));
+    changed["sha256"][platforms[1]] = json!("0".repeat(64));
+    changed["sha256"][platforms[3]] = json!("0".repeat(64));
+    mcp.call("change_settings", json!({"changes":[{"key":"index.rust","value":changed}]}));
+    let refused = h.refused(&["index", "install", "rust"]);
+    assert!(refused["message"].as_str().unwrap().contains("pinned checksum"), "{refused}");
+    assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+}
+
+#[test]
 fn navigation_uses_only_the_requested_snapshot_and_streams_after_rows() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

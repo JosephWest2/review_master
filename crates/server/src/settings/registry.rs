@@ -449,7 +449,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     add(
         "guidance.instructions",
         "string",
-        json!(operations::GUIDANCE),
+        json!(format!("{} {}", operations::GUIDANCE, operations::INDEXING)),
         json!("text"),
         "MCP server instructions and CLI help.",
         "",
@@ -585,6 +585,38 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    for recipe in crate::indexing::RECIPES {
+        add(
+            &recipe.setting(),
+            "object",
+            recipe.release(),
+            json!("version, a url with {version} and {platform}, and a sha256 for each platform"),
+            &format!(
+                "The {} release that index builds fetch, where from, and its checksums.",
+                recipe.indexer
+            ),
+            "indexer download source mirror checksum version",
+            "global",
+            false,
+            false,
+        );
+    }
+    number!(
+        "index.memory_mb",
+        8192,
+        256,
+        1048576,
+        "Memory an index build may use, in megabytes, before it is stopped.",
+        false
+    );
+    number!(
+        "index.timeout_minutes",
+        60,
+        1,
+        1440,
+        "Minutes an index build may run before it is stopped.",
+        false
+    );
     map
 });
 
@@ -638,6 +670,7 @@ impl Declaration {
             }),
             "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
                 RUBRIC => o.values().all(Value::is_string),
+                key if key.starts_with("index.") => crate::indexing::valid_release(v),
                 "assistant.inline_defaults" => o.iter().all(|(k, v)| match k.as_str() {
                     "model" | "effort" => v.is_string(),
                     "selectors" => v

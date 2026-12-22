@@ -86,6 +86,9 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
 
 pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
 
+/// Opening a repository is when an agent can make its navigation exact.
+pub const INDEXING: &str = "When you open a repository for someone, also give it precise navigation: without an index, definitions and uses in the reader are the parser's best matches by name. build_index fetches the language's indexer, builds the index in the background and attaches it. Start it without asking, since the person asked you to open the project, and tell them it is building; the build runs the project's build scripts. If it reports something missing, tell them what would supply it.";
+
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
 }
@@ -141,6 +144,16 @@ operations! {
         &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
         &["repo","commit"], &[], &["commit","tree","removed"];
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. The indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+        &["repo"], &["language","environment"], &["build"];
+    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the latest index build for each repository. Set wait to hold until a running build finishes, for up to a minute.",
+        &[], &["repo","wait"], &["indexers","builds"];
+    CancelBuild, "cancel_index_build", "index cancel", "Stop the running index build for a repository. The parser's answers stay.",
+        &["repo"], &[], &["build"];
+    InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
+        &["language"], &[], &["indexer"];
+    RemoveIndexer, "remove_indexer", "index remove", "Delete a fetched indexer. Indexes already attached stay.",
+        &["language"], &[], &["language","removed"];
     Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
         &[], &["query","keys","repo","modified"], &["settings"];
     Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
@@ -201,6 +214,13 @@ fn field(name: &str) -> Value {
             json!({"type":"array","minItems":1,"items":{"type":"object","required":["key"],"additionalProperties":false,"properties":{"key":{"type":"string"},"value":{}}}})
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
+        "language" => {
+            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).collect::<Vec<_>>(),"description":"Language whose indexer to use. Omit to choose from the files at the repository root."})
+        }
+        "wait" => json!({"type":"boolean"}),
+        "environment" => {
+            json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME and CARGO_HOME. The rvw command and MCP server send these themselves."})
+        }
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),
         "mode" => json!({"enum":["blocking","non_blocking"]}),
@@ -281,6 +301,8 @@ impl Operation {
             Action::Amend
                 | Action::AttachIndex
                 | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
                 | Action::Decide
                 | Action::Gate
                 | Action::Reply
@@ -383,12 +405,13 @@ impl Operation {
                 ("compare", Action::Context) => json!(["string", "integer"]),
                 ("id" | "documents" | "occurrences" | "skipped", _) => json!("integer"),
                 ("settings" | "changes", _) => json!("array"),
-                ("tools" | "guidelines", _) => json!("object"),
+                ("tools" | "guidelines" | "build" | "indexer", _) => json!("object"),
+                ("indexers" | "builds", _) => json!("array"),
                 ("base" | "stats", _) => json!(["object", "null"]),
                 ("cursor", _) => json!(["string", "null"]),
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),
                 ("revision" | "suggested_note_words", _) => json!("integer"),
-                ("removed", Action::RemoveList | Action::DetachIndex)
+                ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
                 | ("allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out", _) => {
                     json!("boolean")
                 }
