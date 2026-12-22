@@ -560,7 +560,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
             request["cursor"] = cursor.clone();
         }
         let page = a.call("wait_for_feedback", request);
-        assert!(!page.to_string().contains("private"));
+        assert!(!page.to_string().contains("private"), "{page}");
         let ids = page["events"]
             .as_array()
             .unwrap()
