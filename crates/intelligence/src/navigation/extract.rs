@@ -362,7 +362,7 @@ impl Grammar {
             if quick && !(errors && cpp_syntax(source)) {
                 return Ok(Header::Open(tree));
             }
-            if !marked && !(errors || pointers && conditions::possible(&tree, deadline)?) {
+            if !(marked || errors || pointers && conditions::possible(&tree, deadline)?) {
                 return Ok(Header::C(tree));
             }
             Some(tree)
