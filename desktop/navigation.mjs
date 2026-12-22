@@ -3849,9 +3849,27 @@ export async function pinnedLists(page, review, window) {
           assert.equal(await panels.count(), count);
           assert.equal(await shown(), 8, JSON.stringify({ width, count, top }));
           assert.ok(await panels.last().getAttribute("data-arrow"));
-          const before = await panels.last().boundingBox();
-          await scrollTo(top + 30);
-          const after = await panels.last().boundingBox();
+          await away();
+          const [before, next, after] = await panels.last().evaluate(async (panel) => {
+            const code = document.querySelector(".code");
+            const frame = () => new Promise(requestAnimationFrame);
+            const sample = () => ({
+              y: panel.getBoundingClientRect().top,
+              top: code.scrollTop,
+              height: code.clientHeight,
+            });
+            await frame();
+            const start = sample();
+            await frame();
+            const idle = sample();
+            code.scrollTop += 30;
+            await frame();
+            await frame();
+            return [start, idle, sample()];
+          });
+          // A long line in the overscan must not toggle the scrollbar at rest.
+          assert.equal(before.height, next.height, JSON.stringify({ before, next }));
+          assert.equal(after.top - before.top, 30);
           assert.ok(Math.abs(before.y - after.y - 30) < 1, JSON.stringify({ before, after }));
           assert.equal(await shown(), 8, JSON.stringify({ width, count, top, moved: true }));
           await press("Escape");
