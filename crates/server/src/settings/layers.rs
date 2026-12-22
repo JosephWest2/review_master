@@ -161,9 +161,6 @@ impl User {
 }
 
 pub(super) fn target(dir: &Path) -> Result<PathBuf> {
-    if dir.is_symlink() {
-        return Err(invalid("Expected a settings directory, not a symlink"));
-    }
     let path = dir.join("config.toml");
     if !path.is_symlink() {
         return Ok(path);

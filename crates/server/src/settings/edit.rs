@@ -25,6 +25,19 @@ fn lines(t: &Table, spans: &mut Vec<Range<usize>>) {
     }
 }
 
+pub(super) fn undo_conflict(key: &str, restore: &Value, reason: &str) -> Error {
+    let action = if let Some(lines) = restore["lines"].as_array() {
+        lines.iter().rev().map(|l| l[1].as_str().unwrap()).collect()
+    } else if let Some(value) = restore["value"].as_str() {
+        format!("{key} = {value}")
+    } else {
+        format!("unset {key}")
+    };
+    Error::SettingsConflict(format!(
+        "Cannot undo {key}: {reason}. To restore it by hand: {action}"
+    ))
+}
+
 fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value) -> Result<Value> {
     let doc = Document::parse(text.as_str()).map_err(|_| invalid("Invalid settings TOML"))?;
     let mut parent = doc.as_item();
@@ -79,20 +92,16 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         } else {
             let span = item.span().unwrap();
             old["value"] = json!(&text[span.clone()]);
+            remove.push(name.span().unwrap().start..span.end);
             if !new.is_null() && restore["lines"].is_null() {
                 replacement = Some(span);
-            } else {
-                remove.push(name.span().unwrap().start..span.end);
             }
         }
     }
-    if let Some(written) = restore["written"].as_str()
-        && old["value"] != written
-    {
-        return Err(Error::SettingsConflict(format!(
-            "{key} changed in config.toml. Check the file before undoing."
-        )));
-    }
+    let refuse = |reason: &str| undo_conflict(key, restore, reason);
+    let mut current = vec![];
+    let mut written = vec![];
+    let mut assignment = None;
     remove.sort_by_key(|r| r.start);
     for mut r in remove.into_iter().rev() {
         if inline {
@@ -105,38 +114,59 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
             r.start = text[..r.start].rfind('\n').map_or(bom, |n| n + 1);
             r.end = end(text, r.end);
         }
+        current.push(hash(&text[r.clone()]));
+        if let Some(span) = replacement.take() {
+            assignment = Some((span, r));
+            break;
+        }
         removed.push((r.start, text[r.clone()].to_owned()));
         text.replace_range(r, "");
     }
-    // Keep offsets relative to the surviving lines around and between the
-    // deletions. Store their fingerprint, not another setting's source.
+    if !restore["exact"].is_null() && restore["exact"] != json!(current)
+        || restore["written"]
+            .as_str()
+            .is_some_and(|v| old["value"] != v)
+    {
+        return Err(refuse("the assignment changed in config.toml"));
+    }
+    // Anchor to the preceding line and any interleaved text. The next
+    // assignment can change independently of this one.
     if let Some(&(first, _)) = removed.last() {
         let last = removed[0].0 - removed.iter().skip(1).map(|(_, s)| s.len()).sum::<usize>();
         let left = text[..first]
             .trim_end_matches('\n')
             .rfind('\n')
             .map_or(0, |n| n + 1);
-        let right = end(text, last);
+        let right = if first == 0 || inline {
+            end(text, last)
+        } else {
+            last
+        };
         old["anchor"] = json!([first - left, right - left, hash(&text[left..right])]);
         old["lines"] = json!(removed);
         old["context"] = json!(hash(text));
     }
     if !new.is_null() {
-        if let Some(saved) = restore["lines"].as_array()
-            && let Some(shift) = relocate(text, restore)
-        {
-            old["written"] = restore["value"].clone();
+        if let Some(saved) = restore["lines"].as_array() {
+            let shift = relocate(text, restore)
+                .ok_or_else(|| refuse("the original position is unclear"))?;
             for line in saved.iter().rev() {
-                let pos = line[0].as_u64().unwrap() as usize;
-                text.insert_str(
-                    pos.checked_add_signed(shift).unwrap(),
-                    line[1].as_str().unwrap(),
-                );
+                let pos = (line[0].as_u64().unwrap() as usize)
+                    .checked_add_signed(shift)
+                    .unwrap();
+                let mut source = line[1].as_str().unwrap().to_owned();
+                if !inline && pos < text.len() && !source.ends_with('\n') {
+                    source.push_str(if text[..pos].ends_with("\r\n") {
+                        "\r\n"
+                    } else {
+                        "\n"
+                    });
+                }
+                written.push(hash(&source));
+                text.insert_str(pos, &source);
             }
+            written.reverse();
         } else {
-            if restore["lines"].is_array() {
-                old["plain"] = json!(true);
-            }
             let value = match restore["value"].as_str() {
                 Some(v) => v.to_owned(),
                 None => new
@@ -144,22 +174,25 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
                     .map_err(|_| invalid("Cannot store these settings in TOML"))?
                     .to_string(),
             };
-            old["written"] = json!(value);
-            if let Some(span) = replacement {
+            if let Some((span, mut assignment)) = assignment {
+                assignment.end = assignment.end - span.len() + value.len();
                 text.replace_range(span, &value);
+                written.push(hash(&text[assignment]));
             } else {
                 let line = format!("{} = {value}", path.join("."));
                 let line = if inline {
-                    format!("{line}, ")
+                    format!("{line},")
                 } else if at > 0 && !text[..at].ends_with('\n') {
                     format!("\n{line}\n")
                 } else {
                     format!("{line}\n")
                 };
+                written.push(hash(line.trim_start_matches('\n')));
                 text.insert_str(at, &line);
             }
         }
     }
+    old["exact"] = json!(written);
     Ok(old)
 }
 
@@ -175,10 +208,11 @@ fn relocate(text: &str, restore: &Value) -> Option<isize> {
     let offset = anchor[0].as_u64()? as usize;
     let len = anchor[1].as_u64()? as usize;
     if len == 0 {
-        return text
-            .lines()
-            .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
-            .then_some(text.len() as isize);
+        return (text.ends_with('\n')
+            && text
+                .lines()
+                .all(|l| l.trim().is_empty() || l.trim_start().starts_with('#')))
+        .then_some(text.len() as isize);
     }
     let mut matches = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
@@ -235,9 +269,6 @@ impl Staged {
                     return Err(invalid(
                         "Undo would disconnect a Markdown reference. Edit the Markdown file directly.",
                     ));
-                }
-                if old["plain"] == true {
-                    undo["plain"] = json!(true);
                 }
                 undo[scope][key] = old;
             }

@@ -169,12 +169,15 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. Review Master changes only the settings you ask it to change. If the file
   is invalid or contains an unknown key, fix it before saving settings. If it changes during a
-  save, check your edits and retry. If `config.toml` is a symlink, Review Master reads and
-  saves the file it points to. The target must be an existing regular file.
+  save, check your edits and retry. The directory and file can be symlinks. A file link must
+  point to an existing regular file. Review Master saves the target and keeps the link.
+- Undo restores the original text. If you changed the assignment, even just its comment, or
+  its original position is unclear, Undo leaves the file alone and tells you what to restore
+  by hand.
 - Under `[guidance]`, `instructions = { markdown = "team.md" }` reads the file beside
   `config.toml`. Changing the instructions replaces the reference with your new text and leaves
-  `team.md` alone. Undo restores the reference and reads the file as it is now. It stops if
-  you changed the setting to a different reference. Undo edits to `team.md` in that file.
+  `team.md` alone. Undo restores the reference and reads the file as it is now. Undo edits to
+  `team.md` in that file.
 - A repository can set review defaults in `.review-master/` on its default branch. Changes made
   with `--repo` go in your own settings file.
 

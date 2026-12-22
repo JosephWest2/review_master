@@ -679,12 +679,6 @@ impl Manager {
             data["pending"] = json!(true);
             data["revisions"] = json!(revisions);
         }
-        let mut messages = Vec::new();
-        if inverse["plain"] == true {
-            messages.push(
-                "The original position changed. Undo inserted the value with standard formatting.",
-            );
-        }
         let mut event = data.clone();
         if !inverse.is_null() {
             event["toml"] = inverse;
@@ -702,11 +696,8 @@ impl Manager {
             self.audit.send_replace(());
         }
         if restart {
-            messages
-                .push("Changes marked for restart take effect the next time the daemon starts.");
-        }
-        if !messages.is_empty() {
-            data["message"] = json!(messages.join(" "));
+            data["message"] =
+                json!("Changes marked for restart take effect the next time the daemon starts.");
         }
         data["id"] = json!(id);
         Ok(data)
@@ -754,10 +745,11 @@ impl Manager {
                         && c["scope"] == scope
                 })
             }) {
-                return Err(Error::SettingsConflict(format!(
-                    "{key} was changed again by change {}",
-                    later["id"]
-                )));
+                let reason = format!("{key} was changed again by change {}", later["id"]);
+                if !restore[scope][key].is_null() {
+                    return Err(edit::undo_conflict(key, &restore[scope][key], &reason));
+                }
+                return Err(Error::SettingsConflict(reason));
             }
             put(
                 &mut next,

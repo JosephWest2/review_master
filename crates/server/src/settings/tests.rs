@@ -128,7 +128,7 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
     let tmp = config.with_extension("tmp");
     std::fs::write(
         &tmp,
-        "assistant.address='https://new.invalid'\nreview.undo_ms=77\nassistant.model='edited'",
+        "assistant.address='https://new.invalid'\nreview.undo_ms = 77\nassistant.model='edited'",
     )
     .unwrap();
     std::fs::rename(tmp, config).unwrap();
@@ -642,6 +642,17 @@ fn settings_staging_rejects_stale_or_redirected_files() {
         )
     };
     let mut expected = User::read(root).unwrap();
+    // A record from before whole-assignment fingerprints still checks its value.
+    assert!(matches!(
+        edit::Staged::new(
+            root,
+            Some(text.into()),
+            changes.to_vec(),
+            &json!({"":{"review.undo_ms":{"written":"41"}}}),
+            expected.clone(),
+        ),
+        Err(Error::SettingsConflict(_))
+    ));
     assert!(stage(expected.clone()).is_err());
     put(&mut expected, "", "review.undo_ms", json!(73));
     let staged = stage(expected).unwrap();
@@ -667,7 +678,7 @@ fn settings_staging_rejects_stale_or_redirected_files() {
     );
     let link = root.join("link");
     symlink(root, &link).unwrap();
-    assert!(User::read(&link).is_err());
+    assert!(User::read(&link).is_ok());
     fs::remove_file(&link).unwrap();
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
@@ -918,12 +929,14 @@ async fn save_undo_relocates_removed_assignments() {
         .await
         .unwrap();
     std::fs::write(&file, "[server] # moved\n").unwrap();
-    let undo = call(Action::Undo, json!({})).await.unwrap();
-    assert!(undo["message"].as_str().unwrap().contains("position"));
-    assert!(undo["message"].as_str().unwrap().contains("restart"));
+    let err = call(Action::Undo, json!({})).await.unwrap_err().to_string();
+    assert!(
+        err.contains("position") && err.contains("waits=23 # old"),
+        "{err}"
+    );
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
-        "[server] # moved\nwaits = 23\n"
+        "[server] # moved\n"
     );
 }
 
@@ -996,4 +1009,265 @@ async fn save_preserves_owner_group_and_mode() {
             b"keep"
         );
     }
+}
+
+#[tokio::test]
+async fn settings_linked_directories_apply_and_keep_links() {
+    use std::{fs, os::unix::fs::symlink};
+    let root = tempfile::tempdir().unwrap();
+    let paths = root.path();
+    let real = paths.join("managed");
+    fs::create_dir(&real).unwrap();
+    let linked = paths.join("review-master");
+    symlink(&real, &linked).unwrap();
+    symlink(paths, paths.join("above")).unwrap();
+    let file = real.join("config.toml");
+    for (path, file_link) in [
+        (&linked, false),
+        (&paths.join("above/managed"), false),
+        (&linked, true),
+    ] {
+        if file_link {
+            fs::rename(&file, real.join("settings")).unwrap();
+            symlink("settings", &file).unwrap();
+        }
+        fs::write(&file, "review.undo_ms=23").unwrap();
+        let m = manager_with_vault(path, Arc::new(MemoryVault::default())).await;
+        assert_eq!(m.snapshot().number("review.undo_ms"), 23);
+        m.execute(
+            Action::Change,
+            "cli".into(),
+            None,
+            json!({"changes":[{"key":"review.undo_ms","value":73}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "review.undo_ms=73");
+        assert!(linked.is_symlink() && paths.join("above").is_symlink());
+        assert_eq!(file.is_symlink(), file_link);
+    }
+}
+
+#[tokio::test]
+async fn settings_undo_keeps_new_lines_separate() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    for (newline, added) in [("\n", "fold_unchanged=true"), ("\r\n", "# my new comment")] {
+        let text = format!("[viewer]{newline}code_ligatures=true # my font");
+        fs::write(&file, &text).unwrap();
+        let id = call(Action::Unset, json!({"setting":"viewer.code_ligatures"}))
+            .await
+            .unwrap()["id"]
+            .clone();
+        fs::write(&file, format!("[viewer]{newline}{added}")).unwrap();
+        call(Action::Undo, json!({"id":id})).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("{text}{newline}{added}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn settings_undo_requires_unchanged_assignment() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    for before in ["review.require_read=true", "[review]\nundo_ms   = 2_3"] {
+        fs::write(&file, before).unwrap();
+        let id = call(
+            Action::Change,
+            json!({"changes":[{"key":"review.undo_ms","value":73}]}),
+        )
+        .await
+        .unwrap()["id"]
+            .clone();
+        let later = fs::read_to_string(&file)
+            .unwrap()
+            .replace("73", "73 # keep my new comment");
+        fs::write(&file, &later).unwrap();
+        let err = call(Action::Undo, json!({"id":id}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("review.undo_ms")
+                && err.contains(if before.contains("2_3") {
+                    "2_3"
+                } else {
+                    "unset"
+                }),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), later);
+        let later = later.replace("73", "74");
+        fs::write(&file, &later).unwrap();
+        let err = call(Action::Undo, json!({"id":id}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("changed again") && err.contains("by hand"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), later);
+    }
+}
+
+#[tokio::test]
+async fn settings_undo_uses_a_unique_position() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    let line = "undo_ms   = 2_3 # I need this\n";
+    let text = format!("[review]\n{line}require_read=true\n");
+    fs::write(&file, &text).unwrap();
+    let id = call(Action::Unset, json!({"setting":"review.undo_ms"}))
+        .await
+        .unwrap()["id"]
+        .clone();
+    fs::write(&file, "[review]\nrequire_read=false\n").unwrap();
+    call(Action::Undo, json!({"id":id})).await.unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        text.replace("true", "false")
+    );
+    fs::write(&file, format!("[review]\n# same\n{line}")).unwrap();
+    call(Action::Unset, json!({"setting":"review.undo_ms"}))
+        .await
+        .unwrap();
+    let ambiguous = "[review]\n# same\n# same\n";
+    fs::write(&file, ambiguous).unwrap();
+    let err = call(Action::Undo, json!({})).await.unwrap_err().to_string();
+    assert!(
+        err.contains("review.undo_ms") && err.contains(line.trim()),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), ambiguous);
+    // An unchanged file disambiguates repeated surrounding lines.
+    let repeated = format!("{ambiguous}{line}");
+    fs::write(&file, &repeated).unwrap();
+    call(Action::Unset, json!({"setting":"review.undo_ms"}))
+        .await
+        .unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), repeated);
+    // With no surviving context, never join a new comment or guess a table.
+    for added in ["# no final newline", "[viewer]\n"] {
+        fs::write(&file, "review.undo_ms=23").unwrap();
+        call(Action::Unset, json!({"setting":"review.undo_ms"}))
+            .await
+            .unwrap();
+        fs::write(&file, added).unwrap();
+        let err = call(Action::Undo, json!({})).await.unwrap_err().to_string();
+        assert!(
+            err.contains("position") && err.contains("review.undo_ms=23"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), added);
+    }
+}
+
+#[test]
+fn settings_helper_only_rolls_back_its_own_write() {
+    use keyring::{Entry, mock::MockCredential};
+    struct Reject<F>(F);
+    impl<F: FnMut()> std::io::Read for Reject<F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            (self.0)();
+            buf[0] = 1;
+            Ok(1)
+        }
+    }
+    for previous in [None, Some("before")] {
+        for delete in [false, true] {
+            for newer in [false, true] {
+                let entry = Entry::new_with_credential(Box::<MockCredential>::default());
+                if let Some(old) = previous {
+                    entry.set_password(old).unwrap();
+                }
+                let pending = (!delete).then(|| {
+                    (
+                        "https://sample.invalid".to_string(),
+                        "placeholder".to_string(),
+                    )
+                });
+                let mut reply = vec![];
+                let reject = Reject(|| {
+                    assert_eq!(
+                        entry.get_password().ok(),
+                        (!delete).then(|| {
+                            json!({"address":"https://sample.invalid","key":"placeholder"})
+                                .to_string()
+                        })
+                    );
+                    if newer {
+                        entry.set_password("later").unwrap();
+                    }
+                });
+                assert!(vault::update(&entry, pending, true, reject, &mut reply));
+                assert_eq!(
+                    entry.get_password().ok().as_deref(),
+                    if newer { Some("later") } else { previous }
+                );
+                assert_eq!(reply.remove(0), 1);
+                let result = vault::rollback_result(Some(reply));
+                if newer {
+                    assert!(
+                        result
+                            .unwrap_err()
+                            .to_string()
+                            .contains("newer key was kept")
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        }
+    }
+
+    let entry = Entry::new_with_credential(Box::<MockCredential>::default());
+    let fail = || {
+        entry
+            .get_credential()
+            .downcast_ref::<MockCredential>()
+            .unwrap()
+            .set_error(keyring::Error::Invalid("test".into(), "unavailable".into()))
+    };
+    let pending = || Some(("https://sample.invalid".into(), "placeholder".into()));
+    let mut ack = vec![];
+    for mixed in [false, true] {
+        fail();
+        assert!(!vault::update(
+            &entry,
+            pending(),
+            mixed,
+            std::io::empty(),
+            &mut ack
+        ));
+        assert!(ack.is_empty());
+    }
+    assert!(vault::update(
+        &entry,
+        pending(),
+        true,
+        std::io::empty(),
+        &mut ack
+    ));
+    assert_eq!(ack, [1]);
+    assert!(entry.get_password().is_ok());
+    assert!(!vault::update(&entry, None, true, Reject(fail), &mut ack));
+    assert!(
+        vault::rollback_result(None)
+            .unwrap_err()
+            .to_string()
+            .contains("Set the key again")
+    );
 }
