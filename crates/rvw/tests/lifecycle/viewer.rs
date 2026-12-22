@@ -476,6 +476,24 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
     let dir = dir.to_str().unwrap();
     let list = h.rvw(&["list", "--repo", dir, "--open-threads"]);
     assert_eq!(list["threads"][0]["original"]["quote"], "plain");
+    h.owner(
+        "comment",
+        json!({"exploration_id":id,"push":true,"body":"",
+        "anchor":{"path":"file","side":"head","lines":[1,1],"columns":[2,4]}}),
+    );
+    let pushed = h.rvw(&["wait", "--repo", dir, "--until", "push"]);
+    assert_eq!(pushed["events"].as_array().unwrap().len(), 1);
+    let original = &pushed["events"][0]["thread"]["original"];
+    assert_eq!(original["quote"], "lai");
+    assert!(original["source"]["commit"].is_null());
+    assert!(original["source"]["content_id"].is_string());
+    let all = h.rvw(&["wait", "--repo", dir]);
+    assert!(
+        all["events"]
+            .as_array()
+            .unwrap()
+            .contains(&pushed["events"][0])
+    );
     h.rvw(&[
         "reading-list",
         "set",

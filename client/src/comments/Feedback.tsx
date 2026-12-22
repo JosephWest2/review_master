@@ -151,6 +151,15 @@ export function feedback(
       rect: row === undefined ? undefined : viewer()?.rect(row),
     });
   }
+  function previousPane(d: Draft) {
+    const previous = snapshot().base_revision;
+    return (
+      !!previous &&
+      !d.destination.exploration_id &&
+      d.destination.revision === previous &&
+      d.anchor?.side === "head"
+    );
+  }
   function create(anchor: Anchor, row?: number, push = false) {
     let dest = destination();
     const previous = snapshot().base_revision;
@@ -232,7 +241,7 @@ export function feedback(
     try {
       const result = d.thread
         ? await reply(d.thread, body)
-        : await post(d.destination, d.anchor, body, pushing);
+        : await post(d.destination, d.anchor, body, pushing, previousPane(d));
       if (saved[key(d)]?.body === body) {
         save(d, "", false);
         setDrafts(saved);
@@ -319,11 +328,7 @@ export function feedback(
         !matches(a)
       )
         continue;
-      const left =
-        !!base_revision &&
-        !d.destination.exploration_id &&
-        d.destination.revision === base_revision &&
-        a.side === "head";
+      const left = previousPane(d);
       if (
         !left &&
         (d.destination.exploration_id !== snapshot().exploration_id ||
@@ -381,7 +386,7 @@ export function feedback(
     {
       name: "Push target to agent",
       key: "p",
-      enabled: active() && !!view()?.entry && !!viewer(),
+      enabled: active() && !!viewer(),
       run: () => comment(true),
     },
     { name: "Comment on file", enabled: active() && !!source(), run: file },
@@ -484,13 +489,17 @@ export function feedback(
     <Show when={open()} keyed>
       {(d) => (
         <Blurb
-          anchor={d.anchor}
+          anchor={
+            d.anchor && previousPane(d)
+              ? { ...d.anchor, side: "base" }
+              : d.anchor
+          }
           rect={d.rect}
           thread={current()}
           pending={pending()}
           active={active()}
           hold={hold()}
-          canPush={!!d.destination.review_id && !!d.anchor?.lines && !d.thread}
+          canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
           togglePush={(value, body) => {
             setPush(value);
