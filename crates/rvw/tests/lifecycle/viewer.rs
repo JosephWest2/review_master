@@ -234,6 +234,9 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
     let first = row("split", 1);
     assert_eq!(first["base"]["words"], json!([[5, 9], [13, 13]]));
     assert_eq!(first["head"]["words"], first["base"]["words"]);
+    let new = row("new", 1);
+    assert!(new["base"].is_null());
+    assert_eq!(new["head"], first["head"]);
     assert_eq!(row("unified", 1)["base"], first["base"]);
     assert_eq!(row("unified", 3)["head"], first["head"]);
     // Each one-row page inside the deletion points to the same head line.
