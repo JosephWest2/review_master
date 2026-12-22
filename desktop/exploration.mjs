@@ -648,6 +648,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await page.locator("dialog .option").filter({ hasText: label }).click();
   await page.locator("dialog button[type=submit]").click();
   const header = page.locator(".top");
+  const title = page.locator(".toolbar h1");
   await header.locator(".hold button").waitFor();
   await header.locator(".answerDivider").waitFor();
   for (const width of [620, 640]) {
@@ -655,10 +656,16 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     assert.ok(
       await header.evaluate((bar) => {
         const undo = bar.querySelector(".hold button");
+        return bar.scrollWidth === bar.clientWidth && undo.scrollWidth <= undo.clientWidth;
+      }),
+    );
+    assert.ok(
+      await title.evaluate((name) => {
+        const rect = name.getBoundingClientRect();
         return (
-          bar.scrollWidth === bar.clientWidth &&
-          bar.querySelector("h1").clientWidth > 0 &&
-          undo.scrollWidth <= undo.clientWidth
+          name.clientWidth > 0 &&
+          name.scrollWidth <= name.clientWidth &&
+          name.contains(document.elementFromPoint(rect.right - 1, rect.top + rect.height / 2))
         );
       }),
     );
@@ -696,15 +703,14 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     await page.keyboard.press("1");
     await page.locator("dialog button[type=submit]").click();
     await header.locator(".response").filter({ hasText: label }).waitFor();
+    assert.ok(await title.evaluate((name) => name.clientWidth > 32));
     assert.equal(await page.locator(".launcher").count(), 0);
     await back.waitFor();
     await newer.waitFor();
     assert.ok(
       await header.evaluate(
         (bar) =>
-          bar.scrollWidth <= bar.clientWidth + 1 &&
-          bar.querySelector("h1").clientWidth > 32 &&
-          bar.querySelector(".response").clientWidth > 52,
+          bar.scrollWidth <= bar.clientWidth + 1 && bar.querySelector(".response").clientWidth > 52,
       ),
     );
   } finally {
