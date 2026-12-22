@@ -209,7 +209,9 @@ export function App() {
   function arrive(next: Place) {
     const base = next.range
       ? next.range.side === "base"
-      : !!next.target?.base_lines?.length;
+      : !!next.target?.base_lines?.length ||
+        (next.target?.base_lines?.length === 0 &&
+          next.position?.side === "base");
     setBaseVisit(base);
     if (base && (newOnly() || next.item)) setChanges(false);
     setPlace(next);
@@ -244,6 +246,7 @@ export function App() {
   const fail = (e: unknown) =>
     notify(e instanceof Error ? e.message : String(e));
   const look = appearance();
+  let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
     snapshot,
@@ -252,9 +255,19 @@ export function App() {
     () => active() || (!!view() && !review()),
     refresh,
     fail,
-    (path, lines) => {
-      if (newOnly() && compared() && snapshot().base_revision === undefined)
-        visit(snapshot(), { target: { path, base_lines: [lines] } });
+    (at, a, show) => {
+      visit(at, {
+        target: {
+          path: a.path,
+          // A file-level comment still selects a side, with no line range.
+          [a.side === "base" ? "base_lines" : "lines"]: a.lines
+            ? [a.lines]
+            : [],
+        },
+        column: a.columns?.[0],
+        lastColumn: a.columns?.[1],
+      });
+      discussion = { id: navigation, show };
     },
   );
   function setting(event: Notice) {
@@ -1840,6 +1853,10 @@ export function App() {
                   }
                   moved={follow.moved}
                   beginJump={locations.beginJump}
+                  landed={() => {
+                    if (discussion?.id === navigation) discussion.show();
+                    discussion = undefined;
+                  }}
                 >
                   <search.Panel />
                 </Code>

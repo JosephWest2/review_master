@@ -18,7 +18,13 @@ import {
   viewerWindows,
 } from "./actions.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
-import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
+import {
+  browserComments,
+  desktopComment,
+  feedbackList,
+  fixture,
+  zoomComments,
+} from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
@@ -949,6 +955,7 @@ async function installed(t, phase) {
   await fileNotes(page, notes, window);
   phase("desktop feedback before file selection");
   await initialFeedback(page, root, submission);
+  await feedbackList(page, root, submission);
   await checkWindow();
   phase("installed diagrams");
   await diagrams(page, root, submission);
@@ -1218,6 +1225,7 @@ async function installed(t, phase) {
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);
+  await feedbackList(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");
