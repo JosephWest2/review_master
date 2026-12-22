@@ -534,6 +534,31 @@ fn exploration_pushes_quote_the_capture_and_stay_separate_from_review_pushes() {
     assert_eq!(source["columns"], json!([3, 7]));
 }
 
+// The double slash cannot occur in a canonical repository path.
+const HELD_COMMENT: &str = "reader-only//comment-c47e";
+const PRIVATE_REPLY: &str = "reader-only//reply-1b35";
+const DRAFT_REPLY: &str = "reader-only//draft-958d";
+const HELD_ANSWER: &str = "reader-only//answer-601a";
+
+fn hold_thread(home: &Home, id: &Value) {
+    home.owner("hold_comments", json!({"review_id":id,"hold":true}));
+    let held = home.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":HELD_COMMENT}),
+    );
+    home.owner(
+        "human_reply",
+        json!({"thread_id":held["thread_id"],"body":DRAFT_REPLY}),
+    );
+}
+
+fn assert_no_reader_text(page: &Value) {
+    let text = page.to_string();
+    for marker in [HELD_COMMENT, PRIVATE_REPLY, DRAFT_REPLY, HELD_ANSWER] {
+        assert!(!text.contains(marker), "exposed {marker}");
+    }
+}
+
 #[test]
 fn recover_pushes_after_a_listener_and_daemon_restart() {
     let h = Home::repo();
@@ -560,7 +585,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
             request["cursor"] = cursor.clone();
         }
         let page = a.call("wait_for_feedback", request);
-        assert!(!page.to_string().contains("private"), "{page}");
+        assert_no_reader_text(&page);
         let ids = page["events"]
             .as_array()
             .unwrap()
@@ -576,11 +601,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
                 json!({"repo":repo,"until":"push"}),
             )
         } else {
-            h.owner("hold_comments", json!({"review_id":id,"hold":true}));
-            h.owner(
-                "comment",
-                json!({"review_id":id,"revision":1,"body":"private note"}),
-            );
+            hold_thread(&h, id);
             (
                 json!({"review_id":id,"revision":1}),
                 json!({"reviews":[id],"until":"push"}),
@@ -598,10 +619,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
                 json!({"thread_id":c,"body":"I mean the early return."}),
             );
         } else {
-            h.owner(
-                "human_reply",
-                json!({"thread_id":b,"body":"private follow-up"}),
-            );
+            h.owner("human_reply", json!({"thread_id":b,"body":PRIVATE_REPLY}));
         }
 
         // Both listeners start late. Swap the winning transport for the second feed.
@@ -654,7 +672,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
         assert!(wait(&mut two, &watch, &cursor).0.is_empty());
         for agent in [&mut one, &mut two] {
             let all = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
-            assert!(!all.to_string().contains("private"));
+            assert_no_reader_text(&all);
             let t = all["threads"]
                 .as_array()
                 .unwrap()
