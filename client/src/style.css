@@ -617,6 +617,10 @@ main {
   gap: 0;
   flex: none;
 }
+.segment button[aria-pressed="true"] {
+  background: var(--highlight);
+  box-shadow: inset 0 -2px var(--blue);
+}
 .segment button {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
@@ -739,11 +743,39 @@ main {
   text-align: center;
   color: var(--subtle);
 }
+.sign:has(.removed) {
+  width: auto;
+  min-width: 2rem;
+  white-space: nowrap;
+}
+.sign .removed {
+  color: var(--deleted, var(--red));
+  font-size: 0.8rem;
+  line-height: 1.56rem;
+}
+.removed.before::before,
+.removed.after::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--deleted, var(--red));
+  pointer-events: none;
+}
+.removed.before::before {
+  top: 0;
+}
+.removed.after::after {
+  bottom: 0;
+}
 :root[data-diff-signs="off"] .sign {
   color: transparent;
 }
 :where(.cell.range) .number:first-child {
   box-shadow: inset 4px 0 var(--amber);
+}
+.currentRange .sign:has(.removed) {
+  padding-right: 8px;
 }
 .cell.currentRange .sign {
   box-shadow: inset -5px 0 var(--blue);

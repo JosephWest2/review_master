@@ -5,6 +5,66 @@ import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+async function diffViews(page) {
+  const code = page.locator(".code");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const pressed = async (name) =>
+    assert.equal(await button(name).getAttribute("aria-pressed"), "true");
+  const file = async (path) => {
+    await page.locator(`.file[data-path="${path}"]`).click();
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+  };
+  const old = code.locator(".active .base.range .source").filter({ hasText: "Original line 400" });
+  await old.waitFor();
+  await pressed("Split");
+  await button("New only").click();
+  await code.locator(".base").first().waitFor({ state: "detached" });
+  await code.focus();
+  await page.keyboard.press("x");
+  await old.waitFor();
+  assert.equal(await page.locator('[data-item="jump"] input').isChecked(), false);
+  await page.locator('.file[data-path="emptied"]').click();
+  await page.getByText(/All lines removed/).waitFor();
+  await file("extra");
+  await pressed("New only");
+  await pressed("Whole file");
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".source").count(), 16);
+  assert.equal(await code.locator('[data-side="base"]').count(), 0);
+  await code.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  const removal = code.locator(".active .removed.before");
+  await removal.waitFor();
+  assert.equal(await removal.textContent(), "−2");
+  await button("Changes only").click();
+  await pressed("Changes only");
+  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
+  await code.locator(".removed.before").waitFor();
+  await button("Whole file").click();
+  await button("Split").click();
+  await code.locator(".base .word").first().waitFor();
+  await button("New only").click();
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".base").count(), 0);
+  await page.keyboard.press("u");
+  await code.locator(".base .word").first().waitFor();
+  await pressed("Split");
+  for (const [path, side] of [
+    ["retired", "base"],
+    ["src/rows.txt", "head"],
+  ]) {
+    await file(path);
+    await pressed("Split");
+    const cell = code.locator(`.${side}`).first();
+    assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
+    assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
+  }
+  await button("New only").click();
+  await page.locator('[data-item="jump"] .itemLink').click();
+  await old.waitFor();
+  await pressed("Split");
+}
+
 async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   const added = dialog.getByLabel("Added lines");
@@ -331,22 +391,22 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
   );
   put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
-  const context = "no change\n".repeat(14);
-  put("extra", `Before\n${context}Before\n`);
+  const context = "no change\n".repeat(7);
+  put("extra", `Before\n${context}check();\nstop();\n${context}Before\n`);
   put("keep", "Keep\n");
-  const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  put("emptied", "check();\n");
+  const shared = Array.from({ length: 1199 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  const oldSide = shared + "Removed\n".repeat(123);
   const newSide =
-    "Added first\n" +
-    oldSide
-      .replace("Original line 400\n", "New content on line 400\n")
-      .replace("Original line 1200\n", "");
+    "Added first\n" + shared.replace("Original line 400\n", "New content on line 400\n");
   put("src/compare.txt", oldSide);
   put("retired", "No longer in the tree.\n");
   const base = commit();
   git("switch", "-qc", "change");
   unlinkSync(join(repo, "retired"));
+  put("emptied", "");
   put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
-  const extra = `After\n${context}After\n`;
+  const extra = `After\n${context}${context}After\n`;
   put("extra", extra);
   put("src/compare.txt", newSide);
   put(".review-master/rubric.md", "Check quantities");
@@ -844,11 +904,11 @@ Count all three.`,
   assert.equal(await find('.file[data-path="keep"]').count(), 0);
   // Keep both filters active as the comparison adds or removes a base-only file.
   const countLabel = find(".files .hint");
-  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
-  await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 8 files" }).waitFor();
+  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
   await toggleDiff();
   await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await toggleDiff();
+  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   await find(".filter b").waitFor({ state: "detached" });
@@ -885,12 +945,12 @@ Count all three.`,
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
-  await button("Whole file").waitFor();
+  assert.equal(await button("Changes only").getAttribute("aria-pressed"), "true");
   await find(".code:focus .head .source").first().click();
   await press("Control+a");
   await copied(extra);
   await press("z");
-  await button("Changes only").waitFor();
+  assert.equal(await button("Whole file").getAttribute("aria-pressed"), "true");
   assert.equal(await find(".item").count(), 3);
   await button("Clear").click();
   await find('.file[data-path="keep"]').waitFor();
@@ -1109,6 +1169,13 @@ Count all three.`,
     mode: "non_blocking",
     items: [{ id: "jump", path: "src/compare.txt", base_lines: [[400, 400]] }],
   });
+  run(rvw, ["config", "set", "--repo", ".", "viewer.default_layout=new"]);
+  try {
+    await page.goto(comparison.url);
+    await diffViews(page);
+  } finally {
+    run(rvw, ["config", "unset", "--repo", ".", "viewer.default_layout"]);
+  }
   // The middle deletion precedes its replacement. Jump from the deletion to
   // an unloaded addition or vice versa, then copy before the anchor arrives.
   for (const [split, keys, expected] of [
@@ -1155,6 +1222,7 @@ Count all three.`,
       {
         id: "jump",
         path: "src/compare.txt",
+        lines: [[1200, 1200]],
         base_lines: [
           [400, 400],
           [900, 902],
@@ -1172,7 +1240,32 @@ Count all three.`,
   await press("Shift+j");
   await button("Changes only").waitFor();
   await find('.split .active [data-side="base"].currentRange').waitFor();
-  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 900–902" }).waitFor();
+  await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
+  // New only borrows Split for a base range. The last head line carries both
+  // the current range and the count of lines removed after it.
+  await press("s");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("Shift+k");
+  await find(".split .active .base.currentRange").waitFor();
+  await press("Shift+k");
+  const count = find(".code:not(.split) .active .currentRange .removed.after");
+  await count.waitFor();
+  assert.equal(await count.textContent(), "−123");
+  // Leave two pixels between the count and the five-pixel range inset.
+  const gap = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(gap >= 7, `Removal count has only ${gap}px before the gutter edge`);
+  await find(".banner").filter({ hasText: "Range 1 of 3 · head line 1200" }).waitFor();
+  await press("Shift+j");
+  await find(".split .active .base.currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 3 · base line 400" }).waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  assert.equal(await button("Unified").getAttribute("aria-pressed"), "true");
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
