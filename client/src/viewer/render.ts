@@ -1,5 +1,5 @@
 import type { Interval, Side } from "../api";
-import type { Position } from "../navigation";
+import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
@@ -50,6 +50,7 @@ interface Options {
   position?: Position;
   active?: number;
   snippet?: { side: Side; last: number };
+  range?: Place["range"];
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
@@ -587,7 +588,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, page, split);
+        node = paintRow(row, i, page, split, options.range);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));

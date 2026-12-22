@@ -542,6 +542,7 @@ export function App() {
               target: initial,
               item: route.item,
               itemJump: route.itemJump,
+              range: route.range,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
@@ -851,6 +852,58 @@ export function App() {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
   }
+  const ranges = createMemo(() => {
+    const target = current()?.target;
+    const file = input();
+    if (!target || target.missing || !file) return [];
+    return (["head", "base"] as const).flatMap((side) =>
+      ((side === "head" ? file.lines : file.base_lines) ?? [])
+        .map(([first, last]) => ({ side, first, last }))
+        .sort((a, b) => a.first - b.first),
+    );
+  });
+  function rangeLabel() {
+    const range = place()?.range;
+    if (!range || !current()) return;
+    const { index, side, first, last } = range;
+    const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
+    return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
+  }
+  function stepRange(direction: number) {
+    const here = place();
+    const list = ranges();
+    if (!here || list.length < 2) return;
+    // Opening an item selects the first visible requested row, which
+    // can be a later range (or none at all) in changes-only mode.
+    const opening = viewer()?.rows.page?.rows[0];
+    const previous =
+      here.range?.index ??
+      list.findIndex(({ side, first, last }) => {
+        if (documentMode())
+          return first === input()?.lines?.[0]?.[0] && side === "head";
+        const cell = opening?.[side];
+        return cell?.selected && first <= cell.line && cell.line <= last;
+      });
+    const index =
+      previous < 0
+        ? direction > 0
+          ? 0
+          : list.length - 1
+        : previous + direction;
+    const range = list[index];
+    if (!range) return;
+    const { side, first: line } = range;
+    batch(() => {
+      move({
+        ...here,
+        range: { ...range, index },
+        changes: false,
+        split: split(),
+        position: { side, line, active: { side, line, column: 1, offset: 0 } },
+      });
+      setRendered(false);
+    });
+  }
   function nextItem(direction: number, skipRead = false) {
     const list = items();
     const start = list.findIndex((i) => i.id === selectedItem()?.id);
@@ -955,6 +1008,18 @@ export function App() {
       { name: "Add item", run: () => modal("add"), enabled: editable() },
       { name: "Next item", key: "j", run: () => step(1) },
       { name: "Previous item", key: "k", run: () => step(-1) },
+      {
+        name: "Next range",
+        key: "Shift-j",
+        enabled: ranges().length > 1,
+        run: () => stepRange(1),
+      },
+      {
+        name: "Previous range",
+        key: "Shift-k",
+        enabled: ranges().length > 1,
+        run: () => stepRange(-1),
+      },
       {
         name: "Return to current item",
         key: "b",
@@ -1479,7 +1544,7 @@ export function App() {
                 <search.Bar />
                 <Code
                   place={place() as Place}
-                  badge={arrival()?.badge}
+                  badge={arrival()?.badge ?? rangeLabel()}
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}

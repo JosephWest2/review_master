@@ -249,6 +249,7 @@ export function Code(props: {
         active: row,
         snippet:
           place.item && !pos ? firstSnippet(page, file.input) : undefined,
+        range: place.range,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,

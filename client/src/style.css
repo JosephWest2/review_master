@@ -687,6 +687,10 @@ main {
 .cell.range .sign {
   box-shadow: inset -2px 0 var(--amber);
 }
+.cell.currentRange .sign {
+  box-shadow: inset -5px 0 var(--blue);
+  background: color-mix(in srgb, var(--blue) 15%, transparent);
+}
 .source {
   display: block;
   flex: 1;
