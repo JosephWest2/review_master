@@ -477,6 +477,121 @@ fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
     assert!(message.contains("--response") && message.contains("--until"));
 }
 
+impl Home {
+    // Each named command runs in a separate process with RVW_SESSION=author.
+    fn needs_session(&self, args: &[&str]) -> Value {
+        let out = self
+            .agent()
+            .env_remove("RVW_SESSION")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(
+            parse(&String::from_utf8(out.stdout).unwrap())["error"],
+            json!({"code":"invalid","message":"Supply RVW_SESSION, --session or caller to identify this session"})
+        );
+        self.rvw(args)
+    }
+}
+
+#[test]
+fn cli_claim_needs_a_session_for_follow_up_commands() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let thread = h.owner(
+        "comment",
+        json!({"review_id":review["review_id"],"revision":1,"body":"Fix it"}),
+    );
+    let id = thread["thread_id"].as_str().unwrap();
+    let claim = ["reply", id, "--claim"];
+    assert_eq!(h.needs_session(&claim)["thread"]["claimed_by"], "author");
+    assert_eq!(
+        h.needs_session(&["list", "--open-threads"])["threads"][0]["id"],
+        id
+    );
+    assert_eq!(h.rvw(&claim)["thread"]["claimed_by"], "author");
+    h.rvw(&["reply", id, "--body", "Fixed"]);
+    assert!(h.rvw(&["reply", id, "--release"])["thread"]["claimed_by"].is_null());
+}
+
+#[test]
+fn cli_submit_and_wait_need_a_session_to_skip_own_events() {
+    let h = Home::repo();
+    let review = h.needs_session(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    h.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"Fix it"}),
+    );
+    let events = h.needs_session(&["wait", id]);
+    assert_eq!(events["events"][0]["type"], "thread.created");
+}
+
+#[test]
+fn cli_retries_need_a_session_to_reuse_the_submission() {
+    let h = Home::repo();
+    let submit = ["submit", "--head", "HEAD", "--key", "retry"];
+    let first = h.needs_session(&submit);
+    assert_eq!(first, h.rvw(&submit));
+}
+
+#[test]
+fn default_sessions_keep_submissions_retries_and_claims_separate() {
+    let h = Home::repo();
+    let unnamed = || {
+        let mut cmd = h.agent();
+        cmd.env_remove("RVW_SESSION");
+        cmd
+    };
+    let connect = || Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(unnamed())),
+        pending: None,
+    };
+    let mut first = connect();
+    let mut second = connect();
+    let submit = json!({"repo":h.root.path().join("repo"),"head":"HEAD","key":"same"});
+    first.start("submit_review", submit.clone());
+    second.start("submit_review", submit.clone());
+    let a = first.finish();
+    let b = second.finish();
+    assert_ne!(a["review_id"], b["review_id"]);
+    assert_eq!(a, first.call("submit_review", submit.clone()));
+    let id = &a["review_id"];
+    let session = &h.rvw(&["status", id.as_str().unwrap()])["review"]["session"];
+    let push = h.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"","push":true,
+        "anchor":{"path":"f","lines":[1,1]}}),
+    );
+    let thread = &push["thread_id"];
+    let events = first.call(
+        "wait_for_feedback",
+        json!({"session":session,"until":"push"}),
+    );
+    assert_eq!(events["events"][0]["thread"]["id"], *thread);
+    let claim = first.call("reply_to_thread", json!({"thread_id":thread,"claim":true}));
+    assert_eq!(claim["thread"]["claimed_by"], *session);
+    second.start(
+        "reply_to_thread",
+        json!({"thread_id":thread,"release":true}),
+    );
+    let error = second.mcp.as_mut().unwrap().receive();
+    assert_eq!(
+        parse(error["content"][0]["text"].as_str().unwrap())["error"]["code"],
+        "conflict"
+    );
+    let named = first.call(
+        "submit_review",
+        json!({"repo":submit["repo"],"head":"HEAD","caller":"named"}),
+    );
+    assert_eq!(
+        h.rvw(&["status", named["review_id"].as_str().unwrap()])["review"]["session"],
+        "named"
+    );
+}
+
 #[test]
 fn exploration_pushes_quote_the_capture_and_stay_separate_from_review_pushes() {
     let h = Home::repo();
@@ -3193,15 +3308,6 @@ fn settings_cli_without_a_session_has_its_own_actor() {
         plain(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
         123
     );
-    assert!(
-        !h.agent()
-            .env_remove("RVW_SESSION")
-            .arg("list")
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
 }
 
 #[test]
@@ -4887,4 +4993,73 @@ fn owner_inbox_actions_and_removal_on_both_lists() {
     assert!(inbox()["queue"][0]["held"].is_null());
     home.owner("close_review", json!({"review_id":id}));
     assert_eq!(inbox()["history"][0]["review"]["status"], "closed");
+}
+
+#[test]
+fn settings_preserve_source() {
+    let h = Home::repo();
+    let path = h.config_file();
+    h.rvw(&["config", "log"]);
+    assert!(!path.exists());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let md = path.with_file_name("team.md");
+    fs::write(&md, "Café").unwrap();
+    let src = "# café\r\n[viewer]\r\ncode_ligatures  =  true # focus\r\ncode_font='Fira Code'\r\n[review]\r\nundo_ms=1_000\r\n[guidance]\r\ninstructions = { markdown = 'team.md' }";
+    h.replace_config(src);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let read = || fs::read_to_string(&path).unwrap();
+    h.owner(
+        "change_settings",
+        json!({"changes":[{"key":"viewer.code_ligatures","value":false}]}),
+    );
+    let changed = src.replace("true", "false");
+    assert_eq!(read(), changed);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let id = h.rvw(&["config", "set", "review.undo_ms=42"])["id"].to_string();
+    assert_eq!(read(), changed.replace("1_000", "42"));
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    agent.call(
+        "change_settings",
+        json!({"changes":[{"key":"viewer.code_ligatures","value":true}]}),
+    );
+    assert_eq!(read(), src.replace("1_000", "42"));
+    h.rvw(&["config", "undo", &id]);
+    assert_eq!(read(), src);
+    h.rvw(&["config", "unset", "viewer.code_font"]);
+    assert_eq!(read(), src.replace("code_font='Fira Code'\r\n", ""));
+    h.rvw(&["config", "undo"]);
+    assert_eq!(read(), src);
+    fs::write(&md, "one\ntwo").unwrap();
+    assert_eq!(h.rvw(&["guidance", "show"])["instructions"], "one\ntwo");
+    let event = h.rvw(&["config", "set", "guidance.instructions=literal"]);
+    assert_eq!(
+        read(),
+        src.replace("{ markdown = 'team.md' }", "\"literal\"")
+    );
+    assert_eq!(fs::read_to_string(&md).unwrap(), "one\ntwo");
+    assert!(!h.rvw(&["config", "log"]).to_string().contains("team.md"));
+    assert!(
+        !h.owner("settings_events", json!({"after":0}))
+            .to_string()
+            .contains("team.md")
+    );
+    drop(agent);
+    h.stop();
+    fs::write(&md, "updated").unwrap();
+    let undo = h.rvw(&["config", "undo", &event["id"].to_string()]);
+    assert_eq!(undo["changes"][0]["after"], "updated");
+    assert_eq!(read(), src);
+    for bad in ["unknown = true\n", "[invalid\n"] {
+        let text = format!("{bad}{src}");
+        h.replace_config(&text);
+        h.refused(&["config", "set", "review.undo_ms=1"]);
+        assert_eq!(read(), text);
+    }
 }

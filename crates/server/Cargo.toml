@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 toml = "1"
+toml_edit = { version = "0.25", features = ["serde"] }
+xattr = "1"
 futures-util = "0.3"
 anyhow.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
