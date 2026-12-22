@@ -27,7 +27,7 @@ import {
   transient,
   type View,
 } from "./api";
-import { Code, markdown, openRows, refreshIndexes } from "./Code";
+import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { Explorer, type ExplorerActions } from "./Explorer";
@@ -38,6 +38,7 @@ import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
+import { loadMouse, mouseKeys } from "./viewer/mouse";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Launcher } from "./Launcher";
@@ -136,7 +137,8 @@ export function App() {
     localStorage.getItem("rvw.wrap") === "true",
   );
   const [rendered, setRendered] = createSignal<boolean>();
-  const [documentMode, setDocumentMode] = createSignal(false);
+  const [display, setDisplay] = createSignal<Display>();
+  const documentMode = () => !!display()?.document;
   const [status, setStatus] = createSignal("");
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
@@ -233,6 +235,8 @@ export function App() {
     fail,
   );
   function setting(event: Notice) {
+    if (event.changes?.some((c) => mouseKeys.includes(c.key)))
+      loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
@@ -440,7 +444,7 @@ export function App() {
     batch(() => {
       setExpanded(false);
       setRendered(undefined);
-      setDocumentMode(false);
+      setDisplay();
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
       setPlace(next);
@@ -603,6 +607,7 @@ export function App() {
               target: initial,
               item: route.item,
               itemJump: route.itemJump,
+              range: route.range,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
@@ -912,6 +917,50 @@ export function App() {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
   }
+  const ranges = () => (current() ? (display()?.ranges ?? []) : []);
+  function rangeLabel() {
+    const range = display()?.current;
+    if (!range || !current()) return;
+    const { index, side, first, last } = range;
+    const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
+    return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
+  }
+  function stepRange(direction: number) {
+    const here = place();
+    const list = ranges();
+    if (!here || list.length < 2) return;
+    // Opening an item selects the first visible requested row, which
+    // can be a later range (or none at all) in changes-only mode.
+    const view = display();
+    const opening = view?.opening;
+    const previous =
+      view?.current?.index ??
+      list.findIndex(({ side, first, last }) => {
+        if (view?.document)
+          return side === view.document.side && first === view.document.first;
+        const cell = opening?.[side];
+        return cell?.selected && first <= cell.line && cell.line <= last;
+      });
+    const index =
+      previous < 0
+        ? direction > 0
+          ? 0
+          : list.length - 1
+        : previous + direction;
+    const range = list[index];
+    if (!range) return;
+    const { side, first: line } = range;
+    batch(() => {
+      move({
+        ...here,
+        range,
+        changes: false,
+        split: split(),
+        position: { side, line, active: { side, line, column: 1, offset: 0 } },
+      });
+      setRendered(false);
+    });
+  }
   function nextItem(direction: number, skipRead = false) {
     const list = items();
     const start = list.findIndex((i) => i.id === selectedItem()?.id);
@@ -1008,7 +1057,6 @@ export function App() {
       window.removeEventListener("focus", check);
     });
   });
-  let documentLine: (() => number | undefined) | undefined;
   function openEditor() {
     const v = viewer();
     const position = v?.position();
@@ -1016,7 +1064,7 @@ export function App() {
       v?.target()?.cell.line ??
       position?.active?.line ??
       position?.line ??
-      documentLine?.();
+      display()?.document?.line();
     request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
       fail,
     );
@@ -1060,6 +1108,18 @@ export function App() {
       { name: "Add item", run: () => modal("add"), enabled: editable() },
       { name: "Next item", key: "j", run: () => step(1) },
       { name: "Previous item", key: "k", run: () => step(-1) },
+      {
+        name: "Next range",
+        key: "Shift-j",
+        enabled: ranges().length > 1,
+        run: () => stepRange(1),
+      },
+      {
+        name: "Previous range",
+        key: "Shift-k",
+        enabled: ranges().length > 1,
+        run: () => stepRange(-1),
+      },
       {
         name: "Return to current item",
         key: "b",
@@ -1217,6 +1277,7 @@ export function App() {
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
+    loadMouse().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -1613,7 +1674,7 @@ export function App() {
                 <search.Bar />
                 <Code
                   place={place() as Place}
-                  badge={arrival()?.badge}
+                  badge={arrival()?.badge ?? rangeLabel()}
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}
@@ -1637,16 +1698,17 @@ export function App() {
                     }
                   }}
                   report={setStatus}
-                  mode={(rendered, line) => {
-                    documentLine = rendered ? line : undefined;
-                    setDocumentMode(rendered);
-                  }}
+                  display={setDisplay}
                   fail={fail}
                   ready={() => {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={() => follow.follow()}
+                  follow={(action) =>
+                    action === "search"
+                      ? search.findName()
+                      : follow.follow(action)
+                  }
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                 >
@@ -1808,6 +1870,7 @@ export function App() {
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
+          unflag={(review_id) => act("unflag", { review_id })}
           undo={undo}
         />
       </Show>

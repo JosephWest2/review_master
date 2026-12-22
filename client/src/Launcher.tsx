@@ -12,17 +12,20 @@ export function Launcher(props: {
   open: (id: string) => void;
   resolve: (id: string) => void;
   undo: (id: string) => void;
+  unflag: (id: string) => void;
 }) {
   const [search, setSearch] = createSignal("");
   const [sort, setSort] = createSignal("Newest");
   const [repo, setRepo] = createSignal("");
   const [mode, setMode] = createSignal("");
+  const [flaggedOnly, setFlaggedOnly] = createSignal(false);
   const [resolved, setResolved] = createSignal(false);
   const matches = (s: string) =>
     s.toLowerCase().includes(search().toLowerCase().trim());
   function entries(items: Entry[]) {
     const selected = items.filter(
-      ({ review: r }) =>
+      ({ review: r, flagged }) =>
+        (!flaggedOnly() || flagged) &&
         (!repo() || r.scope === repo()) &&
         (!mode() || r.mode === mode()) &&
         matches(
@@ -87,6 +90,17 @@ export function Launcher(props: {
                   })}
                 </small>
               </button>
+              <Show when={entry()?.flagged}>
+                <button
+                  type="button"
+                  class="reviewFlag"
+                  aria-label={`Remove flag from ${r()?.title}`}
+                  title="Remove flag"
+                  onClick={() => props.unflag(id)}
+                >
+                  <Icon name="flag" />
+                </button>
+              </Show>
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
                   <Hold entry={value()} undo={() => props.undo(id)} />
@@ -156,6 +170,16 @@ export function Launcher(props: {
               <option value="blocking">Blocking</option>
               <option value="non_blocking">Non-blocking</option>
             </select>
+            <button
+              type="button"
+              aria-pressed={flaggedOnly()}
+              onClick={() => {
+                if (!flaggedOnly()) setResolved(true);
+                setFlaggedOnly(!flaggedOnly());
+              }}
+            >
+              <Icon name="flag" /> Flagged
+            </button>
             <Show when={repo()}>
               <button type="button" class="link" onClick={() => setRepo("")}>
                 {basename(repo())} ×
