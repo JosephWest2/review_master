@@ -614,7 +614,9 @@ impl Operation<'_> {
                 let mut attempt = 0;
                 let (read, mut entry, bytes, verified) = loop {
                     self.check()?;
-                    let Some((parent, name, stat)) = locate(&dir, path)? else {
+                    let Some((parent, name, stat)) = locate(&dir, path)
+                        .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                    else {
                         continue 'files;
                     };
                     let freeze = attempt == 2;
