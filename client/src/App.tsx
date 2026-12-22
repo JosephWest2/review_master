@@ -30,6 +30,14 @@ import {
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
+import {
+  Divider,
+  listHeight,
+  loadSizes,
+  panelWidth,
+  sizes,
+  splitWidth,
+} from "./Divider";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
 import { capture, type Exploration, loadView, type Workspace } from "./explore";
@@ -271,6 +279,16 @@ export function App() {
     },
   );
   function setting(event: Notice) {
+    const panes = sizes.filter((pane) =>
+      event.changes?.some((c) => c.key === pane.key),
+    );
+    if (panes.length) void loadSizes().catch(fail);
+    if (
+      panes.length &&
+      panes.length === event.changes?.length &&
+      event.by.startsWith("browser:")
+    )
+      return;
     if (event.changes?.some((c) => mouseKeys.includes(c.key)))
       loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
@@ -1545,7 +1563,20 @@ export function App() {
                 )}
               </Show>
             </header>
-            <div class="workspace" inert={launcher()}>
+            <div
+              class="workspace"
+              inert={launcher()}
+              style={{
+                "--panel-width": panelWidth.value()
+                  ? `${panelWidth.value()}px`
+                  : "22rem",
+                "--list-max": listHeight.value() ? "85%" : "49%",
+                "--list-height": listHeight.value()
+                  ? `${listHeight.value()}%`
+                  : "auto",
+                "--split-width": `${splitWidth.value()}%`,
+              }}
+            >
               <Show when={sidebar()}>
                 <button
                   type="button"
@@ -1602,6 +1633,11 @@ export function App() {
                     remove={remove}
                     add={() => modal("add")}
                   />
+                  <Divider
+                    size={listHeight}
+                    label="Reading list height"
+                    fail={fail}
+                  />
                 </Show>
                 <Show when={policyWarning()}>
                   <button
@@ -1629,6 +1665,13 @@ export function App() {
                   }}
                 />
               </aside>
+              <Show when={sidebar()}>
+                <Divider
+                  size={panelWidth}
+                  label="Side panel width"
+                  fail={fail}
+                />
+              </Show>
               <main>
                 <div class="readerHead">
                   <div class="toolbar">
