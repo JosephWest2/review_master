@@ -1,7 +1,5 @@
-//! Source files the index could not read. A declaration is spelled in its
-//! file, so an unread file can only change the answer for a name it spells,
-//! and only in its own language family. Go names are package scoped, so in Go
-//! the directory narrows it further.
+//! A skipped file can supply a declaration or a relationship used on the
+//! way to it. Record each dependency at the index lookup that reads it.
 use super::{File, Import, Index, resolve};
 use crate::Grammar;
 use std::{
@@ -83,6 +81,10 @@ impl Index {
     ) {
         // Kept export maps carry what unread files may change.
         self.js_exports.get_mut().unwrap().clear();
+        *self
+            .cs_cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
         let family = resolve::family(grammar);
         let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
         let unread = self.unread.entry(family).or_default();
@@ -109,8 +111,19 @@ impl Index {
             .flat_map(|line| line.split(|&c| !identifier(c)))
             // Keep the ASCII parts too: a replaced byte splits a name.
             .flat_map(|t| std::iter::once(t).chain(t.split(|&c| c >= 0x80)))
-            .filter(|t| !t.is_empty() && t.len() <= 1024)
             .filter_map(|t| std::str::from_utf8(t).ok())
+            // Keep the original spelling too. PHP accepts high bytes and
+            // JS accepts $ where other grammars split an identifier.
+            .flat_map(|t| {
+                let parts = t.split(|c| {
+                    !unicode_ident::is_xid_continue(c)
+                        && c != '$'
+                        && c != '\u{200c}'
+                        && c != '\u{200d}'
+                });
+                std::iter::once(t).chain(parts.filter(move |s| s.len() != t.len()))
+            })
+            .filter(|t| !t.is_empty() && t.len() <= 1024)
             .map(|t| (t, family == Grammar::Php));
         let mut package = HashSet::new();
         let mut add = |form: &str| {
@@ -140,6 +153,27 @@ impl Index {
         unread.whole |= total + added > MAX_NAMES;
     }
 
+    /// A qualified lookup may drop an intermediate module or type even
+    /// when the file declaring the last component was indexed.
+    pub(super) fn depends_on(&self, g: Grammar, path: &str) -> bool {
+        path.split(['.', ':', '/', '\\'])
+            .filter(|s| !s.is_empty())
+            .any(|s| self.unsure(g, s))
+    }
+
+    // Implicit imports depend on the set of package clauses in a
+    // directory. A conflicting clause can change its inferred name.
+    pub(super) fn go_unread(&self, module: &str, dir: Option<&str>) {
+        if let Some(u) = self.unread.get(&Grammar::Go) {
+            self.note(
+                u.whole
+                    || u.packages.contains_key(dir.unwrap_or(module))
+                    || dir.is_none()
+                        && u.packages.contains_key(format!("vendor/{module}").as_str()),
+            );
+        }
+    }
+
     /// Whether files of this family that the index could not read might
     /// declare `name`. PHP names are compared without case.
     pub(super) fn unsure(&self, g: Grammar, name: &str) -> bool {
@@ -151,7 +185,7 @@ impl Index {
     /// later lookups, which mark it with `note`.
     pub(super) fn spelled_unread(&self, g: Grammar, name: &str) -> bool {
         self.unread.get(&resolve::family(g)).is_some_and(|u| {
-            let name = name.strip_prefix('$').unwrap_or(name);
+            let name = name.strip_prefix(['$', '#']).unwrap_or(name);
             u.whole
                 || u.non_ascii && !name.is_ascii()
                 || u.names.contains(name)
@@ -188,6 +222,10 @@ impl Index {
             .unwrap_or("");
         self.unsure(g, name)
             || self.unsure(g, &i.name)
+            || matches!(
+                g,
+                Grammar::Java | Grammar::Python | Grammar::Php | Grammar::Rust
+            ) && self.depends_on(g, module)
             || self.unsure(g, last)
             || self.unsure(g, &last.to_lowercase())
     }

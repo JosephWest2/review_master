@@ -21,11 +21,13 @@ names in another. A file whose text says `skip: <limit>` must be skipped
 for that limit; no other file may be. To add a fixture, add a file or a directory. No Rust code
 changes.
 
-The runner also compares each multi-file fixture with each navigable file
-skipped in turn. At every identifier in the remaining files, a changed
-definition or use list must carry its own incomplete mark. This includes
-identifiers without a caret. The comparison restores deliberately skipped
-files by removing their skip markers and long padding lines.
+The runner also compares each multi-file fixture with each file skipped in
+turn, including package metadata. At every identifier, even without a caret,
+a changed definition or use list must carry its own incomplete mark. A changed
+jump or a marked outside answer fails. Append `; marked without part.cs` or
+`; clear without part.cs` to a use marker to check the mark even if the answer
+stays the same. The comparison restores deliberately skipped files by
+removing their skip markers and long padding lines.
 
 ## Markers
 
@@ -145,8 +147,8 @@ about 420,000 names) gives a 75 MB file in about 2 s.
 
 The example parses with no time limit, so a busy machine does not change its
 output. The first lines say whether the answers are complete and name each
-skipped file with the limit that skipped it. A skipped file turns the answers
-for the names it spells into lists, so the command exits with status 2.
+skipped file with the limit that skipped it. A skipped file can change answers through
+an intermediate type, alias or path, so the command exits with status 2.
 Remove the skipped files from the tree before comparing.
 
 Read every changed line and decide whether it got better or worse; the

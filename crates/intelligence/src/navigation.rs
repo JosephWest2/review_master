@@ -728,6 +728,9 @@ impl Index {
     /// Records the package that the Kotlin, Groovy or Scala source at `path`
     /// declares. Without `text`, the file went unread.
     pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
+        if text.is_none() {
+            self.add_unread(path, Grammar::Java, None);
+        }
         let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
         match text.and_then(|text| jvm::packages(text, nested)) {
             Some(packages) => self.packages.extend(packages),

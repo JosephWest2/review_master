@@ -69,7 +69,8 @@ impl Index {
         let uncertain =
             |name: &str| symbols.uncertain_names.contains(name) || methods.uncertain.contains(name);
         let declared = |name: &str, site: &Occurrence| {
-            methods.uncertain.contains(name)
+            self.unsure(Grammar::Rust, name)
+                || methods.uncertain.contains(name)
                 || f.named(name).any(|d| d.visible_at(site))
                 || self
                     .definitions

@@ -30,6 +30,16 @@ impl Index {
         if !i.implicit {
             return i.alias == name;
         }
+        // An implicit binding comes from the package declaration, which
+        // can be absent from both the name and directory indexes.
+        if self.unread.contains_key(&Grammar::Go)
+            && (i.alias == name
+                || renamed.is_some()
+                || go_assumed(&i.module) == Some(name)
+                || self.spelled_unread(Grammar::Go, name))
+        {
+            self.go_unread(&i.module, self.go_path(&i.module));
+        }
         if i.alias == name {
             if !self.go_moved.contains(name) && self.go_module.as_deref() != Some(&i.module) {
                 return true;

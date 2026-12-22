@@ -362,6 +362,8 @@ impl<'a> Sources<'a> {
         let mut work = 1 << 17;
         let mut visited = HashSet::new();
         let mut ownership = Ownership::default();
+        let mut leaves = HashSet::new();
+        let mut included = HashSet::new();
         for &(_, name) in &targets {
             ownership.selected.insert(name, Directory::Beside);
         }
@@ -489,6 +491,7 @@ impl<'a> Sources<'a> {
                     // another saved file, regardless of its suffix.
                     check(site, target.err().as_slice(), Selection::Include);
                     let target = target.ok()?;
+                    included.insert(target.1);
                     select(target, Directory::Beside);
                     Some(target.0)
                 });
@@ -507,17 +510,28 @@ impl<'a> Sources<'a> {
                 if let Some(bytes) = reader.contents(snapshot, &[path])?.pop().flatten()
                     && let Ok(text) = std::str::from_utf8(&bytes)
                     && !text.contains('\0')
-                    && let Ok(symbols) = Grammar::Rust.symbols(text, super::deadline(parse_time))
                 {
-                    record(&symbols);
-                    continue;
+                    if let Ok(symbols) = Grammar::Rust.symbols(text, super::deadline(parse_time)) {
+                        record(&symbols);
+                        continue;
+                    }
+                    // A module with no outgoing edges cannot change a
+                    // sibling's scope. An include shares the caller's scope,
+                    // so check for incoming includes after walking all paths.
+                    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                    if path.ends_with(".rs")
+                        && !words.any(|w| matches!(w, "mod" | "include" | "path"))
+                    {
+                        leaves.insert(path);
+                        continue;
+                    }
                 }
             }
             // Unlike an absent path, a saved source we could not inspect
             // can contain an arbitrary chain of includes across packages.
             return Ok(RustIncludes::uncertain_side());
         }
-        if path_bytes == 0 || work == 0 {
+        if path_bytes == 0 || work == 0 || !leaves.is_disjoint(&included) {
             return Ok(RustIncludes::uncertain_side());
         }
         ownership.apply(cargo, targets, unseen, &mut includes);

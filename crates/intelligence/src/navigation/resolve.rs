@@ -311,6 +311,11 @@ impl Index {
         file: &'a File,
         name: &'n str,
     ) -> impl Iterator<Item = Hit<'a>> + use<'a, 'n> {
+        // Type hints, bases and receiver types can differ from the name
+        // under the pointer. Go checks these in their package directory.
+        if file.symbols.grammar != Grammar::Go {
+            self.unsure(file.symbols.grammar, name);
+        }
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
@@ -345,6 +350,50 @@ impl Index {
     }
 
     pub(super) fn resolve<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        expand: Expansion<'a, '_>,
+    ) -> Answer<'a> {
+        let g = f.symbols.grammar;
+        if !self.unread.contains_key(&family(g)) {
+            return self.resolve_known(f, n, expand);
+        }
+        // Collect each nested lookup separately. Its caller inherits the
+        // doubt but cannot turn a partial answer back into a jump.
+        let (result, touched) = unread::noting(|| self.resolve_known(f, n, expand));
+        if touched {
+            self.note(true);
+            match result {
+                Answer::Jump { target, .. } => {
+                    return Answer::Matches {
+                        badge: Badge::BestMatches,
+                        targets: vec![target],
+                        truncated: false,
+                    };
+                }
+                Answer::Outside { .. } => return Answer::None,
+                _ => {}
+            }
+        }
+        // Ranking is a fallback. A missing edge can change which rule
+        // succeeds before ranking, even if it changes no candidate.
+        if matches!(
+            result,
+            Answer::None
+                | Answer::NameOnly
+                | Answer::Candidates { .. }
+                | Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+        ) {
+            self.unread_family(g);
+        }
+        result
+    }
+
+    fn resolve_known<'a>(
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
@@ -1043,6 +1092,7 @@ impl Index {
             let base = base.trim_start_matches('\\');
             rest.map_or(base.to_owned(), |rest| format!("{base}\\{rest}"))
         };
+        self.depends_on(Grammar::Php, &namespace);
         let hits = (self.candidates(f, &n.name))
             .filter(|(other, d)| {
                 other.symbols.package == namespace

@@ -52,6 +52,7 @@ struct Check {
     entry: String,
     want: Vec<Want>,
     gets: Option<Vec<Want>>,
+    skip: Option<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -107,7 +108,7 @@ fn main() -> ExitCode {
         }
         let fixture = read_fixture(&name, &path);
         let now = Instant::now();
-        check_skips(&name, fixture.files.clone(), &mut report);
+        check_skips(&name, fixture.files.clone(), &fixture.checks, &mut report);
         skip_time += now.elapsed();
         run(&mut report, fixture);
     }
@@ -275,6 +276,19 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                 }
                 continue;
             }
+            let (instruction, skip) =
+                if let Some((want, path)) = instruction.split_once("; marked without ") {
+                    (want, Some((path, true)))
+                } else if let Some((want, path)) = instruction.split_once("; clear without ") {
+                    (want, Some((path, false)))
+                } else {
+                    (instruction, None)
+                };
+            if let Some((path, _)) = skip
+                && (path == file || !files.iter().any(|(p, _)| p == path))
+            {
+                fixture.errors.push(format!("{at}: cannot skip {path}"));
+            }
             let (want, gets) = match instruction.split_once(KNOWN) {
                 Some((want, gets)) => (want, Some(gets)),
                 None => (instruction, None),
@@ -301,6 +315,7 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                     entry: String::new(),
                     want,
                     gets,
+                    skip: skip.map(|(path, flag)| (path.to_owned(), flag)),
                 }),
                 (Err(e), _) | (_, Err(e)) => fixture.errors.push(format!("{at}: {e}")),
             }
@@ -758,7 +773,12 @@ fn check_the_harness() -> Result<(), String> {
 
 // An unmarked answer must survive rebuilding with any one file skipped.
 // Compare every identifier, including names without a fixture marker.
-fn check_skips(name: &str, mut files: Vec<(String, String)>, report: &mut Report) {
+fn check_skips(
+    name: &str,
+    mut files: Vec<(String, String)>,
+    checks: &[Check],
+    report: &mut Report,
+) {
     if files.len() < 2 {
         return;
     }
@@ -796,38 +816,83 @@ fn check_skips(name: &str, mut files: Vec<(String, String)>, report: &mut Report
     let index = |skip: Option<usize>| {
         if snapshot {
             let mut copy = files.clone();
-            if let Some(k) = skip {
+            if let Some(k) = skip
+                && sources.iter().any(|&(j, _)| j == k)
+            {
                 copy[k].1.push_str("\n// skip: file or line too long\n// ");
                 copy[k].1.push_str(&"x".repeat(16500));
+            } else if let Some(k) = skip {
+                // Metadata (including Kotlin packages) has a byte limit,
+                // not the source parser's line limit.
+                copy[k].1.push_str(&" ".repeat((1 << 20) + 1));
             }
             return build(&copy).unwrap();
         }
         let mut index = Index::default();
         for (k, symbols) in &sources {
-            let (path, text) = &files[*k];
-            if Some(*k) == skip {
-                index.add_unread(path, symbols.grammar(), Some(text.as_bytes()));
-            } else {
-                index.insert(path.clone(), symbols.clone(), false);
+            if Some(*k) != skip {
+                index.insert(files[*k].0.clone(), symbols.clone(), false);
             }
+        }
+        if let Some(k) = skip {
+            let (path, text) = &files[k];
+            let grammar = sources[k].1.grammar();
+            // A link page may have warmed the using cache before the
+            // skipped file arrived, or while the whole side was pending.
+            let warm = |index: &Index| {
+                if grammar == Grammar::CSharp {
+                    for (file, _) in &files {
+                        index.links(file).for_each(drop);
+                    }
+                }
+            };
+            warm(&index);
+            index.add_unread(path, grammar, Some(text.as_bytes()));
+            index.incomplete = true;
+            warm(&index);
+            index.incomplete = false;
         }
         index
     };
     let full = index(None);
-    for &(k, _) in &sources {
+    for k in 0..files.len() {
         let partial = index(Some(k));
+        for check in checks {
+            if let Some((skip, expected)) = &check.skip
+                && skip == &files[k].0
+            {
+                let (path, l, c) = (&check.file, check.line, check.column);
+                let marked = partial.unsure_at(path, l, c);
+                let link = partial.links(path).find(|link| {
+                    link.span.line == l
+                        && (link.span.columns[0]..=link.span.columns[1]).contains(&c)
+                });
+                if marked != *expected || link.is_none_or(|link| link.incomplete != *expected) {
+                    report.failures.push(format!(
+                        "{name} skipping {skip} at {path}:{l}:{c}: expected incomplete = {expected}"
+                    ));
+                }
+            }
+        }
         for (path, _) in &files {
             if path == &files[k].0 {
                 continue;
             }
-            for id in full.identifiers(path, 0) {
-                let span = id.span();
+            for (link, skipped) in full.links(path).zip(partial.links(path)) {
+                let span = link.span;
                 let (l, c) = (span.line, span.columns[0]);
                 let point = || format!("{name} skipping {} at {path}:{l}:{c}", files[k].0);
                 let before = full.lookup(path, l, c);
                 let after = partial.lookup(path, l, c);
                 let marked = partial.unsure_at(path, l, c);
-                if format!("{before:?}") != format!("{after:?}") && !marked {
+                let wrong = |before: &Answer, after: &Answer, marked: bool| {
+                    marked && matches!(after, Answer::Outside { .. })
+                        || (!marked || matches!(after, Answer::Jump { .. }))
+                            && format!("{before:?}") != format!("{after:?}")
+                };
+                if wrong(&before, &after, marked)
+                    || wrong(&link.answer, &skipped.answer, skipped.incomplete)
+                {
                     report
                         .failures
                         .push(format!("{}: {before:?} became {after:?}", point()));
@@ -848,6 +913,7 @@ fn skip_regressions(report: &mut Report) {
         check_skips(
             "regression",
             files.iter().map(|&(p, t)| (p.into(), t.into())).collect(),
+            &[],
             report,
         )
     };

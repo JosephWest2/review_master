@@ -129,6 +129,7 @@ impl Index {
         expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         if plain(receiver) {
+            self.depends_on(Grammar::Java, receiver);
             let mut hits = self.java_named(f, n, &format!("{receiver}.{}", n.name));
             let (head, rest) = receiver.split_once('.').unwrap_or((receiver, ""));
             if hits.is_empty() {
@@ -326,6 +327,7 @@ impl Index {
             );
             let supertypes = o.symbols.java_derived.iter().find(|(r, _)| r == range);
             for s in supertypes.into_iter().flat_map(|(_, s)| s) {
+                self.depends_on(Grammar::Java, s);
                 let types = match self.java_type(o, range.start, s) {
                     TypeRef::Found(t, d) => vec![(t, d)],
                     TypeRef::Outside(_) => vec![],

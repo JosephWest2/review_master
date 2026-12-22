@@ -37,4 +37,5 @@ tree-sitter-proto = "0.6"
 # 0.3.0 does not build: its package omits the queries its source includes.
 tree-sitter-graphql = "=0.2.1"
 tree-sitter-ini = "1.4"
+unicode-ident = "1"
 unicode-normalization = "0.1"

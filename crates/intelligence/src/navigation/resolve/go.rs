@@ -28,9 +28,12 @@ impl Index {
         // Another package's struct field is exported, so a lower-case key
         // in the literal of a type the index does not see is a map key, as
         // in `http.Header{key: v}`.
-        let unseen = || match name.starts_with(char::is_uppercase) {
-            true => Key::Struct(None),
-            false => Key::Value,
+        let unseen = || {
+            self.unread_family(Grammar::Go);
+            match name.starts_with(char::is_uppercase) {
+                true => Key::Struct(None),
+                false => Key::Value,
+            }
         };
         let (t, dir) = match base.split_once('.') {
             Some((alias, t)) => {
@@ -45,6 +48,7 @@ impl Index {
             }
             None => (base, None),
         };
+        self.unsure_in_package(dir.unwrap_or_else(|| directory(&f.path)), t);
         let here = |o: &File| dir.map_or(package(f, o), |d| directory(&o.path) == d);
         let fields = || -> Vec<_> {
             self.candidates(f, name)

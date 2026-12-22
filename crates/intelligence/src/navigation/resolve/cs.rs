@@ -20,6 +20,12 @@ impl<'a> Site<'a> {
         namespace: &str,
     ) -> impl Iterator<Item = (&'a File, &'a Import)> + Clone {
         let facts = &self.file.symbols.csharp;
+        // A global directive can import a whole namespace without ever
+        // naming the use. Its absence is evidence too.
+        index.note(
+            index.spelled_unread(Grammar::CSharp, "global")
+                && index.spelled_unread(Grammar::CSharp, "using"),
+        );
         let globals = index.globals.get(namespace).into_iter().flatten();
         self.file
             .symbols
@@ -55,6 +61,7 @@ fn tally(_kind: usize) {
 // took and whether it raised doubt, so that replaying it changes no answer.
 struct Kept<T> {
     value: T,
+    unread: bool,
     work: usize,
     uncertain: bool,
 }
@@ -419,6 +426,7 @@ impl<'a> Lookup<'a> {
             }
         }
         let index = self.index;
+        index.unsure(Grammar::CSharp, name);
         let declared = (index.cs_declared.get(name)).and_then(|s| s.get(&Index::cs_key(scope)));
         let hits: Vec<_> = (declared.into_iter().flatten())
             .filter_map(|&(id, j)| {
@@ -505,6 +513,15 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    fn derived(&self, scope: &Scope) -> bool {
+        self.index.cs_derived.contains(scope)
+            || scope
+                .owner
+                .rsplit('.')
+                .next()
+                .is_some_and(|owner| self.index.unsure(Grammar::CSharp, component(owner).0))
+    }
+
     fn member(
         &mut self,
         site: Site<'a>,
@@ -526,7 +543,7 @@ impl<'a> Lookup<'a> {
             // Even a direct hit may not apply to the arguments or delegate.
             // Without tracing base chains any other type could supply a method.
             if (role == Role::Call || hits.iter().any(|(_, d)| d.kind == Kind::Method))
-                && self.index.cs_derived.contains(scope)
+                && self.derived(scope)
                 && self.index.candidates(site.file, name).any(|(other, d)| {
                     d.kind == Kind::Method
                         && d.owner.as_deref() != Some(name)
@@ -555,7 +572,7 @@ impl<'a> Lookup<'a> {
             }
             // An inherited member would win before we leave this type.
             // We don't resolve base chains, so keep possible members in the list.
-            if self.index.cs_derived.contains(scope)
+            if self.derived(scope)
                 && self
                     .index
                     .cs_inherited(site.file, name, count, role)
@@ -730,13 +747,15 @@ impl<'a> Lookup<'a> {
             && let Some(known) = map(&mut lock()).get(&key)
             && self.remaining >= known.work
         {
+            self.index.note(known.unread);
             self.remaining -= known.work;
             self.uncertain = known.uncertain;
             return known.value.clone();
         }
         let (before, doubt) = (self.remaining, self.uncertain);
-        let value = compute(self);
-        if !doubt && self.remaining != 0 {
+        let (value, unread) = unread::noting(|| compute(self));
+        self.index.note(unread);
+        if !doubt && self.remaining != 0 && !self.index.incomplete {
             let work = before - self.remaining;
             let uncertain = self.uncertain;
             let mut cache = lock();
@@ -749,6 +768,7 @@ impl<'a> Lookup<'a> {
                 key,
                 Kept {
                     value,
+                    unread,
                     work,
                     uncertain,
                 },

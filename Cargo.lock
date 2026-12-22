@@ -1907,6 +1907,7 @@ dependencies = [
  "tree-sitter-typescript",
  "tree-sitter-xml",
  "tree-sitter-yaml",
+ "unicode-ident",
  "unicode-normalization",
 ]
 

@@ -1046,6 +1046,16 @@ impl Blobs {
                     let name = path.rsplit('/').next().unwrap();
                     // A module directory is named by a Rust identifier.
                     linked_paths |= linked && !name.contains('.');
+                    // Without the manifest there is no reliable mapping
+                    // from import names to the packages on this side.
+                    if regular && (path == "go.mod" || cargo_file(path)) {
+                        let grammar = if path == "go.mod" {
+                            Grammar::Go
+                        } else {
+                            Grammar::Rust
+                        };
+                        index.write().unwrap().add_unread(path, grammar, None);
+                    }
                     if regular && jvm_source(path) {
                         index.write().unwrap().add_jvm_packages(path, None);
                     }
@@ -1205,6 +1215,15 @@ impl Blobs {
                 .unwrap()
                 .add_unread(path, grammar, bytes.as_deref());
         }
+        // A skipped source may be the only caller of an included file.
+        // It has no parsed edges to put it on the normal work list.
+        sources.callers.extend(
+            stats
+                .skipped_paths
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .filter(|path| Grammar::detect(path, "") == Some(Grammar::Rust)),
+        );
         cargo.check_configs(reader, snapshot, &cancel)?;
         let includes =
             sources.collect(reader, snapshot, index, &cargo, &cancel, self.parse_time)?;
