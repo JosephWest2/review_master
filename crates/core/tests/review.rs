@@ -311,6 +311,7 @@ async fn comment(db: &Store, id: Id) -> Id {
         json!("session.rs 61-64"),
         "Delete it".into(),
         true,
+        false,
     )
     .await
     .unwrap()
@@ -570,6 +571,69 @@ async fn two_revisions_step_by_step() {
     assert_eq!(old.threads[0].anchor.summary, "session.rs 61-64");
     assert!(!old.threads[0].outdated);
     assert_eq!(old.response.unwrap().option.id, "approve");
+}
+
+#[tokio::test]
+async fn push_skips_held_comments_and_only_the_claimant_answers() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    let target = Target::Review {
+        review: id,
+        revision: 1,
+    };
+    assert!(
+        db.comment(target.clone(), json!("line"), "".into(), false, false)
+            .await
+            .is_err()
+    );
+    db.hold_comments(id, true).await.unwrap();
+    let first = comment(&db, id).await;
+    db.human_reply(first, "Second".into(), false).await.unwrap();
+    let thread = db
+        .comment(target, json!("line"), "".into(), false, true)
+        .await
+        .unwrap();
+    let third = comment(&db, id).await;
+    let view = db.view(id, None).await.unwrap();
+    assert!(view.entry.hold_comments);
+    assert_eq!(view.held_comments, 3);
+    assert_eq!(view.entry.review.status, Status::Pending);
+    assert!(view.entry.review.response.is_none());
+    assert_eq!(db.threads(id).await.unwrap().len(), 1);
+    let pushes = poll(&db, id, Until::Push).await;
+    assert_eq!(names(&pushes), ["thread.created"]);
+    assert_eq!(pushes.events[0].data["thread"]["comments"][0]["push"], true);
+    assert_eq!(
+        names(&poll(&db, id, Until::Actionable).await),
+        ["thread.created"]
+    );
+    let answer = |claim| Reply {
+        thread,
+        claim,
+        body: Some("Answer".into()),
+        ..Default::default()
+    };
+    assert!(db.reply("a".into(), None, answer(false)).await.is_err());
+    db.reply("a".into(), None, answer(true)).await.unwrap();
+    assert!(db.reply("b".into(), None, answer(true)).await.is_err());
+    db.publish(id).await.unwrap();
+    let all = poll(&db, id, Until::Actionable).await;
+    let published = &all.events[all.events.len() - 3..];
+    assert_eq!(published[0].data["thread"]["id"], thread_id::format(first));
+    assert_eq!(published[1].data["comment"]["body"], "Second");
+    assert_eq!(published[2].data["thread"]["id"], thread_id::format(third));
+    assert!(
+        db.wait(
+            "b".into(),
+            Watch::Reviews(vec![id]),
+            pushes.cursor,
+            Until::Push,
+            Duration::ZERO
+        )
+        .await
+        .unwrap()
+        .timed_out
+    );
 }
 
 #[tokio::test]
@@ -1192,6 +1256,7 @@ async fn standalone_claims_lapse_after_inactivity_and_replies_are_atomic() {
             json!("paragraph"),
             "Why?".into(),
             false,
+            false,
         )
         .await
         .unwrap();
@@ -1760,7 +1825,8 @@ async fn invalid_kind_data_and_options_are_rejected_without_events() {
             },
             Value::Null,
             "bad".into(),
-            false
+            false,
+            false,
         )
         .await
         .is_err()
@@ -1928,6 +1994,7 @@ async fn surviving_anchors_move_and_only_changed_addressed_threads_auto_resolve(
             },
             json!("survives"),
             "Read".into(),
+            false,
             false,
         )
         .await
@@ -2155,7 +2222,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        4
+        5
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
@@ -2163,7 +2230,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:4 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:5 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
@@ -2190,6 +2257,7 @@ async fn old_revision_comments_and_undo_preserve_the_latest() {
         },
         json!("survives"),
         "Earlier".into(),
+        false,
         false,
     )
     .await
@@ -2714,10 +2782,10 @@ async fn json_for_each_event_and_stored_document() {
             "id":"th_1","scope":"example","kind":"sample","review":"rv_1","revision":1,
            "state":"open","addressed_in":null,"claimed_by":null,
             "original":anchor,"anchor":anchor,"outdated":false,
-            "comments":[{"by":"human","assistant_drafted":true,"body":"Delete it","at":0,"draft":false}]}}),
+            "comments":[{"by":"human","assistant_drafted":true,"body":"Delete it","at":0,"draft":false,"push":false}]}}),
         json!({"type":"thread.claimed","by":"agent","session":"s","thread":"th_1","claimed_by":"s"}),
         json!({"type":"comment.added","by":"agent","session":"s","thread":"th_1",
-            "comment":{"by":"agent","session":"s","body":"fixed","at":0,"draft":false}}),
+            "comment":{"by":"agent","session":"s","body":"fixed","at":0,"draft":false,"push":false}}),
         json!({"type":"thread.state_changed","by":"agent","session":"s","thread":"th_1","state":"addressed","revision":null}),
         json!({"type":"review.mode_changed","by":"human","mode":"non_blocking"}),
         json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes":"fix","carried":[],"moved":[]}),
@@ -3956,6 +4024,7 @@ async fn version_one_upgrade_keeps_curated_items_checks_and_keyed_receipts() {
         r#"
         PRAGMA journal_mode=DELETE;
         DROP TABLE reading_lists;
+        ALTER TABLE comments DROP COLUMN push;
         ALTER TABLE threads DROP COLUMN state_session;
         ALTER TABLE threads RENAME COLUMN legacy_intent TO intent;
         PRAGMA user_version=1;
@@ -5069,7 +5138,8 @@ async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_rep
     // Version 3 stored neither the release flag nor the current state's session.
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
-        "ALTER TABLE threads DROP COLUMN state_session;
+        "ALTER TABLE comments DROP COLUMN push;
+        ALTER TABLE threads DROP COLUMN state_session;
          UPDATE calls SET input=json_remove(input,'$.release'), result=json_remove(result,'$.state_session')
          WHERE tool='reply_to_thread';
          PRAGMA user_version=3;"
@@ -5078,6 +5148,8 @@ async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_rep
 
     let db = clock.open(file.path()).await;
     let threads = db.threads(id).await.unwrap();
+    assert!(!threads[0].comments[0].push);
+    assert!(poll(&db, id, Until::Push).await.timed_out);
     assert_eq!(threads[0].state_session.as_deref(), Some("author"));
     assert_eq!(threads[1].state_session, None);
     let replay = db
@@ -5113,6 +5185,7 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         r#"
+        ALTER TABLE comments DROP COLUMN push;
         ALTER TABLE threads DROP COLUMN state_session;
         ALTER TABLE threads DROP COLUMN legacy_intent;
         ALTER TABLE threads ADD COLUMN intent TEXT NOT NULL DEFAULT '"question"';

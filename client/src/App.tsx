@@ -90,6 +90,24 @@ export function App() {
   const [launcher, setLauncher] = createSignal(
     !link().review_id && !link().exploration_id,
   );
+  let seen = sessionStorage.getItem("rvw.launcher") ?? "0";
+  let cursor = "";
+  const [arrivals, setArrivals] = createSignal(0);
+  function rememberSeen(position: string) {
+    seen = position;
+    try {
+      sessionStorage.setItem("rvw.launcher", position);
+    } catch {
+      // This window still tracks arrivals when storage is full.
+    }
+  }
+  function seenLauncher() {
+    if (!launcher() || !document.hasFocus() || document.hidden || !cursor)
+      return;
+    rememberSeen(cursor);
+    setArrivals(0);
+  }
+  createEffect(seenLauncher);
   const narrow = window.matchMedia("(max-width: 57rem)");
   let compact = narrow.matches;
   const [sidebar, setSidebar] = createSignal(!compact);
@@ -271,6 +289,32 @@ export function App() {
       };
     }
   }
+  // Only a response sent from this reader should take it back to the launcher.
+  const deliveryKey = "rvw.awaitingDelivery";
+  let awaitingDelivery = sessionStorage.getItem(deliveryKey);
+  // A newly opened tab can inherit a copy of its opener’s session storage.
+  const [pageLoad] = performance.getEntriesByType(
+    "navigation",
+  ) as PerformanceNavigationTiming[];
+  if (awaitingDelivery && pageLoad?.type !== "reload") trackDelivery(null);
+  function trackDelivery(answer: string | null) {
+    awaitingDelivery = answer;
+    try {
+      if (answer) sessionStorage.setItem(deliveryKey, answer);
+      else sessionStorage.removeItem(deliveryKey);
+    } catch {
+      // A full storage area still allows navigation in this document.
+    }
+  }
+  function completed(entry: Entry | undefined) {
+    if (!awaitingDelivery) return false;
+    const review = entry?.review;
+    const same =
+      review && awaitingDelivery === `${review.id}/${review.latest_revision}`;
+    if (same && entry?.held) return false;
+    trackDelivery(null);
+    return !!same && review.status === "responded" && !!review.response;
+  }
   let latestRefresh: Promise<void>;
   function refresh() {
     latestRefresh = loadState(++refreshId);
@@ -278,11 +322,17 @@ export function App() {
   }
   async function loadState(id: number): Promise<void> {
     const shown = place();
+    const after = seen;
     const [next, updated] = await Promise.all([
-      request<Inbox>("inbox"),
+      request<Inbox & { cursor: string; arrivals: number }>("inbox", { after }),
       shown ? loadView(shown) : undefined,
     ]);
     if (refreshId !== id) return latestRefresh;
+    // The launcher may have been opened and closed during this request.
+    if (after !== seen) return refresh();
+    cursor = next.cursor;
+    if (!next.arrivals && cursor !== seen) rememberSeen(cursor);
+    setArrivals(next.arrivals);
     if (initialized)
       for (const item of next.queue) {
         const r = item.review;
@@ -303,6 +353,7 @@ export function App() {
       }
     initialized = true;
     setInbox(next);
+    seenLauncher();
     if (
       updated &&
       shown?.exploration_id === place()?.exploration_id &&
@@ -318,6 +369,7 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
+      if (completed(updated.view.entry)) setLauncher(true);
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -503,7 +555,13 @@ export function App() {
         here &&
         scope() === data.entry?.review.scope;
       let keepFile: Place | undefined;
-      if (enteringReview && !route.target && here.target) {
+      if (
+        enteringReview &&
+        !launcher() &&
+        !route.item &&
+        !route.target &&
+        here.target
+      ) {
         const target = { path: here.target.path };
         try {
           await openRows(
@@ -531,7 +589,10 @@ export function App() {
       const revision = data.revision;
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
-        : revision.items[0];
+        : route.review_id && !route.target
+          ? (revision.items.find((item) => !checked(data.checks, item)) ??
+            revision.items[0])
+          : revision.items[0];
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
       const next: Place =
@@ -585,7 +646,7 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         setPlace(next);
-        setLauncher(false);
+        setLauncher(completed(data.entry));
         setSummary(false);
         closePanel();
       });
@@ -916,6 +977,50 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  const [editorPath, setEditorPath] = createSignal<string>();
+  const [editorReason, setEditorReason] = createSignal("Select a file first");
+  createEffect(() => {
+    const file = editorPath();
+    setEditorReason(
+      file ? "Checking the working tree…" : "Select a file first",
+    );
+    if (!file) return;
+    const input = { ...snapshot(), path: file };
+    const controller = new AbortController();
+    const check = () => {
+      request<boolean>("editor_status", input, controller.signal)
+        .then((available) => {
+          if (!controller.signal.aborted)
+            setEditorReason(
+              available
+                ? ""
+                : "No regular file at this path in the working tree",
+            );
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) setEditorReason(String(error));
+        });
+    };
+    check();
+    window.addEventListener("focus", check);
+    onCleanup(() => {
+      controller.abort();
+      window.removeEventListener("focus", check);
+    });
+  });
+  let documentLine: (() => number | undefined) | undefined;
+  function openEditor() {
+    const v = viewer();
+    const position = v?.position();
+    const line =
+      v?.target()?.cell.line ??
+      position?.active?.line ??
+      position?.line ??
+      documentLine?.();
+    request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
+      fail,
+    );
+  }
   function commands(): Command[] {
     const compareOn = compared();
     return [
@@ -971,6 +1076,12 @@ export function App() {
           if (item) check(item, true, true);
         },
         enabled: !!current(),
+      },
+      {
+        name: "Open in editor",
+        key: "o",
+        run: openEditor,
+        enabled: !editorReason(),
       },
       { name: "Reveal file", key: "e", run: () => reveal() },
       { name: "Filter files", key: "Shift-e", run: () => reveal(true) },
@@ -1042,7 +1153,7 @@ export function App() {
       { name: "Focus code", key: "Escape", run: () => viewer()?.focus() },
       { name: "Back", key: "Alt-ArrowLeft", run: () => history.back() },
       { name: "Forward", key: "Alt-ArrowRight", run: () => history.forward() },
-      ...["?", "p", "Ctrl-Shift-p"].map((key) => ({
+      ...["?", "Ctrl-Shift-p"].map((key) => ({
         name: "Commands and keys",
         key,
         run: () => modal("commands"),
@@ -1108,6 +1219,8 @@ export function App() {
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
+    window.addEventListener("focus", seenLauncher);
+    document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
     stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
       refreshIndexes(viewer(), !repo || repo === scope());
@@ -1121,6 +1234,8 @@ export function App() {
       window.removeEventListener("keydown", resize, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
+      window.removeEventListener("focus", seenLauncher);
+      document.removeEventListener("visibilitychange", seenLauncher);
     });
   });
   const undo = (review_id: string) => act("undo_response", { review_id });
@@ -1152,9 +1267,17 @@ export function App() {
                 type="button"
                 class="brand btn"
                 aria-label="Launcher"
+                aria-description={
+                  arrivals()
+                    ? `${arrivals()} new ${arrivals() === 1 ? "review" : "reviews"}`
+                    : undefined
+                }
                 onClick={() => setLauncher(true)}
               >
-                rvw <Icon name="down" />
+                rvw
+                <Show when={arrivals()} fallback={<Icon name="down" />}>
+                  <span class="arrivals">{arrivals()}</span>
+                </Show>
               </button>
               <h1 class="cut" title={rev()?.title}>
                 {rev()?.title}
@@ -1431,6 +1554,17 @@ export function App() {
                   </Show>
                   <button
                     type="button"
+                    aria-label="Open in editor"
+                    title={
+                      editorReason() || "Open working-tree file in editor (O)"
+                    }
+                    disabled={!!editorReason()}
+                    onClick={openEditor}
+                  >
+                    <Icon name="editor" />
+                  </button>
+                  <button
+                    type="button"
                     aria-label="Wrap lines"
                     title="Wrap lines"
                     aria-pressed={wrap()}
@@ -1483,6 +1617,7 @@ export function App() {
                   input={input()}
                   wrap={wrap()}
                   rendered={rendered()}
+                  editorPath={setEditorPath}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the
@@ -1502,7 +1637,10 @@ export function App() {
                     }
                   }}
                   report={setStatus}
-                  mode={setDocumentMode}
+                  mode={(rendered, line) => {
+                    documentLine = rendered ? line : undefined;
+                    setDocumentMode(rendered);
+                  }}
                   fail={fail}
                   ready={() => {
                     setReady(true);
@@ -1567,7 +1705,15 @@ export function App() {
                   view={data() as View}
                   option={choice()}
                   close={closePanel}
-                  sent={() => {
+                  sent={(submitted) => {
+                    if (
+                      submitted.entry.review.id !== review()?.id ||
+                      submitted.revision.revision !== num()
+                    )
+                      return;
+                    trackDelivery(
+                      `${submitted.entry.review.id}/${submitted.revision.revision}`,
+                    );
                     closePanel();
                     refresh().catch(fail);
                   }}

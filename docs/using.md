@@ -1,7 +1,7 @@
 # Using Review Master
 
-What you can do today, by area. `?` in the app lists every command and its key; the few named
-here get you started. Work that is decided but not built is in [planned.md](planned.md).
+Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
+started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -29,6 +29,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## The launcher, queue and history
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
+- **rvw** counts new reviews since you last viewed the launcher in this window. Open the
+  launcher to clear the count. New revisions of existing reviews don’t add to it.
+  The count starts at zero the first time this window reads the launcher list from a store.
 - `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
   asked and from which session.
@@ -48,6 +51,8 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   agents can change the mode too.
 - The reading list keeps the author's sections and order. Each item shows its file, ranges, check
   and open threads, and its note above the code; the header counts what you have read.
+  Reopen a review from the launcher to go to the first unchecked item. If all or none are checked,
+  you start at the top. A link to a specific item still takes you there.
 - `x` checks the item off and moves to the next, and the eye hides checked items. A check means
   "read", not a verdict; the agent sees only counts.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
@@ -57,7 +62,10 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   on, every item needs a check first. You can always close without answering, or ask a coding
   agent to answer for you; the summary shows which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
-  its note and any held comments reach agents together.
+  its note and any held comments reach agents together. When your answer completes the review,
+  the launcher opens in the window where you answered, even if you reload or move around
+  the review during the undo window. If you undo, switch reviews or answer an older revision,
+  you stay in the reader.
 - *Revision* chooses the submission to read; a newer one arrives as a notice, and you can still
   answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
@@ -71,10 +79,21 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
-  reviews waiting on the repository and any repository reading list.
+  reviews waiting on the repository and any repository reading list. Opening a waiting review
+  here keeps your place if the file exists in the review.
 - A comparison shows the whole file with changes inline. By default, red underlines mark removed
   words and green underlines mark additions. You can split the view, show changes only, or
   wrap lines. Reviews open in `viewer.default_layout`.
+- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+  a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
+  regular file at that path with no symlinks. The system opener gets just the path.
+  To jump to the line under the pointer or the active line, set an editor command, for example
+  `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
+  except for those two substitutions. In rendered Markdown the line is the start of the last
+  pointed block still visible, otherwise the first item or row starting in view. A paragraph
+  or code fence that fills the screen uses its first source line. The line defaults to 1
+  and the path is appended if omitted.
+  `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
@@ -124,6 +143,10 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 - Find a file by fuzzy name, changed files first, or go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+- A chain of single directories such as `main/java/org/messaging` opens and closes as one row.
+  Scroll sideways in Files or the reading list, or pause over a cut-off name to see its full path.
+- Click *Filter* or press `Shift+E` to open the file filters. Click *Filter* again or press
+  `Esc` in a field to close them without clearing them.
 - *Filter* narrows the tree by Include and Exclude (regular expressions on the path), Contains
   and Lacks (text in the file) and, in a comparison, Changed only.
 - The location list shows definitions, uses, search results and agents' lists without moving the
@@ -132,11 +155,21 @@ here get you started. Work that is decided but not built is in [planned.md](plan
 ## Commenting
 
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
-- Press Esc to close a comment or reply and keep the draft in this tab. Click its marker to
-  resume. With no text selected, `c` resumes the only draft marked on that side of the line,
-  including a reply or a comment on selected text. If several drafts share a marker, click it
-  to cycle through them. A new selection opens a comment for that selection.
-- Posting or holding the comment clears the draft. To discard it, erase the text and press Esc.
+- In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
+  file, side and lines. Check the location at the top of the editor before sending.
+- In a review, `p` opens the same box for the code with **Push** checked. A new comment with
+  `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
+  lines that map back to the submitted review.
+- Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
+  selection, `c` resumes the only draft marked on that side of the line, including a reply or
+  a comment on selected text. If several drafts share a marker, click it to cycle through them.
+  A new selection targets that selection. `p` leaves replies and held comments alone. If the
+  exact line or selection already has a comment draft, either key keeps its saved toggle.
+- Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
+- **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
+  even while you hold other comments. The discussion stays open for the reply. Ask a coding
+  agent to listen for pushes on this review. If none is listening, the next listener can still
+  see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
