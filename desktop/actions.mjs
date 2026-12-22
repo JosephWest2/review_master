@@ -103,7 +103,7 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
     timeout: 10000,
   });
   wait.child.stdout.once("data", () => wait.child.stdin.end());
-  wait.child.stdin.write(JSON.stringify(toolCall("wait_for_feedback", args)) + "\n");
+  wait.child.stdin.write(`${JSON.stringify(toolCall("wait_for_feedback", args))}\n`);
   const { result } = JSON.parse((await wait).stdout);
   assert.equal(result.isError, false, JSON.stringify(result));
   assert.deepEqual(result.structuredContent.events, events);
@@ -116,8 +116,8 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
     assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
   }
   assert.deepEqual(labels, Array(3).fill(`${path} · base line 1 · 1–8`));
-  const ordinary = agent("wait", { reviews: [review_id] }).events
-    .filter((e) => e.type === "thread.created")
+  const ordinary = agent("wait", { reviews: [review_id] })
+    .events.filter((e) => e.type === "thread.created")
     .at(-1).thread;
   assert.equal(ordinary.revision, 1);
   assert.deepEqual(ordinary.original.data, data);
