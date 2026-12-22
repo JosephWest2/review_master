@@ -85,7 +85,7 @@ export function Respond(props: {
   view: View;
   option?: Choice;
   close: () => void;
-  sent: () => void;
+  sent: (submitted: View) => void;
 }) {
   const [choice, setChoice] = createSignal(props.option);
   const [error, setError] = createSignal("");
@@ -98,6 +98,7 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
+  const [flag, setFlag] = createSignal(false);
   function key(e: KeyboardEvent) {
     if (e.isComposing || e.target === note || !/^\d$/.test(e.key)) return;
     const option = props.view.revision.options[Number(e.key) - 1];
@@ -115,14 +116,16 @@ export function Respond(props: {
     if (!option || busy()) return;
     setBusy(true);
     try {
+      const submitted = props.view;
       await request("respond", {
-        review_id: props.view.entry.review.id,
-        revision: props.view.revision.revision,
+        review_id: submitted.entry.review.id,
+        revision: submitted.revision.revision,
         option: option.id,
         displayed: option,
         note: note.value || null,
+        flag: flag(),
       });
-      props.sent();
+      props.sent(submitted);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -176,6 +179,15 @@ export function Respond(props: {
         <label>
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
+        </label>
+        <label class="flex">
+          <input
+            type="checkbox"
+            checked={flag() || props.view.entry.flagged}
+            onChange={(e) => setFlag(e.currentTarget.checked)}
+            disabled={props.view.entry.flagged}
+          />
+          Flag this review
         </label>
         <Show when={props.view.held_comments > 0}>
           <small>

@@ -531,6 +531,10 @@ impl Api {
                     core::Watch::Scope(scope)
                 };
                 let until = match v["until"].as_str() {
+                    Some("push") if matches!(watch, core::Watch::Scope(_)) => {
+                        return Err(invalid("Watch reviews or a submitting session for pushes"));
+                    }
+                    Some("push") => core::Until::Push,
                     Some("response") => core::Until::Response,
                     Some("any") => core::Until::Any,
                     _ => core::Until::Actionable,
@@ -790,10 +794,11 @@ impl Api {
         let id = review(&v["review_id"])?;
         if matches!(
             action,
-            "opened" | "close_review" | "undo_response" | "hold_comments" | "publish"
+            "opened" | "unflag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
                 "opened" => self.store.opened(id).await?,
+                "unflag" => self.store.unflag(id).await?,
                 "close_review" => self.store.close(id).await?,
                 "hold_comments" => {
                     self.store
@@ -835,20 +840,14 @@ impl Api {
                         v["anchor"].take(),
                         decode(v["body"].take())?,
                         false,
+                        decode::<Option<bool>>(v["push"].take())?.unwrap_or(false),
                     )
                     .await?;
                 Ok(json!({"thread_id":core::thread_id::format(thread)}))
             }
             "respond" => {
                 self.store
-                    .respond_from(
-                        Some(browser),
-                        id,
-                        revision,
-                        (decode(v["option"].take())?, decode(v["displayed"].take())?),
-                        decode(v["note"].take())?,
-                        Value::Null,
-                    )
+                    .respond_from(Some(browser), id, revision, decode(v)?, Value::Null)
                     .await?;
                 Ok(json!({"received":true}))
             }

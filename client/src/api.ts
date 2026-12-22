@@ -76,6 +76,7 @@ export interface Answer {
   answered_at: number;
 }
 export interface Entry {
+  flagged: boolean;
   review: {
     id: string;
     scope: string;

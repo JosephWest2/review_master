@@ -229,7 +229,7 @@ export async function reviewSettings(page) {
   await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
   await check();
   for (const name of ["Settings", "Rubric and policy"]) {
-    await page.keyboard.press("p");
+    await page.keyboard.press("?");
     const search = page.getByRole("searchbox", { name: "Find a command" });
     await search.fill(name);
     const result = page.locator("dialog .option").filter({ hasText: name });
@@ -583,18 +583,26 @@ Count all three.`,
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
   await find(".split .base .word").filter({ hasText: "100" }).waitFor();
-  async function copied(value) {
+  async function copied(value, key = "Control+c") {
     await page.evaluate(() => {
       window.copied = undefined;
     });
-    await press("Control+c");
+    await press(key);
     await page.waitForFunction((expected) => window.copied === expected, value);
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  const plan = join(repo, "src/plan.rs");
+  await find(".toolbar .path").click();
+  await find(".toolbar .path").filter({ hasText: "Copied" }).waitFor();
+  assert.equal(await page.evaluate(() => window.copied), plan);
+  // Moving away from the highlighted word must not change its side.
+  await copied(`${plan}:1 @ ${base}`, "l");
   await press("y");
   await find(".code.wrap.split .head .word").dblclick();
   await copied("200");
+  await press("Escape");
+  await copied(`${plan}:1 @ ${head}`, "l");
   await press("y");
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
@@ -652,6 +660,18 @@ Count all three.`,
   await page.goto(receipt.items[1].url);
   await active(1);
   const code = find(".code");
+  await press("Shift+k");
+  await active(1);
+  await press("Shift+j");
+  await active(1189);
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 1190–1191" }).waitFor();
+  assert.equal(await code.locator(".currentRange").count(), 2);
+  await press("Shift+j");
+  await active(1189);
+  await press("Shift+k");
+  await active(1);
+  await find("#row-3 .currentRange").waitFor();
+  await find('[data-item="rows"].current').waitFor();
   // The second range is far outside the first file_rows response. Click
   // the actual amber pixel, independent of scale and viewport height.
   const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
@@ -716,6 +736,12 @@ Count all three.`,
   assert.equal(await find("#row-1199").getAttribute("aria-posinset"), "1200");
   assert.equal(await find("#row-1199").getAttribute("aria-setsize"), "1200");
   await copied(text);
+  run(rvw, ["config", "set", "viewer.reference_format=with_text"]);
+  try {
+    await copied(`${join(repo, "src/rows.txt")}:1-1200 @ ${head}\n${text}`, "l");
+  } finally {
+    run(rvw, ["config", "unset", "viewer.reference_format"]);
+  }
   await press("ArrowUp");
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
@@ -787,6 +813,8 @@ Count all three.`,
     await find(".code:visible, .document:visible").focus();
     await press("d");
   };
+  await include.press("l");
+  assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
   await contains.fill("E");
   await lacks.fill("aFtEr");
@@ -921,6 +949,8 @@ Count all three.`,
   await button("Record response").click();
   assert.equal(await find(".top .response").textContent(), "Request changes · r1");
   assert.equal(await find(".top .answerDivider").count(), 0);
+  await find(".launcher").waitFor();
+  await press("Escape");
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
   await button("Summary").click();
@@ -932,7 +962,7 @@ Count all three.`,
   await find(".messages > div")
     .filter({ hasText: /browser:.*review.undo_ms/ })
     .waitFor();
-  await button("Launcher").click();
+  await press("Shift+l");
   await find(".resolved").click();
   const reviewed = find(".entry").filter({ hasText: "Autumn harvest" });
   const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });
@@ -1100,6 +1130,33 @@ Count all three.`,
     await page.waitForFunction(() => typeof window.copied === "string");
     assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
   }
+  await press("Shift+j");
+  assert.equal(await find(".currentRange").count(), 0);
+  agent("amend", {
+    review_id: comparison.review_id,
+    revision: 1,
+    items: [
+      {
+        id: "jump",
+        path: "src/compare.txt",
+        base_lines: [
+          [400, 400],
+          [900, 902],
+        ],
+      },
+    ],
+  });
+  await page.goto(comparison.url);
+  await find(".code:focus .active .base.range").waitFor();
+  await press("s");
+  await find(".code.split:focus").waitFor();
+  await press("z");
+  await button("Whole file").waitFor();
+  await find(".code.split:focus .active .base.range").waitFor();
+  await press("Shift+j");
+  await button("Changes only").waitFor();
+  await find('.split .active [data-side="base"].currentRange').waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 900–902" }).waitFor();
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
@@ -1245,6 +1302,7 @@ Count all three.`,
     assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
     await button("Keep left").click();
+    await page.getByLabel("Flag this review").check();
     await button("Record response").click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
     await find(".top .hold button").click();
@@ -1283,9 +1341,314 @@ Count all three.`,
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await copyReferences(page, { repo, put, commit, agent });
+  phase("files panel");
+  await filesPanel(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
+  phase("empty working tree side");
+  const emptySide = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Empty side",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "src/compare.txt",
+        lines: [[1, 1]],
+        base_lines: [
+          [100, 102],
+          [700, 702],
+        ],
+      },
+    ],
+  });
+  put("src/compare.txt", "");
+  await page.goto(emptySide.items[0].url);
+  await find(".code .source").filter({ hasText: "Added first" }).waitFor();
+  await button("At").click();
+  await find(".picker .choices button").filter({ hasText: "Working tree" }).click();
+  await find("#row-99 .base .source").filter({ hasText: "Original line 100" }).waitFor();
+  await press("Shift+j");
+  await find("#row-699.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find("#row-99.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find(".banner").filter({ hasText: "Range 1 of 2 · base lines 100–102" }).waitFor();
+  assert.equal(await find(".currentRange").count(), 3);
+  put("src/compare.txt", newSide);
+
+  phase("deleted Markdown ranges");
+  unlinkSync(join(repo, "guide.md"));
+  const deleted = agent("submit", {
+    repo,
+    base: head,
+    head: commit(),
+    title: "Removed guide",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "guide.md",
+        base_lines: [
+          [3, 5],
+          [705, 707],
+        ],
+      },
+    ],
+  });
+  await page.goto(deleted.items[0].url);
+  await find(".code:focus .active .range").waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await press("Shift+k");
+  assert.ok(await find(".document h1").isVisible());
+  await press("Shift+j");
+  await find("#row-704.active .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+
+  phase("shortened reading list file");
+  run(rvw, [
+    "reading-list",
+    "set",
+    "--repo",
+    repo,
+    "--title",
+    "Shortened",
+    "--items",
+    JSON.stringify([
+      {
+        id: "short",
+        path: "src/rows.txt",
+        lines: [
+          [2, 3],
+          [50, 52],
+          [900, 903],
+        ],
+      },
+    ]),
+  ]);
+  put("src/rows.txt", rows.slice(0, 80).join("\n"));
+  const exploration = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    return (await (await owner("explore", { repo })).json()).exploration_id;
+  }, repo);
+  await page.goto(`${new URL(page.url()).origin}/#explore=${exploration}`);
+  await find('[data-item="short"] .itemLink').click();
+  await find(".code:focus .row").first().waitFor();
+  await press("Shift+j");
+  await active(49);
+  await find("#row-51 .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
+  await press("Shift+j");
+  await active(49);
   assert.deepEqual(errors, []);
+}
+
+export async function copyReferences(page, { repo, put, commit, agent }) {
+  put("old.ts", "export function price() { return 4; }\n\n// member pricing\n// regular pricing\n");
+  const base = commit();
+  unlinkSync(join(repo, "old.ts"));
+  put(
+    "price.ts",
+    "export function price() { return 5; }\n\n// member pricing\n// regular pricing\n",
+  );
+  put("call.ts", 'import { price } from "./price";\n\n// total\nprice();\n');
+  put("note.md", "# Plan\n\nFirst paragraph.\n\nNext paragraph.");
+  const head = commit();
+  const review = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Copy locations",
+    mode: "non_blocking",
+    items: [{ path: "call.ts" }, { path: "note.md" }, { path: "price.ts" }],
+  });
+  const check = async (path, lines, hash = head) => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await page.keyboard.press("l");
+    await page.waitForFunction(() => window.copied !== undefined);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      `${join(repo, path)}:${lines} @ ${hash}`,
+    );
+  };
+  await page.goto(review.items[0].url);
+  await page.locator(".code .source").first().waitFor();
+  await page.locator(".path").click();
+  const confirmation = page.locator(".path").getByText("Copied");
+  await confirmation.waitFor();
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.write;
+    clipboard.write = () => {
+      clipboard.write = write;
+      throw Error("Clipboard unavailable");
+    };
+  });
+  await page.keyboard.press("l");
+  await page.getByText("Clipboard unavailable").waitFor();
+  assert.equal(await confirmation.count(), 0);
+
+  await page.locator("#row-1 code").dblclick();
+  await point(page, "price();", "price");
+  await check("call.ts", 4);
+  await page.keyboard.press("Escape");
+  await point(page, "price();", "price");
+  await page.keyboard.press("v");
+  await page
+    .locator(".peek .excerpt code")
+    .first()
+    .evaluate((code) => {
+      getSelection().selectAllChildren(code);
+    });
+  await check("price.ts", 1);
+  const peek = page.locator(".peek .excerpt code");
+  async function drag(from, to, dx = 0, dy = 0) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    const start = await from.boundingBox();
+    const end = await to.boundingBox();
+    await page.mouse.move(start.x + 24, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + dx, end.y + end.height / 2 + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await drag(peek.nth(2), page.locator(".peek .locationHeader"), 60);
+  await check("price.ts", "1-3");
+  await drag(peek.nth(2), peek.nth(3), -60);
+  await check("price.ts", 3);
+  await drag(peek.nth(2), page.locator("footer"), 120);
+  await check("price.ts", "3-4");
+  await page
+    .locator(".peek .locationHeader strong")
+    .evaluate((title) => getSelection().selectAllChildren(title));
+  await page.keyboard.press("l");
+  await page.getByText("No source lines selected in this pane.").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), `${join(repo, "price.ts")}:3-4 @ ${head}`);
+  const third = page.locator("#row-2 code");
+  const fourth = page.locator("#row-3 code");
+  await drag(peek.nth(2), third, 5);
+  await check("price.ts", "1-3");
+  await drag(third, peek.nth(2), 150);
+  await check("call.ts", "3-4");
+  await drag(third, fourth);
+  await check("call.ts", 3);
+
+  await page.goto(review.items[1].url);
+  const paragraphs = page.locator(".document p");
+  await drag(paragraphs.first(), paragraphs.last());
+  await check("note.md", 3);
+  await paragraphs.first().evaluate((p) => getSelection().selectAllChildren(p));
+  await check("note.md", 3);
+  await paragraphs.evaluateAll(([first, last]) =>
+    getSelection().setBaseAndExtent(first, 0, last, 1),
+  );
+  await check("note.md", "3-5");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await paragraphs.last().hover();
+  await check("note.md", 5);
+  await page.goto(review.items[2].url);
+  await page.locator(".base .word").filter({ hasText: "4" }).dblclick();
+  await check("old.ts", 1, base);
+
+  put("price.ts", "export function price() { return 6; }\n");
+  agent("revise", {
+    review_id: review.review_id,
+    head: "WORKTREE",
+    base: null,
+    notes: "New price",
+  });
+  await page.getByText("newer revision 2", { exact: false }).click();
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await page.locator(".base .word").filter({ hasText: "5" }).dblclick();
+  await check("price.ts", 1, head);
+  await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
+  await check("price.ts", 1, "WORKTREE");
+}
+
+export async function filesPanel(page, repo, agent) {
+  const folder = "main/java/org/messaging";
+  const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
+  const short = "QueueDeliveryNotice.java";
+  mkdirSync(join(repo, folder), { recursive: true });
+  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {}\n");
+  const review = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    title: "Message delivery",
+    mode: "non_blocking",
+    items: [long, short].map((name) => ({ path: `${folder}/${name}` })),
+  });
+  await page.goto(review.items[0].url);
+  const tree = page.locator(".tree");
+  const directory = tree.locator(`[data-path="${folder}"]`);
+  await tree.locator(".current").waitFor();
+  assert.equal(await directory.locator(".cut").textContent(), folder);
+  await directory.click();
+  await tree.locator(".current").waitFor({ state: "detached" });
+  await tree.press("ArrowRight");
+  await tree.locator(".current").waitFor();
+  assert.equal(await tree.locator(".current").getAttribute("aria-level"), "3");
+  for (const panel of [tree, page.locator(".items")]) {
+    const tip = async (name) => {
+      const label = panel.getByText(name, { exact: true });
+      await label.hover({ position: { x: 5, y: 5 } });
+      return label.evaluate((n) => n.closest("[title]")?.title);
+    };
+    assert.equal(await tip(short), undefined);
+    // Keep the pointer on the same name while either end crosses the panel edge.
+    const label = panel.getByText(short, { exact: true });
+    const left = (await label.boundingBox()).x - (await panel.boundingBox()).x;
+    const check = async (clipped) => {
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      assert.ok(await label.evaluate((el) => el.matches(":hover")));
+      assert.equal(await label.getAttribute("title"), clipped ? `${folder}/${short}` : null);
+    };
+    await panel.evaluate((el, x) => {
+      el.scrollLeft = x;
+    }, left + 5);
+    await check(true);
+    await panel.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+    await check(false);
+    await panel.evaluate((el) => {
+      el.style.maxWidth = "150px";
+    });
+    await check(true);
+    await panel.evaluate((el) => {
+      el.style.maxWidth = "";
+    });
+    await check(false);
+    assert.equal(await tip(long), `${folder}/${long}`);
+    const end = await panel.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+      return el.scrollLeft > 0 && el.getBoundingClientRect().right;
+    });
+    const box = await panel.getByText(long, { exact: true }).boundingBox();
+    assert.ok(end && box.x + box.width <= end + 1);
+    await panel.evaluate((el) => {
+      el.scrollLeft = 0;
+    });
+  }
+  const button = page.locator(".cap .filter");
+  const box = await button.boundingBox();
+  assert.ok(box.width >= 80 && box.height >= 30);
+  const include = page.getByLabel("Include", { exact: true });
+  await button.click();
+  await include.fill("Queue");
+  await button.click();
+  await include.waitFor({ state: "hidden" });
+  await page.keyboard.press("Shift+e");
+  await include.waitFor();
+  assert.equal(await include.inputValue(), "Queue");
+  await page.keyboard.press("Escape");
+  await include.waitFor({ state: "hidden" });
+  await page.locator(".filter:focus").waitFor();
 }
