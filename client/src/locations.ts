@@ -27,6 +27,7 @@ export interface LocationList {
   usage?: string;
   definition?: string;
   attachment?: string | null;
+  confirm?: () => Promise<boolean | undefined>;
   source?: Source;
   pending?: AbortController;
   more?: () => void;
@@ -56,10 +57,11 @@ function single(
       ? current.locations.findIndex((p) => p.target.checked?.id === id)
       : -1;
   };
-  function select(i: number) {
+  async function select(i: number): Promise<undefined> {
     const current = list();
     if (!current?.locations[i] || current.locations[i].status === "unverified")
       return;
+    if (current.confirm && !(await current.confirm())) return;
     current.pending?.abort();
     setCursor(i);
     visit(current.snapshot, current.locations[i], current.origin?.());

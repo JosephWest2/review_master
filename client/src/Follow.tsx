@@ -10,6 +10,7 @@ import {
 import type { Place } from "./navigation";
 import { openReference, reference } from "./reference";
 import {
+  attachedDefinition,
   type Badge,
   badges,
   type Destination,
@@ -70,6 +71,7 @@ interface Peek {
   snapshot: Comparison;
   location: Location;
   attachment: string | null;
+  confirm?: LocationList["confirm"];
   origin: () => Place | undefined;
   side: Side;
   // A base cell of an unchanged line carries its head line for Find.
@@ -169,6 +171,7 @@ export function followCode(
     origin: () => Place | undefined,
     attachment: string | null,
     signal: AbortSignal,
+    confirm?: LocationList["confirm"],
   ) {
     const page = await request<Page>(
       "file_rows",
@@ -184,7 +187,15 @@ export function followCode(
       const same = side === "base" && row.head && !row.changed;
       return [{ ...cell, head: same ? row.head?.line : undefined }];
     });
-    setPeek({ snapshot: at, location: found, origin, side, cells, attachment });
+    setPeek({
+      snapshot: at,
+      location: found,
+      origin,
+      side,
+      cells,
+      attachment,
+      confirm,
+    });
   }
 
   // The mounted excerpt can change without changing the origin of a list.
@@ -220,13 +231,18 @@ export function followCode(
       return { pin, list, index, found };
   }
 
-  async function follow(action: Action = "definition", excerpt?: Source) {
+  async function follow(
+    action: Action = "definition",
+    excerpt?: Source,
+    prior?: Omit<LocationList, "locations">,
+  ): Promise<boolean | undefined> {
     if (!excerpt && document.querySelector(".peek .excerpt:hover")) return;
     const chosen =
       !excerpt && action !== "references" ? chosenRow() : undefined;
     if (chosen) {
       const { list, index, found } = chosen;
       if (action === "definition") return chosen.pin.select(index);
+      if (list.confirm && !(await list.confirm())) return;
       moved();
       const controller = new AbortController();
       task = controller;
@@ -241,6 +257,7 @@ export function followCode(
           origin,
           attachment,
           controller.signal,
+          list.confirm,
         );
       } catch (e) {
         if (!controller.signal.aborted) fail(e);
@@ -262,7 +279,7 @@ export function followCode(
     }
     // A Peek can be in another file, even on the other side of the comparison.
     // Only the main viewer's target can use its cached links and preview.
-    const saved = list?.source?.excerpt ? list : undefined;
+    const saved = prior ?? (list?.source?.excerpt ? list : undefined);
     const shown = peek();
     const point = excerpt ? undefined : v?.target();
     const target = excerpt ?? point;
@@ -334,8 +351,11 @@ export function followCode(
           signal,
         );
         const after = links.attachment(side);
-        if (signal.aborted || before === after || result.attachment === after)
+        if (signal.aborted || result.attachment === after) return result;
+        if (before === after) {
+          if (links.attached(side)) links.invalidate();
           return result;
+        }
       }
     };
     try {
@@ -346,7 +366,7 @@ export function followCode(
         !uses && link?.provisional && link.answer.kind === "matches"
           ? link.answer
           : undefined;
-      if (uses || partial) {
+      if ((uses && !prior) || partial) {
         const start = describe(
           excerpt?.columns ??
             link?.columns ??
@@ -372,29 +392,40 @@ export function followCode(
           setMessage("Point at a name or use the arrow keys to select one.");
           return;
         }
-        // The streamed list holds only what the card shows. Pin all of it.
+        // Hover is local. A precise jump needs the server's current inputs.
         result =
-          current.answer.kind === "matches" && current.answer.preview
+          attachedDefinition(current.answer) ||
+          current.answer.kind === "external" ||
+          (current.answer.kind === "matches" && current.answer.preview)
             ? await lookup()
             : current;
+      } else result = await lookup();
+      let retry = 125;
+      while (result.pending && !signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, retry));
         if (signal.aborted) return;
-      } else {
+        retry = Math.min(1500, retry * 2);
         result = await lookup();
-        let retry = 125;
-        while (result.pending && !signal.aborted) {
-          await new Promise((resolve) => setTimeout(resolve, retry));
-          if (signal.aborted) return;
-          retry = Math.min(1500, retry * 2);
-          result = await lookup();
-        }
       }
       if (signal.aborted) return;
+      if (prior && prior.attachment === result.attachment) return true;
       setMessage("");
       const description = describe(
         result.columns ?? link?.columns ?? excerpt?.columns,
       );
       const name = description.usage ?? description.definition ?? "";
       const answer = result.answer;
+      // Recheck a pinned choice at its original name. On a mismatch, show
+      // the new answer instead of visiting a destination from the old list.
+      const { attachment } = result;
+      const confirm =
+        attachment && "badge" in answer && answer.badge.startsWith("scip")
+          ? () =>
+              follow(uses ? "references" : "definition", description.source, {
+                ...description,
+                attachment,
+              })
+          : undefined;
       if (uses && answer.kind !== "matches") {
         if (opening)
           lists.replace(opening, {
@@ -405,6 +436,7 @@ export function followCode(
               ? "Index incomplete · No uses found"
               : "No uses found",
           });
+        else setMessage("No uses found");
         return;
       }
       if (answer.kind !== "matches" && opening) {
@@ -421,7 +453,7 @@ export function followCode(
           visit(at, found, origin());
           return;
         }
-        await showPeek(at, found, side, origin, result.attachment, signal);
+        await showPeek(at, found, side, origin, attachment, signal, confirm);
       } else if (answer.kind === "matches") {
         const { badge } = answer;
         // The excerpt or a recalled list can be from a different revision.
@@ -434,7 +466,8 @@ export function followCode(
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
           ...description,
-          attachment: result.attachment,
+          attachment,
+          confirm,
           badge:
             badge === "scip_uses" || badge === "scip"
               ? undefined
@@ -585,7 +618,7 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ snapshot: at, location, origin, side, cells }) => (
+        {({ snapshot: at, location, origin, side, cells, confirm }) => (
           <section
             class="peek"
             aria-label="Peek definition"
@@ -604,7 +637,8 @@ export function followCode(
               <button
                 type="button"
                 class="link"
-                onClick={() => {
+                onClick={async () => {
+                  if (confirm && !(await confirm())) return;
                   close();
                   visit(at, location, origin());
                 }}

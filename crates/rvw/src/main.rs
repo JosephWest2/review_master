@@ -525,8 +525,17 @@ async fn run() -> Result<ExitCode> {
                 "{language} navigation: {}",
                 entry["guidance"]
                     .as_str()
+                    .or_else(|| entry["reason"].as_str())
                     .unwrap_or("Precise index attached.")
             );
+            if let Some(settings) = entry["settings"].as_object() {
+                println!("Built with {}", json!(settings));
+            }
+            if entry["guidance"].is_string()
+                && let Some(reason) = entry["reason"].as_str()
+            {
+                println!("{reason}");
+            }
             if let Some(missing) = entry["missing"].as_str() {
                 println!(
                     "Missing {missing}. {}",

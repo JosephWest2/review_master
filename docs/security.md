@@ -61,10 +61,10 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   leaves the group, such as a compiler cache server starting a separate session, can keep running
   and its memory no longer counts toward the limit. If memory cannot be measured, the build
   reports that only the time limit is enforced.
-- The installer identifies a release by its version, URL and pinned checksums. It checks the
-  download against its pinned SHA-256 before unpacking and the executable against its recorded
-  hash before reuse. An archive entry other than a plain file or directory inside the indexer's
-  own directory refuses the install.
+- The installer identifies each part of a release by its version, URL and pinned checksums. It checks the
+  download against its pinned SHA-256 before unpacking and checks the installed program
+  and script packages against their recorded hash before reuse. It bounds expanded size
+  before extraction. Only plain files and directories inside the installation are extracted.
 - Not built yet: a language server, and indexes found inside a snapshot. A found index is
   repository content: checked against the files at both ends of an answer, labelled as from the
   repository, and listed beside the parser's answer where they differ through an import.

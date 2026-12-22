@@ -218,13 +218,19 @@ impl Run {
         let start = Build::new("repo".into(), self.recipe, "1".into());
         let (build, cancel) = self.builds.start(start).ok().unwrap();
         let plan = self.plan(memory, time);
+        let (published, result) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(self.builds.clone().run(
             build.id,
             cancel.unwrap(),
             plan,
-            |file, _| async move {
+            move |file, inputs| async move {
                 let size = std::fs::metadata(&file).map_err(|e| e.to_string())?.len();
-                Ok(json!({"bytes":size}))
+                let mut report = build;
+                report.state = "attached";
+                report.warnings = inputs.built.warnings;
+                report.attached = Some(json!({"bytes":size}));
+                assert!(published.send(report).is_ok());
+                Ok(Value::Null)
             },
         ));
         if let Some(after) = cancel_after {
@@ -232,7 +238,12 @@ impl Run {
             assert!(self.builds.cancel("repo").unwrap().is_some());
         }
         task.await.unwrap();
-        self.builds.list(Some("repo")).unwrap().pop().unwrap()
+        let mut attempts = self.builds.list(Some("repo")).unwrap();
+        if let Ok(report) = result.await {
+            assert!(attempts.is_empty());
+            return report;
+        }
+        attempts.pop().unwrap()
     }
 }
 
@@ -350,7 +361,7 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
 #[test]
 fn a_release_setting_needs_a_version_a_url_and_checksums() {
     let pinned = RECIPES[0].release();
-    assert!(valid_release(&pinned));
+    assert!(valid_release("rust", &pinned));
     for (key, value) in [
         ("version", json!("../up")),
         ("url", json!("file:///tmp/x")),
@@ -359,7 +370,7 @@ fn a_release_setting_needs_a_version_a_url_and_checksums() {
     ] {
         let mut changed = pinned.clone();
         changed[key] = value;
-        assert!(!valid_release(&changed), "{key}");
+        assert!(!valid_release("rust", &changed), "{key}");
     }
 }
 
@@ -368,9 +379,7 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     let builds = Builds::default();
     let request = || Build::new("repo".into(), &RECIPES[0], "1".into());
     let (running, _) = builds.start(request()).unwrap();
-    let mut cached = request();
-    cached.state = "attached";
-    builds.record(&cached).unwrap();
+    builds.reused("repo").unwrap();
     let (joined, cancel) = builds.start(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -575,4 +584,637 @@ async fn cancellation_and_shutdown_before_publication_discard_the_import() {
         let result = builds.list(None).unwrap();
         assert_eq!(result[0].state, "cancelled", "{:?}", result[0].error);
     }
+}
+
+#[test]
+fn script_releases_check_each_part_and_verify_the_installed_tree() {
+    let data = tempfile::tempdir().unwrap();
+    let r = super::recipe("javascript").unwrap();
+    assert_eq!(r.language, "typescript");
+    for recipe in RECIPES {
+        assert!(valid_release(recipe.language, &recipe.release()));
+    }
+    let (node_url, node_hash) = tar_pin("runtime/bin/node", b"runtime");
+    let (url, hash) = tar_pin("package/dist/src/main.js", b"index");
+    let (dep_url, dep_hash) = tar_pin("package/index.js", b"dep");
+    let mut pin = json!({"url":url,"version":"1","sha256":{"any":hash},
+        "node":{"url":node_url,"version":"2","sha256":{(r.platform().unwrap()):node_hash}},
+        "packages":{"@scope/dep":{"url":dep_url,"version":"3","sha256":{"any":"0".repeat(64)}}}});
+    for name in ["../escape", "@scope/..", "/root", "@scope/a/b"] {
+        let mut bad = pin.clone();
+        bad["packages"][name] = pin["packages"]["@scope/dep"].clone();
+        assert!(!valid_release("typescript", &bad));
+    }
+    assert!(
+        install(r, &pin, data.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("checksum")
+    );
+    assert!(leftovers(&r.home(data.path())).is_empty());
+    pin["packages"]["@scope/dep"]["sha256"]["any"] = json!(dep_hash);
+    let node = install(r, &pin, data.path(), &[]).unwrap();
+    let module = node
+        .parent()
+        .unwrap()
+        .join("node_modules/@scope/dep/index.js");
+    assert_eq!(std::fs::read(&module).unwrap(), b"dep");
+    std::fs::write(module, "changed").unwrap();
+    assert!(
+        install(r, &pin, data.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("changed")
+    );
+}
+
+#[test]
+fn repository_markers_and_unsupported_platforms() {
+    let root = tempfile::tempdir().unwrap();
+    for (file, expected) in [
+        ("go.mod", "go"),
+        ("pyproject.toml", "python"),
+        ("package.json", "typescript"),
+        ("Cargo.toml", "rust"),
+    ] {
+        std::fs::write(root.path().join(file), "").unwrap();
+        assert_eq!(
+            RECIPES
+                .iter()
+                .find(|r| r.present(root.path()))
+                .unwrap()
+                .language,
+            expected
+        );
+    }
+    let r = Recipe {
+        platforms: &[],
+        ..languages::GO
+    };
+    let pin = r.release();
+    assert_eq!(describe(&r, &pin, root.path())["available"], false);
+    assert!(
+        install(&r, &pin, root.path(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("publishes no build")
+    );
+}
+
+#[tokio::test]
+async fn a_script_build_uses_private_node_and_keeps_the_first_language() {
+    use crate::operations::Action;
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    let scope = root.to_str().unwrap().to_owned();
+    std::fs::write(root.join(".gitignore"), "base.json\n").unwrap();
+    std::fs::write(root.join("package.json"), "{}").unwrap();
+    std::fs::write(root.join("pyproject.toml"), "").unwrap();
+    std::fs::write(root.join("a.js"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    std::fs::write(root.join("fixture"),b"\x12\x28\x0a\x04a.js\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64))
+        .await
+        .unwrap();
+    for (language, script, marker) in [
+        ("typescript", "dist/src/main.js", "node_modules"),
+        ("python", "index.js", "virtual environment"),
+    ] {
+        let r = super::recipe(language).unwrap();
+        let mut pin = r.release();
+        let (url, hash) = tar_pin(&format!("package/{script}"), b"script");
+        pin["url"] = json!(url);
+        pin["sha256"]["any"] = json!(hash);
+        pin["packages"] = json!({});
+        let (url, hash) = tar_pin(
+            "node/bin/node",
+            br#"#!/bin/sh
+set -e
+if [ "$1" = --require ]; then
+    test -s "$2"
+    printf '{"%s/base.json":""}' "$PWD" > "$RVW_CONFIGS"
+    shift 2
+fi
+test -f "$1"
+test "$2" = index
+test "$3" = --output
+test -f "$5" || { test "$5" = --environment && test -f "$6"; }
+/bin/cp fixture "$4"
+"#,
+        );
+        pin["node"]["url"] = json!(url);
+        pin["node"]["sha256"][r.platform().unwrap()] = json!(hash);
+        api.settings
+            .execute(
+                Action::Change,
+                "test".into(),
+                None,
+                json!({"changes":[{"key":r.setting(),"value":pin}]}),
+            )
+            .await
+            .unwrap();
+        let args = if language == "typescript" {
+            json!({})
+        } else {
+            json!({"language":language})
+        };
+        let build = api
+            .indexing(Action::BuildIndex, scope.clone(), args)
+            .await
+            .unwrap();
+        assert_eq!(build["build"]["language"], language);
+        let result = api
+            .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap();
+        let built = &result["builds"][0];
+        assert_eq!(built["state"], "attached", "{built}");
+        assert!(built["warnings"].to_string().contains(marker), "{built}");
+        assert!(!root.join("tsconfig.json").exists());
+        if language == "typescript" {
+            let kept = api
+                .indexing(
+                    Action::BuildIndex,
+                    scope.clone(),
+                    json!({"language":"python"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(kept["build"]["language"], "typescript");
+            assert_eq!(kept["build"]["state"], "attached");
+            std::fs::write(root.join("base.json"), "{}").unwrap();
+            let stale = api
+                .indexing(Action::ListIndexers, scope.clone(), json!({}))
+                .await
+                .unwrap();
+            let stale = &stale["builds"][0];
+            assert_eq!(stale["state"], "stale", "{stale}");
+            assert!(stale["error"].as_str().unwrap().contains("base.json"));
+            assert!(stale["attached"].is_null());
+            api.change_index(scope.clone(), "WORKTREE".into(), None)
+                .await
+                .unwrap();
+        } else {
+            let env = json!({"VIRTUAL_ENV":data.path().join("other")});
+            let listed = api
+                .indexing(
+                    Action::ListIndexers,
+                    scope.clone(),
+                    json!({"environment":env}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(listed["builds"][0]["state"], "attached");
+            let opened = api.explore(json!({"path":root})).await.unwrap();
+            let python = opened["navigation"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["language"] == "python")
+                .unwrap();
+            assert_eq!(python["attached"], true, "{python}");
+            assert_eq!(python["settings"], json!({"VIRTUAL_ENV":null}));
+            let request = api
+                .indexing(
+                    Action::BuildIndex,
+                    scope.clone(),
+                    json!({"language":"python","environment":env}),
+                )
+                .await
+                .unwrap();
+            assert_ne!(request["build"]["state"], "attached");
+            let result = api
+                .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+                .await
+                .unwrap();
+            let failed = &result["builds"][0];
+            assert_eq!(failed["state"], "failed");
+            assert_eq!(result["builds"][1]["state"], "attached");
+            assert_eq!(result["builds"][1]["settings"], json!({"VIRTUAL_ENV":null}));
+            let message = failed["error"].as_str().unwrap();
+            assert!(
+                message.contains(env["VIRTUAL_ENV"].as_str().unwrap()),
+                "{message}"
+            );
+            assert!(message.contains("Activate or recreate"), "{message}");
+        }
+    }
+    api.shutdown().await;
+}
+
+fn tar_pin(path: &str, content: &[u8]) -> (String, String) {
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(content.len() as u64);
+    header.set_mode(0o644);
+    tar.append_data(&mut header, path, content).unwrap();
+    let body = gzip(&tar.into_inner().unwrap());
+    (
+        serve(body.clone(), body.len()),
+        format!("{:x}", Sha256::digest(body)),
+    )
+}
+
+#[tokio::test]
+async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
+    use crate::operations::Action;
+    let r = super::recipe("go").unwrap();
+    let Some(platform) = r.platform() else { return };
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path().canonicalize().unwrap();
+    std::fs::write(root.join("go.mod"), "module example").unwrap();
+    let scope = root.to_str().unwrap().to_owned();
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64))
+        .await
+        .unwrap();
+    let (url, hash) = tar_pin("scip-go", b"#!/bin/sh\nexit 1");
+    let pin = json!({"url":url,"version":"1","sha256":{(platform):hash}});
+    api.settings
+        .execute(
+            Action::Change,
+            "test".into(),
+            None,
+            json!({"changes":[{"key":"index.go","value":pin}]}),
+        )
+        .await
+        .unwrap();
+    for remedy in ["go.dev", "go mod download"] {
+        api.indexing(
+            Action::BuildIndex,
+            scope.clone(),
+            json!({"environment":{"PATH":data.path()}}),
+        )
+        .await
+        .unwrap();
+        let result = api
+            .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap();
+        let build = &result["builds"][0];
+        assert_eq!(build["state"], "failed");
+        assert!(
+            build["supply"].as_str().unwrap().contains(remedy),
+            "{build}"
+        );
+        let go = data.path().join("go");
+        std::fs::write(&go,"#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{}'; exit; fi\necho 'module lookup disabled' >&2\nexit 1").unwrap();
+        std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    api.shutdown().await;
+}
+
+#[test]
+fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow::Result<()> {
+    use std::fs;
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let bin = root.join("bin");
+    let packages = root.join("lib/python3.12/site-packages");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir_all(&packages)?;
+    fs::create_dir_all(root.join("node_modules"))?;
+    fs::create_dir_all(root.join("vendor"))?;
+    fs::create_dir(packages.join("sample-1.0.dist-info"))?;
+    let env = vec![
+        ("VIRTUAL_ENV".into(), root.to_str().unwrap().into()),
+        ("PATH".into(), bin.to_str().unwrap().into()),
+    ];
+    fs::create_dir(root.join("tsconfig.json"))?;
+    let error = Resolution::default()
+        .capture(root, "typescript", &env)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("resolution input") && error.contains("tsconfig.json"),
+        "{error}"
+    );
+    fs::remove_dir(root.join("tsconfig.json"))?;
+    fs::create_dir(packages.join("broken.pth"))?;
+    let error = Resolution::default()
+        .capture(root, "python", &env)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("resolution input") && error.contains("broken.pth"),
+        "{error}"
+    );
+    fs::remove_dir(packages.join("broken.pth"))?;
+    fs::write(bin.join("go"), "go executable")?;
+    fs::set_permissions(bin.join("go"), fs::Permissions::from_mode(0o755))?;
+    for (language, path) in [
+        ("typescript", "node_modules/.package-lock.json"),
+        ("typescript", "node_modules/.modules.yaml"),
+        ("typescript", "node_modules/.yarn-state.yml"),
+        ("typescript", "yarn.lock"),
+        ("python", "pyvenv.cfg"),
+        ("python", "bin/python"),
+        ("python", "lib/python3.12/site-packages/local.pth"),
+        ("go", "go.mod"),
+        ("go", "go.sum"),
+        ("go", "go.work"),
+        ("go", "vendor/modules.txt"),
+        ("go", "bin/go"),
+    ] {
+        fs::write(root.join(path), "before")?;
+        let mut inputs = Resolution::default();
+        inputs.capture(root, language, &env)?;
+        assert_eq!(inputs.changed(), None);
+        fs::write(root.join(path), "updated")?;
+        assert!(inputs.changed().is_some(), "{path}");
+    }
+    let mut python = Resolution::default();
+    python.capture(root, "python", &env)?;
+    fs::rename(
+        packages.join("sample-1.0.dist-info"),
+        packages.join("sample-1.1.dist-info"),
+    )?;
+    assert!(python.changed().unwrap().contains("site-packages"));
+    let mut go = Resolution::default();
+    go.capture(root, "go", &env)?;
+    for name in ["GOOS", "GOARCH", "GOFLAGS", "GOWORK"] {
+        let mut other = env.clone();
+        other.push((name.into(), "-tags=other".into()));
+        assert!(
+            go.environment != resolution::identity("go", &other),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn go_workspace_keeps_checksum_writes_out_of_the_checkout() -> anyhow::Result<()> {
+    use crate::operations::Action;
+    use std::{fs, process::Command};
+    let recipe = super::recipe("go").unwrap();
+    let Some(platform) = recipe.platform() else {
+        return Ok(());
+    };
+    let data = tempfile::tempdir()?;
+    let project = tempfile::tempdir()?;
+    let root = project.path().canonicalize()?;
+    let repo = root.to_str().unwrap().to_owned();
+    fs::write(
+        root.join("go.mod"),
+        "module example.org/demo\n\ngo 1.23\nrequire github.com/google/uuid v1.6.0\n",
+    )?;
+    fs::write(
+        root.join("a.go"),
+        "package demo\nimport \"github.com/google/uuid\"\nvar ID = uuid.New()\n",
+    )?;
+    fs::write(
+        root.join("go.work"),
+        "go 1.23\nuse .\nreplace example.org/other => \"../local path\"\n",
+    )?;
+    let git = |args: &[&str]| {
+        let o = Command::new("git")
+            .current_dir(&root)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8(o.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "workspace"]);
+    fs::copy(root.join("go.work"), root.join("custom.work"))?;
+    fs::write(root.join("custom.work.sum"), "original\n")?;
+    fs::create_dir(root.join("vendor"))?;
+    git(&["add", "custom.work.sum"]);
+    git(&["add", "custom.work"]);
+    git(&["commit", "-qm", "alternate workspace"]);
+    fs::write(root.join(".git/info/exclude"), "go.work.sum\n")?;
+    // A local Go stand-in models offline package loading and its checksum
+    // write. Both commands must see exactly the same relocated workspace.
+    let go = data.path().join("go");
+    fs::write(
+        &go,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+env)
+    if test -n "${GOWORK:-}"; then
+        printf '{"GOWORK":"%s"}' "$GOWORK"
+    elif test -f "${PATH%%:*}/plain"; then
+        echo '{"GOWORK":"","GOFLAGS":"-mod=mod"}'
+    else
+        workspace=go.work
+        if test -n "${GOFLAGS:-}"; then workspace=custom.work; fi
+        printf '{"GOWORK":"%s/%s","GOFLAGS":"%s","GOOS":"linux","GOARCH":"amd64","GOENV":"%s/go.env"}' "$PWD" "$workspace" "${GOFLAGS:-}" "${PATH%%:*}"
+    fi ;;
+work)
+    if test -e "${PATH%%:*}/bad"; then
+        echo '{}'
+        echo 'invalid workspace' >&2
+        exit 1
+    fi
+    if test "$3" = -json; then
+        if test -e "${PATH%%:*}/missing"; then
+            echo '{"Use":[{"DiskPath":"./unavailable"}]}'
+            exit 0
+        fi
+        test "$4" != "$PWD/go.work"
+        echo '{"Use":[{"DiskPath":"."}],"Replace":[{"Old":{"Path":"example.org/other"},"New":{"Path":"../local path"}}]}'
+    else
+        test "$3" = -dropuse=.
+        test "$4" = "-use=$PWD"
+        test "$5" = "-replace=example.org/other=$PWD/../local path"
+        echo relocated > "$6"
+    fi ;;
+list)
+    echo called > "${PATH%%:*}/list"
+    if test "$GOWORK" = off; then
+        test "$GOFLAGS" = -mod=readonly
+        echo "missing go.sum entry for module providing package github.com/google/uuid" >&2
+        exit 1
+    fi
+    test "$GOWORK" != "$PWD/go.work"
+    read line < "$GOWORK"
+    test "$line" = relocated
+    if test -n "${GOFLAGS:-}"; then
+        read old < "$GOWORK.sum"
+        test "$old" = original
+        test -L "${GOWORK%/*}/vendor"
+    fi
+    echo checksum > "$GOWORK.sum"
+    echo "$GOWORK" > "${PATH%%:*}/work" ;;
+*) exit 1 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&go, fs::Permissions::from_mode(0o755))?;
+    fs::write(
+        data.path().join("fixture"),
+        b"\x12\x18\x0a\x04a.go\x12\x10\x0a\x03\0\x08\x0c\x12\x07local 1\x18\x01",
+    )?;
+    let (url, hash) = tar_pin(
+        "scip-go",
+        br#"#!/bin/sh
+set -eu
+read file < "${PATH%%:*}/work"
+test "$GOWORK" = "$file"
+test -s "$GOWORK.sum"
+/bin/cp "${PATH%%:*}/fixture" "$3"
+"#,
+    );
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+    api.settings.execute(Action::Change,"test".into(),None,json!({"changes":[{"key":"index.go","value":{"url":url,"version":"1","sha256":{(platform):hash}}}]})).await?;
+    let run = async || -> anyhow::Result<Value> {
+        api.indexing(
+            Action::BuildIndex,
+            repo.clone(),
+            json!({"environment":{"PATH":data.path()}}),
+        )
+        .await?;
+        Ok(api
+            .indexing(Action::ListIndexers, repo.clone(), json!({"wait":true}))
+            .await?["builds"][0]
+            .clone())
+    };
+    let absent = root.join("missing.work");
+    api.indexing(
+        Action::BuildIndex,
+        repo.clone(),
+        json!({"environment":{"PATH":data.path(),"GOWORK":absent}}),
+    )
+    .await?;
+    let result = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({"wait":true}))
+        .await?;
+    let error = result["builds"][0]["error"].as_str().unwrap();
+    for expected in [absent.to_str().unwrap(), "GOWORK", "unset"] {
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(!data.path().join("list").exists());
+    fs::write(data.path().join("bad"), "")?;
+    let bad = run().await?;
+    assert_eq!(bad["state"], "failed");
+    assert!(bad["error"].as_str().unwrap().contains("invalid workspace"));
+    assert!(!data.path().join("list").exists());
+    fs::remove_file(data.path().join("bad"))?;
+    fs::write(data.path().join("missing"), "")?;
+    let missing = run().await?;
+    assert_eq!(missing["state"], "failed");
+    let message = missing["error"].as_str().unwrap();
+    assert!(
+        message.contains("./unavailable") && message.contains("go.work"),
+        "{message}"
+    );
+    assert!(!data.path().join("list").exists());
+    fs::remove_file(data.path().join("missing"))?;
+    fs::write(data.path().join("plain"), "")?;
+    let missing = run().await?;
+    assert!(
+        missing["missing"].as_str().unwrap_or("").contains("go.sum"),
+        "{missing}"
+    );
+    assert!(
+        missing["supply"]
+            .as_str()
+            .unwrap()
+            .contains("go mod download all")
+    );
+    fs::remove_file(data.path().join("plain"))?;
+    let built = run().await?;
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert!(!Path::new(fs::read_to_string(data.path().join("work"))?.trim()).exists());
+    let list = async |api: &crate::Api, flags: &str, expected: &str| -> anyhow::Result<()> {
+        let args = json!({"wait":true,"environment":{"PATH":data.path(),"GOFLAGS":flags}});
+        let state = api
+            .indexing(Action::ListIndexers, String::new(), args)
+            .await?;
+        let builds = state["builds"].as_array().unwrap();
+        assert_eq!(builds.len(), 1);
+        let b = &builds[0];
+        assert_eq!(b["state"], "attached", "{b}");
+        assert_eq!(b["settings"]["GOFLAGS"], expected, "{b}");
+        assert_eq!(b["settings"]["GOOS"], "linux");
+        Ok(())
+    };
+    let open = async |api: &crate::Api, expected: &str| -> anyhow::Result<()> {
+        let shot = api.explore(json!({"path":root})).await?;
+        let status = &shot["navigation"][0];
+        assert_eq!(status["attached"], true, "{status}");
+        assert_eq!(status["settings"]["GOFLAGS"], expected, "{status}");
+        Ok(())
+    };
+    fs::write(root.join("go.work.sum"), "new checksum")?;
+    let stale = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({}))
+        .await?;
+    assert_eq!(stale["builds"][0]["state"], "stale");
+    fs::remove_file(root.join("go.work.sum"))?;
+    let flags = "-tags=other";
+    open(&api, "").await?;
+    list(&api, flags, "").await?;
+    open(&api, "").await?;
+    api.shutdown().await;
+    let api = crate::Api::open(data.path(), 0, "b".repeat(64)).await?;
+    list(&api, flags, "").await?;
+    open(&api, "").await?;
+    let args = json!({"environment":{"PATH":data.path(),"GOFLAGS":flags}});
+    let request = api
+        .indexing(Action::BuildIndex, repo.clone(), args.clone())
+        .await?;
+    assert_ne!(request["build"]["state"], "attached");
+    list(&api, flags, flags).await?;
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    open(&api, flags).await?;
+    // A later failure leaves both its own diagnostic and the active settings visible.
+    api.indexing(
+        Action::BuildIndex,
+        repo.clone(),
+        json!({"environment":{"PATH":data.path(),"GOWORK":absent}}),
+    )
+    .await?;
+    let failed = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({"wait":true}))
+        .await?;
+    assert_eq!(failed["builds"][0]["state"], "failed");
+    assert_eq!(failed["builds"][1]["settings"]["GOFLAGS"], flags);
+    open(&api, flags).await?;
+    let kept = api.indexing(Action::BuildIndex, repo.clone(), args).await?;
+    assert_eq!(kept["build"]["state"], "attached");
+    assert_eq!(kept["build"]["settings"]["GOFLAGS"], flags);
+    list(&api, flags, flags).await?;
+    api.shutdown().await;
+    let api = crate::Api::open(data.path(), 0, "c".repeat(64)).await?;
+    open(&api, flags).await?;
+    list(&api, "", flags).await?;
+    {
+        let path = data.path().join("go.env");
+        fs::write(&path, "changed")?;
+        let stale = api
+            .indexing(Action::ListIndexers, repo.clone(), json!({}))
+            .await?;
+        assert_eq!(stale["builds"][0]["state"], "stale", "{path:?}");
+        assert!(
+            stale["builds"][0]["error"]
+                .as_str()
+                .unwrap()
+                .contains(path.to_str().unwrap())
+        );
+        fs::remove_file(path)?;
+    }
+    // A tracked workspace change selects a different tree entirely.
+    fs::write(root.join("custom.work"), "changed")?;
+    let changed = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({}))
+        .await?;
+    assert_eq!(changed["builds"], json!([]));
+    let opened = api.explore(json!({"path":root})).await?;
+    assert_eq!(opened["navigation"][0]["attached"], false);
+    api.shutdown().await;
+    Ok(())
 }

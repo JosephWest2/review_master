@@ -34,9 +34,18 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
-    importing: Arc<tokio::sync::Semaphore>,
+    pub(crate) importing: Arc<tokio::sync::Semaphore>,
     indexes: tokio::sync::watch::Sender<(u64, String)>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
+}
+
+impl Viewer {
+    pub(crate) fn index_changed(&self, scope: &str) {
+        self.indexes.send_modify(|(version, repo)| {
+            *version += 1;
+            *repo = scope.into();
+        });
+    }
 }
 
 impl Default for Viewer {
@@ -129,10 +138,7 @@ impl Api {
                 && value["removed"] != false
             {
                 viewer.background.invalidate(&scope);
-                viewer.indexes.send_modify(|(version, repo)| {
-                    *version += 1;
-                    *repo = scope;
-                });
+                viewer.index_changed(&scope);
             }
             trim();
             result
@@ -191,9 +197,10 @@ impl Api {
                     .document(&reader, &revision, decode(input)?)
                     .map(reply);
             }
+            let owner = Arc::downgrade(&viewer);
             let job = viewer
                 .background
-                .schedule(scope, &reader, &revision, !tree, directory)?;
+                .schedule(scope, &reader, &revision, !tree, directory, owner)?;
             if lookup {
                 let _permit = permit;
                 job.request(decode(input)?).map(reply)

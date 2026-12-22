@@ -356,7 +356,9 @@ impl Operation<'_> {
                 size: 0,
             };
             if !skip && mode != 0o160000 {
-                let Some((_, _, stat)) = locate(dir, path)? else {
+                let Some((_, _, stat)) = locate(dir, path)
+                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                else {
                     continue;
                 };
                 if !verify::older(&stat, before) || !clean(&stat, cached, mode, index_time) {
@@ -612,7 +614,9 @@ impl Operation<'_> {
                 let mut attempt = 0;
                 let (read, mut entry, bytes, verified) = loop {
                     self.check()?;
-                    let Some((parent, name, stat)) = locate(&dir, path)? else {
+                    let Some((parent, name, stat)) = locate(&dir, path)
+                        .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                    else {
                         continue 'files;
                     };
                     let freeze = attempt == 2;
@@ -642,6 +646,9 @@ impl Operation<'_> {
                             }
                             cache.discard(path);
                             attempt += 1;
+                        }
+                        Err(e) if e.is::<rustix::io::Errno>() => {
+                            return Err(e).context(format!("Cannot read {}", diagnostic(path)));
                         }
                         Err(e) => return Err(e),
                         Ok((entry, bytes)) => {

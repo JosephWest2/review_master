@@ -4,6 +4,9 @@
 //! never a language's toolchain.
 mod build;
 mod install;
+mod languages;
+mod resolution;
+pub(crate) use resolution::Resolution;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +34,17 @@ pub const ENVIRONMENT: &[&str] = &[
     "PATH",
     "RUSTUP_HOME",
     "CARGO_HOME",
+    "GOARCH",
+    "GOOS",
+    "GOFLAGS",
+    "GOWORK",
+    "GOENV",
+    "CGO_ENABLED",
+    "GOPATH",
+    "GOMODCACHE",
+    "GOROOT",
+    "GOCACHE",
+    "VIRTUAL_ENV",
     "RUSTUP_TOOLCHAIN",
     "HTTP_PROXY",
     "HTTPS_PROXY",
@@ -46,8 +60,8 @@ pub(crate) enum Format {
     /// One gzip-compressed executable.
     Gzip,
     /// A gzip-compressed tar archive holding the executable at `program`.
-    #[cfg_attr(not(test), allow(dead_code))]
     TarGz,
+    Node(&'static str),
 }
 
 /// A program the indexer runs that Review Master does not provide.
@@ -91,7 +105,14 @@ pub(crate) struct Recipe {
 
 const RUSTUP: &str = "Install Rust with rustup (https://rustup.rs), then build again.";
 
-pub(crate) static RECIPES: &[Recipe] = &[Recipe {
+pub(crate) static RECIPES: &[Recipe] = &[
+    RUST,
+    languages::TYPESCRIPT,
+    languages::PYTHON,
+    languages::GO,
+];
+
+const RUST: Recipe = Recipe {
     language: "rust",
     indexer: "rust-analyzer",
     markers: &["Cargo.toml", "rust-project.json"],
@@ -163,9 +184,14 @@ pub(crate) static RECIPES: &[Recipe] = &[Recipe {
             "ee92f8dc78d46b0e8929d18da8184f40f6e839c009a7bc1b64a3d4ad00ee9e4f",
         ),
     ],
-}];
+};
 
 pub(crate) fn recipe(language: &str) -> Option<&'static Recipe> {
+    let language = if language == "javascript" {
+        "typescript"
+    } else {
+        language
+    };
     RECIPES.iter().find(|r| r.language == language)
 }
 
@@ -180,7 +206,16 @@ impl Recipe {
             .iter()
             .map(|(platform, hash)| (platform.to_string(), json!(hash)))
             .collect();
-        json!({"version":self.version,"url":self.url,"sha256":sha256})
+        let mut release = json!({"version":self.version,"url":self.url,"sha256":sha256});
+        if matches!(self.format, Format::Node(_)) {
+            release["node"] = languages::node();
+            release["packages"] = if self.language == "typescript" {
+                serde_json::from_str(include_str!("indexing/typescript.json")).unwrap()
+            } else {
+                json!({})
+            };
+        }
+        release
     }
     pub(crate) fn platform(&self) -> Option<&'static str> {
         let os = std::env::consts::OS;
@@ -200,7 +235,36 @@ impl Recipe {
 }
 
 /// A setting's release, checked by the registry before it is saved.
-pub(crate) fn valid_release(v: &Value) -> bool {
+pub(crate) fn valid_release(language: &str, v: &Value) -> bool {
+    if recipe(language).is_some_and(|r| matches!(r.format, Format::Node(_))) {
+        let mut release = v.clone();
+        let Some(o) = release.as_object_mut() else {
+            return false;
+        };
+        let Some(node) = o.remove("node") else {
+            return false;
+        };
+        let Some(Value::Object(packages)) = o.remove("packages") else {
+            return false;
+        };
+        return valid_pin(&release)
+            && valid_pin(&node)
+            && packages.iter().all(|(name, pin)| {
+                let part = |s: &str| {
+                    !matches!(s, "" | "." | "..")
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                };
+                let safe = match name.split_once('/') {
+                    Some((scope, leaf)) => scope.strip_prefix('@').is_some_and(part) && part(leaf),
+                    None => part(name),
+                };
+                safe && valid_pin(pin) && pin["sha256"]["any"].is_string()
+            });
+    }
+    valid_pin(v)
+}
+fn valid_pin(v: &Value) -> bool {
     let Some(o) = v.as_object() else {
         return false;
     };
@@ -230,7 +294,10 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
         "indexer": recipe.indexer,
         "version": version,
         "installed": installed(recipe, data, release).is_some(),
-        "available": recipe.platform().is_some_and(|p| release["sha256"].get(p).is_some()),
+        "available": recipe.platform().is_some_and(|p| match recipe.format {
+            Format::Node(_) => release["node"]["sha256"][p].is_string() && release["sha256"]["any"].is_string(),
+            _=>release["sha256"][p].is_string()
+        }),
     })
 }
 
@@ -252,6 +319,13 @@ pub fn navigation_requirements(status: &mut Value) {
     }
 }
 
+fn python_environment(environment: &[(String, String)]) -> Option<String> {
+    environment
+        .iter()
+        .find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty())
+        .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
+}
+
 impl crate::Api {
     // Match the snapshot the reader sees, even when the checkout has moved.
     pub(crate) fn navigation_status(
@@ -266,15 +340,33 @@ impl crate::Api {
             ..Default::default()
         };
         if let Ok((head, _)) = reader.saved(&revision) {
+            let db = crate::scip::Database::open(&self.directory, repo, &head, None);
+            let stale = db.as_ref().and_then(|db| db.changed(repo));
+            if stale.is_some() {
+                self.viewer.index_changed(repo);
+            }
             for r in RECIPES.iter().filter(|r| {
                 r.markers.iter().any(|m| head.files().contains_key(*m))
                     || (payload["head"]["live"] == true && r.present(Path::new(repo)))
             }) {
-                let attached = crate::scip::Database::open(&self.directory, repo, &head, None)
-                    .is_some_and(|db| db.current(repo));
+                let attached = db
+                    .as_ref()
+                    .is_some_and(|db| db.built.as_ref().is_none_or(|b| b.language == r.language));
                 let mut entry = json!({"language":r.language,"attached":attached});
-                if !attached {
+                if attached && let Some(b) = db.as_ref().and_then(|db| db.built.as_ref()) {
+                    entry["settings"] = b.resolution.settings.clone();
+                }
+                if attached && let Some(reason) = &stale {
+                    entry["attached"] = json!(false);
+                    entry["reason"] = json!(reason);
+                }
+                if db.is_none() || (attached && stale.is_some()) {
                     entry["guidance"] = self.settings().value("guidance.navigation");
+                }
+                if !attached && db.is_some() {
+                    entry["reason"] = json!(
+                        "Only one index fits this snapshot. The parser answers for this language."
+                    );
                 }
                 status.push(entry);
             }
@@ -311,7 +403,29 @@ impl crate::Api {
                     .iter()
                     .map(|r| describe(r, &release(r), &data))
                     .collect();
-                json!({"indexers":indexers,"builds":self.builds.list(repo)?})
+                let api = self.clone();
+                let builds = tokio::task::spawn_blocking(move || {
+                    let filter = (!scope.is_empty()).then_some(scope.as_str());
+                    let mut entries: Vec<_> = api
+                        .builds
+                        .list(filter)?
+                        .into_iter()
+                        .map(|b| json!(b))
+                        .collect();
+                    let repos = match filter {
+                        Some(repo) => [repo.to_owned()].into(),
+                        None => crate::scip::repositories(&data),
+                    };
+                    entries.extend(
+                        repos
+                            .into_iter()
+                            .filter_map(|repo| api.attached_index(repo)),
+                    );
+                    Ok::<_, Error>(entries)
+                })
+                .await
+                .map_err(|_| Error::Panic)??;
+                json!({"indexers":indexers,"builds":builds})
             }
             InstallIndexer => {
                 let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
@@ -350,6 +464,39 @@ impl crate::Api {
         })
     }
 
+    fn attached_index(&self, repo: String) -> Option<Value> {
+        let path = Path::new(&repo);
+        if path.canonicalize().ok()? != path {
+            return None;
+        }
+        let reader = self.code.reader(&repo).ok()?;
+        let snapshot = reader.snapshot("WORKTREE").ok()?;
+        let db = crate::scip::Database::open(&self.directory, &repo, &snapshot, None)?;
+        let stale = db.changed(&repo);
+        let report = db
+            .report()
+            .unwrap_or_else(|| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+        let Some(built) = db.built else {
+            return Some(
+                json!({"repo":repo, "state":"attached", "indexer":report["tool"], "attached":report}),
+            );
+        };
+        let mut b = build::Build::new(repo, recipe(&built.language)?, built.version);
+        b.id = built.id;
+        b.seconds = built.seconds;
+        b.resolution = built.resolution;
+        b.warnings = built.warnings;
+        if let Some(reason) = stale {
+            b.state = "stale";
+            b.error = Some(reason);
+            self.viewer.index_changed(&b.repo);
+        } else {
+            b.state = "attached";
+            b.attached = Some(report);
+        }
+        Some(json!(b))
+    }
+
     async fn build(
         &self,
         scope: String,
@@ -377,6 +524,7 @@ impl crate::Api {
         // An index attaches to the working tree as it is when the build ends,
         // since building can add files such as Cargo.lock. One already
         // attached to the tree as it is now is kept.
+        let identity = resolution::identity(recipe.language, &environment);
         let (reader, attached) = {
             let (code, directory, scope) =
                 (self.code.clone(), self.directory.clone(), scope.clone());
@@ -384,8 +532,20 @@ impl crate::Api {
                 let reader = code.reader(&scope)?;
                 let snapshot = reader.snapshot("WORKTREE")?;
                 let attached = crate::scip::Database::open(&directory, &scope, &snapshot, None)
-                    .filter(|db| db.reusable(&scope))
-                    .map(|_| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+                    .filter(|db| db.reusable(&scope, &snapshot))
+                    .filter(|db| {
+                        db.built.as_ref().is_none_or(|b| {
+                            b.language != recipe.language
+                                || b.language == "rust"
+                                || b.resolution.environment == identity
+                        })
+                    })
+                    .map(|db| {
+                        (
+                            db.built,
+                            json!({"commit":"WORKTREE","tree":snapshot.tree()}),
+                        )
+                    });
                 anyhow::Ok((reader, attached))
             })
             .await
@@ -393,11 +553,34 @@ impl crate::Api {
             .map_err(|e| Error::Invalid(format!("Cannot read the working tree: {e:#}")))?
         };
         let mut build = build::Build::new(scope.clone(), recipe, version);
-        if let Some(attached) = attached {
+        if RECIPES
+            .iter()
+            .any(|r| r.language != recipe.language && r.present(&root))
+        {
+            build.warnings.push("Only one index fits a snapshot. The first is kept and the parser answers for other languages. Detach it before switching languages.".into());
+        }
+        if let Some((built, attached)) = attached {
+            if let Some(built) = built
+                && let Some(existing) = crate::indexing::recipe(&built.language)
+            {
+                build.id = built.id;
+                build.resolution = built.resolution;
+                build.version = built.version;
+                build.warnings.extend(built.warnings);
+                if existing.language != recipe.language {
+                    build.language = existing.language;
+                    build.indexer = existing.indexer;
+
+                    build.warnings.push(format!(
+                        "Kept the existing {} index instead of building {}.",
+                        existing.language, recipe.language
+                    ));
+                }
+            }
             build.state = "attached";
             build.progress = "An index is already attached to the working tree as it is".into();
             build.attached = Some(attached);
-            self.builds.record(&build)?;
+            self.builds.reused(&scope)?;
             return Ok(build);
         }
         let (build, cancel) = self.builds.start(build)?;

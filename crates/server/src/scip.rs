@@ -3,7 +3,7 @@
 mod display;
 mod import;
 mod inputs;
-pub(crate) use inputs::Inputs;
+pub(crate) use inputs::{Inputs, repositories};
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -64,6 +64,17 @@ pub(crate) fn change(
             inputs.check_saved(snapshot)?;
         }
         let stats = import::compile(input, reader, snapshot, tmp.path())?;
+        result["documents"] = json!(stats.documents);
+        result["occurrences"] = json!(stats.occurrences);
+        result["tool"] = json!(stats.tool);
+        // Each is "path: reason". Ten show the pattern; the count is exact.
+        result["skipped"] = json!(stats.skipped.len());
+        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+        // Save the report with the index. Publishing both takes one rename.
+        Connection::open(tmp.path())?.execute(
+            "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
+            params![scope, result.to_string()],
+        )?;
         if let Some(inputs) = inputs {
             let now = reader.snapshot("WORKTREE")?;
             ensure!(
@@ -78,12 +89,6 @@ pub(crate) fn change(
         } else {
             tmp.persist(target)?;
         }
-        result["documents"] = json!(stats.documents);
-        result["occurrences"] = json!(stats.occurrences);
-        result["tool"] = json!(stats.tool);
-        // Each is "path: reason". Ten show the pattern; the count is exact.
-        result["skipped"] = json!(stats.skipped.len());
-        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
     } else {
         result["removed"] = json!(match fs::remove_file(target) {
             Ok(()) => true,
@@ -99,6 +104,7 @@ pub(crate) struct Database {
     // or a daemon restart cannot invalidate a continuation on its own.
     pub(crate) id: String,
     extra: Option<HashMap<String, String>>,
+    pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
     paths: Vec<(String, bool)>,
 }
@@ -208,7 +214,14 @@ impl Database {
         } else {
             None
         };
+        let built = conn
+            .query_row("SELECT build FROM inputs", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
         Some(Self {
+            built,
             extra,
             id,
             reader: Mutex::new(ReaderState {

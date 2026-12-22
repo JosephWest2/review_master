@@ -1,7 +1,7 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own process group so that cancelling, a bound or stopping the
 //! daemon ends the processes still in that group.
-use super::{Cause, Recipe, install::Transfer};
+use super::{Cause, Format, Recipe, install::Transfer};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -37,8 +37,14 @@ pub(crate) struct Build {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attached: Option<Value>,
+    #[serde(rename = "settings", serialize_with = "settings")]
+    pub(super) resolution: super::Resolution,
     #[serde(skip)]
     started: Option<Instant>,
+}
+
+fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
+    r.settings.serialize(serializer)
 }
 
 impl Build {
@@ -57,6 +63,7 @@ impl Build {
             supply: None,
             warnings: vec![],
             attached: None,
+            resolution: Default::default(),
             started: Some(Instant::now()),
         }
     }
@@ -79,7 +86,7 @@ struct State {
     next: u64,
     stopping: bool,
     downloads: Vec<std::sync::Weak<Transfer>>,
-    /// The latest build for each repository.
+    /// Failed or cancelled attempts. Successful builds live in the attachment.
     builds: Vec<Build>,
     running: Option<(Build, Arc<Transfer>)>,
 }
@@ -190,7 +197,11 @@ impl Builds {
                 )))
             };
         }
-        state.next += 1;
+        // Published ids outlive this daemon and can appear beside a newer attempt.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        state.next = (state.next + 1).max(now.as_micros() as u64);
         build.id = state.next;
         let cancel = state.transfer()?;
         state.running = Some((build.clone(), cancel.clone()));
@@ -200,17 +211,9 @@ impl Builds {
         Ok((build, Some(cancel)))
     }
 
-    /// Record a finished build that never ran, such as one already attached.
-    pub(crate) fn record(&self, build: &Build) -> rvw_core::Result<()> {
+    pub(super) fn reused(&self, repo: &str) -> rvw_core::Result<()> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        state.builds.retain(|b| b.repo != build.repo);
-        if state
-            .running
-            .as_ref()
-            .is_none_or(|(b, _)| b.repo != build.repo)
-        {
-            state.builds.push(build.clone());
-        }
+        state.builds.retain(|b| b.repo != repo);
         Ok(())
     }
 
@@ -227,7 +230,9 @@ impl Builds {
             }
             if build.finished() {
                 build.started = None;
-                if let Some((done, _)) = state.running.take() {
+                if let Some((done, _)) = state.running.take()
+                    && done.state != "attached"
+                {
                     state.builds.push(done);
                 }
             }
@@ -274,12 +279,22 @@ impl Builds {
             let root = root.clone();
             move || {
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
-                let inputs =
-                    crate::scip::Inputs::capture(&root, reader.snapshot("WORKTREE")?, transfer)?;
+                let mut inputs = crate::scip::Inputs::capture(
+                    &root,
+                    reader.snapshot("WORKTREE")?,
+                    transfer,
+                    recipe.language,
+                )?;
+                inputs.built.id = id;
+                inputs.built.version = release["version"].as_str().unwrap_or_default().into();
+                inputs
+                    .built
+                    .resolution
+                    .capture(&root, recipe.language, &env)?;
                 anyhow::Ok((program, inputs))
             }
         });
-        let (program, inputs) = tokio::select! {
+        let (program, mut inputs) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -316,6 +331,7 @@ impl Builds {
                 id,
                 &cancel.notify,
                 &program,
+                &mut inputs.built.resolution,
                 recipe,
                 &root,
                 &output,
@@ -327,9 +343,12 @@ impl Builds {
         let result = match result {
             Ok(warnings) => {
                 self.update(id, |b| {
+                    b.resolution = inputs.built.resolution.clone();
                     b.state = "attaching";
                     b.progress = "Attaching the index".into();
                     b.warnings.extend(warnings);
+                    inputs.built.warnings = b.warnings.clone();
+                    inputs.built.seconds = b.started.map_or(0, |s| s.elapsed().as_secs());
                 });
                 match attach(output.clone(), inputs).await {
                     Err(_) if cancel.cancelled() => Err(Outcome::Cancelled),
@@ -338,15 +357,13 @@ impl Builds {
             }
             Err(outcome) => Err(outcome),
         };
+        let dir = output.parent().unwrap().display();
         let _ = std::fs::remove_file(&output);
         self.update(id, |b| match result {
-            Ok(attached) => {
-                b.state = "attached";
-                b.progress = String::new();
-                b.attached = Some(attached);
-            }
+            Ok(_) => b.state = "attached",
             Err(Outcome::Cancelled) => b.state = "cancelled",
             Err(Outcome::Failed(e)) => b.fail(e),
+            Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
                 b.error = Some(format!(
@@ -378,6 +395,7 @@ impl Builds {
         id: u64,
         cancel: &Notify,
         program: &Path,
+        resolution: &mut super::Resolution,
         recipe: &'static Recipe,
         root: &Path,
         output: &Path,
@@ -385,15 +403,229 @@ impl Builds {
         memory: u64,
         time: Duration,
     ) -> Result<Vec<String>, Outcome> {
+        let start = Instant::now();
         let mut command = tokio::process::Command::new(program);
+        let mut warnings = vec![];
+        let mut configs = vec![];
+        let mut trace = None;
+        if recipe.language == "typescript" {
+            let hook = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+            std::fs::write(hook.path(), include_str!("configs.cjs"))?;
+            command.arg("--require").arg(hook.path());
+            configs.push(hook);
+        }
+        let mut config = |value| {
+            let file = private_config(output, value)?;
+            let path = file.path().to_owned();
+            configs.push(file);
+            Ok::<_, Outcome>(path)
+        };
+        if let Format::Node(script) = recipe.format {
+            command.arg(program.parent().unwrap().join("package").join(script));
+        }
+        command.args((recipe.args)(root, output));
+        let configure = |cmd: &mut tokio::process::Command| {
+            cmd.current_dir(root)
+                .envs(environment.iter().map(|(k, v)| (k, v)));
+        };
+        configure(&mut command);
+        let setup = |role, path, e| Outcome::Failed(format!("Cannot prepare {role} {path:?}. {e}"));
+        let work;
+        match recipe.language {
+            "go" => {
+                // scip-go can exit successfully with unresolved packages.
+                // Check the same package set, without fetching missing modules.
+                let remaining = || time.saturating_sub(start.elapsed());
+                let offline = |cmd: &mut tokio::process::Command| {
+                    configure(cmd);
+                    cmd.env("GOPROXY", "off")
+                        .env("GONOPROXY", "none")
+                        .env("GOTOOLCHAIN", "local");
+                };
+                let go = async |args: &[&str]| -> Result<Value, Outcome> {
+                    let out = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+                    let mut cmd = tokio::process::Command::new("go");
+                    offline(&mut cmd);
+                    cmd.args(args).stdout(out.reopen()?);
+                    let (ok, log) = self
+                        .run_command(id, cancel, recipe, cmd, memory, remaining())
+                        .await?;
+                    if !ok {
+                        return Err(Outcome::Failed(format!("Go setup failed. {}", log.tail())));
+                    }
+                    if !args.contains(&"-json") {
+                        return Ok(Value::Null);
+                    }
+                    serde_json::from_reader(out.reopen()?).map_err(|e| Outcome::Io(e.into()))
+                };
+                let query = "env -json GOENV GOWORK GOFLAGS GOOS GOARCH CGO_ENABLED GOVERSION";
+                let info = go(&query.split_whitespace().collect::<Vec<_>>()).await?;
+                resolution.settings = info.clone();
+                for name in ["GOENV", "GOWORK"] {
+                    if let Some(file) = info[name].as_str().filter(|s| !s.is_empty() && *s != "off")
+                    {
+                        resolution.record(file.into())?;
+                    }
+                }
+                let mut check = tokio::process::Command::new("go");
+                offline(&mut check);
+                offline(&mut command);
+                // Even readonly go list writes go.work.sum beside the workspace.
+                let file = info["GOWORK"].as_str().unwrap_or_default();
+                if !file.is_empty() && file != "off" {
+                    work = tempfile::tempdir_in(output.parent().unwrap())?;
+                    let copy = work.path().join("go.work");
+                    let dest = copy
+                        .to_str()
+                        .ok_or_else(|| Outcome::Failed("Expected UTF-8".into()))?;
+                    let base = Path::new(file).parent().unwrap();
+                    std::fs::copy(file, &copy).map_err(|e| Outcome::Failed(format!("Cannot copy Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
+                    let sum = PathBuf::from(format!("{file}.sum"));
+                    resolution.record(sum.clone())?;
+                    if sum.exists() {
+                        std::fs::copy(&sum, work.path().join("go.work.sum"))
+                            .map_err(|e| setup("workspace checksums", &sum, e))?;
+                    }
+                    let vendor = base.join("vendor");
+                    resolution.record(vendor.join("modules.txt"))?;
+                    if vendor.is_dir() {
+                        std::os::unix::fs::symlink(&vendor, work.path().join("vendor"))
+                            .map_err(|e| setup("vendored Go modules", &vendor, e))?;
+                    }
+                    let spec = go(&["work", "edit", "-json", dest]).await?;
+                    let edits = relocate(&spec, base, file)?;
+                    if !edits.is_empty() {
+                        let mut args = vec!["work", "edit"];
+                        args.extend(edits.iter().map(String::as_str));
+                        args.push(dest);
+                        go(&args).await?;
+                    }
+                    command.env("GOWORK", dest);
+                    check.env("GOWORK", dest);
+                } else {
+                    let flags = info["GOFLAGS"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace("-mod=mod", "-mod=readonly");
+                    for cmd in [&mut check, &mut command] {
+                        cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
+                    }
+                }
+                check
+                    .args(["list", "-deps", "-test", "./..."])
+                    .stdout(Stdio::null());
+                let (ok, log) = self
+                    .run_command(id, cancel, recipe, check, memory, remaining())
+                    .await?;
+                if !ok {
+                    if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+                        return Err(Outcome::Lacks(cause, line));
+                    }
+                    return Err(Outcome::Lacks(
+                        &Cause {
+                            text: "",
+                            missing: "Go packages required by this module",
+                            supply: "Run go mod download with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+                        },
+                        log.tail(),
+                    ));
+                }
+            }
+            "typescript" => {
+                let report = config(Value::Null)?;
+                command.env("RVW_CONFIGS", &report);
+                trace = Some(report);
+                if !root.join("node_modules").is_dir() && root.join("package.json").is_file() {
+                    warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
+                }
+                if !root.join("tsconfig.json").is_file() {
+                    // --infer-tsconfig writes into the repository. The indexer
+                    // also treats jsconfig as tsconfig without implicit allowJs.
+                    let defaults = config(serde_json::json!({
+                        "compilerOptions":{"allowJs":true,"noEmit":true},
+                        "include":[root.join("**/*")],
+                        "exclude":[root.join("**/node_modules")]
+                    }))?;
+                    let js = root.join("jsconfig.json");
+                    command.arg(if js.is_file() {
+                        // Let TypeScript merge the project's own paths and
+                        // options over the defaults, including JSON comments.
+                        config(serde_json::json!({"extends":[defaults,js]}))?
+                    } else {
+                        defaults
+                    });
+                }
+            }
+            "python" if super::python_environment(environment).is_none() => {
+                command
+                    .arg("--environment")
+                    .arg(config(serde_json::json!([]))?);
+                warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
+            }
+            _ => {}
+        }
+        command.stdout(Stdio::piped());
+        let (success, log) = self
+            .run_command(
+                id,
+                cancel,
+                recipe,
+                command,
+                memory,
+                time.saturating_sub(start.elapsed()),
+            )
+            .await?;
+        if success && let Some(report) = trace {
+            let paths: std::collections::BTreeMap<PathBuf, String> =
+                serde_json::from_reader(std::fs::File::open(report)?)
+                    .map_err(std::io::Error::other)?;
+            for (path, hash) in paths {
+                resolution.files.entry(path).or_insert(hash);
+            }
+        }
+        drop(configs);
+        warnings.extend(
+            log.causes(recipe.warnings)
+                .into_iter()
+                .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply)),
+        );
+        if let Some(line) = log
+            .head
+            .iter()
+            .find(|l| l.contains("succeeded result with `--no-deps`"))
+        {
+            let dependency = line
+                .split_once("failed to get `")
+                .and_then(|(_, s)| s.split_once('`'))
+                .map_or("project dependencies", |(name, _)| name);
+            warnings.push(format!("Cargo could not load {dependency}. Names from it will not resolve. Restore the dependency or fetch it with Cargo, then build again."));
+        }
+        if success && output.is_file() {
+            Ok(warnings)
+        } else if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+            Err(Outcome::Lacks(cause, line))
+        } else {
+            Err(Outcome::Failed(format!(
+                "{} stopped without an index. Its last output:\n{}",
+                recipe.indexer,
+                log.tail()
+            )))
+        }
+    }
+
+    async fn run_command(
+        &self,
+        id: u64,
+        cancel: &Notify,
+        recipe: &'static Recipe,
+        mut command: tokio::process::Command,
+        memory: u64,
+        time: Duration,
+    ) -> Result<(bool, Log), Outcome> {
         command
-            .args((recipe.args)(root, output))
-            .current_dir(root)
-            .envs(environment.iter().map(|(k, v)| (k, v)))
             .env("RUST_BACKTRACE", "0")
             .env("RUST_LIB_BACKTRACE", "0")
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
@@ -456,41 +688,66 @@ impl Builds {
         };
         // Let the readers take the last lines.
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let log = log.lock().unwrap();
-        let mut warnings: Vec<_> = log
-            .causes(recipe.warnings)
-            .into_iter()
-            .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply))
-            .collect();
-        if let Some(line) = log
-            .head
-            .iter()
-            .find(|l| l.contains("succeeded result with `--no-deps`"))
+        let mut log = std::mem::take(&mut *log.lock().unwrap());
+        let status = status.map_err(|e| Outcome::Failed(e.to_string()))?;
+        if !status.success() {
+            log.push(status.to_string());
+        }
+        Ok((status.success(), log))
+    }
+}
+
+// Let Go parse and rewrite the workspace, preserving its other directives.
+fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String>> {
+    let mut edits = vec![];
+    for entry in spec["Use"].as_array().into_iter().flatten() {
+        if let Some(path) = entry["DiskPath"]
+            .as_str()
+            .filter(|p| Path::new(p).is_relative())
         {
-            let dependency = line
-                .split_once("failed to get `")
-                .and_then(|(_, s)| s.split_once('`'))
-                .map_or("project dependencies", |(name, _)| name);
-            warnings.push(format!("Cargo could not load {dependency}. Names from it will not resolve. Restore the dependency or fetch it with Cargo, then build again."));
+            edits.push(format!("-dropuse={path}"));
+            // Go compares module roots literally, including a trailing "/.".
+            let absolute = base.join(path).canonicalize().map_err(|e| {
+                std::io::Error::other(format!("Cannot open workspace member {path} from {file}. Restore the member or update the workspace. {e}"))
+            })?;
+            edits.push(format!("-use={}", absolute.display()));
         }
-        match status {
-            Ok(s) if s.success() && output.is_file() => Ok(warnings),
-            status => {
-                let tail = log.tail();
-                match log.causes(recipe.causes).into_iter().next() {
-                    Some((cause, line)) => Err(Outcome::Lacks(cause, line)),
-                    None => Err(Outcome::Failed(format!(
-                        "{} stopped ({}) without an index. Its last output:\n{tail}",
-                        recipe.indexer,
-                        status.map_or_else(|e| e.to_string(), |s| s.to_string())
-                    ))),
-                }
-            }
+    }
+    for entry in spec["Replace"].as_array().into_iter().flatten() {
+        let new = &entry["New"];
+        if new["Version"].is_null()
+            && let Some(path) = new["Path"].as_str().filter(|p| Path::new(p).is_relative())
+        {
+            let old = &entry["Old"];
+            let version = old["Version"]
+                .as_str()
+                .map_or(String::new(), |v| format!("@{v}"));
+            edits.push(format!(
+                "-replace={}{version}={}",
+                old["Path"].as_str().unwrap(),
+                base.join(path).display()
+            ));
         }
+    }
+    Ok(edits)
+}
+
+fn private_config(output: &Path, value: Value) -> Result<tempfile::NamedTempFile, Outcome> {
+    let file = tempfile::Builder::new()
+        .suffix(".json")
+        .tempfile_in(output.parent().unwrap())?;
+    serde_json::to_writer(&file, &value).map_err(std::io::Error::other)?;
+    Ok(file)
+}
+
+impl From<std::io::Error> for Outcome {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
     }
 }
 
 enum Outcome {
+    Io(std::io::Error),
     Cancelled,
     Failed(String),
     Lacks(&'static Cause, String),

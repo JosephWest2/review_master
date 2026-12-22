@@ -600,12 +600,20 @@ test("The budgets page records both repository sizes", () => {
     "Mark the code under the pointer",
     "Open a comment blurb",
     "Show an agent's location list",
-    "Ready definition jump",
+    "Ready parser definition jump",
     "Fetched definition list",
     "Submit 20 files",
   ]) {
     results(budget, /\d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?/g);
   }
+  // Indexed jumps were measured on one TypeScript fixture. Either p95 outcome is valid.
+  const [, , , fixture, rust, outcome] = row("Ready indexed definition jump").split("|");
+  assert.match(
+    fixture.trim(),
+    /^TypeScript fixture · \d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?$/,
+  );
+  assert.equal(rust.trim(), "—");
+  assert.match(outcome.trim(), /^p95 (?:met|missed)\b/);
   // The latest index and resolve runs recorded medians only.
   for (const budget of ["Build the index cold", "Resolve every identifier"]) {
     results(budget, / \d+(?:\.\d+)? median \|/g);
