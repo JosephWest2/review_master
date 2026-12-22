@@ -31,8 +31,9 @@ impl Store {
                 params![digest,db.now,db.now,db.now+db.settings.browser_idle_ms])?;
             let id=db.sql.last_insert_rowid();
             // No repository or review owns the pairing event.
-            db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',?)",
-                params![db.now,json!({"browser_session":id,"paired_at":db.now})])?;
+            db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',
+                json_object('browser_session',?,'paired_at',?,'nonce',hex(randomblob(16))))",
+                params![db.now,id,db.now])?;
             Ok(id)
         }).await
     }

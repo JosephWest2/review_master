@@ -872,16 +872,15 @@ impl Store {
 
     /// Human queue and history. A hold moves only its own latest revision.
     pub async fn inbox(&self) -> Result<(Vec<Entry>, Vec<Entry>)> {
-        let (queue, history, ..) = self.inbox_since(0, None).await?;
+        let (queue, history, ..) = self.inbox_since(String::new()).await?;
         Ok((queue, history))
     }
 
     /// Count submissions in the same snapshot as the list.
     pub async fn inbox_since(
         &self,
-        after: i64,
-        opened: Option<Time>,
-    ) -> Result<(Vec<Entry>, Vec<Entry>, i64, i64, i64)> {
+        after: String,
+    ) -> Result<(Vec<Entry>, Vec<Entry>, String, i64)> {
         self.run(move |db| {
             let mut stmt = db
                 .sql
@@ -909,28 +908,21 @@ impl Store {
                         .map_or(e.review.updated, |h| h.response.at),
                 )
             });
-            let cursor = db
-                .sql
-                .query_row("SELECT coalesce(max(seq),0) FROM events", [], |r| r.get(0))?;
-            // A new window or a tab paired to a replacement store has no usable
-            // cursor. Include submissions during loading, even before this read.
-            let baseline = if after > 0 && after <= cursor {
-                after
-            } else if let Some(opened) = opened {
-                db.sql.query_row(
-                    "SELECT coalesce(max(seq),0) FROM events WHERE at<?",
-                    [opened],
-                    |r| r.get(0),
-                )?
-            } else {
-                cursor
-            };
+            let (store, cursor): (Option<String>, i64) = db.sql.query_row(
+                "SELECT (SELECT data->>'nonce' FROM events WHERE review IS NULL AND scope=''
+                         AND name='browser.paired' ORDER BY seq LIMIT 1), coalesce(max(seq),0) FROM events",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let prefix = format!("{}:", store.unwrap_or_default());
+            let baseline = after.strip_prefix(&prefix).and_then(|s| s.parse::<u64>().ok())
+                .filter(|&seq| seq <= cursor as u64);
             let arrivals = db.sql.query_row(
                 "SELECT count(*) FROM events WHERE seq>? AND name='review.submitted'",
                 [baseline],
                 |r| r.get(0),
             )?;
-            Ok((queue, history, cursor, baseline, arrivals))
+            Ok((queue, history, format!("{prefix}{cursor}"), arrivals))
         })
         .await
     }

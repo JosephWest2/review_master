@@ -23,7 +23,9 @@ export async function owner(action, input, signal) {
   const session = localStorage.getItem(storageKey);
   if (!session) throw Error("Run rvw open --browser to pair this browser.");
   const inbox = action === "inbox";
-  const path = inbox ? `inbox/${input.after}` : encodeURIComponent(action);
+  const path = inbox
+    ? `inbox/${encodeURIComponent(input.after)}`
+    : encodeURIComponent(action);
   const response = await fetch(`/owner/${path}`, {
     signal,
     keepalive: action === "viewer_close",
@@ -31,13 +33,7 @@ export async function owner(action, input, signal) {
     mode: "same-origin",
     credentials: "omit",
     redirect: "error",
-    headers: {
-      "X-Rvw-Browser": session,
-      "Content-Type": "application/json",
-      ...(inbox && {
-        "X-Rvw-Opened": String(Math.floor(performance.timeOrigin)),
-      }),
-    },
+    headers: { "X-Rvw-Browser": session, "Content-Type": "application/json" },
     body: inbox ? undefined : JSON.stringify(input),
   });
   if (response.status === 401 && localStorage.getItem(storageKey) === session)

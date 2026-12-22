@@ -466,12 +466,19 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   assert.ok(await launcher.evaluate((el) => el.matches(":focus-visible")));
   assert.notEqual(await background(), resting);
 
-  // A new window can already be showing code when its first inbox read starts.
+  // First visit. A clock behind every submission must not count old reviews.
   await page.evaluate(() => sessionStorage.removeItem("rvw.launcher"));
+  await page.addInitScript(() => Object.defineProperty(performance, "timeOrigin", { value: 0 }));
+  const initial = page.waitForResponse("**/owner/inbox/0");
+  await page.goto(link);
+  assert.equal((await (await initial).json()).arrivals, 0);
+  await page.waitForFunction(() => sessionStorage.getItem("rvw.launcher"));
+
+  // Returning to this store, count arrivals even during a delayed read.
   const release = Promise.withResolvers();
-  const firstRead = page.waitForRequest("**/owner/inbox/0");
+  const firstRead = page.waitForRequest("**/owner/inbox/*");
   await page.route(
-    "**/owner/inbox/0",
+    "**/owner/inbox/*",
     async (route) => {
       await release.promise;
       await route.continue();
@@ -506,11 +513,14 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   assert.equal((await inbox.json()).arrivals, 2);
   await count.filter({ hasText: /^2$/ }).waitFor();
 
-  // Re-pairing on the same origin can leave a cursor from a larger store.
-  await page.evaluate(() => sessionStorage.setItem("rvw.launcher", "999999"));
+  // A position from another store can still be in range.
+  await page.evaluate(() => {
+    sessionStorage["rvw.launcher"] = sessionStorage["rvw.launcher"].replace(/^.*:/, "other:");
+  });
+  const reset = page.waitForResponse("**/owner/inbox/*");
   await page.reload();
+  assert.equal((await (await reset).json()).arrivals, 0);
   await source("return value + 3;").waitFor();
-  await page.waitForFunction(() => Number(sessionStorage.getItem("rvw.launcher")) < 999999);
   assert.equal(await count.count(), 0);
   agent("submit", { ...submission, key: "after-reset" });
   await count.filter({ hasText: /^1$/ }).waitFor();

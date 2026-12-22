@@ -435,7 +435,7 @@ fn browser_credentials(headers: &HeaderMap) -> Option<(i64, [u8; 32])> {
     Some((id.parse().ok()?, *blake3::hash(key.as_bytes()).as_bytes()))
 }
 
-async fn inbox(State(api): State<Api>, Path(after): Path<u64>, headers: HeaderMap) -> Response {
+async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: HeaderMap) -> Response {
     // Same-origin GETs normally omit Origin. The shared listener also checks
     // Host, any supplied Origin and Fetch Metadata before dispatch.
     let local_fetch = !headers.contains_key(header::ORIGIN)
@@ -454,22 +454,14 @@ async fn inbox(State(api): State<Api>, Path(after): Path<u64>, headers: HeaderMa
         Ok(None) => return unauthorized(),
         Err(error) => return api.respond(Err(error)),
     }
-    let Ok(after) = i64::try_from(after) else {
-        return failure(StatusCode::BAD_REQUEST, "invalid", "Invalid inbox position");
-    };
     api.respond(
         async {
-            let opened = headers
-                .get("x-rvw-opened")
-                .and_then(|v| v.to_str().ok()?.parse().ok());
-            let (queue, history, cursor, baseline, arrivals) =
-                api.store.inbox_since(after, opened).await?;
+            let (queue, history, cursor, arrivals) = api.store.inbox_since(after).await?;
             Ok(json!({
                 "queue": queue,
                 "history": history,
                 "repositories": api.store.repositories().await?,
                 "cursor": cursor,
-                "baseline": baseline,
                 "arrivals": arrivals,
             }))
         }
