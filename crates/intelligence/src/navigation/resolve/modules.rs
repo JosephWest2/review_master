@@ -85,6 +85,14 @@ impl Index {
         n: &'a Occurrence,
         receiver: Option<&str>,
     ) -> Option<Answer<'a>> {
+        // A JSX attribute or a destructuring key names a property, never
+        // an imported binding of the same spelling.
+        if receiver.is_none()
+            && n.role == Role::Member
+            && family(f.symbols.grammar) == Grammar::Typescript
+        {
+            return None;
+        }
         let name = receiver.unwrap_or(&n.name);
         let renamed = (f.symbols.grammar == Grammar::Go)
             .then(|| self.go_renamed.get(name))
@@ -228,6 +236,7 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        let mut statics = false;
         let mut crossed = false;
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
@@ -293,10 +302,11 @@ impl Index {
                     && compatible(f, &self.files[id])
                 {
                     let other = &self.files[id];
-                    for d in other
-                        .named(wanted)
-                        .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
-                    {
+                    for d in other.named(wanted).filter(|d| {
+                        !d.local
+                            && (d.owner.is_none() || c_enum_constant(other, d))
+                            && accepts_use(g, n, d.kind)
+                    }) {
                         if hits.len() > LIMIT {
                             return Some(answer(hits, Badge::BestMatches));
                         }
@@ -306,7 +316,45 @@ impl Index {
                 continue;
             }
             let mut found = false;
-            for (other, d) in self.candidates(f, wanted) {
+            if family(g) == Grammar::Typescript {
+                // A default import takes the module's `default`, under any
+                // local name.
+                let wanted = if receiver.is_none() && i.name == "default" {
+                    "default"
+                } else {
+                    wanted
+                };
+                let exported = self.js_imported(origin, &i.module, wanted);
+                unresolved |= exported.uncertain;
+                for hit in exported
+                    .decls
+                    .iter()
+                    .filter_map(|&d| self.js_declaration(d))
+                {
+                    if accepts_use(g, n, hit.1.kind)
+                        && !hits.iter().any(|&(file, def)| {
+                            std::ptr::eq(file, hit.0) && std::ptr::eq(def, hit.1)
+                        })
+                    {
+                        found = true;
+                        hits.push(hit);
+                    }
+                }
+                for &module in &exported.modules {
+                    let module = &self.files[module as usize];
+                    found = true;
+                    if !modules.iter().any(|&m: &&File| std::ptr::eq(m, module)) {
+                        modules.push(module);
+                    }
+                }
+                if hits.len() > LIMIT {
+                    return Some(answer(hits, Badge::BestMatches));
+                }
+            }
+            for (other, d) in self
+                .candidates(f, wanted)
+                .filter(|_| family(g) != Grammar::Typescript)
+            {
                 // An imported macro is named only by `name!` or in a `use`
                 // (only Rust macros are found here), and a Rust type is never
                 // a module: `&str` with a module `str` imported is the primitive.
@@ -326,6 +374,7 @@ impl Index {
                     continue;
                 }
                 found = true;
+                statics |= g == Grammar::Java && i.name == "static";
                 // The module the path names can also bind the name through a
                 // `use`, which is not followed, to an item in another
                 // namespace. A call, type or `name!` takes only one namespace.
@@ -379,15 +428,16 @@ impl Index {
                             && !i.module.is_empty()
                             && self.php_namespaces.contains(&i.module))
                     }
-                    Grammar::Java => true,
+                    Grammar::Java => !self.java_known(&i.module) && !self.java_binds_first(f, n),
                     _ => false,
                 };
                 if external
                     && !self.incomplete
-                    && (!self
-                        .definitions
-                        .get(&family(g))
-                        .is_some_and(|map| map.contains_key(wanted))
+                    && (g == Grammar::Java
+                        || !self
+                            .definitions
+                            .get(&family(g))
+                            .is_some_and(|map| map.contains_key(wanted))
                         || family(g) == Grammar::Typescript && i.name.is_empty()
                         || i.module.starts_with("node:")
                         || i.name != i.alias && !wild)
@@ -398,6 +448,15 @@ impl Index {
                         statement: &i.statement,
                         reference: self.statistics(origin, n, i),
                     });
+                }
+            }
+        }
+        // A member around the use, or an inherited one, hides a static import.
+        if statics {
+            for hit in self.java_hidden(f, n, true).into_iter().flatten() {
+                if !hits.iter().any(|&(_, d)| std::ptr::eq(d, hit.1)) {
+                    hits.push(hit);
+                    unresolved = true;
                 }
             }
         }
@@ -461,7 +520,7 @@ fn rust_binds(file: &File, name: &str) -> bool {
         .any(|j| j.alias == name && top(j))
 }
 
-fn relative(dir: &str, path: &str) -> Option<String> {
+pub(super) fn relative(dir: &str, path: &str) -> Option<String> {
     if path.starts_with('/') {
         return None;
     }
@@ -491,30 +550,18 @@ fn module_matches(
     let path = &*other.path;
     let dir = directory(&f.path);
     let stem = path.rsplit_once('.').map_or(path, |(s, _)| s);
-    if d.owner.is_some() && i.name != "static" {
+    // A Java import names a nested type, or a static member, by the path of
+    // the types around it.
+    if f.symbols.grammar == Java {
+        return java::imports(other, d, i);
+    }
+    if d.owner.is_some() {
         return false;
     }
     match family(f.symbols.grammar) {
         C | Php if i.alias == "*" => relative(dir, m).as_deref() == Some(path),
-        Java | Php => {
-            let namespace = &other.symbols.package;
-            if i.name == "static" {
-                m.rsplit_once('.')
-                    .is_some_and(|(ns, t)| namespace == ns && d.owner.as_deref() == Some(t))
-            } else {
-                namespace == m
-            }
-        }
+        Php => other.symbols.package == m,
 
-        Typescript if m.starts_with('.') && d.exported && i.name != "default" => {
-            let Some(target) = relative(dir, m) else {
-                return false;
-            };
-            path == target
-                || stem == target
-                || stem.strip_suffix("/index") == Some(&target)
-                || target.strip_suffix(".js") == Some(stem)
-        }
         Python => {
             let stem = stem.strip_suffix("/__init__").unwrap_or(stem);
             python_stems(dir, m).iter().any(|s| s == stem)

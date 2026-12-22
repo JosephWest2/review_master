@@ -657,7 +657,11 @@ async function installed(t, phase) {
   await page.keyboard.press("g");
   const closeLocations = page.getByRole("button", { name: "Close locations" });
   await closeLocations.hover();
+  // At 110% the list no longer covers the pointer. Let a frame lay that out.
   await zoom("=", 1.1);
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
   await zoom("-", 1);
   await page.keyboard.press("Escape");
   await closeLocations.waitFor({ state: "hidden" });

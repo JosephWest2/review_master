@@ -1327,27 +1327,37 @@ export async function visibleDestinations(page, review, window) {
       .locator(".chosen small")
       .filter({ hasText: new RegExp(`^${line}$`) })
       .waitFor();
-    const check = await results.evaluate(async (list) => {
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const name = CSS.highlights.get("follow")?.values().next().value;
-      const ink = name?.getBoundingClientRect();
-      const row = list.querySelector(".chosen").getBoundingClientRect();
-      const viewport = list.getBoundingClientRect();
-      return {
-        marked: name?.toString(),
-        source:
-          !!ink &&
-          !!document
-            .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
-            ?.closest(".code"),
-        result:
-          row.top >= viewport.top - 1 &&
-          row.bottom <= viewport.bottom + 1 &&
-          [row.top + 2, row.bottom - 2].every((y) =>
-            document.elementFromPoint(row.left + row.width / 2, y)?.closest(".chosen"),
-          ),
-      };
-    });
+    // The name is marked once the destination file's navigation answers
+    // arrive, which can take several frames. Wait for all three at once.
+    const check = await results.evaluate(async (list, word) => {
+      const end = performance.now() + 5000;
+      for (;;) {
+        await new Promise((r) => requestAnimationFrame(r));
+        const state = measure();
+        if (performance.now() > end || (state.marked === word && state.source && state.result))
+          return state;
+      }
+      function measure() {
+        const name = CSS.highlights.get("follow")?.values().next().value;
+        const ink = name?.getBoundingClientRect();
+        const row = list.querySelector(".chosen").getBoundingClientRect();
+        const viewport = list.getBoundingClientRect();
+        return {
+          marked: name?.toString(),
+          source:
+            !!ink &&
+            !!document
+              .elementFromPoint(ink.left + ink.width / 2, ink.top + ink.height / 2)
+              ?.closest(".code"),
+          result:
+            row.top >= viewport.top - 1 &&
+            row.bottom <= viewport.bottom + 1 &&
+            [row.top + 2, row.bottom - 2].every((y) =>
+              document.elementFromPoint(row.left + row.width / 2, y)?.closest(".chosen"),
+            ),
+        };
+      }
+    }, word);
     assert.deepEqual(check, { marked: word, source: true, result: true }, `line ${line}`);
   }
   const painted = () =>

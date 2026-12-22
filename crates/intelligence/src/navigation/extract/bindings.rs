@@ -708,11 +708,20 @@ impl<'t, 's> Site<'_, 't, 's> {
             .then(|| self.type_parameter_item(i))
             .flatten();
         let mut template_value = false;
+        let c_enumerator =
+            g == Grammar::C && k == "enumerator" && c_enumerator_named_outside(outer);
         for (depth, e) in outer.iter().enumerate().rev() {
             if js_variable || private_name || generic.is_some() {
                 break;
             }
             let block = e.node.kind();
+            // A C enum constant, like a nested struct, belongs to the scope
+            // around its enum and any struct or union that holds it. An enum
+            // in a function's return type is outside the function; one in its
+            // body has already met the body's block.
+            if c_enumerator && (ty(block) || function(block)) {
+                continue;
+            }
             if function(block)
                 || g == Grammar::CSharp
                     && matches!(
@@ -847,6 +856,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             _ => None,
         };
         // A primary-constructor parameter is in scope in its type, after its list.
+        let mut java_component = false;
+        let mut java_accessor = false;
         let primary = g == Grammar::CSharp
             && kind == Parameter
             && matches!(outer, [.., t, list]
@@ -896,6 +907,24 @@ impl<'t, 's> Site<'_, 't, 's> {
             let list = outer.last()?.node;
             let mut parts = (0..t.node.child_count()).filter_map(|c| t.node.child(c as u32));
             template_value = parts.all(|c| c == list || !c.has_error());
+        } else if kind == Parameter
+            && g == Grammar::Java
+            && !inside_fn
+            && let [.., record, list] = outer
+            && record.node.kind() == "record_declaration"
+            && list.field == "parameters"
+        {
+            // A record component is named in the record by its field, by
+            // the compact constructor's parameter and, unless the record
+            // declares that itself, by the call of its accessor.
+            let body = record.node.child_by_field_name("body");
+            java_component = true;
+            java_accessor = !body.is_some_and(|b| {
+                b.named_children(&mut b.walk()).any(|m| {
+                    m.kind() == "method_declaration"
+                        && field_text(m, "name", self.source) == Some(&*n.name)
+                })
+            });
         } else if kind == Parameter {
             local = true;
             if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
@@ -1048,6 +1077,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         if kind == Field || kind == Method || write_key {
             local = false
         }
+        local |= java_component;
         if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {
             local = false;
             scope = 0..u32::MAX
@@ -1122,6 +1152,11 @@ impl<'t, 's> Site<'_, 't, 's> {
         let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
             t.and_then(|t| go_composite(t, self.source)).map(Name::from)
+        } else if let Some(tag) = (g == Grammar::C && kind == Type)
+            .then(|| c_tag(p, self.node, &n.name, self.source))
+            .flatten()
+        {
+            Some(tag)
         } else {
             field_text(p, "type", self.source)
                 .or_else(|| {
@@ -1214,6 +1249,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         // The declaration's own name, as in `func Slice[Slice ~[]int]`,
         // is not a use of its parameter.
         let mut hidden = hidden;
+        // A C enum constant is named from the end of its enumerator to the
+        // end of its block, or of the `#if` arm around its enum.
+        if c_enumerator {
+            hidden = 0..p.end_byte() as u32;
+            if let Some(arm) = c_arm(outer) {
+                scope = scope.start.max(arm.start)..scope.end.min(arm.end);
+            }
+        }
         if let Some(name) = generic.and_then(|item| {
             item.child_by_field_name("name").or_else(|| {
                 let alias = item.child_by_field_name("left")?.named_child(0)?;
@@ -1272,11 +1315,27 @@ impl<'t, 's> Site<'_, 't, 's> {
             js_member,
             type_parameter: generic.is_some() || template_value,
             class_global: None,
+            c_key: if g != Grammar::C {
+                0
+            } else if !matches!(kind, Function | Declaration) {
+                c_branch(self.ancestors)
+            } else if !self.c_cpp && c_function_read_whole(self.ancestors) {
+                c_parameters(self.node, self.source).map_or(u32::MAX, |p| {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::hash::DefaultHasher::new();
+                    (c_branch(self.ancestors), p).hash(&mut h);
+                    (h.finish() as u32).min(u32::MAX - 1)
+                })
+            } else {
+                u32::MAX
+            },
             rust_string: if out.rust_methods.is_some() {
                 rust::string_binding(p, self.node, self.source)
             } else {
                 None
             },
+            java_component,
+            java_accessor,
             js_value_name: private_name
                 || js
                     && matches!(
@@ -1334,4 +1393,111 @@ fn java_after_guard(
         _ => *uncertain_from = range(node).end,
     }
     scope.end = range(block).end;
+}
+
+/// Marks the two declarations `typedef struct Foo {…} Foo` makes, which
+/// resolution reads as one: a C struct, union or enum with a body has its
+/// keyword, and a typedef whose declarator is the bare name of the tag it is
+/// declared with has `struct Foo`.
+fn c_tag(p: Node, node: Node, name: &str, source: &str) -> Option<Name> {
+    let alias = p.kind() == "type_definition";
+    let tag = if alias {
+        p.child_by_field_name("type")?
+    } else {
+        p
+    };
+    let keyword = match tag.kind() {
+        "struct_specifier" => "struct",
+        "union_specifier" => "union",
+        "enum_specifier" => "enum",
+        _ => return None,
+    };
+    if !alias {
+        return Some(keyword.into());
+    }
+    (node.parent() == Some(p) && field_text(tag, "name", source) == Some(name))
+        .then(|| format!("{keyword} {name}").into())
+}
+
+/// Whether the grammar read a C function as written. Error recovery reads a
+/// run of macro invocations at file scope as functions returning the
+/// invocation before them, and C++ class bodies as blocks, where C has no
+/// function definitions.
+fn c_function_read_whole(ancestors: &[Edge]) -> bool {
+    let mut outer = (ancestors.iter().rev())
+        .skip_while(|e| !matches!(e.node.kind(), "declaration" | "function_definition"));
+    let Some(d) = outer.next() else { return true };
+    let macro_type =
+        (d.node.child_by_field_name("type")).is_some_and(|t| t.kind() == "macro_type_specifier");
+    let in_block = d.node.kind() == "function_definition"
+        && outer.any(|e| e.node.kind() == "compound_statement");
+    !macro_type && !in_block
+}
+
+/// The parameter types of the C function `name` declares, without the
+/// parameters' names, or None where the grammar read no function declarator.
+/// `(void)`, and an old-style list of names, are written as `()`.
+fn c_parameters(name: Node, source: &str) -> Option<String> {
+    let declarator = name
+        .parent()
+        .filter(|p| p.kind() == "function_declarator")?;
+    let list = declarator.child_by_field_name("parameters")?;
+    let (mut types, mut stack) = (String::new(), vec![list]);
+    while let Some(node) = stack.pop() {
+        if node.child_count() > 0 {
+            stack.extend(
+                (node.children(&mut node.walk()).collect::<Vec<_>>())
+                    .into_iter()
+                    .rev(),
+            );
+        } else if !node.is_extra() && node.kind() != "identifier" {
+            types.push_str(&source[node.byte_range()]);
+            types.push(' ');
+        }
+    }
+    Some(if types == "( void ) " {
+        "( ) ".into()
+    } else {
+        types
+    })
+}
+
+/// The start of the innermost `#if` arm among `ancestors` whose conditional
+/// has another arm, or 0. Declarations in two arms are never both compiled.
+fn c_branch(ancestors: &[Edge]) -> u32 {
+    (ancestors.iter().rev())
+        .find(|e| match e.node.kind() {
+            "preproc_else" | "preproc_elif" | "preproc_elifdef" => true,
+            "preproc_if" | "preproc_ifdef" => e.node.child_by_field_name("alternative").is_some(),
+            _ => false,
+        })
+        .map_or(0, |e| e.node.start_byte() as u32)
+}
+
+/// Whether a C enumerator is named outside its enum: when the grammar read
+/// the enum body without error, which macro invocations and `#if` lines in
+/// it are not.
+fn c_enumerator_named_outside(ancestors: &[Edge]) -> bool {
+    let Some(list) = (ancestors.iter().rev().map(|e| e.node))
+        .find(|n| !n.kind().starts_with("preproc_"))
+        .filter(|n| n.kind() == "enumerator_list")
+    else {
+        return false;
+    };
+    !list.has_error() || !has_error_node(list)
+}
+
+fn has_error_node(node: Node) -> bool {
+    node.is_error() || (node.children(&mut node.walk())).any(|c| c.has_error() && has_error_node(c))
+}
+
+/// The innermost `#if` arm around a C enum, up to where another arm starts.
+fn c_arm(ancestors: &[Edge]) -> Option<std::ops::Range<u32>> {
+    let arm = (ancestors.iter().rev().map(|e| e.node))
+        .skip_while(|n| n.kind() != "enum_specifier")
+        .find(|n| n.kind().starts_with("preproc_if") || n.kind().starts_with("preproc_el"))?;
+    let end = arm
+        .child_by_field_name("alternative")
+        .map_or(arm.end_byte(), |a| a.start_byte());
+    Some(arm.start_byte() as u32..end as u32)
 }

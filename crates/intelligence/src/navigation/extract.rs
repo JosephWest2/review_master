@@ -355,6 +355,8 @@ impl Grammar {
             containers: vec![],
             cpp: Default::default(),
             imports: vec![],
+            js_exports: vec![],
+            js_exports_cut: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
@@ -369,6 +371,8 @@ impl Grammar {
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
+            java_derived: vec![],
+            java_cases: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
@@ -378,11 +382,26 @@ impl Grammar {
         if !self.navigable() {
             return Ok(out);
         }
+        if self == Grammar::Cpp {
+            out.cpp.branches = cpp_branches(source);
+        }
         let js_receivers = out.read_imports(source, tree, deadline)?;
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
             out.rust_exports.prelude_overridden = true;
+        }
+        // C++ read with the C grammar: only C++ writes `::` outside comments,
+        // strings and the operand lists of inline assembly.
+        let mut c_cpp = false;
+        if self == Grammar::C && tree.root_node().has_error() {
+            cpp_tokens(tree, deadline, |node, parents| {
+                c_cpp |= &source[node.byte_range()] == ":"
+                    && source[node.end_byte()..].starts_with(':')
+                    && !parents
+                        .last()
+                        .is_some_and(|p| p.kind().starts_with("gnu_asm"));
+            })?;
         }
         // A cursor retains the ancestry and field edges in one pass. In
         // particular, don't search from the root for each identifier's parent.
@@ -496,6 +515,26 @@ impl Grammar {
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
+            if self == Grammar::Cpp && node.has_error() {
+                cpp_misread(&mut out.cpp, node, source, &mut pool);
+            }
+            if self == Grammar::Java
+                && let Some(supertypes) = java_supertypes(node, source)
+            {
+                let supertypes = supertypes
+                    .into_iter()
+                    .map(|t| intern(&mut pool, t))
+                    .collect();
+                out.java_derived.push((range(node), supertypes));
+            }
+            if self == Grammar::Java && node.kind() == "switch_label" {
+                let mut cursor = node.walk();
+                (out.java_cases).extend(
+                    (node.named_children(&mut cursor))
+                        .filter(|c| c.kind() == "identifier")
+                        .map(|c| c.start_byte() as u32),
+                );
+            }
             // Error recovery can drop a namespace or invent a qualifier.
             if self == Grammar::Cpp && !tree.root_node().has_error() {
                 cpp_scopes(&mut out.cpp, node, source, &mut pool);
@@ -530,6 +569,7 @@ impl Grammar {
                 typedefs: &conditions.typedefs,
                 aliases: &aliases,
                 receivers: &js_receivers,
+                c_cpp,
             };
             if js {
                 if kind == "class_heritage"
@@ -2129,6 +2169,47 @@ fn simple(s: &str) -> &str {
         .next()
         .unwrap_or("")
 }
+/// The supertypes a Java class, interface, enum or record names, or the
+/// type an anonymous class extends. None for any other node.
+fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
+    let k = node.kind();
+    let types = if k == "object_creation_expression" {
+        node.named_children(&mut node.walk())
+            .find(|c| c.kind() == "class_body")?;
+        node.child_by_field_name("type").into_iter().collect()
+    } else if ty(k) {
+        let mut types = Vec::new();
+        for clause in node.children(&mut node.walk()) {
+            if !matches!(
+                clause.kind(),
+                "superclass" | "super_interfaces" | "extends_interfaces"
+            ) {
+                continue;
+            }
+            for t in clause.named_children(&mut clause.walk()) {
+                if t.kind() == "type_list" {
+                    types.extend(t.named_children(&mut t.walk()));
+                } else {
+                    types.push(t);
+                }
+            }
+        }
+        if types.is_empty() {
+            return None;
+        }
+        types
+    } else {
+        return None;
+    };
+    let text = |mut t: Node<'_>| {
+        if t.kind() == "generic_type" {
+            t = t.named_child(0).unwrap_or(t);
+        }
+        let text = &src[t.byte_range()];
+        if text.len() > 512 { "" } else { text }
+    };
+    Some(types.into_iter().map(text).collect())
+}
 fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     let k = node.kind();
     if ty(k) {
@@ -2141,6 +2222,70 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+/// The names in each item of a namespace body that the parser misread,
+/// where a dropped declaration can be: outside function bodies that close.
+fn cpp_misread<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
+    let (Some(body), Some(namespace)) = (
+        node.child_by_field_name("body")
+            .filter(|_| node.kind() == "namespace_definition"),
+        field_text(node, "name", src),
+    ) else {
+        return;
+    };
+    let namespace = intern(pool, namespace);
+    let mut items = body.walk();
+    for item in body.children(&mut items) {
+        if !item.has_error() || item.kind() == "namespace_definition" {
+            continue;
+        }
+        let mut walk = item.walk();
+        loop {
+            let n = walk.node();
+            if is_name(n.kind()) && n.byte_range().len() <= 512 {
+                (cpp.misread).insert((namespace.clone(), intern(pool, &src[n.byte_range()])));
+            }
+            let closed = n.kind() == "compound_statement"
+                && (n.child(n.child_count().saturating_sub(1) as u32))
+                    .is_some_and(|c| c.kind() == "}" && !c.is_missing());
+            if !closed && walk.goto_first_child() {
+                continue;
+            }
+            while !walk.goto_next_sibling() {
+                if !walk.goto_parent() {
+                    break;
+                }
+            }
+            if walk.node() == item {
+                break;
+            }
+        }
+    }
+}
+/// Each branch of each `#if`, `#ifdef` or `#ifndef`, numbered within its
+/// conditional, read from the directive lines alone.
+fn cpp_branches(src: &str) -> Vec<(std::ops::Range<u32>, u32, u32)> {
+    let (mut out, mut open, mut conditionals, mut at) = (vec![], vec![], 0, 0);
+    for line in src.split_inclusive('\n') {
+        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        let word = directive.and_then(|d| d.split(|c: char| !c.is_ascii_alphabetic()).next());
+        match word {
+            Some("if" | "ifdef" | "ifndef") => {
+                open.push((at, conditionals, 0));
+                conditionals += 1;
+            }
+            Some("elif" | "elifdef" | "elifndef" | "else") => {
+                if let Some((start, c, b)) = open.last_mut() {
+                    out.push((*start..at, *c, *b));
+                    (*start, *b) = (at, *b + 1);
+                }
+            }
+            Some("endif") => out.extend(open.pop().map(|(start, c, b)| (start..at, c, b))),
+            _ => {}
+        }
+        at += line.len() as u32;
+    }
+    out
 }
 fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
     let namespace = node.kind() == "namespace_definition";
@@ -2174,7 +2319,15 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
             .or_insert(Some((range(node), namespace)));
     }
     match node.kind() {
-        "friend_declaration" => cpp.friends.push(range(node)),
+        "friend_declaration" => {
+            cpp.friends.push(range(node));
+            // `friend class S;` looks only in the namespace around it.
+            let mut cursor = node.walk();
+            let named = node.named_children(&mut cursor).last();
+            if let Some(name) = named.filter(|n| n.kind() == "type_identifier") {
+                cpp.forward.insert(name.start_byte() as u32, true);
+            }
+        }
         "call_expression" => {
             let function = node.child_by_field_name("function");
             let name = function.and_then(|f| match f.kind() {
@@ -2188,8 +2341,66 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
                 cpp.calls.insert(name.start_byte() as u32);
             }
         }
+        "using_declaration" => {
+            let mut cursor = node.walk();
+            let directive = node.children(&mut cursor).any(|c| c.kind() == "namespace");
+            let mut named = node.named_children(&mut cursor).last();
+            while !directive && let Some(q) = named.filter(|q| q.kind() == "qualified_identifier") {
+                named = q.child_by_field_name("name");
+            }
+            if let Some(named) = named {
+                let end = node.parent().map_or(u32::MAX, |p| p.end_byte() as u32);
+                let name = intern(pool, &src[named.byte_range()]);
+                cpp.usings
+                    .push((node.start_byte() as u32..end, name, directive));
+            }
+        }
+        "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
+            if node.child_by_field_name("body").is_none()
+                && node.next_sibling().is_some_and(|s| s.kind() == ";") =>
+        {
+            let mut parent = node.parent();
+            while let Some(p) = parent.filter(|p| p.kind() == "template_declaration") {
+                parent = p.parent();
+            }
+            let namespace =
+                parent.is_some_and(|p| matches!(p.kind(), "translation_unit" | "declaration_list"));
+            if let Some(name) = node.child_by_field_name("name") {
+                cpp.forward.insert(name.start_byte() as u32, namespace);
+            }
+        }
+        // Only the outermost of `a::b::f` is recorded, for its last name.
+        "qualified_identifier"
+            if !node.parent().is_some_and(|p| {
+                p.kind() == "qualified_identifier" && p.child_by_field_name("name") == Some(node)
+            }) =>
+        {
+            let mut nested = node.child_by_field_name("scope").is_none();
+            let mut name = node.child_by_field_name("name");
+            while let Some(q) = name.filter(|q| q.kind() == "qualified_identifier") {
+                // `b` in `a::b::f` is qualified by `a`, and `c` in `a::b::c::f`
+                // by more than one name.
+                if let Some(inner) = q.child_by_field_name("scope") {
+                    let at = inner.start_byte() as u32;
+                    if let Some(a) = node.child_by_field_name("scope").filter(|_| !nested) {
+                        cpp.inner.insert(at, intern(pool, &src[a.byte_range()]));
+                    } else {
+                        cpp.nested.insert(at);
+                    }
+                }
+                nested = true;
+                name = q.child_by_field_name("name");
+            }
+            if let Some(t) = name.filter(|t| t.kind() == "template_function") {
+                name = t.child_by_field_name("name");
+            }
+            if nested && let Some(name) = name {
+                cpp.nested.insert(name.start_byte() as u32);
+            }
+        }
         // The qualifiers of an out-of-line definition such as
-        // `int detail::Reader::run()` apply inside its body.
+        // `int detail::Reader::run()` apply from the name to the end of its
+        // body, parameters included.
         "function_definition" => {
             let Some(body) = node.child_by_field_name("body") else {
                 return;
@@ -2203,9 +2414,11 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
                         .filter(|_| d.kind() == "reference_declarator")
                 });
             }
+            let from = declarator.map_or(body.start_byte(), |d| d.start_byte()) as u32;
             while let Some(q) = declarator {
                 if let Some(scope) = field_text(q, "scope", src) {
-                    cpp.bodies.push((range(body), intern(pool, simple(scope))));
+                    let scope = intern(pool, simple(scope));
+                    cpp.bodies.push((from..body.end_byte() as u32, scope));
                 }
                 declarator = q
                     .child_by_field_name("name")
@@ -2230,6 +2443,7 @@ struct Site<'a, 't, 's> {
     typedefs: &'a HashMap<usize, usize>,
     aliases: &'a JavascriptAliases<'s, 't>,
     receivers: &'a HashSet<&'s str>,
+    c_cpp: bool,
 }
 impl<'t, 's> Site<'_, 't, 's> {
     // "value" is an ordinary parameter name, including its escaped spellings.
@@ -2712,6 +2926,23 @@ impl<'t, 's> Site<'_, 't, 's> {
                 .last()
                 .map_or(0, |node| node.start_byte() as u32);
         }
+        // A namespace in a PHP name, `App` in `App\User` or in
+        // `namespace App\Models;`, has an empty receiver. The first one of a
+        // name without a leading `\` has none, since it can be a `use` alias.
+        if self.grammar == Grammar::Php
+            && let [.., path, names] = self.ancestors
+            && names.node.kind() == "namespace_name"
+            && matches!(
+                path.node.kind(),
+                "qualified_name" | "relative_name" | "namespace_definition"
+            )
+        {
+            n.qualified = true;
+            if path.node.start_byte() != self.node.start_byte() {
+                n.receiver = Some(intern(pool, ""));
+            }
+            return;
+        }
         // Generic member names sit one or two edges below the access. Follow
         // only the name, never identifiers within its type arguments.
         let mut ancestors = self.ancestors;
@@ -2728,6 +2959,31 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             field = edge.field;
             ancestors = outer;
+        }
+        // PHP's `\App\User` and `namespace\User` take their role from where
+        // they stand, as `User` would. A `use` path is from the global
+        // namespace. One in a group, `use App\{Models\User}`, is not read.
+        let mut prefix = None;
+        if self.grammar == Grammar::Php
+            && let Some((edge, outer)) = ancestors.split_last()
+            && matches!(edge.node.kind(), "qualified_name" | "relative_name")
+        {
+            let name = edge.node.byte_range().end - self.node.byte_range().len();
+            let path = &self.source[edge.node.start_byte()..name];
+            let clause = outer
+                .last()
+                .filter(|o| o.node.kind() == "namespace_use_clause");
+            prefix = match clause.and_then(|c| c.node.parent()) {
+                None => Some(path.into()),
+                Some(u) if u.kind() == "namespace_use_declaration" => {
+                    Some(format!("\\{}", path.trim_start_matches('\\')).into())
+                }
+                Some(_) => None,
+            };
+            if prefix.is_some() {
+                field = edge.field;
+                ancestors = outer;
+            }
         }
         let Some(parent) = ancestors.last() else {
             return;
@@ -2807,9 +3063,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             } else {
                 "argument"
             }),
-            ("scoped_identifier" | "scoped_type_identifier", "name") => Some("path"),
-            // A qualified type's final component is not a simple imported name.
+            // A Java qualified name keeps its qualifier, `a.b` in `a.b.C`.
+            // Its first part is a simple name.
+            ("scoped_identifier", "name") if self.grammar == Grammar::Java => Some("scope"),
+            ("scoped_type_identifier", _)
+                if self.grammar == Grammar::Java && self.node.start_byte() == p.start_byte() =>
+            {
+                None
+            }
             ("scoped_type_identifier", _) if self.grammar == Grammar::Java => Some(""),
+            ("scoped_identifier" | "scoped_type_identifier", "name") => Some("path"),
             ("qualified_name" | "relative_name", _) if self.grammar == Grammar::Php => Some(""),
             ("token_tree", _)
                 if self
@@ -2840,7 +3103,30 @@ impl<'t, 's> Site<'_, 't, 's> {
                     | "scoped_type_identifier"
                     | "qualified_type"
             );
-            n.receiver = Some(intern(pool, field_text(p, key, self.source).unwrap_or("")));
+            let qualifier = if k == "scoped_type_identifier" && self.grammar == Grammar::Java {
+                p.named_child(0)
+                    .map(|q| q.byte_range())
+                    .filter(|r| r.len() <= 512)
+                    .map(|r| &self.source[r])
+            } else {
+                field_text(p, key, self.source)
+            };
+            n.receiver = Some(intern(pool, qualifier.unwrap_or("")));
+        }
+        // `$count` in `Counter::$count` is a static property, not a variable.
+        if self.grammar == Grammar::Php
+            && k == "variable_name"
+            && parent.field == "name"
+            && let Some(access) = p.parent()
+            && access.kind() == "scoped_property_access_expression"
+        {
+            let scope = field_text(access, "scope", self.source).unwrap_or("");
+            n.receiver = Some(intern(pool, scope));
+        }
+        // The receiver is the namespace path with its final `\`.
+        if let Some(prefix) = prefix {
+            n.receiver = Some(prefix);
+            n.qualified = true;
         }
         // `ns::N<1>`, `ns::N<1>::type` and `ns::template N<1>` are qualified
         // names too, while `N<1>::type` is not.
