@@ -1870,6 +1870,7 @@ export function App() {
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
+          unflag={(review_id) => act("unflag", { review_id })}
           undo={undo}
         />
       </Show>
