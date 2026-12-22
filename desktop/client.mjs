@@ -65,6 +65,46 @@ async function diffViews(page) {
   await pressed("Split");
 }
 
+async function diffAppearance(page) {
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const added = dialog.getByLabel("Added lines");
+  const deleted = dialog.getByLabel("Deleted lines");
+  const signs = dialog.getByLabel("Show + and − in comparisons");
+  const read = () =>
+    page.evaluate(() =>
+      ["head", "base"].map((side) => {
+        const cell = document.querySelector(`.code .${side} .word`).closest(".cell");
+        const background = (selector) =>
+          getComputedStyle(cell.querySelector(selector)).backgroundColor;
+        return [
+          getComputedStyle(cell).backgroundColor,
+          background(".number"),
+          background(".word"),
+          getComputedStyle(cell.querySelector(".sign")).color,
+        ];
+      }),
+    );
+  await page.locator(".code .base .word").first().waitFor();
+  const original = await read();
+  await page.locator(".top .settingsButton").click();
+  assert.equal(await added.inputValue(), "Green");
+  assert.equal(await deleted.inputValue(), "Red");
+  assert.ok(await signs.isChecked());
+  await added.selectOption("Red");
+  await deleted.selectOption("Green");
+  await signs.uncheck();
+  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "off");
+  const changed = await read();
+  for (const [i, side] of changed.entries()) {
+    assert.deepEqual(side.slice(0, 3), original[1 - i].slice(0, 3));
+    assert.equal(side[3], "rgba(0, 0, 0, 0)");
+  }
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
+  assert.deepEqual(await read(), original);
+  await page.keyboard.press("Escape");
+}
+
 // Exercise the same packaged font files and preferences in both readers.
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
@@ -201,9 +241,13 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await point(page, "answerForCurrentRequest = lookup", "lookup");
   await page.keyboard.press("Control+,");
   await dialog.waitFor();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  assert.ok(await joins.evaluate((el) => document.activeElement === el));
+  for (const label of ["Color scheme", "Added lines", "Deleted lines", "Ligatures and arrows"]) {
+    await page.keyboard.press("Tab");
+    assert.ok(
+      await dialog.getByLabel(label).evaluate((el) => document.activeElement === el),
+      label,
+    );
+  }
   await page.keyboard.press("Space");
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
   await page.keyboard.press("Escape");
@@ -390,6 +434,7 @@ Count all three.`,
   await page.goto(receipt.url);
   await find(".code:focus").waitFor();
   await reviewSettings(page);
+  await diffAppearance(page);
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();
