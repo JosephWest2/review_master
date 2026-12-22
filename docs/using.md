@@ -211,6 +211,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   is invalid or contains an unknown key, fix it before saving settings. If it changes during a
   save, check your edits and retry. The directory and file can be symlinks. A file link must
   point to an existing regular file. Review Master saves the target and keeps the link.
+- Give each setting its own line under a table header or use a dotted or quoted key at the
+  top level. Inline tables work on one line. Edit a table by hand if it spans several lines
+  inside braces or mixes inline members with separate assignments for the same table.
 - Undo restores the original text. If you changed the assignment, even just its comment, or
   its original position is unclear, Undo leaves the file alone and tells you what to restore
   by hand.

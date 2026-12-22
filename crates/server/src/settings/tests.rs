@@ -706,6 +706,12 @@ async fn settings_round_trip_dotted_inline_and_table_assignments() {
             Value::Null,
         ),
         ("'review.undo_ms' = 0x17", "review.undo_ms", json!(12)),
+        ("review={claim_ms=42}\n", "review.undo_ms", json!(23)),
+        (
+            "review={claim_ms=42, undo_ms=23}",
+            "review.undo_ms",
+            Value::Null,
+        ),
         (
             "# top\nreview.undo_ms=1_000\ngit.files=100\nreview.require_read=false",
             "review.undo_ms",
@@ -905,6 +911,7 @@ async fn save_undo_relocates_removed_assignments() {
     let call = |action, input| manager.execute(action, "cli".into(), None, input);
     for (key, text) in [
         ("review.undo_ms", "[review]\nundo_ms=23 # keep\n"),
+        ("review.undo_ms", "review.undo_ms=23\nreview.claim_ms=42\n"),
         (
             RUBRIC,
             "[review]\nrubric.a='old'\nrubric.b = 'two' # keep\n",
@@ -917,12 +924,16 @@ async fn save_undo_relocates_removed_assignments() {
         std::fs::write(&file, text).unwrap();
         call(Action::Unset, json!({"setting":key})).await.unwrap();
         let rest = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, format!("# elsewhere\n{rest}")).unwrap();
+        let edited = format!("# elsewhere\n{rest}");
+        std::fs::write(&file, &edited).unwrap();
         call(Action::Undo, json!({})).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             format!("# elsewhere\n{text}")
         );
+        // Undo the restoration too, checking every restored line in source order.
+        call(Action::Undo, json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
     }
     std::fs::write(&file, "[server]\nwaits=23 # old\n").unwrap();
     call(Action::Unset, json!({"setting":"server.waits"}))
@@ -962,7 +973,13 @@ async fn save_unsupported_layout_names_the_remedy() {
             .execute(Action::Unset, "cli".into(), None, json!({"setting":key}))
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("edit config.toml"), "{err}");
+        let message = err.to_string();
+        assert!(
+            message.contains("edit config.toml")
+                && message.contains(key)
+                && message.contains("line "),
+            "{message}"
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
 }
@@ -1269,5 +1286,138 @@ fn settings_helper_only_rolls_back_its_own_write() {
             .unwrap_err()
             .to_string()
             .contains("Set the key again")
+    );
+}
+
+#[tokio::test]
+async fn settings_multiline_inline_comments_are_untouched() {
+    refuse_layout("review = {\n  claim_ms=42, # keep punctuation,\n  undo_ms=23\n}\n").await;
+}
+
+#[tokio::test]
+async fn settings_mixed_quoted_and_inline_assignments_are_untouched() {
+    refuse_layout("review={claim_ms=42}\n'review.undo_ms'   = 2_3 # old").await;
+    refuse_layout("review={undo_ms=23}\n'review.claim_ms'=42").await;
+}
+
+#[tokio::test]
+async fn settings_multiline_inline_undo_cannot_overlook_a_changed_comment() {
+    for text in [
+        "review = {\n  undo_ms   = 2_3 # old\n}\n",
+        "review = {\r\n  undo_ms   = 2_3, # old\r\n  claim_ms=42\r\n}\r\n",
+    ] {
+        refuse_layout(text).await;
+    }
+}
+
+async fn refuse_layout(text: &str) {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    let change = json!({"changes":[{"key":"review.undo_ms","value":73}]});
+    // Start the undo case with a supported spelling, then hand-edit only the layout.
+    fs::write(&file, "review={undo_ms   = 2_3}").unwrap();
+    let id = call(Action::Change, change.clone()).await.unwrap()["id"].clone();
+    let later = text
+        .replace("2_3", "73")
+        .replace("=23", "=73")
+        .replace("# old", "# new")
+        .replace("\r\n", "\n");
+    for (source, action, input) in [
+        (later.as_str(), Action::Undo, json!({"id":id})),
+        (text, Action::Unset, json!({"setting":"review.undo_ms"})),
+        (text, Action::Change, change),
+    ] {
+        fs::write(&file, source).unwrap();
+        m.reload().await.unwrap();
+        let log = m.store.settings_changes().await.unwrap();
+        let err = call(action, input).await.unwrap_err().to_string();
+        assert!(
+            err.contains("review.undo_ms")
+                && err.contains("line 1")
+                && err.contains("edit config.toml"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        assert_eq!(m.store.settings_changes().await.unwrap(), log);
+    }
+}
+
+#[tokio::test]
+async fn settings_undo_requires_the_original_assignment_form() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    for (before, after, reason) in [
+        (
+            "review={undo_ms=23,claim_ms=42}",
+            "review={claim_ms=43}",
+            "position",
+        ),
+        ("'review.undo_ms'=23", "review={claim_ms=42}", "layout"),
+        ("review={undo_ms=23}", "[review]\n", "layout"),
+    ] {
+        fs::write(&file, before).unwrap();
+        let id = call(Action::Unset, json!({"setting":"review.undo_ms"}))
+            .await
+            .unwrap()["id"]
+            .clone();
+        fs::write(&file, after).unwrap();
+        m.reload().await.unwrap();
+        let log = m.store.settings_changes().await.unwrap();
+        let err = call(Action::Undo, json!({"id":id}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(reason) && err.contains("undo_ms") && err.contains("23"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), after);
+        assert_eq!(m.store.settings_changes().await.unwrap(), log);
+    }
+
+    // The newline needed to append below a header belongs to the header.
+    fs::write(&file, "[review]").unwrap();
+    let id = call(
+        Action::Change,
+        json!({"changes":[{"key":"review.undo_ms","value":73}]}),
+    )
+    .await
+    .unwrap()["id"]
+        .clone();
+    fs::write(
+        &file,
+        format!("{}claim_ms=42", fs::read_to_string(&file).unwrap()),
+    )
+    .unwrap();
+    call(Action::Undo, json!({"id":id})).await.unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "[review]\nclaim_ms=42");
+}
+
+#[test]
+fn settings_undo_never_infers_a_missing_form_from_a_surviving_inline_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let rest = "review={claim_ms=42}\n";
+    let source = format!("{rest}# new note\n");
+    let line = "'review.undo_ms'   = 2_3 # old";
+    // A pre-fix unset recorded the range but did not distinguish member from line.
+    let saved = json!({"":{"review.undo_ms":{
+        "lines":[[rest.len(),line]], "value":"2_3", "exact":[],
+        "anchor":[rest.len(),rest.len(),blake3::hash(rest.as_bytes()).to_string()]
+    }}});
+    let result = edit::Staged::new(
+        dir.path(),
+        Some(source),
+        vec![json!({"scope":"","key":"review.undo_ms","new":23})],
+        &saved,
+        User::parse(dir.path(), &format!("{rest}{line}")).unwrap().0,
+    );
+    assert!(
+        matches!(result,Err(Error::SettingsConflict(msg)) if msg.contains("layout") && msg.contains(line))
     );
 }

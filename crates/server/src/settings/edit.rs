@@ -40,6 +40,12 @@ pub(super) fn undo_conflict(key: &str, restore: &Value, reason: &str) -> Error {
 
 fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value) -> Result<Value> {
     let doc = Document::parse(text.as_str()).map_err(|_| invalid("Invalid settings TOML"))?;
+    let unsupported = |name: &Key| {
+        let line = text[..name.span().unwrap().start].matches('\n').count() + 1;
+        invalid(format!(
+            "Cannot change {key} in place with the layout on line {line}. Please edit config.toml by hand."
+        ))
+    };
     let mut parent = doc.as_item();
     let mut path = Vec::new();
     let bom = text.len() - text.trim_start_matches('\u{feff}').len();
@@ -52,15 +58,35 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         .chain(key.split('.'))
         .peekable();
     while let Some(part) = parts.next() {
+        let table = parent.as_table_like().ok_or_else(layout)?;
+        let child = table.get_key_value(part);
+        if let Some((name, item)) = child
+            && parts.peek().is_some()
+            && let Some(t) = item.as_inline_table()
+            && (t.is_dotted()
+                || text[item.span().unwrap()].contains('\n')
+                || table
+                    .iter()
+                    .any(|(n, _)| n.strip_prefix(part).is_some_and(|s| s.starts_with('.'))))
+        {
+            return Err(unsupported(name));
+        }
         if key.split('.').next() == Some(part)
-            && let Some(pair) = parent.as_table_like().and_then(|t| t.get_key_value(key))
+            && let Some(pair) = table.get_key_value(key)
         {
             path.push(Key::new(key).to_string());
             found = Some(pair);
             break;
         }
         path.push(Key::new(part).to_string());
-        let Some((name, item)) = parent.as_table_like().and_then(|t| t.get_key_value(part)) else {
+        let Some((name, item)) = child else {
+            let suffix = std::iter::once(part)
+                .chain(parts.clone())
+                .collect::<Vec<_>>()
+                .join(".");
+            if let Some((name, _)) = table.get_key_value(&suffix) {
+                return Err(unsupported(name));
+            }
             path.extend(parts.map(|p| Key::new(p).to_string()));
             break;
         };
@@ -71,20 +97,20 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         if item.as_table().is_some_and(|t| !t.is_implicit()) {
             at = end(text, item.span().unwrap().end);
             path.clear();
-        } else if item.as_inline_table().is_some_and(|t| !t.is_dotted()) {
+        } else if item.is_inline_table() {
             at = item.span().unwrap().start + 1;
             inline = true;
             path.clear();
         }
         parent = item;
     }
-    let mut old = Value::Null;
+    let mut old = json!({"inline":inline});
     let mut removed = vec![];
     let mut remove = vec![];
     let mut replacement = None;
     if let Some((name, item)) = found {
         if item.as_inline_table().is_some_and(|t| t.is_dotted()) {
-            return Err(layout());
+            return Err(unsupported(name));
         }
         if let Some(t) = item.as_table() {
             lines(t, &mut remove);
@@ -99,6 +125,9 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         }
     }
     let refuse = |reason: &str| undo_conflict(key, restore, reason);
+    if restore["inline"].as_bool().is_some_and(|was| was != inline) {
+        return Err(refuse("the assignment layout changed"));
+    }
     let mut current = vec![];
     let mut written = vec![];
     let mut assignment = None;
@@ -148,6 +177,9 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
     }
     if !new.is_null() {
         if let Some(saved) = restore["lines"].as_array() {
+            let inline = restore["inline"]
+                .as_bool()
+                .ok_or_else(|| refuse("the original layout is unknown"))?;
             let shift = relocate(text, restore)
                 .ok_or_else(|| refuse("the original position is unclear"))?;
             for line in saved.iter().rev() {
