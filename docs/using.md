@@ -108,8 +108,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   or code fence that fills the screen uses its first source line. The line defaults to 1
   and the path is appended if omitted.
   `rvw config unset editor.command` restores the system opener.
-- The strip on the right maps the file: green for changes, amber for requested ranges, and marks
-  for comments and annotations. Click to jump, drag to scroll.
+- Amber bars to the left of the line numbers mark reading list ranges. The scroll bar shows
+  each range from first line to last on the left, changes in green on the right, and marks for
+  comments and annotations. Click an amber range to jump to its first line, or drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
@@ -172,9 +173,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
 - In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
   file, side and lines. Check the location at the top of the editor before sending.
-- In a review, `p` opens the same box for the code with **Push** checked. A new comment with
-  `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
-  lines that map back to the submitted review.
+- In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
+  `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
+  the selected text must map back to the submission. If it doesn't, the question stays in the editor.
 - Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
   selection, `c` resumes the only draft marked on that side of the line, including a reply or
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
@@ -183,8 +184,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
-  agent to listen for pushes on this review. If none is listening, the next listener can still
-  see the push.
+  agent to listen on the repository when exploring or on this review when reviewing.
+  If none is listening, the next listener can still see the push.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*

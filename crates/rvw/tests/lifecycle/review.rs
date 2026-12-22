@@ -467,13 +467,6 @@ fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
     push["push"] = json!(false);
     h.owner("comment", push); // Only ordinary comments can fall back to the file.
 
-    let error = h.refused(&["wait", "--repo", ".", "--until", "push"]);
-    assert!(
-        error["message"]
-            .as_str()
-            .unwrap()
-            .contains("submitting session")
-    );
     let conflict = h
         .agent()
         .args(["wait", id, "--until", "push", "--response"])
@@ -597,6 +590,63 @@ fn default_sessions_keep_submissions_retries_and_claims_separate() {
         h.rvw(&["status", named["review_id"].as_str().unwrap()])["review"]["session"],
         "named"
     );
+}
+
+#[test]
+fn exploration_pushes_quote_the_capture_and_stay_separate_from_review_pushes() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    fs::write(repo.join("f"), "🍐 local text").unwrap();
+    let shot = h.owner("explore", json!({"repo":repo,"compare":"HEAD"}));
+    let view = h.owner("get_exploration", shot.clone());
+    let commit = &view["revision"]["payload"]["base"]["commit"];
+    assert!(commit.is_string());
+    h.change("the checkout moved");
+
+    // The custom base maps onto the review head. The listener still needs
+    // the side, path and commit the reader actually selected.
+    let mut send = json!({"exploration_id":shot["exploration_id"], "push":true,
+        "body":"Which version?", "anchor":{"path":"f","side":"base","lines":[1,1],"columns":[2,4]}});
+    let mut custom = send.clone();
+    custom["review_id"] = json!(id);
+    custom["revision"] = json!(1);
+    h.owner("comment", custom);
+    let base = h.owner("comment", send.clone());
+    send["anchor"]["side"] = json!("head");
+    send["anchor"]["columns"] = json!([3, 7]);
+    send["body"] = json!("");
+    let head = h.owner("comment", send);
+
+    let feedback = h.rvw(&["wait", id, "--until", "push"]);
+    assert_eq!(feedback["events"].as_array().unwrap().len(), 1);
+    let original = &feedback["events"][0]["thread"]["original"];
+    assert_eq!(original["data"]["side"], "head");
+    assert_eq!(original["source"]["side"], "base");
+    assert_eq!(&original["source"]["commit"], commit);
+
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let cli = h.rvw(&["wait", "--repo", ".", "--until", "push"]);
+    let mcp = agent.call("wait_for_feedback", json!({"repo":repo,"until":"push"}));
+    assert_eq!(cli["events"], mcp["events"]);
+    assert_eq!(cli["events"].as_array().unwrap().len(), 2);
+    let first = &cli["events"][0]["thread"];
+    assert_eq!(first["id"], base["thread_id"]);
+    assert_eq!(first["original"]["quote"], "fte");
+    assert_eq!(&first["original"]["source"], &original["source"]);
+    let last = &cli["events"][1]["thread"];
+    assert_eq!(last["id"], head["thread_id"]);
+    assert_eq!(last["original"]["quote"], "local");
+    let source = &last["original"]["source"];
+    assert!(source["commit"].is_null());
+    assert!(source["content_id"].is_string());
+    assert_eq!(source["content_id"], last["original"]["data"]["content_id"]);
+    assert_eq!(source["columns"], json!([3, 7]));
 }
 
 #[test]

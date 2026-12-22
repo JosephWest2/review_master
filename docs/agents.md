@@ -19,6 +19,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
 | Listen for pushed code in reviews | `wait_for_feedback` with `until: "push"` | `rvw wait <review> --until push` |
+| Listen for pushed code during exploration | `wait_for_feedback` with `repo` and `until: "push"` | `rvw wait --repo <path> --until push` |
 | Take back a review | `withdraw_review` | `rvw withdraw` |
 | Record the reader's choice, close, or both | `record_review_decision` | `rvw decide` |
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
@@ -85,13 +86,19 @@ reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
 
-**Listening for pushes.** Watch the review or submitting session. A push is a
+**Listening for pushes.** Watch the repository for standalone exploration, or the
+review or submitting session for review feedback. These feeds are separate. A push is a
 `thread.created` event with `thread.comments[0].push` set. The question is its `body`.
-The selection is `thread.original.quote`, with path, side, lines and any columns in
-`thread.original.data` and the revision in `thread.revision`. With no question, explain
-the selection. Several listeners may see it. Claim `thread.id` before or with the answer
+With no question, explain the selection. Several listeners may see it.
+Claim `thread.id` before or with the answer
 (`rvw reply <thread> --claim --body …` or `reply_to_thread` with `claim: true` and `body`)
 so one answer appears beside the code.
+
+`thread.original.quote` is the selection. `thread.original.source` gives the saved
+path, side, lines, any columns, commit and file content ID. A working tree or plain
+directory has a null commit. The checkout may have changed since the reader opened it.
+For a review, `thread.original.data` locates the same text on `thread.revision`, which
+can differ from the custom comparison the reader saw. Older pushes lack `source`.
 
 Keep listening after replies and timeouts with the returned cursor. A first wait includes
 earlier pushes, even ones sent while nobody was listening. Check for an existing answer

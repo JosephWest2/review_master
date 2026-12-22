@@ -381,7 +381,7 @@ export async function exerciseClient(page, rvw, root, env, phase) {
       id: "rows",
       section: "Read second",
       lines: [
-        [2, 4],
+        [2, 302],
         [1190, 1191],
       ],
     },
@@ -673,19 +673,35 @@ Count all three.`,
   await active(1);
   await find("#row-3 .currentRange").waitFor();
   await find('[data-item="rows"].current').waitFor();
-  // The second range is far outside the first file_rows response. Click
-  // the actual amber pixel, independent of scale and viewport height.
-  const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
+  const stripe = await code
+    .locator("#row-1 .number:first-child")
+    .evaluate((el) => getComputedStyle(el).boxShadow);
+  assert.match(stripe, /4px 0px .*inset/);
+  // The first 301-line range must extend past the old 24px cap. The second
+  // range is offscreen. Clicking its bar must still jump to its first row.
+  const marks = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
-    const x = width - 5;
-    for (let y = Math.floor(height * 0.9); y < height; y++) {
-      const [red, green, blue] = ctx.getImageData(x, y, 1, 1).data;
-      if (red > green && green > blue) return { x, y };
-    }
+    const x = 7;
+    const pixels = ctx.getImageData(x, 0, 1, height).data;
+    const amber = (y) => {
+      const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
+      return r > g && g > b;
+    };
+    const end = Math.ceil((302 * height) / 1200);
+    let y = Math.floor(height / 1200);
+    while (y < height && amber(y)) y++;
+    const [r, g] = ctx.getImageData(width - 7, 1, 1, 1).data;
+    return {
+      width,
+      changeOnRight: g > r,
+      continuous: y === end,
+      point: { x, y: Math.floor((1189 * height) / 1200) + 1 },
+    };
   });
-  assert.ok(mark);
-  await find(".marks").click({ position: mark });
+  assert.ok(marks.width >= 28);
+  assert.ok(marks.continuous && marks.changeOnRight);
+  await find(".marks").click({ position: marks.point });
   await active(1189);
   await code.focus();
   await press("Home");
