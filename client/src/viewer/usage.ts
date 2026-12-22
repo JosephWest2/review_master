@@ -211,14 +211,20 @@ export function placeNavigation(
     const bottom = document.documentElement.clientHeight - name.top + 8;
     return () => {
       const style = panel.style;
-      if (dx) {
-        keep.left = left;
-        style.left = `${left}px`;
+      style.setProperty("--tip", `${tip}px`);
+      keep.left = left;
+      // A full list beside its name can move as one layer. Changing its
+      // height on each frame lays out the rows again for no visible gain.
+      if (beside && !definition) {
+        const x = left - Number.parseFloat(style.left);
+        const y = top - Number.parseFloat(style.top);
+        style.translate = `${x}px ${y}px`;
+        return;
       }
+      if (dx) style.left = `${left}px`;
       if (above) style.bottom = `${bottom}px`;
       else style.top = `${top}px`;
       style.maxHeight = `${keep.fixed ?? room}px`;
-      style.setProperty("--tip", `${tip}px`);
     };
   };
   const atName = (name: DOMRect, pane: Pane) => {
@@ -362,6 +368,7 @@ export function placeNavigation(
     name: DOMRect | undefined,
     shown: boolean,
   ) => {
+    panel.style.translate = "";
     panel.classList.add("popover");
     panel.style.visibility = code.clientHeight ? "" : "hidden";
     if (panel.style.visibility) return;
