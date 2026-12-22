@@ -1681,16 +1681,36 @@ export async function visibleDestinations(page, review, window) {
     await active.waitFor();
     await painted();
     const name = await nameBox(active, word, word, side);
-    assert.ok(
-      await file.evaluate(
-        (code, { x, top, bottom }) =>
-          [top + 1, bottom - 1].every(
-            (y) => document.elementFromPoint(x, y)?.closest(".code") === code,
-          ),
-        name,
-      ),
-      `the list hid the match on line ${line}`,
-    );
+    const measure = (at) =>
+      file.evaluate((code, { x, top, bottom }) => {
+        const rect = (el) => el?.getBoundingClientRect().toJSON();
+        const panel = document.querySelector(".locations");
+        const current = (key) => CSS.highlights.get(key)?.values().next().value;
+        const hits = [top + 1, bottom - 1].map((y) => document.elementFromPoint(x, y));
+        return {
+          x,
+          top,
+          bottom,
+          wrap: code.classList.contains("wrap"),
+          hit: hits.map((el) => (el?.closest(".code") === code ? "code" : el?.className)),
+          view: [innerWidth, innerHeight, devicePixelRatio],
+          panel: rect(panel),
+          arrow: panel?.dataset.arrow,
+          code: rect(code),
+          source: rect(code.querySelector(".row.active [data-side=head] .source")),
+          match: rect(current("current-match")),
+          follow: rect(current("follow")),
+          scroll: code.scrollTop,
+          line: code.querySelector(".row.active")?.dataset.row,
+        };
+      }, at);
+    const before = await measure(name);
+    if (line === 1) console.log("Line 1 geometry", JSON.stringify(before));
+    if (!before.hit.every((hit) => hit === "code")) {
+      await page.waitForTimeout(500);
+      const after = await measure(await nameBox(active, word, word, side));
+      assert.fail(`match on line ${line} ${JSON.stringify({ before, after })}`);
+    }
     assert.ok(await results.isVisible());
   }
   async function goToLine(line) {
