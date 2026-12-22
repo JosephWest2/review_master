@@ -206,7 +206,7 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             if !args.is_object() {
                 return error(id, -32602, "Expected an arguments object");
             }
-            let value = client::call(op, args, session.as_deref())
+            let value = client::call(op, args, session.as_deref(), client::Interface::Mcp)
                 .await
                 .unwrap_or_else(transport_error);
             tool_reply(value)

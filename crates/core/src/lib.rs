@@ -421,6 +421,9 @@ fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value
     )?;
     let rows = query.query_map(params![after, notices], |row| {
         let mut data: Value = row.get(3)?;
+        if notices {
+            data.as_object_mut().unwrap().remove("toml");
+        }
         legacy::settings(&mut data);
         data["id"] = json!(row.get::<_, Id>(0)?);
         data["by"] = json!(row.get::<_, String>(1)?);
@@ -628,7 +631,10 @@ impl Store {
         let mut changed = self.changed.clone();
         loop {
             changed.borrow_and_update();
-            let events = self.settings_batches().await?;
+            let mut events = self.settings_batches().await?;
+            for event in &mut events {
+                event.as_object_mut().unwrap().remove("toml");
+            }
             if !events.iter().any(|event| event["pending"] == true) {
                 return Ok(events);
             }
