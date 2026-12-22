@@ -868,6 +868,26 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
         ("VIRTUAL_ENV".into(), root.to_str().unwrap().into()),
         ("PATH".into(), bin.to_str().unwrap().into()),
     ];
+    fs::create_dir(root.join("tsconfig.json"))?;
+    let error = Resolution::default()
+        .capture(root, "typescript", &env)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("resolution input") && error.contains("tsconfig.json"),
+        "{error}"
+    );
+    fs::remove_dir(root.join("tsconfig.json"))?;
+    fs::create_dir(packages.join("broken.pth"))?;
+    let error = Resolution::default()
+        .capture(root, "python", &env)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("resolution input") && error.contains("broken.pth"),
+        "{error}"
+    );
+    fs::remove_dir(packages.join("broken.pth"))?;
     fs::write(bin.join("go"), "go executable")?;
     fs::set_permissions(bin.join("go"), fs::Permissions::from_mode(0o755))?;
     for (language, path) in [
@@ -956,6 +976,9 @@ async fn go_workspace_keeps_checksum_writes_out_of_the_checkout() -> anyhow::Res
     git(&["add", "."]);
     git(&["commit", "-qm", "workspace"]);
     fs::copy(root.join("go.work"), root.join("custom.work"))?;
+    fs::write(root.join("custom.work.sum"), "original\n")?;
+    fs::create_dir(root.join("vendor"))?;
+    git(&["add", "custom.work.sum"]);
     git(&["add", "custom.work"]);
     git(&["commit", "-qm", "alternate workspace"]);
     // A local Go stand-in models offline package loading and its checksum
@@ -967,7 +990,9 @@ async fn go_workspace_keeps_checksum_writes_out_of_the_checkout() -> anyhow::Res
 set -eu
 case "$1" in
 env)
-    if test -f "${PATH%%:*}/plain"; then
+    if test -n "${GOWORK:-}"; then
+        printf '{"GOWORK":"%s"}' "$GOWORK"
+    elif test -f "${PATH%%:*}/plain"; then
         echo '{"GOWORK":"","GOFLAGS":"-mod=mod"}'
     else
         workspace=go.work
@@ -1003,6 +1028,11 @@ list)
     test "$GOWORK" != "$PWD/go.work"
     read line < "$GOWORK"
     test "$line" = relocated
+    if test -n "${GOFLAGS:-}"; then
+        read old < "$GOWORK.sum"
+        test "$old" = original
+        test -L "${GOWORK%/*}/vendor"
+    fi
     echo checksum > "$GOWORK.sum"
     echo "$GOWORK" > "${PATH%%:*}/work" ;;
 *) exit 1 ;;
@@ -1038,6 +1068,21 @@ test -s "$GOWORK.sum"
             .await?["builds"][0]
             .clone())
     };
+    let absent = root.join("missing.work");
+    api.indexing(
+        Action::BuildIndex,
+        repo.clone(),
+        json!({"environment":{"PATH":data.path(),"GOWORK":absent}}),
+    )
+    .await?;
+    let result = api
+        .indexing(Action::ListIndexers, repo.clone(), json!({"wait":true}))
+        .await?;
+    let error = result["builds"][0]["error"].as_str().unwrap();
+    for expected in [absent.to_str().unwrap(), "GOWORK", "unset"] {
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(!data.path().join("list").exists());
     fs::write(data.path().join("bad"), "")?;
     let bad = run().await?;
     assert_eq!(bad["state"], "failed");
@@ -1118,6 +1163,7 @@ test -s "$GOWORK.sum"
         .await?;
     assert_ne!(request["build"]["state"], "attached");
     list(&api, flags, flags).await?;
+    assert_eq!(git(&["status", "--porcelain"]), "");
     open(&api, flags).await?;
     let kept = api.indexing(Action::BuildIndex, repo.clone(), args).await?;
     assert_eq!(kept["build"]["state"], "attached");

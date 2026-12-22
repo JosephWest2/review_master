@@ -1497,6 +1497,13 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
         inputs.built.resolution.files = serde_json::from_slice(&fs::read(&report)?)?;
         Ok(inputs)
     };
+    fs::create_dir(&report)?;
+    let blocked = capture().err().unwrap().to_string();
+    assert!(
+        blocked.contains("TypeScript configuration") && blocked.contains(report.to_str().unwrap()),
+        "{blocked}"
+    );
+    fs::remove_dir(&report)?;
     fs::remove_file(&base)?;
     let missing = capture().err().unwrap().to_string();
     assert!(

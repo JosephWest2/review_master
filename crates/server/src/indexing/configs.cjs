@@ -4,13 +4,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const ts = require("node:module").createRequire(process.argv[1])("typescript");
 const inputs = Object.create(null);
+function configIO(file, action) {
+  try { return action(file); }
+  catch (e) { throw new Error(`TypeScript configuration ${file}: ${e.message}`); }
+}
 const host = {
   ...ts.sys,
   onUnRecoverableConfigFileDiagnostic() {},
   readFile(name) {
     const file = path.resolve(name);
     inputs[file] = ts.sys.fileExists(file)
-      ? require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex")
+      ? require("node:crypto").createHash("sha256").update(configIO(file, fs.readFileSync)).digest("hex")
       : "";
     return ts.sys.readFile(file);
   },
@@ -29,4 +33,4 @@ function visit(name) {
   for (const ref of config?.projectReferences ?? []) visit(ts.resolveProjectReferencePath(ref));
 }
 visit(path.resolve(fs.existsSync("tsconfig.json") ? "tsconfig.json" : "jsconfig.json"));
-fs.writeFileSync(process.env.RVW_CONFIGS, JSON.stringify(inputs));
+configIO(process.env.RVW_CONFIGS, (file) => fs.writeFileSync(file, JSON.stringify(inputs)));

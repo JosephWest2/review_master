@@ -13,6 +13,10 @@ pub(crate) struct Resolution {
 }
 
 fn fingerprint(path: &Path) -> Result<String> {
+    read_input(path).map_err(|e| Error::other(format!("Invalid resolution input {path:?}. {e}")))
+}
+
+fn read_input(path: &Path) -> Result<String> {
     if !path.try_exists()? {
         return Ok(String::new());
     }
@@ -92,10 +96,9 @@ impl Resolution {
                     for file in ["pyvenv.cfg", "bin/python", "bin/python3"] {
                         self.record(dir.join(file))?;
                     }
-                    for entry in fs::read_dir(dir.join("lib")).map_err(|e| {
+                    for entry in fs::read_dir(dir.join("lib")).and_then(|entries| entries.collect::<Result<Vec<_>>>()).map_err(|e| {
                         Error::other(format!("Cannot read the Python environment at {}. Activate or recreate the project's virtual environment. {e}", dir.display()))
                     })? {
-                        let entry = entry?;
                         if entry.file_name().to_string_lossy().starts_with("python") {
                             self.record(entry.path().join("site-packages"))?;
                         }

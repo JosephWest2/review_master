@@ -382,6 +382,7 @@ impl Builds {
             }
             Err(outcome) => Err(outcome),
         };
+        let dir = output.parent().unwrap().display();
         let _ = std::fs::remove_file(&output);
         self.update(id, |b| match result {
             Ok(attached) => {
@@ -391,6 +392,7 @@ impl Builds {
             }
             Err(Outcome::Cancelled) => b.state = "cancelled",
             Err(Outcome::Failed(e)) => b.fail(e),
+            Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
                 b.error = Some(format!(
@@ -456,6 +458,7 @@ impl Builds {
                 .envs(environment.iter().map(|(k, v)| (k, v)));
         };
         configure(&mut command);
+        let setup = |role, path, e| Outcome::Failed(format!("Cannot prepare {role} {path:?}. {e}"));
         let work;
         match recipe.language {
             "go" => {
@@ -482,8 +485,7 @@ impl Builds {
                     if !args.contains(&"-json") {
                         return Ok(Value::Null);
                     }
-                    serde_json::from_reader(out.reopen()?)
-                        .map_err(|e| Outcome::Failed(e.to_string()))
+                    serde_json::from_reader(out.reopen()?).map_err(|e| Outcome::Io(e.into()))
                 };
                 let query = "env -json GOENV GOWORK GOFLAGS GOOS GOARCH CGO_ENABLED GOVERSION";
                 let info = go(&query.split_whitespace().collect::<Vec<_>>()).await?;
@@ -506,16 +508,18 @@ impl Builds {
                         .to_str()
                         .ok_or_else(|| Outcome::Failed("Expected UTF-8".into()))?;
                     let base = Path::new(file).parent().unwrap();
-                    std::fs::copy(file, &copy)?;
+                    std::fs::copy(file, &copy).map_err(|e| Outcome::Failed(format!("Cannot copy Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
                     let sum = PathBuf::from(format!("{file}.sum"));
                     resolution.record(sum.clone())?;
                     if sum.exists() {
-                        std::fs::copy(sum, work.path().join("go.work.sum"))?;
+                        std::fs::copy(&sum, work.path().join("go.work.sum"))
+                            .map_err(|e| setup("workspace checksums", &sum, e))?;
                     }
                     let vendor = base.join("vendor");
                     resolution.record(vendor.join("modules.txt"))?;
                     if vendor.is_dir() {
-                        std::os::unix::fs::symlink(vendor, work.path().join("vendor"))?;
+                        std::os::unix::fs::symlink(&vendor, work.path().join("vendor"))
+                            .map_err(|e| setup("vendored Go modules", &vendor, e))?;
                     }
                     let spec = go(&["work", "edit", "-json", dest]).await?;
                     let edits = relocate(&spec, base, file)?;
@@ -603,7 +607,7 @@ impl Builds {
         if success && let Some(report) = trace {
             let paths: std::collections::BTreeMap<PathBuf, String> =
                 serde_json::from_reader(std::fs::File::open(report)?)
-                    .map_err(|e| Outcome::Failed(e.to_string()))?;
+                    .map_err(std::io::Error::other)?;
             for (path, hash) in paths {
                 resolution.files.entry(path).or_insert(hash);
             }
@@ -760,19 +764,19 @@ fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String
 fn private_config(output: &Path, value: Value) -> Result<tempfile::NamedTempFile, Outcome> {
     let file = tempfile::Builder::new()
         .suffix(".json")
-        .tempfile_in(output.parent().unwrap())
-        .map_err(|e| Outcome::Failed(e.to_string()))?;
-    serde_json::to_writer(&file, &value).map_err(|e| Outcome::Failed(e.to_string()))?;
+        .tempfile_in(output.parent().unwrap())?;
+    serde_json::to_writer(&file, &value).map_err(std::io::Error::other)?;
     Ok(file)
 }
 
 impl From<std::io::Error> for Outcome {
     fn from(e: std::io::Error) -> Self {
-        Self::Failed(e.to_string())
+        Self::Io(e)
     }
 }
 
 enum Outcome {
+    Io(std::io::Error),
     Cancelled,
     Failed(String),
     Lacks(&'static Cause, String),
