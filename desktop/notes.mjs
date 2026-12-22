@@ -209,7 +209,8 @@ export async function fileNotes(page, review, window) {
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
     assert.equal(await toggle.count(), 0, "a single line with inline code still fits");
-    await resize(1240);
+    // Leave room for wider UI fonts before measuring the unwrapped text.
+    await resize(1440);
     await open("wrap");
     await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
     await fits();
