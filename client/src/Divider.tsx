@@ -1,0 +1,144 @@
+import { createSignal } from "solid-js";
+import { request } from "./api";
+
+function size(key: string, initial: number, min: number, max: number) {
+  const [value, set] = createSignal(initial);
+  return { key, value, set, initial, min, max };
+}
+
+export const panelWidth = size("viewer.panel_width", 0, 200, 2000);
+export const listHeight = size("viewer.list_height", 0, 15, 85);
+export const splitWidth = size("viewer.split_width", 50, 20, 80);
+export const sizes = [panelWidth, listHeight, splitWidth];
+
+let version = 0;
+let writes = Promise.resolve();
+// A drag or a newer settings notice takes precedence over a pending read.
+export function readSizes() {
+  const id = ++version;
+  return (settings: { key: string; value: unknown }[]) => {
+    if (id !== version) return;
+    for (const { key, value } of settings) {
+      const pane = sizes.find((p) => p.key === key);
+      if (pane && typeof value === "number")
+        pane.set(value && Math.max(pane.min, value));
+    }
+  };
+}
+
+export async function loadSizes() {
+  const apply = readSizes();
+  await writes;
+  const { settings } = await request<{
+    settings: { key: string; value: number }[];
+  }>("find_settings", { keys: sizes.map((p) => p.key) });
+  apply(settings);
+}
+
+export function Divider(props: {
+  size: typeof panelWidth;
+  label: string;
+  fail: (e: unknown) => void;
+}) {
+  const pane = props.size;
+  const vertical = pane !== listHeight;
+  const panel = pane === panelWidth;
+  let handle!: HTMLHRElement;
+  function save(next: number) {
+    if (next === pane.value()) return;
+    version++;
+    pane.set(next);
+    writes = writes.then(async () => {
+      try {
+        await request("change_settings", {
+          changes: [
+            { key: pane.key, value: next === pane.initial ? undefined : next },
+          ],
+        });
+      } catch (error) {
+        props.fail(error);
+        void loadSizes().catch(props.fail);
+      }
+    });
+  }
+
+  let drag:
+    | (ReturnType<typeof measure> & { start: number; next?: number })
+    | undefined;
+  const coordinate = (e: PointerEvent) => (vertical ? e.clientX : e.clientY);
+  function measure() {
+    const parent = handle.parentElement;
+    if (!parent) throw Error("Missing divider container");
+    const box = (
+      pane === splitWidth ? (parent.previousElementSibling ?? parent) : parent
+    ).getBoundingClientRect();
+    const edge = handle.getBoundingClientRect();
+    const unit = panel ? 1 : (vertical ? box.width : box.height) / 100;
+    const initial = vertical
+      ? edge.left + edge.width / 2 - box.left
+      : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
+    const max = panel
+      ? Math.min(
+          pane.max,
+          Math.floor(
+            box.width *
+              (matchMedia("(max-width: 57rem)").matches ? 0.94 : 0.65),
+          ),
+        )
+      : pane.max;
+    return { unit, initial, max };
+  }
+  const limit = (n: number, max: number) =>
+    Math.max(pane.min, Math.min(max, Math.round(n)));
+  return (
+    <hr
+      ref={handle}
+      class="divider"
+      classList={{ panelEdge: panel, listEdge: !vertical }}
+      aria-label={props.label}
+      aria-orientation={vertical ? "vertical" : "horizontal"}
+      aria-valuenow={pane.value()}
+      aria-valuemin={pane.initial === 0 ? 0 : pane.min}
+      aria-valuemax={pane.max}
+      aria-valuetext={
+        pane.value() ? `${pane.value()}${panel ? "px" : "%"}` : "Automatic"
+      }
+      tabindex="0"
+      onPointerDown={(e) => {
+        if (e.button !== 0 || drag) return;
+        handle.setPointerCapture(e.pointerId);
+        drag = { start: coordinate(e), ...measure() };
+      }}
+      onPointerMove={(e) => {
+        if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
+        // Move only the guide during a drag. Rewrap the code once on release.
+        drag.next = limit(
+          (drag.initial + coordinate(e) - drag.start) / drag.unit,
+          drag.max,
+        );
+        const offset = drag.next * drag.unit - drag.initial;
+        handle.style.translate = vertical ? `${offset}px` : `0 ${offset}px`;
+      }}
+      onPointerUp={(e) => {
+        if (handle.hasPointerCapture(e.pointerId) && drag?.next !== undefined)
+          save(drag.next);
+      }}
+      onLostPointerCapture={() => {
+        handle.style.translate = "";
+        drag = undefined;
+      }}
+      onDblClick={() => save(pane.initial)}
+      onKeyDown={(e) => {
+        const keys = vertical
+          ? ["ArrowLeft", "ArrowRight"]
+          : ["ArrowUp", "ArrowDown"];
+        const index = keys.indexOf(e.key);
+        if (index < 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const { initial, unit, max } = measure();
+        save(limit(initial / unit + (index ? 1 : -1) * (panel ? 10 : 1), max));
+      }}
+    />
+  );
+}

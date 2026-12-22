@@ -321,9 +321,10 @@ header {
   gap: 0;
   position: relative;
   min-height: 0;
+  --panel-size: min(var(--panel-width), 65vw);
 }
 aside {
-  width: 22rem;
+  width: var(--panel-size);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -337,12 +338,22 @@ main {
   flex-direction: column;
 }
 .reading {
-  max-height: 49%;
-  flex: none;
+  height: var(--list-height);
+  max-height: var(--list-max, 49%);
+  flex: 0 1 auto;
+  min-height: 6rem;
   padding-bottom: 0.5rem;
   background: color-mix(in srgb, var(--paper) 55%, var(--panel));
 }
+.reading:has(.items[hidden]) {
+  height: auto;
+  min-height: auto;
+}
+:where(.reading:has(.items[hidden])) + .listEdge {
+  display: none;
+}
 .files {
+  min-height: 7rem;
   flex: 1;
 }
 .cap {
@@ -613,12 +624,64 @@ main {
   margin: 2rem;
   color: var(--muted);
 }
+.divider {
+  margin: 0;
+  border: 0;
+  position: absolute;
+  z-index: 2;
+  inset: 0 -4px 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  pointer-events: auto;
+  background:
+    linear-gradient(var(--edge), var(--edge)) center / 1px 100% no-repeat;
+}
+.panelEdge {
+  width: 6px;
+  left: calc(var(--panel-size) - 3px);
+}
+.listEdge {
+  position: relative;
+  inset: auto;
+  flex: 0 0 8px;
+  width: auto;
+  margin-block: -4px;
+  cursor: row-resize;
+  background-size: 100% 1px;
+}
+.divider:where(:active) {
+  will-change: transform;
+}
+.divider:where(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(var(--blue), var(--blue));
+  background-size: 3px 100%;
+}
+.listEdge:where(:hover, :focus-visible, :active) {
+  background-size: 100% 3px;
+}
 .canvas {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   /* Keep gutter and overview markers beneath the floating location list. */
   isolation: isolate;
+}
+.splitTrack {
+  display: none;
+  pointer-events: none;
+  position: relative;
+  width: var(--split-width);
+}
+:where(.code.split) + .splitTrack {
+  display: block;
+}
+.splitTrack,
+.code {
+  grid-area: 1 / 1;
 }
 .code {
   overflow: auto;
@@ -704,12 +767,12 @@ main {
   overflow-wrap: anywhere;
 }
 .split .cell {
-  width: 50%;
+  width: calc(100% - var(--split-width));
   flex: none;
   overflow: hidden;
 }
 .split .cell:first-child {
-  border-right: 1px solid var(--edge);
+  width: var(--split-width);
 }
 .split:not(.wrap) .source {
   overflow-x: auto;
@@ -1281,6 +1344,9 @@ textarea {
     inset: 0;
     z-index: 1;
     background: #05080e80;
+  }
+  .workspace {
+    --panel-size: min(var(--panel-width), 94vw);
   }
   aside {
     position: absolute;

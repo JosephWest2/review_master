@@ -60,6 +60,7 @@ interface Options {
 export function renderCode(
   host: HTMLElement,
   marks: HTMLElement,
+  track: HTMLElement,
   rows: Rows,
   page: Page,
   options: Options,
@@ -491,6 +492,7 @@ export function renderCode(
   }
   let height = host.clientHeight;
   let width = host.clientWidth;
+  let leftWidth = track.clientWidth;
   // The scale of the current layout.
   let laidOut = scale;
   // The wrapped row under the mouse and how far into it, noted while the
@@ -677,7 +679,7 @@ export function renderCode(
     const side =
       force && (split || data[force])
         ? force
-        : (split ? x - box.left >= host.clientWidth / 2 : data.head)
+        : (split ? x - box.left >= track.clientWidth : data.head)
           ? "head"
           : "base";
     return hits.get(row)?.(x, y, side, boundary);
@@ -697,7 +699,7 @@ export function renderCode(
           host.scrollTop + y - host.getBoundingClientRect().top,
         );
         side =
-          split && x - host.getBoundingClientRect().left < host.clientWidth / 2
+          split && x - host.getBoundingClientRect().left < track.clientWidth
             ? "base"
             : "head";
         column = 1;
@@ -1302,7 +1304,12 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
     let place: { into: number; y: number } | undefined;
-    if (width !== host.clientWidth || line !== heights.line) {
+    if (
+      width !== host.clientWidth ||
+      line !== heights.line ||
+      (wrap && leftWidth !== track.clientWidth)
+    ) {
+      leftWidth = track.clientWidth;
       width = host.clientWidth;
       laidOut = devicePixelRatio;
       const looking =
@@ -1377,6 +1384,7 @@ export function renderCode(
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);
+  if (split && wrap) observer.observe(track);
   // A modal makes the code inert. Measuring a caret now would read the
   // dialog instead of the character under the pointer. Reflow immediately,
   // then resolve the character as soon as the code is accessible again.

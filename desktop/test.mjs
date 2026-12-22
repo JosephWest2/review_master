@@ -32,6 +32,7 @@ import {
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { resizePanes } from "./panes.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
@@ -1154,6 +1155,8 @@ async function installed(t, phase) {
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
+  phase("resize reader panes");
+  await resizePanes(tab, submission.review);
   await browserSelections(tab, submission, phase);
   phase("browser comments");
   await browserComments(tab, submission);

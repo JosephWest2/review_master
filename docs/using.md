@@ -72,6 +72,14 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   reviews waiting on the repository and any repository reading list.
 - A comparison shows the whole file with changes inline and changed words marked; it can also be
   split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
+- Drag the right edge of the side panel, the divider below the expanded reading list, or the
+  divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
+  keys to move it. Double-click to restore the default for that divider.
+- Sizes apply across windows and repositories. `viewer.panel_width` is in pixels (0 uses the
+  usual width), `viewer.list_height` is a percentage of the panel (0 fits the list up to 49%),
+  and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
+  The window limits the sizes to keep both panes visible. Moving a divider updates open
+  windows quietly. Changes made with `rvw config` still show an Undo notice.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed

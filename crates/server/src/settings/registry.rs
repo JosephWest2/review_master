@@ -65,6 +65,30 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             add($key,"integer",json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
         };
     }
+    number!(
+        "viewer.panel_width",
+        0,
+        0,
+        2000,
+        "Side panel width in pixels (minimum 200), or 0 for the default width.",
+        false
+    );
+    number!(
+        "viewer.list_height",
+        0,
+        0,
+        85,
+        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents.",
+        false
+    );
+    number!(
+        "viewer.split_width",
+        50,
+        20,
+        80,
+        "Percentage of split view width for the left side.",
+        false
+    );
     let s = Settings::default();
     number!(
         "viewer.signature_delay_ms",

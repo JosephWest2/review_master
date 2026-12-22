@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { request } from "./api";
+import { readSizes, sizes } from "./Divider";
 
 const fontKey = "viewer.code_font";
 const themeKey = "viewer.color_scheme";
@@ -32,13 +33,15 @@ export function appearance() {
   // A file edit, another reader or Undo can supersede a pending font load.
   async function load() {
     const id = ++version;
+    const initial = id === 1 ? readSizes() : undefined;
     try {
       const data = await request<{ settings: Setting[]; file_error?: string }>(
         "find_settings",
-        { keys },
+        { keys: initial ? [...keys, ...sizes.map((p) => p.key)] : keys },
       );
+      initial?.(data.settings);
       if (id !== version) return;
-      setSettings(data.settings);
+      setSettings(data.settings.filter((s) => keys.includes(s.key)));
       setError(data.file_error ?? "");
       const root = document.documentElement;
       const theme = setting(themeKey)?.value;

@@ -6,6 +6,7 @@ import {
   Show,
 } from "solid-js";
 import { request } from "./api";
+import { Divider, splitWidth } from "./Divider";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
@@ -95,6 +96,7 @@ export function Code(props: {
   moved: () => void;
   beginJump: () => () => void;
 }) {
+  let track!: HTMLDivElement;
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
@@ -240,7 +242,7 @@ export function Code(props: {
       if (abort.signal.aborted) return;
       setMessage("");
       setVisible(true);
-      viewer = renderCode(host, marks, file, page, {
+      viewer = renderCode(host, marks, track, file, page, {
         wrap,
         openingScale,
         start,
@@ -312,6 +314,13 @@ export function Code(props: {
             tabindex="0"
             ref={host}
           />
+          <div class="splitTrack" ref={track}>
+            <Divider
+              size={splitWidth}
+              label="Left diff width"
+              fail={props.fail}
+            />
+          </div>
           <div class="marks" ref={marks} aria-hidden="true" />
         </div>
         {props.children}
