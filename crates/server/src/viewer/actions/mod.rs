@@ -281,13 +281,13 @@ impl Api {
             let list = if let Some(input) = v.get("locations") {
                 places(input, false, tour)?
             } else if !tour
-                && ["at", "compare", "files"]
+                && ["repo", "at", "compare", "files"]
                     .iter()
                     .any(|k| v.get(*k).is_some())
             {
                 vec![]
             } else {
-                return Err(invalid("Give locations or a picker or filter change"));
+                return Err(invalid("Give locations or change the snapshot or filters"));
             };
             let checked = self.check_places(repo.clone(), rev, list).await?;
             result["locations"] = json!(checked);

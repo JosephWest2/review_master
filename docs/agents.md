@@ -26,7 +26,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
 | Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
-| Read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
+| Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
 | Attach or remove a prebuilt SCIP index for a snapshot | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
 | Find settings; change or unset several in one batch | `find_settings`, `change_settings` | `rvw config search`, `set` |
 | Get one setting, list settings, unset one | none: use `find_settings` with `keys` or `modified`, and `change_settings` with no value | `rvw config get`, `list`, `unset` |
@@ -39,10 +39,13 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 
 ## Rules across tools
 
-**Sessions.** A session is a name an agent chooses so its work hangs together; the agent token is
-what authenticates. Use one stable name, so claims and keys survive reconnecting and moving between
-MCP and the command line. Settings
-commands run from the command line without a session are recorded as `command_line`.
+**Opening a project.** `show` with just `repo` (`rvw show --repo <path>`) opens the working tree
+without a comparison. If the project is already open, it keeps the reader's current view.
+
+**Sessions.** Each `rvw mcp` process and each CLI invocation gets its own session by default.
+A stable name (`RVW_SESSION`, `--session` or `caller`) keeps claims and retry keys across
+reconnections and between MCP and the command line. The agent token authenticates the caller.
+CLI settings changes without a session name are recorded as `command_line`.
 
 **Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
 withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed

@@ -485,6 +485,74 @@ fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
 }
 
 #[test]
+fn default_sessions_keep_submissions_retries_and_claims_separate() {
+    let h = Home::repo();
+    let unnamed = || {
+        let mut cmd = h.agent();
+        cmd.env_remove("RVW_SESSION");
+        cmd
+    };
+    let connect = || Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(unnamed())),
+        pending: None,
+    };
+    let mut first = connect();
+    let mut second = connect();
+    let submit = json!({"repo":h.root.path().join("repo"),"head":"HEAD","key":"same"});
+    first.start("submit_review", submit.clone());
+    second.start("submit_review", submit.clone());
+    let a = first.finish();
+    let b = second.finish();
+    assert_ne!(a["review_id"], b["review_id"]);
+    assert_eq!(a, first.call("submit_review", submit.clone()));
+    let cli = || {
+        unnamed()
+            .args(["submit", "--head", "HEAD", "--key", "same"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let commands = [cli(), cli()];
+    let [c, d] = commands.map(|cmd| parse(&success(cmd.wait_with_output().unwrap())));
+    assert_ne!(c["review_id"], d["review_id"]);
+    assert_ne!(a["review_id"], c["review_id"]);
+
+    let id = &a["review_id"];
+    let session = &h.rvw(&["status", id.as_str().unwrap()])["review"]["session"];
+    let push = h.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"","push":true,
+        "anchor":{"path":"f","lines":[1,1]}}),
+    );
+    let thread = &push["thread_id"];
+    let events = first.call(
+        "wait_for_feedback",
+        json!({"session":session,"until":"push"}),
+    );
+    assert_eq!(events["events"][0]["thread"]["id"], *thread);
+    let claim = first.call("reply_to_thread", json!({"thread_id":thread,"claim":true}));
+    assert_eq!(claim["thread"]["claimed_by"], *session);
+    second.start(
+        "reply_to_thread",
+        json!({"thread_id":thread,"release":true}),
+    );
+    let error = second.mcp.as_mut().unwrap().receive();
+    assert_eq!(
+        parse(error["content"][0]["text"].as_str().unwrap())["error"]["code"],
+        "conflict"
+    );
+    let named = first.call(
+        "submit_review",
+        json!({"repo":submit["repo"],"head":"HEAD","caller":"named"}),
+    );
+    assert_eq!(
+        h.rvw(&["status", named["review_id"].as_str().unwrap()])["review"]["session"],
+        "named"
+    );
+}
+
+#[test]
 fn thread_actions_share_claims_and_retries_between_cli_and_mcp() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
@@ -3142,15 +3210,6 @@ fn settings_cli_without_a_session_has_its_own_actor() {
     assert_eq!(
         plain(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
         123
-    );
-    assert!(
-        !h.agent()
-            .env_remove("RVW_SESSION")
-            .arg("list")
-            .output()
-            .unwrap()
-            .status
-            .success()
     );
 }
 

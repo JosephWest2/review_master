@@ -6,7 +6,7 @@ use hyper::{Request, body::Bytes, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use rvw_server::operations::{Action, Operation};
 use serde_json::Value;
-use std::{fs, time::Duration};
+use std::{fs, sync::LazyLock, time::Duration};
 use tokio::{sync::OnceCell, time::timeout};
 
 static STARTED: OnceCell<()> = OnceCell::const_new();
@@ -15,18 +15,22 @@ fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String
     let fields = args
         .as_object()
         .context("Expected an object of arguments")?;
-    let caller = caller
+    let Some(caller) = caller
         .or_else(|| fields.get("caller").and_then(Value::as_str))
         .or_else(|| {
             (op.action == Action::Submit)
                 .then(|| fields.get("session")?.as_str())
                 .flatten()
         })
-        .or_else(|| (op.action == Action::Gate).then_some("gate"))
-        .or_else(|| {
-            matches!(op.action, Action::AttachIndex | Action::DetachIndex).then_some("index")
-        })
-        .context("Supply RVW_SESSION, --session or caller to identify this session")?;
+    else {
+        // One process serves one MCP connection or one CLI invocation.
+        static DEFAULT: LazyLock<Result<String, getrandom::Error>> = LazyLock::new(|| {
+            let mut bytes = [0; 16];
+            getrandom::fill(&mut bytes)?;
+            Ok(format!("session-{:032x}", u128::from_le_bytes(bytes)))
+        });
+        return DEFAULT.clone().map_err(Into::into);
+    };
     ensure!(
         !caller.trim().is_empty()
             && caller.trim() == caller
@@ -132,4 +136,28 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     .await
     .context("Daemon request timed out")??;
     Ok(value)
+}
+
+#[test]
+fn tools_share_the_process_session_unless_named() {
+    use rvw_server::operations::OPERATIONS;
+    use serde_json::json;
+
+    let session = identify(&OPERATIONS[0], &json!({}), None).unwrap();
+    for op in OPERATIONS {
+        assert_eq!(
+            identify(op, &json!({}), None).unwrap(),
+            session,
+            "{}",
+            op.name
+        );
+        assert_eq!(
+            identify(op, &json!({"caller":"named"}), None).unwrap(),
+            "named"
+        );
+        assert_eq!(
+            identify(op, &json!({}), Some("explicit")).unwrap(),
+            "explicit"
+        );
+    }
 }

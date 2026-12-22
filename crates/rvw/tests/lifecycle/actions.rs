@@ -104,6 +104,10 @@ fn context_drops_old_details_until_the_viewer_reports_the_new_snapshot() {
     assert_eq!(ready["target"]["text"], "price third");
     assert_eq!(ready["selection"]["start"]["line"], 2);
     assert_eq!(ready["visible"]["head"], json!([1, 2]));
+    assert_eq!(
+        h.rvw(&["show", "--repo", "."])["snapshot"],
+        ready["snapshot"]
+    );
 }
 
 #[test]
@@ -301,6 +305,36 @@ fn launch_handle(page: &Path) -> String {
         .next()
         .unwrap()
         .to_owned()
+}
+
+#[test]
+fn show_opens_a_project_by_path_alone() {
+    for stdio in [true, false] {
+        let h = launch_fixture(r#"/bin/cp "$1" "$HOME/opened""#);
+        let root = h.root.path();
+        let mut cmd = h.agent();
+        cmd.env_remove("RVW_SESSION").env("PATH", root);
+        let shown = if stdio {
+            let mut mcp = Mcp::spawn(cmd);
+            mcp.send(
+                "tools/call",
+                json!({"name":"show","arguments":{"repo":root.join("repo")}}),
+            );
+            let reply = mcp.receive();
+            assert_eq!(reply["isError"], false, "{reply}");
+            reply["structuredContent"].clone()
+        } else {
+            parse(&success(
+                cmd.args(["show", "--repo", "."]).output().unwrap(),
+            ))
+        };
+        assert_eq!(shown["opening"], true, "{shown}");
+        assert_eq!(shown["view"], launch_handle(&root.join("opened")));
+        assert_eq!(shown["at"], "working-tree");
+        assert_eq!(shown["compare"], "none");
+        assert_eq!(shown["locations"], json!([]));
+        assert_eq!(h.refused(&["show", "--tour"])["code"], "invalid");
+    }
 }
 
 #[test]

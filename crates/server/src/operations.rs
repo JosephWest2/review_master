@@ -184,7 +184,7 @@ operations! {
         &["repo"], &["key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including its snapshot, filters, visible lines, selection and pointer target.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
-    Show, "show", "show", "Show a quoted place, a list with reasons or a narrated tour. Set either comparison picker or patch explorer filters. Give repo or review_id and optionally a view.",
+    Show, "show", "show", "Open a repo by path. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
@@ -370,7 +370,7 @@ impl Operation {
             }
         }
         schema["properties"]["caller"]["description"] =
-            json!("Caller session name when RVW_SESSION or --session is unavailable.");
+            json!("Optional session name to share work across processes.");
         schema
     }
 
