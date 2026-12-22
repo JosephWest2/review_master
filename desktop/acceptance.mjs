@@ -348,8 +348,9 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   gate(revisedHead, 2, false);
   await check("offset");
   await progress(3);
-  await respond("Approve", "Ready.");
-  delivered(cursor, 2, "ready", "Ready.");
+  const message = "Ready. The offset is correct now.\nThe sample matches the new total.";
+  await respond("Approve", message);
+  delivered(cursor, 2, "ready", message);
   gate(revisedHead, 2, true);
   gate(revisedHead, 1, false);
   await find(".top .response").filter({ hasText: "Approve" }).waitFor();
@@ -358,7 +359,16 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await button("Launcher").click();
   await find(".queue").getByText("No pending reviews").waitFor();
   await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
-  await find(".entry button").filter({ hasText: submission.title }).click();
+  const mode = page.getByLabel("Blocking filter");
+  await mode.selectOption({ label: "Non-blocking" });
+  await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
+  await mode.selectOption("");
+  const entry = find(".entry").filter({ hasText: submission.title });
+  await entry.getByText("Message", { exact: true }).click();
+  const note = entry.locator("details p");
+  await note.waitFor();
+  assert.equal(await note.textContent(), message);
+  await entry.getByRole("button").filter({ hasText: submission.title }).click();
   await page.getByLabel("Revision", { exact: true }).selectOption("1");
   // Both revisions have an offset item. The old list remains clickable
   // while the reader is loading the selected revision.
