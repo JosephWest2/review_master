@@ -1878,6 +1878,7 @@ dependencies = [
 name = "rvw-intelligence"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde",
  "toml",
  "tree-sitter",

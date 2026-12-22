@@ -27,9 +27,9 @@ pub(super) fn family(g: Grammar) -> Grammar {
         _ => g,
     }
 }
-/// Go's blank identifier `_` declares nothing, so it has no definition and no uses.
+/// These names have no definition or uses.
 fn blank(f: &File, n: &Occurrence) -> bool {
-    f.symbols.grammar == Grammar::Go && &*n.name == "_"
+    n.kind == OccurrenceKind::ModuleDirective || f.symbols.grammar == Grammar::Go && &*n.name == "_"
 }
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)

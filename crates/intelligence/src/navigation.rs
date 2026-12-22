@@ -65,6 +65,7 @@ pub struct Span {
 // reference metadata doesn't add another machine word to every occurrence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OccurrenceKind {
+    ModuleDirective,
     Definition,
     Reference,
     // A property key or import can still have a syntactic match in the
@@ -916,11 +917,10 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in symbols
-            .names
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind != OccurrenceKind::Definition)
+        for (i, n) in
+            symbols.names.iter().enumerate().filter(|(_, n)| {
+                matches!(n.kind, OccurrenceKind::Reference | OccurrenceKind::Other)
+            })
         {
             self.references
                 .entry(n.name.clone())

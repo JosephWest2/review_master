@@ -423,6 +423,11 @@ impl Grammar {
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
+        let mut directives = (self == Grammar::Cpp)
+            .then(|| cpp_directives(source))
+            .into_iter()
+            .flatten()
+            .peekable();
         loop {
             let node = cursor.node();
             let kind = node.kind();
@@ -704,7 +709,13 @@ impl Grammar {
                     {
                         out.js_this.insert(n.byte, receiver);
                     }
-                    if let Some(mut def) = site.binding(
+                    let at = node.start_byte();
+                    while directives.peek().is_some_and(|m| m.end() <= at) {
+                        directives.next();
+                    }
+                    if directives.peek().is_some_and(|m| m.start() <= at) {
+                        n.kind = OccurrenceKind::ModuleDirective;
+                    } else if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
                         &mut out,
@@ -1995,6 +2006,30 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The C++ grammar recovers module directives as declarations, labels or
+/// expressions. Match the entire directive independently of those boundaries.
+fn cpp_directives(source: &str) -> impl Iterator<Item = regex::Match<'_>> {
+    use std::sync::LazyLock;
+    static DIRECTIVE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let gap = r"(?:[ \t\r]|\\\r?\n|/\*(?:[^*]|\*+[^*/])*\*+/)*";
+        let id = r"[_\p{XID_Start}][_\p{XID_Continue}]*";
+        let name = format!(r"{id}(?:{gap}\.{gap}{id})*");
+        let partition = format!(r":{gap}{name}");
+        let header = r#"(?:<[^>\n]+>|"[^"\n]+")"#;
+        let module = format!(r"module\b{gap}{name}(?:{gap}{partition})?");
+        let import = format!(r"import\b{gap}(?:{name}|{partition}|{header})");
+        let attrs = r#"\[\[(?:[^\]";]|\][^\]]|"[^"]*")*\]\]"#;
+        regex::Regex::new(&format!(
+            r"(?m)^{gap}(?:module\b{gap}(?::{gap}private{gap})?;|(?:export\b{gap})?(?:{module}|{import}){gap}(?:{attrs}{gap})*;)"
+        )).unwrap()
+    });
+    DIRECTIVE.find_iter(source).filter(|m| {
+        // A physical line continued from ordinary code cannot start a directive.
+        let prefix = &source[..m.start()];
+        !prefix.ends_with("\\\n") && !prefix.ends_with("\\\r\n")
+    })
+}
+
 fn is_name(k: &str) -> bool {
     matches!(
         k,
