@@ -26,19 +26,20 @@ milliseconds unless a row says otherwise.
 | Build the index cold, seconds | 10 s (5,000 files) or 90 s (50,000 files), UI not blocked | 1.06 median | 5.54 median | not recorded | 2026-12-15, 51cb8579 |
 | Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 5.50 median | 3.78 median | not recorded | 2026-12-15, 51cb8579 |
 | Ready parser definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
-| Ready indexed definition jump, key to DOM | One request, 50 ms at p95 | TypeScript and Python · 24.20 / 51.50 / 107.00 | — | p95 missed in 3 of 3 runs | 2026-12-22, 021ee684 |
+| Ready indexed definition jump, key to DOM | One request, 50 ms at p95 | TypeScript fixture · 27.55 / 57.20 / 102.40 | — | p95 missed in 3 of 3 runs | 2026-12-22, 0496c616 |
 | Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | 2026-12-13, a77cdb08 |
 | Submit 20 files and 5,000 changed lines | 1 s | 86.92 / 92.91 / 455.54 | 355.24 / 394.87 / 403.23 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | 2026-12-13, a77cdb08 |
 
+- Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60
   warm requests. MCP `list_indexers` took 12.82 / 36.05 / 44.42 ms over 30 calls.
   Idle RSS after 75 seconds was 32.06 MB.
-- The same fixture had three TypeScript files and one Python file. In headless Chrome each
-  ready jump made one request. The table shows the last of three runs of 30 jumps after
-  five warmups. Their p95s were 82.20, 75.50 and 51.50 ms. These measurements used the
-  Linux release build on the same desktop capped at three cores and 5 GB without swap.
+- The two-index fixture had three TypeScript files and one Python file. Under the same
+  limits, with another heavy job running, each ready jump made one request. The three
+  runs measured 35.10 / 82.20 / 84.40, 21.60 / 75.50 / 84.60 and 24.20 / 51.50 / 107.00 ms
+  in headless Chrome, with 30 jumps after five warmups per run.
 - The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
   or misses recorded.
 - Resolve on large test files, repeated passes after a full index, median / p95: EF Core 9.0.0
