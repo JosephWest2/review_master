@@ -77,6 +77,6 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `.C` and `.H` files | `legacy/Matrix.C` | Coloured and navigated as C++. A Markdown fence named `C` is C. | Works | `cpp.hl.uppercase-c-and-h` |
-| `.tcc`, `.inl` and `.cppm` files | `bits/vector.tcc` | Plain text with no navigation. | Gap, to fix | `cpp.hl.unmapped-extensions` [#372](https://github.com/JosephWest2/review_master/issues/372) |
+| `.tcc`, `.inl` and `.cppm` files | `bits/vector.tcc` | Coloured and navigated as C++. Each is read as a file on its own, not inside the class or namespace around its `#include`. | Works | `cpp.hl.unmapped-extensions` |
 | `.inc` files | `llvm/IR/Attributes.inc` | Plain text with no navigation. | Gap, to fix | `cpp.hl.inc-files` [#373](https://github.com/JosephWest2/review_master/issues/373) |
 | Standard headers with no extension | a vendored `include/c++/vector` | Plain text with no navigation, and includes of it are not followed. | Gap, to fix | `cpp.hl.extensionless-standard-headers` [#373](https://github.com/JosephWest2/review_master/issues/373) |
