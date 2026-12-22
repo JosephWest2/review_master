@@ -84,7 +84,7 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
     }
 }
 
-pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. When asked to listen for pushes, keep waiting with until=push on the review, or on the repository during exploration, including after timeouts and replies. The quote and original.source identify the code the reader saw, even if the checkout changed. Claim the thread and answer there so the reader sees one answer beside the code. With no question, explain the selection. Send fixes as revisions to keep the reader's threads and check-offs.";
+pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. When asked to listen for pushes, keep waiting with until=push on the review, or on the repository during exploration, including after timeouts and replies. Unanswered pushes are offered again when listening starts. The quote and original.source identify the code the reader saw, even if the checkout changed. Claim the thread and answer there so the reader sees one answer beside the code. With no question, explain the selection. Send fixes as revisions to keep the reader's threads and check-offs.";
 
 /// Opening a repository is when an agent can make its navigation exact.
 pub const INDEXING: &str = "Opening a project includes precise navigation where available. Without an index, definitions and uses are approximate. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background. A missing toolchain is useful information for the reader, along with what supplies it.";
@@ -175,7 +175,7 @@ operations! {
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. Omit revision for the latest.",
         &["review_id"], &["revision"], &["review","revision","threads","thread_state","pin_pending","url"];
-    Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push to listen for code the reader sends. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
+    Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
     StartThread, "start_thread", "thread start", "Publish one comment as your session. Give review_id and revision, or exploration_id and an anchor. For a viewer note use annotate.",
         &["body"], &["review_id","revision","exploration_id","anchor","key"], &["thread_id"];
@@ -236,7 +236,7 @@ fn field(name: &str) -> Value {
         }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => {
-            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, a close or a withdrawal. any: every event."})
+            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, a close or a withdrawal. any: every event."})
         }
         "state" => json!({"enum":["addressed","declined","resolved","open"]}),
         "release" => {
@@ -561,7 +561,7 @@ mod tests {
         for meaning in [
             "actionable (default)",
             "leaving out the caller's own actions and what they caused",
-            "push: only pushed selections",
+            "push: only unanswered pushed selections",
             "response: only an answer, a close or a withdrawal",
             "any: every event",
         ] {
