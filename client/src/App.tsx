@@ -24,6 +24,7 @@ import {
   type Item,
   removeItem,
   request,
+  type Side,
   transient,
   type View,
 } from "./api";
@@ -49,6 +50,7 @@ import { Selectors } from "./Selectors";
 import { loadMouse, mouseKeys } from "./viewer/mouse";
 import "./explore.css";
 import { Icon } from "./Icon";
+import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
 import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
@@ -150,6 +152,21 @@ export function App() {
   const [display, setDisplay] = createSignal<Display>();
   const documentMode = () => !!display()?.document;
   const [status, setStatus] = createSignal("");
+  const [indexed, setIndexed] = createSignal<boolean>();
+  const [indexes, setIndexes] = createSignal<Side>();
+  const [indexChange, setIndexChange] = createSignal(0);
+  let statusSide: Side = "head";
+  function toggleIndexes() {
+    setSummary(false);
+    if (indexes()) {
+      setIndexes();
+      viewer()?.focus();
+    } else setIndexes(statusSide);
+  }
+  function toggleSummary() {
+    setIndexes();
+    setSummary(!summary());
+  }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [ready, setReady] = createSignal(false);
@@ -735,6 +752,7 @@ export function App() {
         arrive(next);
         setLauncher(completed(data.entry));
         setSummary(false);
+        setIndexes();
         closePanel();
       });
       document.title = `${revision.title} · Review Master`;
@@ -1218,10 +1236,16 @@ export function App() {
         run: () => setSidebar(!sidebar()),
       },
       {
+        name: "Repository indexes",
+        key: "Shift-i",
+        enabled: git(),
+        run: toggleIndexes,
+      },
+      {
         name: "Review summary",
         enabled: !!review(),
         key: "i",
-        run: () => setSummary(!summary()),
+        run: toggleSummary,
       },
       {
         name: "Settings",
@@ -1395,6 +1419,7 @@ export function App() {
         setLauncher(false);
         return;
       }
+      if (indexes()) return toggleIndexes();
       if (summary()) {
         setSummary(false);
         return;
@@ -1422,6 +1447,7 @@ export function App() {
     window.addEventListener(
       "focus",
       () => {
+        setIndexChange((n) => n + 1);
         const links = viewer()?.rows.links;
         if (links?.attachment("head") || links?.attachment("base"))
           links.invalidate();
@@ -1429,7 +1455,9 @@ export function App() {
       { signal: controller.signal },
     );
     stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
-      refreshIndexes(viewer(), !repo || repo === scope());
+      const affected = !repo || repo === scope();
+      refreshIndexes(viewer(), affected);
+      if (affected) setIndexChange((n) => n + 1);
     });
     open(history.state ?? link(), "startup");
     onCleanup(() => {
@@ -1533,7 +1561,7 @@ export function App() {
                       aria-label="Summary"
                       title="Summary"
                       aria-expanded={summary()}
-                      onClick={() => setSummary(!summary())}
+                      onClick={toggleSummary}
                     >
                       <Icon name="summary" />
                       <span>Summary</span>
@@ -1895,7 +1923,11 @@ export function App() {
                       focusNext = false;
                     }
                   }}
-                  report={setStatus}
+                  report={(text, side, attached) => {
+                    setStatus(text);
+                    statusSide = side ?? "head";
+                    setIndexed(attached);
+                  }}
                   display={setDisplay}
                   fail={fail}
                   ready={() => {
@@ -1918,6 +1950,17 @@ export function App() {
                 </Code>
                 <follow.Panel />
               </main>
+              <Show when={indexes() && snapshot()} keyed>
+                {(shot) => (
+                  <Indexes
+                    snapshot={shot}
+                    side={indexes() ?? "head"}
+                    compared={compared()}
+                    changed={indexChange()}
+                    close={toggleIndexes}
+                  />
+                )}
+              </Show>
               <Show when={summary()}>
                 <Summary
                   view={data() as View}
@@ -1960,6 +2003,21 @@ export function App() {
               <span class="cut">
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
+              <Show when={git()}>
+                <button
+                  type="button"
+                  class="link indexSource"
+                  title="Repository indexes (Shift-I)"
+                  aria-expanded={!!indexes()}
+                  onClick={toggleIndexes}
+                >
+                  {indexed() === undefined
+                    ? "Indexes"
+                    : indexed()
+                      ? "SCIP"
+                      : "Parser"}
+                </button>
+              </Show>
             </footer>
             <comments.Popup />
             <session.Popup />

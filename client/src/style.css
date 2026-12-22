@@ -1058,6 +1058,30 @@ dialog .cap,
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.summary.indexes {
+  width: min(32rem, 96%);
+  top: auto;
+  bottom: 0.6rem;
+}
+.indexes .contents {
+  padding: 1rem 1.3rem;
+  font-size: 1rem;
+}
+.indexes .flex {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.indexes p,
+.indexes section {
+  margin-block: 0.55rem;
+}
+.indexes section {
+  border-top: 1px solid var(--line);
+  padding-top: 0.55rem;
+}
+.indexes [role="status"] {
+  color: var(--blue);
+}
 .contents h2 {
   font-size: 1.28rem;
   margin-bottom: 0.5rem;
@@ -1513,7 +1537,7 @@ textarea {
     padding: 1rem;
     overflow: visible;
   }
-  footer > button:nth-child(n + 4) {
+  footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
   }
   .path {
@@ -1521,6 +1545,10 @@ textarea {
   }
 }
 @media (max-width: 27rem) {
+  footer {
+    gap: 0.2rem;
+    padding-inline: 0.25rem;
+  }
   .top:has(.hold) .brand svg {
     display: none;
   }

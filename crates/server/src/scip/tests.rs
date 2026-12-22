@@ -2453,3 +2453,61 @@ fn skipped_scip_source_legacy_files_preserve_precise_signatures() -> Result<()> 
     assert!(!file.page(1, 5, true, 0).unwrap().3);
     Ok(())
 }
+
+#[tokio::test]
+async fn window_indexes_use_the_saved_exploration_and_detach_one_slot() -> Result<()> {
+    let f = Fixture::new(&[("a.rs", "fn add() {}")]);
+    let repo = f.dir.path().canonicalize()?.join("source");
+    let git = git_at(&repo);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "start"]);
+    let docs = [doc("a.rs", vec![record("local 0", true, &[0, 3, 6])])];
+    let nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    let api = &nav.api;
+    let file = f.write_index(&docs, None, &[])?;
+    api.change_index(
+        repo.to_str().unwrap().into(),
+        "WORKTREE".into(),
+        Some(file),
+        None,
+    )
+    .await?;
+    let id = api.store.pair_browser([1; 32]).await?;
+    let call = async |name: &str, mut input: Value| {
+        let owner = api
+            .store
+            .authenticate_browser(id, [1; 32], false)
+            .await?
+            .unwrap();
+        input["exploration_id"] = nav.exploration.clone();
+        api.owner(owner, name, input).await
+    };
+    let list = || call("list_indexers", json!({"side":"head"}));
+    fs::write(repo.join("a.rs"), "fn changed() {}")?;
+    assert_eq!(list().await?["indexes"].as_array().unwrap().len(), 2);
+    for input in [
+        json!({"side":"head"}),
+        json!({"side":"head","language":"unknown"}),
+        json!({"side":"base","language":"rust"}),
+    ] {
+        assert!(call("detach_index", input).await.is_err());
+    }
+    assert_eq!(
+        call("detach_index", json!({"side":"head","language":"prebuilt"})).await?["removed"],
+        true
+    );
+    let remaining = list().await?;
+    assert_eq!(remaining["indexes"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining["indexes"][0]["language"], "rust");
+    // A moved checkout must not redirect a build into a different repository.
+    let other = f.dir.path().join("other");
+    fs::rename(&repo, &other)?;
+    std::os::unix::fs::symlink(&other, &repo)?;
+    let error = call("build_index", json!({})).await.unwrap_err();
+    assert!(
+        error.to_string().contains("Reopen the repository"),
+        "{error}"
+    );
+    Ok(())
+}

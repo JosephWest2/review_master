@@ -80,11 +80,80 @@ fn read_error(e: anyhow::Error) -> Error {
     }
 }
 
+enum IndexTarget {
+    Named(String),
+    Saved(Box<Revision>, Which),
+}
+
+impl IndexTarget {
+    fn read(self, reader: &Reader) -> Result<rvw_git::Snapshot> {
+        match self {
+            Self::Named(at) => reader.snapshot(&at).map_err(read_error),
+            Self::Saved(revision, side) => {
+                let (head, base) = reader.saved(&revision).map_err(read_error)?;
+                match side {
+                    Which::Head => Ok(head),
+                    Which::Base => base.ok_or_else(|| invalid("No comparison base")),
+                }
+            }
+        }
+    }
+}
+
 impl Api {
+    pub(super) async fn window_indexes(
+        &self,
+        action: crate::operations::Action,
+        scope: String,
+        revision: Revision,
+        mut input: Value,
+    ) -> Result<Value> {
+        let side = decode(input["side"].take())?;
+        let target = IndexTarget::Saved(Box::new(revision), side);
+        if action == crate::operations::Action::DetachIndex {
+            let language = match input["language"].as_str() {
+                Some("prebuilt") => "prebuilt",
+                Some(name) => {
+                    crate::indexing::recipe(name)
+                        .ok_or_else(|| invalid("Unknown language"))?
+                        .language
+                }
+                None => return Err(invalid("Choose an index to detach")),
+            };
+            return self
+                .change_target(scope, target, None, Some(language))
+                .await;
+        }
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&scope).map_err(read_error)?;
+            let snapshot = target.read(&reader)?;
+            let builds = api.builds.list(Some(&scope))?;
+            let indexes = api.snapshot_indexes(&scope, &snapshot, false);
+            Ok(serde_json::json!({
+                "indexers":api.indexers(), "indexes":indexes, "builds":builds,
+                "commit":snapshot.commit(), "tree":snapshot.tree()
+            }))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
     pub(crate) async fn change_index(
         &self,
         scope: String,
         at: String,
+        file: Option<std::path::PathBuf>,
+        language: Option<&'static str>,
+    ) -> Result<Value> {
+        self.change_target(scope, IndexTarget::Named(at), file, language)
+            .await
+    }
+
+    async fn change_target(
+        &self,
+        scope: String,
+        at: IndexTarget,
         file: Option<std::path::PathBuf>,
         language: Option<&'static str>,
     ) -> Result<Value> {
@@ -110,7 +179,7 @@ impl Api {
         self.import(
             permit,
             scope,
-            "WORKTREE".into(),
+            IndexTarget::Named("WORKTREE".into()),
             Some(file),
             None,
             Some(inputs),
@@ -122,7 +191,7 @@ impl Api {
         &self,
         permit: tokio::sync::OwnedSemaphorePermit,
         scope: String,
-        at: String,
+        at: IndexTarget,
         file: Option<std::path::PathBuf>,
         language: Option<&'static str>,
         inputs: Option<crate::scip::Inputs>,
@@ -134,7 +203,7 @@ impl Api {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
-            let snapshot = reader.snapshot(&at).map_err(read_error)?;
+            let snapshot = at.read(&reader)?;
             let result = crate::scip::change(
                 &directory,
                 &scope,

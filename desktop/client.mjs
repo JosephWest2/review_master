@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
+import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
 async function diffViews(page) {
@@ -1553,6 +1554,14 @@ Count all three.`,
   await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
   await press("Shift+j");
   await active(49);
+  phase("repository indexes");
+  await repositoryIndexes(page, {
+    repo,
+    put,
+    agent,
+    commit,
+    cli: (...args) => run(rvw, args),
+  });
   assert.deepEqual(errors, []);
 }
 

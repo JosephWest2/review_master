@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
 
@@ -532,5 +536,239 @@ async function staleActions(page, review, run, attach) {
   } finally {
     await hold.dispose();
     await page.reload();
+  }
+}
+
+// The real installer checks and unpacks both archive formats. Neither
+// stand-in runs a toolchain or fetches any project dependencies.
+async function indexReleases({ repo, put, cli }) {
+  const archives = {};
+  const server = createServer((req, res) => res.end(archives[req.url]));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  function pin(name, body, platforms) {
+    archives[`/${name}`] = body;
+    const digest = createHash("sha256").update(body).digest("hex");
+    return {
+      version: "1.2.3",
+      url: `http://127.0.0.1:${server.address().port}/${name}`,
+      sha256: Object.fromEntries(platforms.map((p) => [p, digest])),
+    };
+  }
+  const tar = (path, contents) => {
+    mkdirSync(join(repo, path, ".."), { recursive: true });
+    put(path, contents);
+    return execFileSync("tar", ["-czf", "-", path], { cwd: repo });
+  };
+  const rust = pin(
+    "rust",
+    gzipSync(`#!/bin/sh
+case $(cat mode) in
+  wait) echo 'rust-analyzer: reading crates' >&2; exec sleep 30 ;;
+  fail) echo 'no default is configured' >&2; exit 1 ;;
+esac
+cp rust.scip "$4"
+`),
+    [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+    ],
+  );
+  const python = {
+    ...pin("python", tar("package/index.js", ""), ["any"]),
+    packages: {},
+    node: pin("node", tar("bin/node", '#!/bin/sh\ncp python.scip "$4"\n'), [
+      "linux-x64",
+      "linux-arm64",
+      "darwin-x64",
+      "darwin-arm64",
+    ]),
+  };
+  try {
+    cli(
+      "config",
+      "set",
+      `index.rust=${JSON.stringify(rust)}`,
+      `index.python=${JSON.stringify(python)}`,
+    );
+    return server;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+}
+
+export async function repositoryIndexes(page, fixture) {
+  const { repo, put, commit, agent, cli } = fixture;
+  const server = await indexReleases(fixture);
+  const index = (...args) => JSON.parse(cli("index", ...args, "--repo", repo));
+  const list = () => index("list").builds;
+  const panel = page.getByRole("region", { name: "Repository indexes" });
+  const rust = panel.getByRole("region", { name: "Rust" });
+  const python = panel.getByRole("region", { name: "Python" });
+  const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+  const source = (name) => button(page.locator("footer"), name);
+  const press = (key) => page.keyboard.press(key);
+  const show = (scope, text) => scope.getByText(text).first().waitFor();
+  try {
+    put(".gitignore", "Cargo.lock\nmode\n*.scip\n");
+    put("Cargo.toml", "[package]\nname='fruit'\nversion='1.0.0'\n");
+    put("pyproject.toml", "");
+    put("Cargo.lock", "before");
+    put("mode", "wait");
+    put("order.py", "def add(): pass\n");
+    put("order.rs", "fn add() {}\nfn total() { add() }\n");
+    const base = commit();
+    put("order.rs", "fn add() {}\nfn total() { add() }\nfn main() { total() }\n");
+    put("generated.rs", `//${"x".repeat(2 ** 21)}`);
+    commit();
+    const def = occurrence(0, 3, 6, "local 1", true);
+    put(
+      "rust.scip",
+      Buffer.from([
+        ...file("order.rs", def, occurrence(1, 13, 16, "local 1")),
+        ...file("generated.rs", def),
+      ]),
+    );
+    put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
+    const review = agent("submit", {
+      repo,
+      base,
+      head: "WORKTREE",
+      title: "Order totals",
+      mode: "non_blocking",
+      items: [{ path: "order.rs" }, { path: "order.py" }],
+    });
+    await page.goto(review.items[0].url);
+    await source("Parser").waitFor();
+    assert.equal(await panel.count(), 0);
+    await press("?");
+    await show(page.locator("dialog"), "Repository indexes");
+    assert.equal(
+      await page
+        .locator("dialog .option")
+        .filter({ hasText: "Repository indexes" })
+        .locator("kbd")
+        .textContent(),
+      "Shift-i",
+    );
+    await press("Escape");
+    // A failed read can be retried without reopening the reader.
+    await page.route(
+      "**/owner/list_indexers",
+      (route) => route.fulfill({ status: 503, json: { error: { message: "Try again" } } }),
+      { times: 1 },
+    );
+    await press("Shift+i");
+    await show(panel, "Try again");
+    assert.equal(await panel.locator("button:focus").count(), 1);
+    await button(panel, "Retry").click();
+    await show(rust, "rust-analyzer 1.2.3 · Not installed");
+    assert.equal(await panel.locator('[role="alert"]').count(), 0);
+    await show(panel, "precise definitions");
+    assert.equal(await button(panel, "head").getAttribute("aria-pressed"), "true");
+    await button(panel, "head").click();
+    await show(rust, "No index");
+    assert.equal(await panel.getByText(/run project code.*minutes/).count(), 1);
+    await press("Shift+i");
+    await panel.waitFor({ state: "hidden" });
+    await source("Parser").click();
+    const install = () => button(rust, "Install").click();
+    await delayReply(
+      page,
+      "install_indexer",
+      () => true,
+      install,
+      async () => {
+        await show(panel, "Installing…");
+        assert.ok(await button(panel, "Build all recognized languages").isDisabled());
+        assert.ok(await button(python, "Build").isDisabled());
+        assert.ok(await button(python, "Install").isDisabled());
+      },
+    );
+    await show(rust, "1.2.3 · Installed");
+    assert.equal(index("list").indexers.find((i) => i.language === "rust").installed, true);
+    index("build", "--language", "rust");
+    await show(rust, "rust-analyzer: reading crates");
+    assert.ok(await button(rust, "Remove indexer").isDisabled());
+    assert.ok(await button(python, "Build").isDisabled());
+    assert.ok(await button(python, "Install").isDisabled());
+    await press("j");
+    await page.locator('.code[aria-label="order.py"] .source').first().waitFor();
+    await press("k");
+    await page.locator('.code[aria-label="order.rs"] .source').first().waitFor();
+    await button(panel, "Cancel build").click();
+    await show(rust, "cancelled");
+    assert.equal(list()[0].state, "cancelled");
+    put("mode", "fail");
+    await button(rust, "Build").click();
+    await show(rust, "Missing a default Rust toolchain");
+    assert.equal(list().length, 1);
+    await show(rust, list()[0].error);
+    put("mode", "ok");
+    await button(rust, "Build").click();
+    await show(rust, "Attached · current");
+    await source("SCIP").waitFor();
+    assert.equal(list().length, 1);
+    await show(rust, "generated.rs:");
+    assert.match(await rust.textContent(), /Files skipped · 1.*git.diff_bytes/);
+    await press("Escape");
+    await source("SCIP").click();
+    put("Cargo.lock", "after");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await show(rust, "Attached · out of date");
+    await show(rust, list()[0].error);
+    await source("Parser").waitFor();
+    await button(rust, "Rebuild").click();
+    await show(rust, "Attached · current");
+    await source("SCIP").waitFor();
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await source("Parser").waitFor();
+    put("mode", "wait");
+    await button(panel, "Build all recognized languages").click();
+    await show(python, "queued");
+    await show(rust, "reading crates");
+    await button(panel, "Cancel build").click();
+    await show(python, "cancelled");
+    put("mode", "ok");
+    await button(panel, "Build all recognized languages").click();
+    await show(python, "Attached · current");
+    await show(python, "No active Python virtual environment");
+    await show(rust, "Attached · current");
+    assert.equal(list().length, 2);
+    await delayReply(
+      page,
+      "remove_indexer",
+      () => true,
+      () => button(rust, "Remove indexer").click(),
+      async () => {
+        await show(panel, "Working…");
+        assert.ok(await button(rust, "Detach").isDisabled());
+      },
+    );
+    await show(rust, "Not installed");
+    await show(rust, "Attached · current");
+    // The same language on two snapshots. Only the selected side changes.
+    index("attach", base, join(repo, "rust.scip"), "--language", "rust");
+    await button(panel, "base").click();
+    await show(python, "No index");
+    await show(panel, base.slice(0, 9));
+    await show(rust, "Attached · current");
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await button(panel, "head").click();
+    await show(rust, "Attached · current");
+    put("order.rs", "// checkout moved\n");
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await show(python, "Attached · current");
+    await source("Parser").waitFor();
+    await press("Escape");
+  } finally {
+    server.close();
+    cli("config", "unset", "index.rust");
+    cli("config", "unset", "index.python");
   }
 }
