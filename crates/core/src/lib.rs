@@ -193,7 +193,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -325,6 +325,12 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
                  GROUP BY data->>'thread'
              ) AND e.actor GLOB 'agent:*' AND threads.id=substr(e.data->>'thread',4);
              PRAGMA user_version=4;",
+        )?;
+    }
+    if found < 5 {
+        tx.execute_batch(
+            "ALTER TABLE comments ADD COLUMN push INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version=5;",
         )?;
     }
     tx.execute_batch(
