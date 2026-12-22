@@ -64,25 +64,30 @@ impl Index {
                 Some(Replaced::Dir(to, pinned)) => {
                     let mut dirs = vec![to.clone()];
                     let declares = |u: &&String| {
-                        u != &to
-                            && self
-                                .go_mods
-                                .get(*u)
-                                .is_some_and(|m| m.as_ref().is_some_and(|m| m.path == prefix))
+                        let m = self.go_mods.get(*u);
+                        m.is_some_and(|m| m.as_ref().is_some_and(|m| m.path == prefix))
                     };
                     let moved = match self.go_work(main) {
                         None => false,
                         Some(None) => true,
                         Some(Some(w)) => {
-                            dirs.extend(w.uses.iter().filter(declares).cloned());
+                            let used: Vec<&String> = w.uses.iter().filter(declares).collect();
+                            dirs.extend(used.iter().filter(|u| **u != to).map(|u| u.to_string()));
                             dirs.extend(match w.replaces.get(prefix) {
                                 Some(Replaced::Dir(d, _)) => vec![d.clone()],
                                 Some(Replaced::List(ds)) => ds.clone(),
                                 _ => vec![],
                             });
-                            w.replaces.contains_key(prefix)
-                                || dirs.len() > 1
-                                || *pinned && w.uses.iter().any(|u| u != main && u != to)
+                            // A module the workspace uses is built from its
+                            // own directory, whatever replaces it.
+                            match used.as_slice() {
+                                [u] => *u != to,
+                                [] => {
+                                    w.replaces.contains_key(prefix)
+                                        || *pinned && w.uses.iter().any(|u| u != main)
+                                }
+                                _ => true,
+                            }
                         }
                     };
                     // A replacement with no Go files here cannot be built from here.

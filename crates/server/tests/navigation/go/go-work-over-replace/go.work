@@ -7,6 +7,8 @@ use (
     ./wc
     ./hi
     ./d
+    ./k
+    ./k2
 )
 
 replace ex.org/a => ./w

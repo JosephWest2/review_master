@@ -7,6 +7,8 @@ import (
     "ex.org/c"
     "ex.org/d"
     "ex.org/e"
+    "ex.org/k"
+    "ex.org/n"
 )
 
 func main() {
@@ -25,4 +27,10 @@ func main() {
     // A workspace module requires a higher version than the pinned one.
     e.Find()
     //^ list e-find
+    // The workspace uses two directories declaring ex.org/k, which Go rejects.
+    k.Find()
+    //^ list k-find, k2-find
+    // A replacement of every version, which the workspace does not touch.
+    n.Find()
+    //^ jump n-find
 }
