@@ -199,6 +199,7 @@ impl Run {
 
     fn plan(&self, memory: u64, time: Duration) -> Plan {
         Plan {
+            recheck: false,
             reader: rvw_git::Reader::new(
                 self.data.path(),
                 Arc::new(rvw_git::DirectoryStore::new(self.data.path()).unwrap()),
@@ -1260,4 +1261,113 @@ async fn cancelling_a_batch_keeps_one_attempt_per_language() {
     let left = builds.list(None).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].id, batch[0].id);
+}
+
+#[tokio::test]
+async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Result<()> {
+    use crate::operations::Action::{BuildIndex, ListIndexers};
+    use std::fs;
+    let data = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    let root = repo.path().canonicalize()?;
+    let scope = root.to_str().unwrap().to_owned();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()?
+            .success()
+    );
+    fs::write(root.join(".gitignore"), "target/\n")?;
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+    let executable = |file: &Path, script: &str| -> std::io::Result<()> {
+        fs::write(file, script)?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+    };
+    executable(&data.path().join("cargo"), "#!/bin/sh\nexit 0\n")?;
+    executable(&data.path().join("go"), "#!/bin/sh\necho '{}'\n")?;
+    for (lang, file, setup, arg) in [
+        (
+            "rust",
+            "a.rs",
+            "test -f Cargo.lock || echo lock > Cargo.lock",
+            4,
+        ),
+        ("typescript", "a.ts", "echo '{}' > \"$RVW_CONFIGS\"", 6),
+        ("python", "a.py", ":", 4),
+        ("go", "a.go", ":", 3),
+    ] {
+        let r = super::recipe(lang).unwrap();
+        fs::write(root.join(r.markers[0]), "{}")?;
+        fs::write(root.join(file), "fn add() {}\n")?;
+        let dir = install::target(r, data.path(), &api.settings().value(&r.setting()));
+        fs::create_dir_all(&dir)?;
+        let program = dir.join(r.program);
+        let script = format!("#!/bin/sh\nset -e\n{setup}\n/bin/cp \"{file}.scip\" \"${arg}\"\n");
+        executable(&program, &script)?;
+        fs::write(
+            program.with_extension("hash"),
+            blake3::hash(script.as_bytes()).to_string(),
+        )?;
+        fs::write(
+            root.join(format!("{file}.scip")),
+            format!("\x12\x18\x0a\x04{file}\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01"),
+        )?;
+    }
+    let env = json!({"PATH":data.path()});
+    let list = async |app: &crate::Api| {
+        app.indexing(ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap()
+    };
+    api.indexing(
+        BuildIndex,
+        scope.clone(),
+        json!({"language":"typescript","environment":env}),
+    )
+    .await?;
+    let first = list(&api).await;
+    assert_eq!(first["builds"][0]["state"], "attached", "{first}");
+    assert!(!root.join("Cargo.lock").exists());
+    api.indexing(BuildIndex, scope.clone(), json!({"environment":env}))
+        .await?;
+    let batch = list(&api).await;
+    let tree = api
+        .code
+        .reader(&scope)?
+        .snapshot("WORKTREE")?
+        .tree()
+        .to_owned();
+    assert!(root.join("Cargo.lock").exists());
+    assert_ne!(first["builds"][0]["attached"]["tree"], tree);
+    api.shutdown().await;
+    let restarted = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+    let restored = list(&restarted).await;
+    for result in [&batch, &restored] {
+        assert_eq!(result["parser"], json!([]), "{result}");
+        assert_eq!(result["builds"].as_array().unwrap().len(), 4);
+        for (i, r) in RECIPES.iter().enumerate() {
+            let row = &result["builds"][i];
+            assert_eq!(row["language"], r.language);
+            assert_eq!(row["state"], "attached", "{row}");
+            assert_eq!(row["attached"]["tree"], tree);
+        }
+    }
+    // A Rust rebuild on an unchanged tree must still reuse the other three.
+    restarted
+        .change_index(scope.clone(), "WORKTREE".into(), None, Some("rust"))
+        .await?;
+    restarted
+        .indexing(BuildIndex, scope.clone(), json!({"environment":env}))
+        .await?;
+    let repeated = list(&restarted).await;
+    assert_eq!(repeated["builds"][0]["state"], "attached", "{repeated}");
+    for i in 1..4 {
+        assert_eq!(
+            repeated["builds"][i]["id"], batch["builds"][i]["id"],
+            "{repeated}"
+        );
+    }
+    restarted.shutdown().await;
+    Ok(())
 }

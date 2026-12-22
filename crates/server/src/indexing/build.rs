@@ -119,6 +119,7 @@ impl Default for Builds {
 
 /// Everything a build needs, chosen before it starts.
 pub(crate) struct Plan {
+    pub recheck: bool,
     pub recipe: &'static Recipe,
     pub release: Value,
     pub data: PathBuf,
@@ -292,6 +293,7 @@ impl Builds {
             b.state = "installing";
         });
         let Plan {
+            recheck,
             reader,
             recipe,
             release,
@@ -307,6 +309,14 @@ impl Builds {
             let env = environment.clone();
             let root = root.clone();
             move || {
+                if recheck {
+                    let snapshot = reader.snapshot("WORKTREE")?;
+                    let scope = root.to_str().unwrap();
+                    let all = crate::scip::Database::all(&data, scope, &snapshot, None);
+                    if super::reusable(&all, scope, &snapshot, recipe.language, &env).is_some() {
+                        return Ok(None);
+                    }
+                }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let mut inputs = crate::scip::Inputs::capture(
                     &root,
@@ -320,14 +330,15 @@ impl Builds {
                     .built
                     .resolution
                     .capture(&root, recipe.language, &env)?;
-                anyhow::Ok((program, inputs))
+                anyhow::Ok(Some((program, inputs)))
             }
         });
         let (program, mut inputs) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
             result = installing => match result {
-                Ok(Ok(program)) => program,
+                Ok(Ok(Some(program))) => program,
+                Ok(Ok(None)) => return self.update(id, |b| b.state = "attached"),
                 Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
                 Err(_) => return self.update(id, |b| b.fail("The install stopped")),
             },

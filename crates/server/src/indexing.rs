@@ -540,6 +540,9 @@ impl crate::Api {
             let all = crate::scip::Database::all(&api.directory, &scope, &snapshot, None);
             let settings = api.settings();
             let mut builds = vec![];
+            // Rust runs first and may create Cargo.lock. Decide reuse for
+            // the remaining languages on the tree Rust leaves behind.
+            let mut defer = false;
             for r in recipes {
                 let release = settings.value(&r.setting());
                 let mut b = build::Build::new(
@@ -547,12 +550,8 @@ impl crate::Api {
                     r,
                     release["version"].as_str().unwrap_or_default().into(),
                 );
-                if let Some(db) = all.iter().find(|db| db.language == r.language)
-                    && let Some(built) = &db.built
-                    && (r.language == "rust"
-                        || built.resolution.environment
-                            == resolution::identity(r.language, &environment))
-                    && db.reusable(&scope, &snapshot)
+                if !defer
+                    && let Some(built) = reusable(&all, &scope, &snapshot, r.language, &environment)
                 {
                     b.id = built.id;
                     b.resolution = built.resolution.clone();
@@ -560,6 +559,8 @@ impl crate::Api {
                     b.warnings = built.warnings.clone();
                     b.state = "attached";
                     b.attached = Some(json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+                } else if r.language == "rust" {
+                    defer = true;
                 }
                 builds.push(b);
             }
@@ -571,9 +572,11 @@ impl crate::Api {
         let jobs = self.builds.start(&mut builds)?;
         let api = self.clone();
         tokio::spawn(async move {
+            let rust_first = jobs.first().is_some_and(|(b, _)| b.language == "rust");
             for (b, cancel) in jobs {
                 let recipe = recipe(b.language).unwrap();
                 let plan = build::Plan {
+                    recheck: rust_first && b.state == "queued",
                     reader: reader.clone(),
                     recipe,
                     release: settings.value(&recipe.setting()),
@@ -595,4 +598,18 @@ impl crate::Api {
         });
         Ok(builds)
     }
+}
+
+fn reusable<'a>(
+    all: &'a [crate::scip::Database],
+    scope: &str,
+    snapshot: &rvw_git::Snapshot,
+    language: &str,
+    env: &[(String, String)],
+) -> Option<&'a crate::scip::Built> {
+    let db = all.iter().find(|db| db.language == language)?;
+    let built = db.built.as_ref()?;
+    ((language == "rust" || built.resolution.environment == resolution::identity(language, env))
+        && db.reusable(scope, snapshot))
+    .then_some(built)
 }
