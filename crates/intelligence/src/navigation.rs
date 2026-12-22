@@ -320,6 +320,7 @@ pub struct Symbols {
     java_derived: Vec<(std::ops::Range<u32>, u32, Vec<Name>)>,
     // Where a Java `case` label is a name, which can be an enum constant.
     java_cases: Vec<u32>,
+    java_excluded: Vec<std::ops::Range<u32>>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -437,6 +438,7 @@ impl Symbols {
                 .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
+            + self.java_excluded.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -534,9 +536,12 @@ struct RankKey<'a> {
     scope: Option<u32>,
 }
 
+type JavaMembers<'a> = HashMap<(&'a str, u32, &'a str), Option<Vec<(&'a File, &'a Definition)>>>;
+
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
 pub struct Candidates<'a> {
+    java_members: JavaMembers<'a>,
     ids: HashMap<RankKey<'a>, usize>,
     answers: Vec<Answer<'a>>,
 }
@@ -550,6 +555,7 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
+    Batch(&'b mut JavaMembers<'a>),
 }
 
 #[derive(Debug, Serialize)]
@@ -1008,6 +1014,13 @@ impl Index {
         self.links_from(path, 0)
     }
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        self.identifiers(path, offset).map(Identifier::basic)
+        let mut members = JavaMembers::default();
+        self.identifiers(path, offset).map(move |id| {
+            if id.file.symbols.grammar == Grammar::Java {
+                id.link(Expansion::Batch(&mut members))
+            } else {
+                id.basic()
+            }
+        })
     }
 }

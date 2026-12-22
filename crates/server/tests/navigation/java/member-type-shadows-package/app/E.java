@@ -6,7 +6,7 @@ enum E {
         class C {}
         //    ^ def constant-c
         C own;
-      //^ jump constant-c
+      //^ list constant-c, top-c
     };
     C field;
   //^ list top-c, constant-c

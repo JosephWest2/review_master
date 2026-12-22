@@ -333,22 +333,32 @@ impl Index {
     pub(super) fn java_member_type<'a>(
         &'a self,
         f: &'a File,
-        n: &Occurrence,
+        n: &'a Occurrence,
+        expand: &mut Expansion<'a, '_>,
     ) -> Option<Vec<Hit<'a>>> {
-        thread_local!(static DEPTH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) });
-        let depth = DEPTH.get();
-        if depth > 8
+        // A synthetic qualifier or supertype lookup uses the ordinary rules.
+        if n.span.line == 0
+            || excluded(f, n.byte)
             || !(self.candidates(f, &n.name))
                 .any(|(_, d)| d.kind == Kind::Type && d.owner.is_some())
             || (f.named(&n.name)).any(|d| d.local && d.scope.contains(&n.byte))
         {
             return None;
         }
-        DEPTH.set(depth + 1);
         let mut around = (f.symbols.java_derived.iter())
             .filter(|(r, body, _)| *body <= n.byte && n.byte < r.end)
             .collect::<Vec<_>>();
         around.sort_by_key(|(r, ..)| std::cmp::Reverse(r.start));
+        // Cache only after checking position-dependent exclusions and locals.
+        let cache = match expand {
+            Expansion::Batch(m) => Some(&mut **m),
+            Expansion::Page(page) => Some(&mut page.java_members),
+            _ => None,
+        };
+        let key = (f.path.as_str(), around.first()?.0.start, &*n.name);
+        if let Some(hits) = cache.as_ref().and_then(|m| m.get(&key)) {
+            return hits.clone();
+        }
         let mut result = None;
         'levels: for (r, ..) in around {
             let (mut found, mut seen) = (Vec::new(), HashSet::new());
@@ -363,6 +373,9 @@ impl Index {
                         .rfind(|(r, body, _)| *body <= at && at < r.end);
                     if owner.map(|(r, ..)| r) != Some(range) {
                         continue;
+                    }
+                    if excluded(o, at) {
+                        break 'levels;
                     }
                     if !own
                         && match d.java_access {
@@ -384,9 +397,13 @@ impl Index {
                         break 'levels;
                     };
                     let at = t.symbols.names[d.pos as usize].byte;
-                    if let Some(parent) = innermost(t, at)
-                        && seen.insert((t.path.as_str(), parent.start))
-                    {
+                    if excluded(t, at) {
+                        break 'levels;
+                    }
+                    let Some(parent) = innermost(t, at) else {
+                        break 'levels;
+                    };
+                    if seen.insert((t.path.as_str(), parent.start)) {
                         if seen.len() > 64 {
                             break 'levels;
                         }
@@ -400,7 +417,9 @@ impl Index {
                 break;
             }
         }
-        DEPTH.set(depth);
+        if let Some(cache) = cache {
+            cache.insert(key, result.clone());
+        }
         result
     }
 
@@ -416,6 +435,10 @@ impl Index {
                 .collect(),
         )
     }
+}
+
+fn excluded(f: &File, at: u32) -> bool {
+    f.symbols.java_excluded.iter().any(|r| r.contains(&at))
 }
 
 /// Whether `d` is a member that the type declared at `range` of `file` declares

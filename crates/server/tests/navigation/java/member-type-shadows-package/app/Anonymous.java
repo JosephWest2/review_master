@@ -15,6 +15,6 @@ class Y {
         class C {}
         //    ^ def own-c
         C field;
-      //^ jump own-c
+      //^ list own-c, top-c
     };
 }

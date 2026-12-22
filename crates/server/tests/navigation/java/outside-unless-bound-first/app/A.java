@@ -35,7 +35,7 @@ class B extends Base {
         int y = Logger;
         //      ^ list base-logger
         Log.Inner i = null;
-        //^ jump base-log
+        //^ list base-log
         Log.make();
         //^ list base-log
         Object o = Other;
