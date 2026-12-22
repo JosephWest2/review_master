@@ -78,6 +78,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     let s = Settings::default();
     number!(
+        "viewer.pin_limit",
+        3,
+        1,
+        3,
+        "How many definition and usage lists to keep open at once.",
+        false
+    );
+    number!(
+        "viewer.usage_rows",
+        8,
+        2,
+        30,
+        "How many uses to show before scrolling, where space permits.",
+        false
+    );
+    number!(
         "viewer.signature_delay_ms",
         0,
         0,

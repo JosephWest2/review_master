@@ -30,6 +30,7 @@ import {
   lateAnswers,
   listsAtTheName,
   mouseNames,
+  pinnedLists,
   point,
   primaryPaste,
   startupDocumentation,
@@ -648,6 +649,8 @@ async function installed(t, phase) {
   await visibleDestinations(page, code.review, phase, window);
   phase("desktop lists at the name");
   await listsAtTheName(page, code.review, window);
+  phase("desktop pinned lists");
+  await pinnedLists(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
@@ -1172,6 +1175,8 @@ async function installed(t, phase) {
   await visibleDestinations(tab, code.review, phase);
   phase("browser lists at the name");
   await listsAtTheName(tab, code.review);
+  phase("browser pinned lists");
+  await pinnedLists(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
   phase("browser reading-list placement");

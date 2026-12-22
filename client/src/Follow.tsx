@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
-import type { Location, LocationList, Locations } from "./locations";
+import type { Lists, Location, LocationList } from "./locations";
 import type { Place } from "./navigation";
 import { openReference, reference } from "./reference";
 import {
@@ -74,7 +74,7 @@ type Action = "definition" | "peek" | "references";
 export function followCode(
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
-  lists: Locations,
+  lists: Lists,
   originFor: (column: number) => () => Place | undefined,
   visit: (at: Comparison, location: Location, from?: Place) => void,
   fail: (error: unknown) => void,
@@ -82,12 +82,22 @@ export function followCode(
   const [peek, setPeek] = createSignal<Peek>();
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
-  let opening: LocationList | undefined;
+
   const [delay, setDelay] = createSignal<number>();
   createEffect(() => viewer()?.signatureDelay(delay()));
   let generation = 0;
   let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
+  const keys = ["viewer.pin_limit", "viewer.usage_rows"];
+  async function limits() {
+    const { settings } = await request<{
+      settings: { key: string; value: number }[];
+    }>("find_settings", { keys });
+    for (const { key, value } of settings) {
+      if (key === keys[0]) lists.setLimit(value);
+      if (key === keys[1]) lists.setRows(value);
+    }
+  }
   async function settings() {
     const current = ++generation;
     setDelay(undefined);
@@ -104,21 +114,13 @@ export function followCode(
     }
   }
   function moved() {
-    // Crossing the source on the way to an open card is not cancellation.
-    if (opening) return;
     task?.abort();
     task = undefined;
     setMessage("");
   }
-  function cancelLookup() {
-    opening = undefined;
+  function close() {
     moved();
     setPeek();
-  }
-  function close() {
-    const pending = opening;
-    cancelLookup();
-    if (pending && lists.list() === pending) lists.show();
   }
   createEffect(
     on(viewer, (v) => {
@@ -126,13 +128,15 @@ export function followCode(
       if (!v) return;
       const links = v.rows.links;
       links.attachmentChanged = (side, id) => {
-        const list = lists.list();
-        if (
-          list?.source?.side === side &&
-          list.attachment !== undefined &&
-          list.attachment !== id
-        )
-          lists.show();
+        for (const pin of lists.pins()) {
+          const list = pin.list();
+          if (
+            list?.source?.side === side &&
+            list.attachment !== undefined &&
+            list.attachment !== id
+          )
+            lists.close(pin);
+        }
         const current = peek();
         if (current?.side === side && current.attachment !== id) setPeek();
       };
@@ -142,11 +146,7 @@ export function followCode(
     }),
   );
   createEffect(() => {
-    const list = lists.list();
-    viewer()?.holdPreview(!!list?.origin);
-    // An explicit click on a provisional choice wins over a later answer.
-    // Keep the list the reader chose from in its original order.
-    if (opening && (list !== opening || lists.index() >= 0)) cancelLookup();
+    viewer()?.holdPreview(lists.pins().flatMap((p) => p.list()?.source ?? []));
   });
   onCleanup(close);
 
@@ -185,17 +185,20 @@ export function followCode(
       document.activeElement?.closest<HTMLElement>(
         ".navigationResults [data-index]",
       );
-    const list = lists.list();
-    const index = Number(row?.dataset.index);
-    const found = row && list?.locations[index];
-    if (found && found.status !== "unverified") return { list, index, found };
+    const pin = lists.command();
+    if (!row || !pin?.panel?.contains(row)) return;
+    const list = pin.list();
+    const index = Number(row.dataset.index);
+    const found = list?.locations[index];
+    if (found && found.status !== "unverified")
+      return { pin, list, index, found };
   }
 
   async function follow(action: Action = "definition") {
     const chosen = action !== "references" ? chosenRow() : undefined;
     if (chosen) {
       const { list, index, found } = chosen;
-      if (action === "definition") return lists.select(index);
+      if (action === "definition") return chosen.pin.select(index);
       moved();
       const controller = new AbortController();
       task = controller;
@@ -221,14 +224,11 @@ export function followCode(
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
-    const list = lists.list();
-    if (
-      list?.source &&
-      lists.index() < 0 &&
-      document.querySelector(".navigationResults:hover")
-    ) {
+    const list = lists.command()?.list();
+    if (list?.source) {
       const { side, line, columns } = list.source;
-      if (!list.origin?.() || !v?.restoreName(side, line, columns[0])) return;
+      if (!v?.nameRect(list.source) || !v.restoreName(side, line, columns[0]))
+        return;
     }
     const point = v?.target();
     if (!v || !point) return close();
@@ -242,9 +242,8 @@ export function followCode(
       return;
     }
     const uses = action === "references";
-    // Switching between lists cancels the request but keeps its card.
-    if (uses || link?.answer.kind === "matches") cancelLookup();
-    else close();
+    close();
+    let opening: LocationList | undefined;
     const origin = originFor(column);
     function describe(columns?: Interval) {
       const name = columns
@@ -305,6 +304,7 @@ export function followCode(
         );
         opening = {
           ...start,
+          pending: controller,
           badge: partial && badges[partial.badge],
           locations:
             partial?.targets.map((target) =>
@@ -312,6 +312,7 @@ export function followCode(
             ) ?? [],
           status: uses ? "Finding uses…" : "Partial results",
         };
+        task = undefined;
         lists.show(opening, preview);
       }
       if (!uses) {
@@ -343,20 +344,23 @@ export function followCode(
       const name = description.usage ?? description.definition ?? "";
       const answer = result.answer;
       if (uses && answer.kind !== "matches") {
-        opening = undefined;
-        lists.update({
-          ...description,
-          attachment: result.attachment,
-          locations: [],
-          status: result.incomplete
-            ? "Index incomplete · No uses found"
-            : "No uses found",
-        });
+        if (opening)
+          lists.replace(opening, {
+            ...description,
+            attachment: result.attachment,
+            locations: [],
+            status: result.incomplete
+              ? "Index incomplete · No uses found"
+              : "No uses found",
+          });
         return;
       }
-      if (answer.kind !== "matches" && lists.list()?.origin) {
-        opening = undefined;
-        lists.show();
+      if (answer.kind !== "matches" && opening) {
+        const pin = lists.find(opening);
+        if (pin) {
+          pin.update({ ...opening, pending: undefined });
+          lists.close(pin);
+        }
       }
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
@@ -391,9 +395,9 @@ export function followCode(
         // it does not cover. Those rows carry the parser's badge.
         let pageBadge = badge;
         async function more() {
-          if (lists.list() !== list || !list.more) return;
+          if (!lists.find(list) || !list.more) return;
           const loading = { ...list, more: undefined, status: "Loading…" };
-          lists.update(loading);
+          lists.replace(list, loading);
           try {
             const result = await request<Lookup>("navigation", {
               ...input,
@@ -444,10 +448,8 @@ export function followCode(
           lists.replace(loading, list);
         }
         if (uses && answer.truncated) list.more = more;
-        task = undefined;
         if (opening) {
-          opening = undefined;
-          lists.update(list);
+          lists.replace(opening, list);
         } else lists.show(list, preview);
       } else if (answer.kind === "external") {
         setMessage(
@@ -483,12 +485,13 @@ export function followCode(
     } catch (e) {
       if (!signal.aborted) {
         setMessage("");
+        const pin = opening && lists.find(opening);
+        if (pin) lists.close(pin);
         fail(e);
       }
     } finally {
       if (task === controller) {
         task = undefined;
-        if (opening) close();
       }
     }
   }
@@ -588,5 +591,7 @@ export function followCode(
     close,
     settings,
     setting,
+    keys,
+    limits,
   };
 }

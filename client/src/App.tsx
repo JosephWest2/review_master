@@ -261,6 +261,8 @@ export function App() {
     if (event.changes?.some((c) => mouseKeys.includes(c.key)))
       loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
+    if (event.changes?.some((c) => follow.keys.includes(c.key)))
+      follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
     if (event.name === "settings.warning") {
@@ -1375,6 +1377,7 @@ export function App() {
   onMount(() => {
     narrow.addEventListener("change", resize);
     void look.load();
+    follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);

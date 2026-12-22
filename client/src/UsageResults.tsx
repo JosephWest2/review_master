@@ -130,6 +130,7 @@ export function UsageResults(props: { locations: Locations }) {
       ref={scroller}
       classList={{ stickyPaths: sticky() }}
       style={{
+        "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height}px`,
         "--usage-line": `${rows().digits}ch`,
         "--usage-height": `${height}px`,
       }}

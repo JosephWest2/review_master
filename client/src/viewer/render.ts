@@ -12,6 +12,7 @@ import { copy, shade, sourceRange, word } from "./selection";
 import {
   type Point,
   type Selection,
+  type Source,
   selectionBounds,
   selectionContext,
   units,
@@ -138,7 +139,7 @@ export function renderCode(
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   let dismissed: false | "card" | "all" = false;
-  let cardOpen = false;
+  let held: Source[] = [];
   let hintScroller = host;
   let hintTop = 0,
     hintLeft = 0;
@@ -419,7 +420,16 @@ export function renderCode(
       current && !current.selection && (pinned || dismissed !== "all")
         ? current
         : undefined,
-      !cardOpen && !dismissed && (!pinned || nameTarget),
+      !dismissed &&
+        (!pinned || nameTarget) &&
+        !held.some(
+          (s) =>
+            s.path === current?.path &&
+            s.side === side &&
+            s.line === current.cell.line &&
+            column >= s.columns[0] &&
+            column <= s.columns[1],
+        ),
     );
   }
   function inferSide() {
@@ -1512,9 +1522,8 @@ export function renderCode(
       dismiss(true);
       return preview;
     },
-    holdPreview(active) {
-      cardOpen = active;
-      if (active) dismiss(true);
+    holdPreview(sources) {
+      held = sources;
     },
     rect,
     destinationRect: destinationBounds,

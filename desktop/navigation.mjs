@@ -21,6 +21,22 @@ export function codeFixture(root, env, rvw) {
   for (let n = 1; n <= 7; n++)
     file(`choice${n}.ts`, `export function pick(option: Option${n}) {}\n`);
   const calls = Array.from({ length: 50 }, (_, i) => `tally(${i + 1});`);
+  for (const n of [1, 2])
+    file(`billing${n}.ts`, "export function deduct() {}\nexport function levy() {}\n");
+  const pins = Array(72).fill("");
+  pins[0] = "function lineTotal(price: number) { return price * 3; }";
+  pins[1] = "function salesTax(net: number) { return net * 0.08; }";
+  pins[2] = "function format(amount: number) { return amount.toFixed(2); }";
+  pins[3] = "function invoice(items: any) {";
+  pins[5] = "    const net = lineTotal(12);";
+  pins[9] = `${" ".repeat(44)}items.deduct();`;
+  pins[16] = "    const due = salesTax(net);";
+  pins[18] = "    items.levy();";
+  pins[27] = "    return format(net + due);";
+  pins[28] = "}";
+  for (let i = 30; i < 47; i++) pins[i] = `invoice(order${i});`;
+  pins[48] = `// ${"detail ".repeat(100)}`;
+  file("invoice.ts", pins.join("\n"));
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
   file("locations.ts", ["function tally(x:number){return x;}", ...calls].join("\n"));
@@ -1821,11 +1837,10 @@ export async function visibleDestinations(page, review, phase, window) {
     const pinned = await pin("g");
     assert.deepEqual(await rowPositions(panel), shownRows);
     assert.ok(await results.evaluate((el) => el.scrollWidth === el.clientWidth));
-    // Cross a different name on the way to the third choice. It must
-    // neither bring up a second hover nor change the pinned candidates.
+    // Another name gets its own hover without moving the pinned candidates.
     await moveToName(page, "twice(local)", "twice", "head");
     await painted();
-    assert.equal(await page.locator(".signature:visible").count(), 0);
+    await page.locator(".signature").filter({ hasText: "twice" }).waitFor();
     assert.deepEqual(await panel.boundingBox(), pinned);
     const choices = results.locator("button.candidateRow");
     assert.equal(await choices.count(), 7);
@@ -2865,6 +2880,18 @@ async function followingLayouts(page) {
         return row.top >= view.top && row.bottom <= view.bottom;
       }),
     );
+    for (const line of ["tally(14)", "tally(20)"]) {
+      await point(page, line, "tally");
+      await page.keyboard.press("w");
+      await panel.last().locator(".results button").first().waitFor();
+    }
+    await page.mouse.move(10, 10);
+    assert.equal(await panel.count(), 3);
+    const together = await scroll();
+    assert.ok(together <= following + 3, JSON.stringify({ following, together }));
+    assert.ok(await panel.evaluateAll((nodes) => nodes.every((el) => el.dataset.arrow)));
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
   } finally {
     await cdp.detach();
@@ -3403,6 +3430,292 @@ export async function bundledReferences(page, { review, repo }, window) {
     await formattedExamples(page, review, resize, point);
   } finally {
     page.off("request", listen);
+    await resize(...(window ? original : [original.width, original.height]));
+  }
+}
+
+export async function setupPins(page, review, window) {
+  const resize = async (width, height) => {
+    if (window) await window.evaluate((w, size) => w.setContentSize(...size), [width, height]);
+    else await page.setViewportSize({ width, height });
+    await page.waitForFunction((w) => innerWidth === w, width);
+    await frames(page);
+  };
+  const press = (key) => page.keyboard.press(key);
+  await resize(1440, 900);
+  await page.goto(review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+  await press("Control+p");
+  await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
+  await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
+  const file = page.locator('.code[aria-label="invoice.ts"]');
+  await file.locator(".source").first().waitFor();
+  await file.focus();
+  if (await page.locator(".code.split").count()) await press("s");
+  await page.locator(".code:not(.split)").waitFor();
+  if (await page.locator(".code.wrap").count()) await press("y");
+  await page.locator(".code:not(.wrap)").waitFor();
+  const panels = page.locator(".navigationResults");
+  async function pin(line, name, key = "w") {
+    await point(page, line, name);
+    await page.locator(".signature").waitFor();
+    await press(key);
+    await panels.last().locator(".results button").first().waitFor();
+    await frames(page);
+  }
+  return { file, press, panels, pin, resize };
+}
+
+// Each occurrence has its own card, cursor, request and attachment.
+export async function pinnedLists(page, review, window) {
+  const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
+  const { pin, panels, resize, press, file } = await setupPins(page, review, window);
+  const away = () => page.mouse.move(8, 8);
+  const names = [
+    ["lineTotal(12)", "lineTotal"],
+    ["salesTax(net);", "salesTax"],
+    ["format(net", "format"],
+  ];
+  const labels = () => panels.locator("strong.cut").allTextContents();
+  async function aimed() {
+    await frames(page);
+    const anchors = await Promise.all(
+      names.map(([line, word]) => nameBox(file, line, word, "head")),
+    );
+    const ok = await panels.evaluateAll(
+      (els, names) =>
+        els.map((el, i) => {
+          const r = el.getBoundingClientRect(),
+            side = el.dataset.arrow;
+          const tip = parseFloat(el.style.getPropertyValue("--tip"));
+          const name = names[i];
+          return (
+            !!side &&
+            (side === "left"
+              ? r.top + tip >= name.top && r.top + tip <= name.bottom
+              : Math.abs(r.left + tip - name.x) < 2) &&
+            names.every(
+              (n) =>
+                n.bottom <= r.top || n.top >= r.bottom || n.right <= r.left || n.left >= r.right,
+            )
+          );
+        }),
+      anchors,
+    );
+    assert.deepEqual(ok, [true, true, true]);
+  }
+  const settings = async (limit, rows) => {
+    const keys = ["viewer.pin_limit", "viewer.usage_rows"];
+    const read = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") &&
+        r.request().postDataJSON().keys?.includes(keys[0]),
+    );
+    await page.evaluate(
+      async (changes) => {
+        const { owner } = await import("/session.js");
+        const r = await owner("change_settings", { changes });
+        if (!r.ok) throw Error("Changing pin settings failed");
+      },
+      keys.map((key, i) => ({ key, value: [limit, rows][i] })),
+    );
+    await read;
+    await frames(page);
+  };
+  try {
+    for (const name of names) await pin(...name);
+    await away();
+    await aimed();
+    await file.evaluate((el) => {
+      el.scrollTop = 50;
+      el.scrollLeft = 75;
+    });
+    await aimed();
+    await file.evaluate((el) => {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+    });
+    await aimed();
+    // The button has a real hit target inside each card, clear of its
+    // first result and of the arrow even with a wrapped heading.
+    for (const width of [620, 900]) {
+      await resize(width, 900);
+      await aimed();
+      const clear = await panels.evaluateAll((els) =>
+        els.map((el) => {
+          const close = el.querySelector('[aria-label="Close locations"]');
+          const r = close.getBoundingClientRect(),
+            box = el.getBoundingClientRect();
+          return (
+            box.right - r.right < 10 &&
+            r.top - box.top < 10 &&
+            r.width >= 22 &&
+            r.height >= 22 &&
+            r.bottom <= el.querySelector(".results button").getBoundingClientRect().top &&
+            close.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+          );
+        }),
+      );
+      assert.deepEqual(clear, [true, true, true]);
+    }
+    await resize(1440, 900);
+    await panels.first().locator(".results button").first().hover();
+    await press("f");
+    const field = page.getByLabel("Search in the file", { exact: true });
+    await field.waitFor();
+    assert.equal(await field.inputValue(), "lineTotal");
+    await field.focus();
+    await press("Escape");
+    await panels.first().locator(".results button").first().hover();
+    await press("ArrowDown");
+    await panels.first().locator(".chosen").waitFor();
+    assert.equal(await panels.locator(".chosen").count(), 1);
+    await away();
+    await press("Shift+F8");
+    await panels.last().locator(".chosen").waitFor();
+    assert.equal(await panels.locator(".chosen").count(), 2);
+    await panels.nth(1).locator(".locationCount").hover();
+    await press("Escape");
+    assert.deepEqual(await labels(), [
+      "Where used · lineTotal · head",
+      "Where used · format · head",
+    ]);
+    await away();
+    await press("Escape");
+    assert.equal(await panels.count(), 1);
+    await panels.getByRole("button", { name: "Close locations" }).click();
+    assert.equal(await panels.count(), 0);
+    assert.ok(await file.evaluate((el) => el.contains(document.activeElement)));
+
+    // Both fit beside a more deeply indented name, even when a resize
+    // puts that name where the second list would otherwise go.
+    await pin("items.deduct", "deduct", "g");
+    await pin(...names[0]);
+    await away();
+    await resize(1190, 900);
+    const deep = await nameBox(file, "items.deduct", "deduct", "head");
+    assert.ok(
+      await panels.evaluateAll(
+        (els, right) =>
+          els.every(
+            (el) => el.dataset.arrow === "left" && el.getBoundingClientRect().left >= right,
+          ),
+        deep.right,
+      ),
+    );
+    await press("Escape");
+    await press("Escape");
+    await resize(1440, 900);
+
+    // Mouse bindings keep targeting code while a different occurrence is pinned.
+    await pin(...names[0]);
+    const due = await point(page, ...names[1]);
+    await page.mouse.click(...due, { button: "right" });
+    await panels.nth(1).locator(".results button").first().waitFor();
+    assert.deepEqual(await labels(), [
+      "Where used · lineTotal · head",
+      "Where used · salesTax · head",
+    ]);
+    await away();
+    await point(page, ...names[1]);
+    await frames(page);
+    assert.equal(await page.locator(".signature").count(), 0);
+    const formatted = await point(page, ...names[2]);
+    await page.mouse.click(...formatted, { button: "middle" });
+    await field.waitFor();
+    assert.equal(await field.inputValue(), "format");
+    await field.focus();
+    await press("Escape");
+    await frames(page);
+    const mark = await nameBox(file, ...names[2], "head");
+    const y = (mark.top + mark.bottom) / 2;
+    await page.mouse.move(mark.left + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(mark.right - 1, y, { steps: 4 });
+    await page.mouse.up();
+    assert.equal(
+      await page.evaluate(() => CSS.highlights.get("selection")?.values().next().value.toString()),
+      "format",
+    );
+    await page.mouse.click(...(await moveToName(page, ...names[2], "head")));
+    await page.mouse.click(...(await point(page, ...names[2])));
+    await file.locator(".row.active").filter({ hasText: "function format" }).waitFor();
+    assert.equal(await panels.count(), 2);
+    // Jumping changes Back history. The pin still belongs to the same name.
+    await panels.first().locator(".locationCount").hover();
+    await press("w");
+    await panels.last().locator(".results button").first().waitFor();
+    assert.deepEqual(await labels(), [
+      "Where used · salesTax · head",
+      "Where used · lineTotal · head",
+    ]);
+    await away();
+    await press("Escape");
+    await press("Escape");
+    // Keep the first request in flight. Eviction must cancel it without
+    // disturbing a newer list or leaving a late answer to reopen the old one.
+    await file.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await frames(page);
+    const path = "**/owner/navigation";
+    const held = (r) =>
+      r.url().endsWith("/owner/navigation") &&
+      r.postDataJSON().line === 6 &&
+      r.postDataJSON().action === "references";
+    const hold = (route) => (held(route.request()) ? undefined : route.continue());
+    await page.route(path, hold);
+    try {
+      await point(page, ...names[0]);
+      await press("w");
+      await panels.getByText("Finding uses…").waitFor();
+      await pin("items.deduct", "deduct", "g");
+      await pin("items.levy", "levy", "g");
+      assert.equal(await panels.count(), 3);
+      await Promise.all([
+        page.waitForEvent("requestfailed", held),
+        pin("function invoice", "invoice"),
+      ]);
+      assert.equal(await panels.count(), 3);
+      assert.deepEqual(await panels.locator(".candidateHeading code").allTextContents(), [
+        "deduct",
+        "levy",
+      ]);
+      assert.deepEqual(await labels(), ["Where used · invoice · head"]);
+    } finally {
+      await page.unroute(path, hold);
+    }
+    const uses = page.locator(".usageResults");
+    const shown = () =>
+      uses.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return [...el.querySelectorAll("button")].filter(
+          (row) => row.getBoundingClientRect().bottom <= box.bottom + 1,
+        ).length;
+      });
+    assert.equal(await shown(), 8);
+    await away();
+    await settings(2, 4);
+    await panels.nth(2).waitFor({ state: "detached" });
+    assert.equal(await shown(), 4);
+    assert.deepEqual(await panels.locator(".candidateHeading code").allTextContents(), ["levy"]);
+    await settings(3, 8);
+    await press("Escape");
+    await pin(...names[2]);
+    const row = panels.first().locator(".candidateRow").first();
+    const pathName = await row.locator(".candidatePath bdi").textContent();
+    await rowKeys(
+      page,
+      row,
+      /head · line 2/,
+      page.locator(`.code[aria-label="${pathName}"] .row.active`),
+    );
+    assert.equal(await panels.first().locator(".chosen").count(), 1);
+    assert.equal(await panels.last().locator(".chosen").count(), 0);
+    await away();
+    await press("Escape");
+    await press("Escape");
+  } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }
 }

@@ -1,6 +1,37 @@
 import { inkEdge, type Kept, type Pane, paneOf, placeCard } from "./popover";
 import type { Source, Viewer } from "./target";
 
+// Read all anchors and following boxes before moving the first panel.
+// Only a change of side, size or visibility needs a fresh placement.
+function group() {
+  const pins = new Map<
+    HTMLElement,
+    {
+      name: () => DOMRect | undefined;
+      measure: (name: DOMRect | undefined, others: DOMRect[]) => () => void;
+    }
+  >();
+  let frame = 0;
+  function place() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    const entries = [...pins.values()];
+    const names = entries.map((p) => p.name());
+    const changes = entries.map((p, i) =>
+      p.measure(
+        names[i],
+        names.filter((n, j): n is DOMRect => j !== i && !!n?.width),
+      ),
+    );
+    for (const apply of changes) apply();
+  }
+  function schedule() {
+    if (!frame) frame = requestAnimationFrame(place);
+  }
+  return { pins, place, schedule };
+}
+const groups = new WeakMap<HTMLElement, ReturnType<typeof group>>();
+
 // A list has two states, chosen afresh at every placement:
 // - At its name, while the name is in the pane: beside, above or below it,
 //   with an arrow. Above or below, it opens on the side with room and keeps
@@ -22,7 +53,10 @@ export function placeNavigation(
   const code = canvas?.querySelector<HTMLElement>(".code");
   if (!surface || !canvas || !code) return;
   let closed = false;
-  let frame = 0;
+  const batch = groups.get(code) ?? group();
+  groups.set(code, batch);
+  const { pins, place, schedule } = batch;
+  let others: DOMRect[] = [];
   const definition = panel.classList.contains("definitionPanel");
   // A card beside its name, or showing these choices, becomes the list in
   // place. A card above or below only showed what fit there.
@@ -42,7 +76,7 @@ export function placeNavigation(
           left: pinned.left,
           dy: pinned.top - opening.top,
           width: pinned.width,
-          fixed: definition ? pinned.height : undefined,
+          fixed: definition && arrow !== "left" ? pinned.height : undefined,
         }
       : undefined;
   let lastX = opening?.left;
@@ -109,9 +143,9 @@ export function placeNavigation(
     going ||= key(went) !== before;
     return going ? visible()(went && viewer()?.nameRect(went)) : undefined;
   };
-  const hidden = () => {
+  const hidden = (box = panel.getBoundingClientRect()) => {
     const ink = spot();
-    return !!ink && overlaps(panel.getBoundingClientRect(), ink);
+    return (ink && overlaps(box, ink)) || others.some((r) => overlaps(box, r));
   };
   // Follow in the current box while it still fits. Measure before writing
   // anything: re-running placement measures several intermediate widths.
@@ -119,7 +153,6 @@ export function placeNavigation(
     if (
       !panel.style.left ||
       panel.dataset.arrow !== keep.arrow ||
-      keep.fixed ||
       outside(pane)
     )
       return false;
@@ -149,12 +182,15 @@ export function placeNavigation(
       )
         return false;
     }
-    const ink = spot();
+    const height = Math.min(room, box.height);
     if (
-      ink &&
-      overlaps(
-        new DOMRect(box.left, above ? pane.top : top, box.width, room),
-        ink,
+      hidden(
+        new DOMRect(
+          box.left,
+          above ? name.top - 8 - height : top,
+          box.width,
+          height,
+        ),
       )
     )
       return false;
@@ -163,23 +199,26 @@ export function placeNavigation(
       : (name.left + name.right) / 2 - box.left;
     const limit = beside ? Math.min(room, box.height) : box.width;
     if (tip < 12 || tip > limit - 12) return false;
-    const style = panel.style;
-    if (above)
-      style.bottom = `${document.documentElement.clientHeight - name.top + 8}px`;
-    else style.top = `${top}px`;
-    style.maxHeight = `${room}px`;
-    style.setProperty("--tip", `${tip}px`);
-    return true;
+    const bottom = document.documentElement.clientHeight - name.top + 8;
+    return () => {
+      const style = panel.style;
+      if (above) style.bottom = `${bottom}px`;
+      else style.top = `${top}px`;
+      style.maxHeight = `${keep.fixed ?? room}px`;
+      style.setProperty("--tip", `${tip}px`);
+    };
   };
   const atName = (name: DOMRect, pane: Pane) => {
-    const width = definition ? 260 : 320;
+    const width = definition || others.length ? 260 : 320;
     const wide = definition ? 464 : 768;
     const at = (keep?: Kept) =>
       placeCard(
         panel,
         name,
         pane,
-        inkEdge(code, source?.side ?? "head"),
+        others.length
+          ? (_, __, right) => Math.max(right, ...others.map((r) => r.right))
+          : inkEdge(code, source?.side ?? "head"),
         {
           width,
           wide,
@@ -222,7 +261,9 @@ export function placeNavigation(
     );
     const tall = pane.bottom - pane.top;
     // Tall enough for the controls and first result where the pane is.
-    const h = Math.min(tall, Math.max(208, tall * 0.46, need()), 512);
+    const h = definition
+      ? Math.min(tall, Math.max(208, tall * 0.46, need()), 512)
+      : tall;
     panel.dataset.arrow = "";
     Object.assign(style, { left: `${pane.right - w}px`, width: `${w}px` });
     Object.assign(style, { maxWidth: "", bottom: "" });
@@ -231,7 +272,10 @@ export function placeNavigation(
       style.setProperty("--room", style.maxHeight);
       style.top = `${top}px`;
     };
-    const avoid = [spot(), name].filter((r): r is DOMRect => !!r);
+    const avoid = [spot(), name, ...others].filter(
+      (r): r is DOMRect =>
+        !!r && r.right > pane.right - w && r.left < pane.right,
+    );
     const free = () => {
       const box = panel.getBoundingClientRect();
       return !avoid.some((r) => overlaps(box, r));
@@ -258,28 +302,41 @@ export function placeNavigation(
     fill(band[0], Math.min(h, band[1] - band[0]));
   };
 
-  const place = () => {
-    frame = 0;
-    if (closed || !panel.isConnected || !source) return;
-    if (!panel.classList.contains("popover")) panel.classList.add("popover");
+  const measure = (name: DOMRect | undefined, rest: DOMRect[]) => {
+    others = rest;
+    if (!source || !panel.isConnected) return () => {};
     const pane = paneOf(code, source.side);
-    // A file that has no size yet has nothing to place the list against.
+    const shown =
+      name?.width && name.bottom > pane.top && name.top < pane.bottom;
+    if (shown && name.left !== lastX) {
+      lastX = name.left;
+      kept = undefined;
+    }
+    const short = pane.bottom - pane.top < 360;
+    if (
+      shown &&
+      kept &&
+      !panel.style.visibility &&
+      panel.classList.contains("short") === short
+    ) {
+      const apply = follow(name, pane, kept);
+      if (apply) return apply;
+    }
+    return () => layoutPanel(pane, short, name, !!shown);
+  };
+  const layoutPanel = (
+    pane: Pane,
+    short: boolean,
+    name: DOMRect | undefined,
+    shown: boolean,
+  ) => {
+    panel.classList.add("popover");
     panel.style.visibility = code.clientHeight ? "" : "hidden";
     if (panel.style.visibility) return;
-    // A short reader leaves no room to read results under a declaration.
-    panel.classList.toggle("short", pane.bottom - pane.top < 360);
-    const name = viewer()?.nameRect(source);
-    // Reposition on horizontal movement. An unpainted row has no ink
-    // and tells us nothing about the name's horizontal position.
-    if (name?.width && name.left !== lastX) {
-      kept = undefined;
-      lastX = name.left;
-    }
-    const shown = name && name.bottom > pane.top && name.top < pane.bottom;
-    if (shown && kept && follow(name, pane, kept)) return;
+    panel.classList.toggle("short", short);
     const seen = visible()(name);
     const layout = () => {
-      if (shown && atName(name, pane)) docked = "";
+      if (shown && name && atName(name, pane)) docked = "";
       else dock(pane, seen);
     };
     layout();
@@ -304,9 +361,6 @@ export function placeNavigation(
         scroller.scrollTop += box.bottom - view.bottom;
       if (box.top < view.top) scroller.scrollTop -= view.top - box.top;
     }
-  };
-  const schedule = () => {
-    if (!frame) frame = requestAnimationFrame(place);
   };
 
   // In an unwrapped comparison each side scrolls horizontally on its own.
@@ -342,10 +396,13 @@ export function placeNavigation(
       if (closed) return;
       inView();
       going = true;
-      cancelAnimationFrame(frame);
       place();
     });
   };
+  pins.set(panel, {
+    name: () => source && viewer()?.nameRect(source),
+    measure,
+  });
   place();
   // A new size places the list afresh.
   let size = "";
@@ -361,20 +418,18 @@ export function placeNavigation(
   // Results and a pending lookup can change the panel's height.
   observer.observe(panel);
   // Rows arriving can need another place. Place before they are painted.
-  const rows = new MutationObserver(() => {
-    cancelAnimationFrame(frame);
-    place();
-  });
+  const rows = new MutationObserver(place);
   rows.observe(panel, { childList: true, subtree: true });
   code.addEventListener("scroll", schedule, true);
   return {
     moved,
     destroy() {
       closed = true;
-      cancelAnimationFrame(frame);
+      pins.delete(panel);
+      schedule();
       observer.disconnect();
       rows.disconnect();
-      code.removeEventListener("scroll", schedule, true);
+      if (!pins.size) code.removeEventListener("scroll", schedule, true);
     },
   };
 }

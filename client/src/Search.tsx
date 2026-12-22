@@ -15,7 +15,12 @@ import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import type { Command } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
-import type { LocationList, Locations } from "./locations";
+import {
+  type Lists,
+  type LocationList,
+  type Locations,
+  sameSource,
+} from "./locations";
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
@@ -131,6 +136,7 @@ function NavigationPanel(props: PanelProps) {
   let pinned = taken?.box;
   const preview = taken?.element;
   const panel = preview ?? document.createElement("div");
+  l.panel = panel;
   const [declaration, setDeclaration] = createSignal(declarationOf(preview));
   panel.replaceChildren();
   panel.removeAttribute("style");
@@ -190,13 +196,7 @@ function NavigationPanel(props: PanelProps) {
     on(origin, () => {
       const source = l.list()?.source;
       // Another list for the same name opens where this one is.
-      const same =
-        source &&
-        last &&
-        source.path === last.path &&
-        source.side === last.side &&
-        source.line === last.line &&
-        source.columns[0] === last.columns[0];
+      const same = sameSource(source, last);
       if (same && panel.dataset.arrow === "left")
         pinned ??= panel.getBoundingClientRect();
       last = source;
@@ -369,7 +369,7 @@ export function searchTools(
   viewer: () => Viewer | undefined,
   compared: () => boolean,
   newOnly: () => boolean,
-  locations: Locations,
+  locations: Lists,
   source: () => void,
   fail: (e: unknown) => void,
 ) {
@@ -469,10 +469,11 @@ export function searchTools(
   // one-line selection, as a whole word with its case.
   function findName() {
     const peeked = peekWord();
-    let name = peeked?.word;
+    const pin = locations.command()?.list();
+    let name = peeked?.word ?? pin?.usage ?? pin?.definition;
     let at: typeof current = peeked?.at;
     let picked = !!name;
-    const target = peeked ? undefined : viewer()?.target();
+    const target = name ? undefined : viewer()?.target();
     if (target) {
       const { cell, selection } = target;
       // Search reports an unchanged line once, on the head side.
@@ -542,11 +543,15 @@ export function searchTools(
     setMode();
     viewer()?.focus();
   }
+  function dismissPin(pin: Locations) {
+    locations.close(pin);
+    viewer()?.focus();
+  }
   function dismiss() {
     const floating = locations.list()?.origin;
+    if (floating) return dismissPin(locations.active());
     locations.show();
-    if (floating) viewer()?.focus();
-    else if (mode() === "all") close();
+    if (mode() === "all") close();
   }
   function stepLocation(delta: number) {
     if (results && results === locations.list() && !results.locations.length)
@@ -687,6 +692,19 @@ export function searchTools(
     });
   });
   function key(e: KeyboardEvent) {
+    if (
+      (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      locations.command() &&
+      !document.activeElement?.matches("input,select,textarea")
+    ) {
+      e.preventDefault();
+      locations.step(e.key === "ArrowUp" ? -1 : 1);
+      return true;
+    }
     if (e.key === "F8" && locations.list()) {
       e.preventDefault();
       stepLocation(e.shiftKey ? -1 : 1);
@@ -888,24 +906,20 @@ export function searchTools(
     </Show>
   );
   const Panel = () => (
-    <Show when={locations.list()}>
-      <Show
-        when={!!locations.list()?.origin}
-        fallback={
-          <LocationPanel
-            locations={locations}
-            viewer={viewer}
-            close={dismiss}
-          />
-        }
-      >
-        <NavigationPanel
-          locations={locations}
-          viewer={viewer}
-          close={dismiss}
-        />
+    <>
+      <Show when={locations.list() && !locations.list()?.origin}>
+        <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
       </Show>
-    </Show>
+      <For each={locations.pins()}>
+        {(pin) => (
+          <NavigationPanel
+            locations={pin}
+            viewer={viewer}
+            close={() => dismissPin(pin)}
+          />
+        )}
+      </For>
+    </>
   );
   return { commands, findName, start, Bar, Panel, key, stop: () => setMode() };
 }
