@@ -1152,6 +1152,24 @@ textarea {
   font-size: 0.72rem;
   background: transparent;
 }
+.entry:has(details) {
+  flex-wrap: wrap;
+}
+.entry details {
+  flex-basis: 100%;
+  min-width: 0;
+  padding: 0 0.55rem 0.45rem;
+}
+.entry summary {
+  width: fit-content;
+  color: var(--blue);
+  cursor: pointer;
+}
+.entry details p {
+  margin-top: 0.35rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .entry:hover {
   background: var(--raised);
 }

@@ -108,6 +108,12 @@ export function Launcher(props: {
                   <Icon name="close" />
                 </button>
               </Show>
+              <Show when={r()?.response?.note?.trim()}>
+                <details>
+                  <summary>Message</summary>
+                  <p>{r()?.response?.note}</p>
+                </details>
+              </Show>
             </div>
           );
         }}
@@ -148,7 +154,7 @@ export function Launcher(props: {
             >
               <option value="">Any mode</option>
               <option value="blocking">Blocking</option>
-              <option value="non_blocking">Without a block</option>
+              <option value="non_blocking">Non-blocking</option>
             </select>
             <Show when={repo()}>
               <button type="button" class="link" onClick={() => setRepo("")}>
