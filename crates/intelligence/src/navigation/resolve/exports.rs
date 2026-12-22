@@ -299,33 +299,32 @@ impl Index {
         if family(g) != Grammar::Typescript || !self.unread.contains_key(&Grammar::Typescript) {
             return false;
         }
-        let defaults = self.js_defaults.get_or_init(|| {
-            let mut defaults = HashMap::<_, Vec<usize>>::new();
-            for (m, f) in self.files.iter().enumerate() {
-                if family(f.symbols.grammar) == Grammar::Typescript {
-                    let map = self.export_map(m, &mut Vec::new()).0;
-                    for &(file, pos) in &map.get("default").decls {
-                        let span = self.files[file as usize].symbols.names[pos as usize].span;
-                        defaults.entry((file as usize, span)).or_default().push(m);
-                    }
-                }
-            }
-            defaults
-        });
-        let module = |m: &usize| {
-            let mut parts = self.files[*m].path.rsplit('/');
+        // The modules whose default export `t` is, by file stem, or
+        // directory for an `index` file.
+        let default = |m: usize| {
+            let decls = self.export_map(m, &mut Vec::new()).0.get("default").decls;
+            let at = |&(file, pos): &(u32, u32)| {
+                (
+                    file as usize,
+                    self.files[id].symbols.names[pos as usize].span,
+                )
+            };
+            decls.iter().any(|d| at(d) == (id, t.span))
+        };
+        let chain = (0..self.files.len())
+            .filter(|&m| family(self.files[m].symbols.grammar) == Grammar::Typescript && default(m))
+            .collect::<Vec<_>>();
+        let spelled = |&m: &usize| {
+            let mut parts = self.files[m].path.rsplit('/');
             let stem = parts.next().unwrap_or_default().split('.').next();
             let dir = parts.next().filter(|_| stem == Some("index"));
-            stem.into_iter().chain(dir)
+            stem.into_iter()
+                .chain(dir)
+                .any(|n| self.spelled_unread(g, n))
         };
-        let Some(chain) = defaults.get(&(id, t.span)) else {
+        if chain.is_empty() {
             return false;
-        };
-        if chain
-            .iter()
-            .flat_map(module)
-            .any(|n| self.spelled_unread(g, n))
-        {
+        } else if chain.iter().any(spelled) {
             return true;
         }
         // A use found through a default import is kept only where it resolves

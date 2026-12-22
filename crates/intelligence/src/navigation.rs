@@ -56,7 +56,7 @@ enum Role {
     Key,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Span {
     pub line: u32,
     pub columns: [u32; 2],
@@ -636,9 +636,6 @@ pub struct Index {
     unread: HashMap<Grammar, unread::Unread>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
-    // The files whose default export each declaration is, by its file and
-    // position, built on first use.
-    js_defaults: std::sync::OnceLock<HashMap<(usize, Span), Vec<usize>>>,
     /// The whole side may be missing files, such as when the build stopped.
     pub incomplete: bool,
 }
@@ -802,7 +799,6 @@ impl Index {
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         self.js_exports.get_mut().unwrap().clear();
-        self.js_defaults.take();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path

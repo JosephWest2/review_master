@@ -77,7 +77,6 @@ impl Index {
     ) {
         // Kept export maps carry what unread files may change.
         self.js_exports.get_mut().unwrap().clear();
-        self.js_defaults.take();
         let family = resolve::family(grammar);
         let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
         let unread = self.unread.entry(family).or_default();
