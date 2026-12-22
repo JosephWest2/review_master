@@ -14,11 +14,15 @@ require (
     ex.org/twice v1.2.0
     ex.org/short v1.2
     ex.org/query v1.2.0
+    ex.org/cert v1.0.6
+    ex.org/twin v1.2.0
+    ex.org/twin v1.2.0
+    ex.org/fall v1.3.0
 )
 
 // Go follows a replacement of one version only when it selects that version.
-// Modules this file does not require (dep, both, htob, two, gone) come in
-// through ./a, at a version this file does not say.
+// Modules this file does not require (dep, both, htob, two, gone, samedir,
+// pinsame) come in through ./a, at a version this file does not say.
 replace ex.org/a => ./a
 replace ex.org/same v1.2.0 => ./same
 replace ex.org/other v1.2.0 => ./other
@@ -40,3 +44,13 @@ replace ex.org/short v1.2.0 => ./short
 replace ex.org/query v1.2 => ./query
 replace ex.org/gone v1.0.0 => ./gone10
 replace ex.org/gone v1.2.0 => ./gone12
+replace ex.org/cert v1.0.2 => ./cert102
+replace ex.org/cert v1.0.6 => ./cert106
+replace ex.org/twin v1.2.0 => ./twin
+replace ex.org/fall v1.2.0 => ./fall12
+replace ex.org/fall => ./fallall
+replace ex.org/samedir => ./samedir
+replace ex.org/samedir v1.2.0 => ./samedir
+replace ex.org/pinsame v1.0.0 => ./pinsame
+replace ex.org/pinsame v1.2.0 => ./pinsame
+replace ex.org/slash => "./slash//in" // a quoted path keeps its "//"

@@ -7,15 +7,19 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Module {
     pub path: String,
-    /// Each required module path, with its version if it is required once.
+    /// Each required module path, with its version unless it is required
+    /// at several.
     pub requires: HashMap<String, Option<String>>,
     pub replaces: HashMap<String, Replaced>,
+    /// The directories a `go.work` uses.
+    pub uses: Vec<String>,
 }
 
 /// Where the go command finds a replaced module.
 #[derive(Debug, PartialEq)]
 pub(super) enum Replaced {
-    Dir(String),
+    /// A directory, and whether the line names the version.
+    Dir(String, bool),
     /// Another module, a directory outside the snapshot, or a replacement of
     /// another version than the one this `go.mod` requires.
     Outside,
@@ -40,7 +44,15 @@ fn directives(text: &str) -> Vec<(&str, Vec<&str>)> {
     let mut out = Vec::new();
     let mut block: Option<&str> = None;
     for line in text.lines() {
-        let line = line.split("//").next().unwrap_or_default().trim();
+        // A comment starts at `//` outside a quoted path.
+        let mut quoted = false;
+        let end = (line.char_indices())
+            .find(|&(i, c)| {
+                quoted ^= c == '"';
+                !quoted && line[i..].starts_with("//")
+            })
+            .map_or(line.len(), |(i, _)| i);
+        let line = line[..end].trim();
         let words: Vec<&str> = (line.split_whitespace())
             .map(|w| w.trim_matches(['"', '`']))
             .collect();
@@ -81,23 +93,35 @@ fn canonical(v: &str) -> bool {
     numbers.len() == 3
         && numbers.iter().all(number)
         && pre.is_none_or(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b))
+            p.split('.').all(|id| {
+                let digits = id.bytes().all(|b| b.is_ascii_digit());
+                !id.is_empty()
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !(digits && id.len() > 1 && id.starts_with('0'))
+            })
         })
 }
 
 /// The module a `go.mod` at `path` declares, or None without a `module` line.
 pub(super) fn module(path: &str, text: &str) -> Option<Module> {
+    Some(parse(path, text)).filter(|m| !m.path.is_empty())
+}
+
+/// What a `go.mod` or `go.work` at `path` says.
+pub(super) fn parse(path: &str, text: &str) -> Module {
     let mut module = Module::default();
     let mut replaces = HashMap::<String, Vec<_>>::new();
     for (verb, words) in directives(text) {
         match (verb, words.as_slice()) {
             ("module", [name, ..]) => module.path = name.to_string(),
             ("require", [name, version, ..]) => {
-                let once = !module.requires.contains_key(*name);
-                (module.requires).insert(name.to_string(), once.then(|| version.to_string()));
+                let v = match module.requires.get(*name) {
+                    Some(was) if was.as_deref() != Some(*version) => None,
+                    _ => Some(version.to_string()),
+                };
+                module.requires.insert(name.to_string(), v);
             }
+            ("use", [dir, ..]) => module.uses.extend(join(directory(path), dir)),
             // `old [version] => new [version]`: only a path is a directory.
             ("replace", [old, .., "=>", new] | [old, .., "=>", new, _]) => {
                 let local = new.starts_with("./") || new.starts_with("../");
@@ -113,20 +137,49 @@ pub(super) fn module(path: &str, text: &str) -> Option<Module> {
             _ => {}
         }
     }
-    // A replacement is followed only where the version the go command
-    // selects cannot change it: one line, with no version or with the one
-    // version this file requires. Otherwise every directory named may be it.
+    // Go's own choice where this file states the version: the line for that
+    // version, or else the line for every version. Where it does not, only a
+    // line for every version is sure, and only if no other line names
+    // another directory.
     for (old, lines) in replaces {
-        let required = module.requires.get(&old).cloned().flatten();
-        let to = match (lines.as_slice(), required.filter(|r| canonical(r))) {
-            ([(None, dir)], _) => dir.clone().map_or(Replaced::Outside, Replaced::Dir),
-            ([(Some(v), dir)], Some(r)) if canonical(v) => match (*v == r, dir) {
-                (true, Some(dir)) => Replaced::Dir(dir.clone()),
-                _ => Replaced::Outside,
-            },
-            _ => Replaced::List(lines.into_iter().filter_map(|l| l.1).collect()),
+        let pinned = || lines.iter().filter_map(|l| l.0);
+        let stated = (module.requires.get(&old).cloned().flatten())
+            .filter(|r| canonical(r) && pinned().all(canonical));
+        let every = lines.iter().find(|l| l.0.is_none());
+        let line = match &stated {
+            Some(r) => lines.iter().find(|l| l.0 == Some(r.as_str())).or(every),
+            None => every.filter(|e| lines.iter().all(|l| l.1 == e.1)),
+        };
+        let to = match line {
+            Some((v, Some(dir))) => Replaced::Dir(dir.clone(), v.is_some()),
+            Some((_, None)) => Replaced::Outside,
+            None if stated.is_some() => Replaced::Outside,
+            None => Replaced::List(lines.into_iter().filter_map(|l| l.1).collect()),
         };
         module.replaces.insert(old, to);
     }
-    (!module.path.is_empty()).then_some(module)
+    module
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_a_version_as_go_writes_it_is_canonical() {
+        for (v, canonical) in [
+            ("v1.2.3", true),
+            ("v0.0.0-20200101000000-abcdef123456", true),
+            ("v2.0.0+incompatible", true),
+            ("v1.2.3-rc.1", true),
+            ("v1.2", false),
+            ("1.2.3", false),
+            ("v01.2.3", false),
+            ("v1.x.3", false),
+            ("v1.2.3-01", false),
+            ("v1.2.3-a..b", false),
+            ("v1.2.3-a_b", false),
+            ("v1.2.3+meta", false),
+        ] {
+            assert_eq!(super::canonical(v), canonical, "{v}");
+        }
+    }
 }

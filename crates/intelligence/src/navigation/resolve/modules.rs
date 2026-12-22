@@ -59,23 +59,41 @@ impl Index {
                 break;
             }
             match m.replaces.get(prefix) {
-                // A replacement with no Go files here cannot be built from here.
-                Some(Replaced::Dir(to)) => {
+                // A `go.work` that may build the module from elsewhere, or
+                // select another version, makes the replacement one of a list.
+                Some(Replaced::Dir(to, pinned)) => {
+                    let mut dirs = vec![to.clone()];
+                    let declares = |u: &&String| {
+                        u != &to
+                            && self
+                                .go_mods
+                                .get(*u)
+                                .is_some_and(|m| m.as_ref().is_some_and(|m| m.path == prefix))
+                    };
+                    let moved = match self.go_work(main) {
+                        None => false,
+                        Some(None) => true,
+                        Some(Some(w)) => {
+                            dirs.extend(w.uses.iter().filter(declares).cloned());
+                            dirs.extend(match w.replaces.get(prefix) {
+                                Some(Replaced::Dir(d, _)) => vec![d.clone()],
+                                Some(Replaced::List(ds)) => ds.clone(),
+                                _ => vec![],
+                            });
+                            w.replaces.contains_key(prefix)
+                                || dirs.len() > 1
+                                || *pinned && w.uses.iter().any(|u| u != main && u != to)
+                        }
+                    };
+                    // A replacement with no Go files here cannot be built from here.
                     let dir = join(to, rest);
                     return match self.go_directories.contains(&dir) {
+                        _ if moved => self.go_listed(&dirs, rest),
                         true => Found::Dir(dir),
                         false => Found::Outside,
                     };
                 }
-                Some(Replaced::List(to)) => {
-                    let dirs: Vec<String> = (to.iter().map(|to| join(to, rest)))
-                        .filter(|dir| self.go_directories.contains(dir))
-                        .collect();
-                    return match dirs.is_empty() {
-                        true => Found::Outside,
-                        false => Found::Copies(dirs),
-                    };
-                }
+                Some(Replaced::List(to)) => return self.go_listed(to, rest),
                 Some(Replaced::Outside) => return Found::Outside,
                 None if m.requires.contains_key(prefix) => break,
                 None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
@@ -101,6 +119,24 @@ impl Index {
             true => Found::Outside,
             false => Found::Copies(dirs),
         }
+    }
+
+    /// The package `rest` in each of `dirs` that has Go files.
+    fn go_listed(&self, dirs: &[String], rest: &str) -> Found {
+        let dirs: Vec<String> = (dirs.iter().map(|to| join(to, rest)))
+            .filter(|dir| self.go_directories.contains(dir))
+            .collect();
+        match dirs.is_empty() {
+            true => Found::Outside,
+            false => Found::Copies(dirs),
+        }
+    }
+
+    /// The nearest `go.work` at or above `dir`, and what it says if it was read.
+    fn go_work(&self, dir: &str) -> Option<Option<&gomod::Module>> {
+        std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)))
+            .find_map(|d| self.go_works.get(d))
+            .map(Option::as_ref)
     }
 
     /// The nearest `go.mod` at or above `dir`, with its module.

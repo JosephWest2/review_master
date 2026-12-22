@@ -1030,7 +1030,7 @@ impl Blobs {
                     let name = path.rsplit('/').next().unwrap();
                     // A module directory is named by a Rust identifier.
                     linked_paths |= linked && !name.contains('.');
-                    if name == "go.mod" {
+                    if matches!(name, "go.mod" | "go.work") {
                         index.write().unwrap().add_go_mod(path, b"");
                     }
                     if cargo_file(path) || linked && name == ".cargo" {
@@ -1085,7 +1085,7 @@ impl Blobs {
                         .unwrap()
                         .add_rust_package(path, bytes.as_deref());
                 }
-                if path.rsplit('/').next() == Some("go.mod") {
+                if matches!(path.rsplit('/').next(), Some("go.mod" | "go.work")) {
                     // An unread go.mod still starts a module.
                     let text = bytes.as_deref().unwrap_or_default();
                     index.write().unwrap().add_go_mod(path, text);
@@ -3930,5 +3930,26 @@ mod tests {
         let index = index.into_inner().unwrap();
         let answer = index.lookup("app/app.go", 5, 18);
         assert!(matches!(answer, Answer::Outside { .. }), "{answer:?}");
+    }
+
+    #[test]
+    fn an_unread_go_work_keeps_a_replacement_from_being_sure() {
+        let (root, _objects, reader) = go_tree();
+        let go_mod = "module ex.org/c\nrequire ex.org/x v1.0.0\nreplace ex.org/x => ./x\n";
+        fs::write(root.path().join("go.mod"), go_mod).unwrap();
+        fs::create_dir_all(root.path().join("x")).unwrap();
+        fs::write(root.path().join("x/go.mod"), "module ex.org/x\n").unwrap();
+        fs::write(root.path().join("x/x.go"), "package x\n\nfunc Find() {}\n").unwrap();
+        fs::write(root.path().join("work.txt"), "go 1.22\n\nuse .\n").unwrap();
+        std::os::unix::fs::symlink("work.txt", root.path().join("go.work")).unwrap();
+        let text = "package app\n\nimport \"ex.org/x\"\n\nfunc run() { x.Find() }\n";
+        fs::create_dir_all(root.path().join("app")).unwrap();
+        fs::write(root.path().join("app/app.go"), text).unwrap();
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        let index = RwLock::new(Index::default());
+        (blobs().build(&reader, &shot, &HashSet::new(), &index, || false)).unwrap();
+        let index = index.into_inner().unwrap();
+        let answer = index.lookup("app/app.go", 5, 16);
+        assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
     }
 }

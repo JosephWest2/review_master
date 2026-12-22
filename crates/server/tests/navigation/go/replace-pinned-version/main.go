@@ -2,6 +2,12 @@
 package main
 
 import (
+    "ex.org/cert"
+    "ex.org/twin"
+    "ex.org/fall"
+    "ex.org/samedir"
+    "ex.org/pinsame"
+    "ex.org/slash"
     "ex.org/any"
     "ex.org/both"
     "ex.org/dep"
@@ -34,9 +40,9 @@ func main() {
     htob.Find()
     //   ^ list htob12-find, htoball-find
     pair.Find()
-    //   ^ list pair12-find, pairall-find
+    //   ^ jump pair12-find
     riap.Find()
-    //   ^ list riap12-find, riapall-find
+    //   ^ jump riap12-find
     two.Find()
     //  ^ list two10-find, two12-find
     twice.Find()
@@ -47,4 +53,16 @@ func main() {
     //    ^ list query-find
     gone.Find()
     //   ^ outside
+    cert.Find()
+    //   ^ jump cert106-find
+    twin.Find()
+    //   ^ jump twin-find
+    fall.Find()
+    //   ^ jump fallall-find
+    samedir.Find()
+    //      ^ jump samedir-find
+    pinsame.Find()
+    //      ^ list pinsame-find
+    slash.Find()
+    //    ^ jump slash-find
 }

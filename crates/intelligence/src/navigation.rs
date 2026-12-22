@@ -576,6 +576,8 @@ pub struct Index {
     go_module: Option<String>,
     // Every go.mod by directory, None when it declares no module.
     go_mods: HashMap<String, Option<gomod::Module>>,
+    /// Each directory with a `go.work`, and what it says if it was read.
+    go_works: HashMap<String, Option<gomod::Module>>,
     // Where each import of a Go file leads, by the file's directory and the
     // import path. Built once, after every file of the snapshot is in.
     go_found: HashMap<String, HashMap<String, gomod::Found>>,
@@ -633,13 +635,19 @@ impl Index {
         }
     }
 
-    /// A `go.mod` in the snapshot, with its text.
+    /// A `go.mod` or `go.work` in the snapshot, with its text, which is empty
+    /// for one that was not read.
     pub fn add_go_mod(&mut self, path: &str, text: &[u8]) {
-        let module = std::str::from_utf8(text)
-            .ok()
-            .and_then(|t| gomod::module(path, t));
-        self.go_mods
-            .insert(resolve::directory(path).to_owned(), module);
+        let text = std::str::from_utf8(text).ok().filter(|t| !t.is_empty());
+        let dir = resolve::directory(path).to_owned();
+        match path.ends_with("go.work") {
+            true => self
+                .go_works
+                .insert(dir, text.map(|t| gomod::parse(path, t))),
+            false => self
+                .go_mods
+                .insert(dir, text.and_then(|t| gomod::module(path, t))),
+        };
     }
 
     /// Resolve each Go file's imports once every `go.mod` and Go file is in.
