@@ -1,8 +1,25 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+function toolCall(name, args) {
+  return {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name,
+      arguments: args,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  };
+}
 
 function tools(root, env, rvw, session = "author") {
   const repo = join(root, "thread-test");
@@ -16,23 +33,96 @@ function tools(root, env, rvw, session = "author") {
       }),
     );
   function mcp(name, args) {
-    const result = run(["mcp"], {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name,
-        arguments: args,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    });
+    const result = run(["mcp"], toolCall(name, args));
     assert.equal(result.result?.isError, false, JSON.stringify(result));
     return result.result.structuredContent;
   }
   return { repo, run, mcp };
+}
+
+// Both waits describe the base pane. The thread stays on revision 1's head.
+export async function previousRevisionPush(page, root, env, rvw, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = "selection-peek.js";
+  const file = join(repo, path);
+  const original = readFileSync(file);
+  const [commit, content_id] = execFileSync("git", ["rev-parse", "HEAD", `HEAD:${path}`], {
+    cwd: repo,
+    env,
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n");
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "HEAD",
+    mode: "non_blocking",
+    title: "Previous pane",
+    items: [{ path }],
+  });
+  try {
+    writeFileSync(file, "future\n");
+    agent("revise", { review_id, head: "WORKTREE", notes: "Replace function" });
+  } finally {
+    writeFileSync(file, original);
+  }
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const field = page.locator(".blurb textarea");
+  await page.goto(url);
+  await page.locator(".source").filter({ hasText: "future" }).first().waitFor();
+  await button("Previous revision").click();
+  const labels = [];
+  for (const [layout, key, push] of [
+    ["Split", "p", true],
+    ["Unified", "c", true],
+    ["Unified", "c", false],
+  ]) {
+    await button(layout).click();
+    const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
+    await pane
+      .locator(".source")
+      .filter({ hasText: "function twice" })
+      .dblclick({ position: { x: 8, y: 8 } });
+    await page.keyboard.press(key);
+    labels.push(await page.locator(".blurbTitle b").textContent());
+    if (key === "c" && push) await page.getByRole("checkbox", { name: "Push" }).check();
+    await field.fill("Why?");
+    await field.press("Control+Enter");
+    if (push) {
+      await page.getByText("You · Push").waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await field.waitFor({ state: "detached" });
+  }
+  const args = { reviews: [review_id], until: "push" };
+  const { events } = agent("wait", args);
+  // EOF cancels MCP waits. Keep stdin open until the reply starts.
+  const wait = promisify(execFile)(rvw, ["mcp"], {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "author" },
+    timeout: 10000,
+  });
+  wait.child.stdout.once("data", () => wait.child.stdin.end());
+  wait.child.stdin.write(JSON.stringify(toolCall("wait_for_feedback", args)) + "\n");
+  const { result } = JSON.parse((await wait).stdout);
+  assert.equal(result.isError, false, JSON.stringify(result));
+  assert.deepEqual(result.structuredContent.events, events);
+  assert.equal(events.length, 2);
+  const data = { path, side: "head", lines: [1, 1], columns: [1, 8] };
+  for (const { thread } of events) {
+    assert.equal(thread.revision, 1);
+    assert.equal(thread.original.quote, "function");
+    assert.deepEqual(thread.original.data, data);
+    assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
+  }
+  assert.deepEqual(labels, Array(3).fill(`${path} · base line 1 · 1–8`));
+  const ordinary = agent("wait", { reviews: [review_id] }).events
+    .filter((e) => e.type === "thread.created")
+    .at(-1).thread;
+  assert.equal(ordinary.revision, 1);
+  assert.deepEqual(ordinary.original.data, data);
+  assert.equal(ordinary.original.source, undefined);
+  agent("withdraw", { review_id });
 }
 
 // With no reading list, the tree picks the first changed file. There is

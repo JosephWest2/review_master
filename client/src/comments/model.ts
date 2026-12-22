@@ -106,10 +106,11 @@ export function post(
   anchor: Anchor,
   body: string,
   push: boolean,
+  previous: boolean,
 ) {
   return request<{ thread_id: string }>("comment", {
     ...destination,
-    anchor,
+    anchor: push && previous ? { ...anchor, previous } : anchor,
     body,
     push,
   });

@@ -480,6 +480,10 @@ struct Location {
     lines: Option<Range>,
     #[serde(default)]
     columns: Option<Range>,
+    // A previous revision's head is displayed in the base pane. This
+    // affects the source of a push, never the stored thread location.
+    #[serde(default, skip_serializing)]
+    previous: bool,
     #[serde(skip)]
     viewer_carets: bool,
 }
@@ -541,6 +545,7 @@ impl Location {
             side: Some(side),
             lines: Some([start.line, end.line - usize::from(through_newline)]),
             columns: (!whole).then_some([start.column, end.column]),
+            previous: false,
             viewer_carets: !whole,
         })
     }
@@ -672,6 +677,7 @@ impl Operation<'_> {
             ensure!(loc.columns.is_none(), "columns require lines");
             None
         };
+        let previous = loc.previous;
         let mut anchor = loc.anchor(quote)?;
         // Use the saved side that supplied the quote. A renamed file has
         // one display path, but a different source path on the base.
@@ -685,7 +691,7 @@ impl Operation<'_> {
                     "base",
                 )
             } else {
-                (view.at, path, "head")
+                (view.at, path, if previous { "base" } else { "head" })
             };
             source["path"] = json!(path);
             source["side"] = json!(side);
