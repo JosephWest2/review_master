@@ -45,6 +45,7 @@ export interface Viewer {
   commands(): Command[];
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;
+  referenceSelection(): { selection: Selection; highlighted: boolean };
   position(): Position | undefined;
   context(refresh: () => void): object;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
@@ -58,11 +59,22 @@ export function ordered({ anchor, focus }: Selection) {
     ? [anchor, focus]
     : [focus, anchor];
 }
-// Point columns are exclusive at the end. Stopping at column one includes
-// the previous newline, but none of the line under that final caret.
+// Both native ranges and viewer selections end at an exclusive caret.
+// At offset zero the preceding newline belongs to the previous row.
+export function coveredRows(
+  first: number,
+  last: number,
+  endOffset: number,
+): Interval {
+  return [first, endOffset === 0 ? last - 1 : last];
+}
 export function selectionBounds(selection: Selection) {
   const [first, last] = ordered(selection);
-  const end = !selection.whole && last.column === 1 ? last.row - 1 : last.row;
+  const [, end] = coveredRows(
+    first.row,
+    last.row,
+    selection.whole ? 1 : last.column - 1,
+  );
   return { first, last, end };
 }
 export function units(text: string, column: number) {
@@ -203,6 +215,13 @@ export async function selectedText(
 ): Promise<string> {
   const range = await selectedRange(rows, selection);
   if (!range) return "";
+  return rangeText(rows, range);
+}
+
+export async function rangeText(
+  rows: Rows,
+  range: NonNullable<Awaited<ReturnType<typeof selectedRange>>>,
+) {
   const { side, lines, columns } = range;
   let { start, end } = range;
   // Recover context hidden between hunks in the continuous layout.

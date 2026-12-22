@@ -32,7 +32,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
-- `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
+- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
   asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
@@ -88,6 +88,13 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
+- Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
+  `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
+  A drag out of Peek copies only the source lines selected inside it. Stopping at the start
+  of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
+  or the pointed or first visible block. The old side uses its own path, commit and line
+  numbers. A snapshot without a commit says `WORKTREE`.
+  To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
 - A comparison shows the whole file with changes inline. By default, red underlines mark removed
   words and green underlines mark additions. You can split the view, show changes only, or
   wrap lines. Reviews open in `viewer.default_layout`.
