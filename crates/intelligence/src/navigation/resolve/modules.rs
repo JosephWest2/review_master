@@ -1,5 +1,5 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
-use super::reexports::{Export, python_on_path};
+use super::reexports::{Export, python_import_at};
 use super::*;
 impl Index {
     pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
@@ -238,7 +238,8 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
-        let on_path = g == Grammar::Python && python_on_path(f, n);
+        let on_path = g == Grammar::Python
+            && python_import_at(f, n).is_some_and(|i| i.path.contains(&n.byte));
         let mut statics = false;
         let mut crossed = false;
         // Other crates are reached only through an import that binds the
@@ -268,10 +269,12 @@ impl Index {
                         .map(|d| (module, d))
                         .collect::<Vec<_>>();
                     // The module may re-export the member.
-                    if found.is_empty()
-                        && let Export::Found(more, certain) =
-                            self.python_namespace(&f.path, module, name)
+                    if !found.is_empty() {
+                        modules.extend(self.python_collision(module, name));
+                    } else if let Export::Found(more, certain, files) =
+                        self.python_namespace(module, name)
                     {
+                        modules.extend(files);
                         found = more;
                         found.retain(|(_, d)| accepts_use(g, n, d.kind));
                         unresolved |= !certain;
@@ -385,6 +388,9 @@ impl Index {
                 } else if !module_matches(self, f, other, d, i, crates) {
                     continue;
                 }
+                if g == Grammar::Python {
+                    modules.extend(self.python_collision(other, wanted));
+                }
                 found = true;
                 statics |= g == Grammar::Java && i.name == "static";
                 // The module the path names can also bind the name through a
@@ -417,11 +423,12 @@ impl Index {
                 // `from pkg import Model` where `pkg/__init__.py` imports it.
                 if g == Grammar::Python
                     && !on_path
-                    && let Export::Found(more, certain) =
+                    && let Export::Found(more, certain, files) =
                         self.python_export(origin, &i.module, wanted)
                 {
                     let mut more = more.into_iter().filter(|(_, d)| accepts_use(g, n, d.kind));
                     if let Some(first) = more.next() {
+                        modules.extend(files);
                         unresolved |= !certain;
                         for hit in std::iter::once(first).chain(more) {
                             if !hits.iter().any(|&(_, h)| std::ptr::eq(h, hit.1)) {
@@ -507,17 +514,7 @@ impl Index {
                     target: module.start(),
                 });
             }
-            let targets = hits
-                .into_iter()
-                .take(LIMIT)
-                .map(|(f, d)| f.location(d))
-                .chain(modules.into_iter().map(File::start))
-                .collect();
-            return Some(Answer::Matches {
-                badge: Badge::BestMatches,
-                targets,
-                truncated: false,
-            });
+            return Some(with_modules(hits, modules));
         }
         if hits.is_empty() {
             outside
@@ -535,6 +532,28 @@ impl Index {
                 },
             ))
         }
+    }
+}
+
+pub(super) fn with_modules<'a>(hits: Vec<Hit<'a>>, files: Vec<&'a File>) -> Answer<'a> {
+    let truncated = hits.len() > LIMIT;
+    let mut targets: Vec<_> = hits
+        .into_iter()
+        .take(LIMIT)
+        .map(|(f, d)| f.location(d))
+        .collect();
+    for file in files {
+        if !targets
+            .iter()
+            .any(|t| t.kind.is_none() && t.path == file.path)
+        {
+            targets.push(file.start());
+        }
+    }
+    Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        truncated,
     }
 }
 

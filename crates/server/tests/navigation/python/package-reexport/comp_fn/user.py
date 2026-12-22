@@ -1,6 +1,5 @@
 # entry: py.imp.package-reexport
 #
-# The package calls `__import__` only inside a function, which the walk does
-# not follow, and nothing else loads this module early.
+# The package calls `__import__` inside a function.
 from comp_fn import x
-#                   ^ jump comp-fn-x
+#                   ^ list comp-fn-x, comp_fn/x.py

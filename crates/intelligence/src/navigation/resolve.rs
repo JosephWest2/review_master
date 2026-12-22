@@ -605,9 +605,7 @@ impl Index {
         // module its path spells up to the name, or the name it takes.
         if g == Python
             && n.kind == OccurrenceKind::Other
-            && let Some(path) = (f.symbols.imports.iter())
-                .chain(&f.symbols.python_stars)
-                .find(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
+            && let Some(path) = reexports::python_import_at(f, n)
         {
             let module = if path.imported.contains(&n.byte) {
                 self.python_imported(f, n, path)
@@ -1284,10 +1282,14 @@ impl Index {
                 let site = &f.symbols.names[pos as usize];
                 if local.is_none()
                     && !namespace
-                    && target
-                        .as_ref()
-                        .and_then(|t| t.kind)
-                        .is_some_and(|kind| !accepts_use(f.symbols.grammar, site, kind))
+                    && target.as_ref().and_then(|t| t.kind).is_some_and(|kind| {
+                        // An assignment can declare a Python type alias. Resolving
+                        // its import must keep uses in annotations.
+                        !matches!(
+                            (f.symbols.grammar, site.role, kind),
+                            (Grammar::Python, Role::Type, Kind::Variable)
+                        ) && !accepts_use(f.symbols.grammar, site, kind)
+                    })
                 {
                     continue;
                 }

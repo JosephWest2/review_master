@@ -5,3 +5,7 @@
 from sym.simplify import simplify
 from sym.simplify import *
 #        ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
+
+from web.apps import apps
+from web.apps import *
+#         ^ jump web/apps/__init__.py; known failure: gets list apps-class

@@ -6,27 +6,24 @@
 use super::modules::python_stems;
 use super::*;
 use python::All;
-use std::collections::HashSet;
-use std::sync::Arc;
 
 // Re-export chains in real packages are a few steps long.
 const DEPTH: usize = 12;
 
 pub(super) enum Export<'a> {
-    /// The declarations the name can be, and whether the module surely binds
-    /// it to them.
-    Found(Vec<Hit<'a>>, bool),
+    /// Declarations, whether the binding is certain, and competing submodules.
+    Found(Vec<Hit<'a>>, bool, Vec<&'a File>),
     /// The module does not bind the name.
     Absent,
     /// Nothing can be said: a module outside the snapshot or not parsed, a
-    /// cycle, a submodule, or an `__all__` that is not read.
+    /// cycle, or an `__all__` that is not read.
     Unknown,
 }
 
 impl<'a> Export<'a> {
     fn uncertain(self) -> Self {
         match self {
-            Export::Found(hits, _) => Export::Found(hits, false),
+            Export::Found(hits, _, files) => Export::Found(hits, false, files),
             other => other,
         }
     }
@@ -35,17 +32,18 @@ impl<'a> Export<'a> {
     fn or(self, other: Self) -> Self {
         use Export::*;
         match (self, other) {
-            (Found(mut a, x), Found(b, y)) => {
+            (Found(mut a, x, mut files), Found(b, y, other)) => {
                 for hit in b {
                     if !a.iter().any(|h| std::ptr::eq(h.1, hit.1)) {
                         a.push(hit);
                     }
                 }
                 let one = a.len() == 1;
-                Found(a, x && y && one)
+                files.extend(other);
+                Found(a, x && y && one, files)
             }
-            (Found(a, x), Absent) | (Absent, Found(a, x)) => Found(a, x),
-            (Found(a, _), Unknown) | (Unknown, Found(a, _)) => Found(a, false),
+            (Found(a, x, files), Absent) | (Absent, Found(a, x, files)) => Found(a, x, files),
+            (Found(a, _, files), Unknown) | (Unknown, Found(a, _, files)) => Found(a, false, files),
             (Absent, Absent) => Absent,
             _ => Unknown,
         }
@@ -61,13 +59,18 @@ enum Member {
     Public,
 }
 
-/// Whether `n` stands in the module path of an import statement of any form.
-/// There it names a module, never what a re-export or a star import binds
-/// under the same spelling.
-pub(super) fn python_on_path(f: &File, n: &Occurrence) -> bool {
-    (f.symbols.imports.iter())
-        .chain(&f.symbols.python_stars)
-        .any(|i| i.path.contains(&n.byte))
+/// Captures and the names within each statement are in source order.
+/// A multi-name import repeats its path and has increasing member ends.
+/// Avoid scanning all the imports for every name in a package initializer.
+pub(super) fn python_import_at<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Import> {
+    [&f.symbols.imports, &f.symbols.python_stars]
+        .into_iter()
+        .find_map(|imports| {
+            let k = imports.partition_point(|i| i.path.end.max(i.imported.end) <= n.byte);
+            imports
+                .get(k)
+                .filter(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
+        })
 }
 
 /// Whether the star import has run where `n` is, or will have before a
@@ -90,13 +93,12 @@ struct Seen<'a> {
 pub(in crate::navigation) struct PythonExports {
     namespaces: HashMap<usize, HashMap<Box<str>, Kept>>,
     modules: HashMap<Box<str>, HashMap<Box<str>, Vec<usize>>>,
-    loaded: HashMap<(usize, u32), Option<Arc<HashSet<usize>>>>,
 }
 
 #[derive(Clone)]
 enum Kept {
     // Files and declaration positions.
-    Found(Vec<(usize, u32)>, bool),
+    Found(Vec<(usize, u32)>, bool, Vec<usize>),
     Absent,
     Unknown,
 }
@@ -143,17 +145,8 @@ impl Index {
         self.exports(&from.path, module, name, &mut Seen::default())
     }
 
-    /// What the module file `m` binds `name` to, for a use in the file at
-    /// `from`.
-    pub(super) fn python_namespace<'a>(
-        &'a self,
-        from: &str,
-        m: &'a File,
-        name: &'a str,
-    ) -> Export<'a> {
-        if !self.submodule_settled(from, m, name) {
-            return Export::Unknown;
-        }
+    /// What the module file `m` binds `name` to.
+    pub(super) fn python_namespace<'a>(&'a self, m: &'a File, name: &'a str) -> Export<'a> {
         self.namespace(m, name, &mut Seen::default())
     }
 
@@ -166,9 +159,6 @@ impl Index {
         seen: &mut Seen<'a>,
     ) -> Export<'a> {
         let files = self.python_modules(directory(from), module);
-        if files.is_empty() || !files.iter().all(|m| self.submodule_settled(from, m, name)) {
-            return Export::Unknown;
-        }
         files
             .into_iter()
             .map(|m| self.namespace(m, name, seen))
@@ -176,137 +166,18 @@ impl Index {
             .unwrap_or(Export::Unknown)
     }
 
-    /// Whether `from P import name`, run by the file at `from` where `m` is
-    /// P's `__init__`, surely takes what `m` binds `name` to although P has a
-    /// submodule `name`. Loading that submodule sets P's attribute, whoever
-    /// loads it and when, so this holds only where P binds the name just by
-    /// `from .name import name`, which loads the submodule and binds over it
-    /// in one statement, does not take the submodule by name, and does not
-    /// load `from` before that line.
-    fn submodule_settled(&self, from: &str, m: &File, name: &str) -> bool {
-        let Some(package) =
-            (m.path.strip_suffix("/__init__.py")).or_else(|| m.path.strip_suffix("/__init__.pyi"))
-        else {
-            return true;
-        };
-        let sub = format!("{package}/{name}");
-        if !["/__init__.py", "/__init__.pyi", ".py", ".pyi"]
+    /// Loading a submodule sets the package attribute, even when an
+    /// unrelated importer loads it. Keep both targets on every route.
+    pub(super) fn python_collision(&self, m: &File, name: &str) -> Option<&File> {
+        let package = m
+            .path
+            .strip_suffix("/__init__.py")
+            .or_else(|| m.path.strip_suffix("/__init__.pyi"))?;
+        let stem = format!("{package}/{name}");
+        ["/__init__.py", "/__init__.pyi", ".py", ".pyi"]
             .iter()
-            .any(|end| self.paths.contains_key(&format!("{sub}{end}")))
-        {
-            return true;
-        }
-        let module = |i: &&Import| i.scope.start == 0 && !i.local && i.class.is_none();
-        let mut imports = (m.symbols.imports.iter())
-            .filter(module)
-            .filter(|i| python::binding(&i.alias) == name)
-            .peekable();
-        let takes = |i: &Import| {
-            i.name == name
-                && python_stems(package, &i.module)
-                    .iter()
-                    .any(|s| s == package)
-        };
-        let Some(line) = imports.peek().map(|i| i.byte) else {
-            return false;
-        };
-        imports.all(|i| i.name == name && python_stems(package, &i.module).contains(&sub))
-            && !m.symbols.imports.iter().any(takes)
-            && self.paths.get(from).is_none_or(|id| {
-                (self.python_loaded(m, package, line)).is_some_and(|loaded| !loaded.contains(id))
-            })
-    }
-
-    /// The files P's `__init__` `m` can load up to the statement at
-    /// `before`, itself or through the modules it loads: they can run while
-    /// P is importing. Every import written at module level, in a class body
-    /// or in a function called at module level counts as run. `None`: any
-    /// file can, because the walk reaches a module it cannot read, or one
-    /// that imports by computed name at module level.
-    fn python_loaded(&self, m: &File, package: &str, before: u32) -> Option<Arc<HashSet<usize>>> {
-        let id = *self.paths.get(&m.path)?;
-        if let Some(kept) = self.kept().loaded.get(&(id, before)) {
-            return kept.clone();
-        }
-        // P and the packages around it are running already.
-        let running = |g: &File| {
-            (g.path.strip_suffix("/__init__.py"))
-                .or_else(|| g.path.strip_suffix("/__init__.pyi"))
-                .is_some_and(|d| package == d || package.starts_with(&format!("{d}/")))
-        };
-        // An absolute import the index cannot resolve may be of P's own package.
-        let own = |module: &str| (package.split('/')).any(|c| module.split('.').next() == Some(c));
-        let mut loaded = HashSet::new();
-        let mut all = false;
-        let (mut todo, mut walked) = (vec![m], Vec::new());
-        // Functions called at module level in a walked module, by name.
-        let mut called = HashSet::new();
-        loop {
-            let known = called.len();
-            while let Some(f) = todo.pop()
-                && !all
-            {
-                walked.push(f);
-                let here = |byte: u32| !std::ptr::eq(f, m) || byte <= before;
-                called.extend(
-                    (f.symbols.names.iter())
-                        .filter(|o| o.role == Role::Call && o.body_start == 0 && here(o.byte))
-                        .map(|o| &*o.name),
-                );
-                // Whether the function whose body starts at `start` runs.
-                let mut functions = (f.symbols.definitions.values().flatten())
-                    .filter(|d| matches!(d.kind, Kind::Function | Kind::Method))
-                    .map(|d| &f.symbols.names[d.pos as usize])
-                    .collect::<Vec<_>>();
-                functions.sort_by_key(|o| o.byte);
-                let runs = |start: u32| {
-                    let k = functions.partition_point(|o| o.byte < start);
-                    k > 0 && called.contains(&*functions[k - 1].name)
-                };
-                let computed = |o: &&Occurrence| match &*o.name {
-                    "__import__" => true,
-                    "import_module" => (f.symbols.imports.iter()).any(|i| i.module == "importlib"),
-                    _ => false,
-                };
-                all |= f.symbols.uncertain_bindings
-                    || (f.symbols.names.iter())
-                        .filter(computed)
-                        .any(|o| o.role == Role::Call && o.body_start == 0 && here(o.byte));
-                let dir = directory(&f.path);
-                for i in (f.symbols.imports.iter().chain(&f.symbols.python_stars))
-                    .filter(|i| here(i.byte) && (!i.local || runs(i.scope.start)))
-                {
-                    all |= !i.module.starts_with('.')
-                        && own(&i.module)
-                        && self.python_modules(dir, &i.module).is_empty();
-                    // `import a.b` runs `a` and `a.b`, and `from a import b` can load `a.b`.
-                    let dot = if i.module.ends_with('.') { "" } else { "." };
-                    let member = format!("{}{dot}{}", i.module, i.name);
-                    let prefixes = (i.module.match_indices('.'))
-                        .filter(|&(k, _)| k > 0)
-                        .map(|(k, _)| &i.module[..k]);
-                    let names = prefixes
-                        .chain([&*i.module])
-                        .chain((!matches!(&*i.name, "*" | "")).then_some(&*member));
-                    for g in names.flat_map(|module| self.python_modules(dir, module)) {
-                        if !running(g)
-                            && let Some(&id) = self.paths.get(&g.path)
-                            && loaded.insert(id)
-                        {
-                            todo.push(g);
-                        }
-                    }
-                }
-            }
-            // A function called later can be one a module walked earlier holds.
-            if all || called.len() == known {
-                break;
-            }
-            todo = std::mem::take(&mut walked);
-        }
-        let loaded = (!all).then(|| Arc::new(loaded));
-        (self.kept().loaded).insert((id, before), loaded.clone());
-        loaded
+            .find_map(|suffix| self.paths.get(&format!("{stem}{suffix}")))
+            .map(|&id| &self.files[id])
     }
 
     /// What `m` binds `name` to once it has run, kept for later lookups
@@ -321,7 +192,7 @@ impl Index {
         let kept = id.and_then(|id| self.kept().namespaces.get(&id)?.get(name).cloned());
         if let Some(kept) = kept {
             return match kept {
-                Kept::Found(hits, certain) => Export::Found(
+                Kept::Found(hits, certain, files) => Export::Found(
                     (hits.into_iter())
                         .filter_map(|(id, pos)| {
                             let f = &self.files[id];
@@ -330,6 +201,7 @@ impl Index {
                         })
                         .collect(),
                     certain,
+                    files.into_iter().map(|id| &self.files[id]).collect(),
                 ),
                 Kept::Absent => Export::Absent,
                 Kept::Unknown => Export::Unknown,
@@ -337,17 +209,24 @@ impl Index {
         }
         let cuts = seen.cuts;
         seen.stack.push(key);
-        let result = self.bindings(m, name, seen);
+        let mut result = self.bindings(m, name, seen);
+        if let Export::Found(_, certain, files) = &mut result
+            && let Some(sub) = self.python_collision(m, name)
+        {
+            *certain = false;
+            files.push(sub);
+        }
         seen.stack.pop();
         if let Some(id) = id
             && seen.cuts == cuts
         {
             let kept = match &result {
-                Export::Found(hits, certain) => Kept::Found(
+                Export::Found(hits, certain, files) => Kept::Found(
                     (hits.iter())
                         .filter_map(|(f, d)| Some((*self.paths.get(&f.path)?, d.pos)))
                         .collect(),
                     *certain,
+                    files.iter().map(|f| self.paths[&f.path]).collect(),
                 ),
                 Export::Absent => Kept::Absent,
                 Export::Unknown => Kept::Unknown,
@@ -378,11 +257,10 @@ impl Index {
         let mut result = if declared.is_empty() {
             Export::Absent
         } else {
-            Export::Found(declared, true)
+            Export::Found(declared, true, Vec::new())
         };
-        let dir = directory(&m.path);
         for i in (m.symbols.imports.iter())
-            .filter(|i| module(&i.scope, i.local, i.class) && python::binding(&i.alias) == name)
+            .filter(|i| module(&i.scope, i.local, i.class) && python::binds(&i.alias, name))
         {
             bindings += 1;
             first = Some(first.map_or(i.byte, |b| b.min(i.byte)));
@@ -405,7 +283,7 @@ impl Index {
         // A star import before the module's own binding is overridden by it.
         for star in &m.symbols.python_stars {
             if module(&star.scope, star.local, star.class) && first.is_none_or(|b| star.byte > b) {
-                let found = self.star(dir, star, name, seen);
+                let found = self.star(directory(&m.path), star, name, seen);
                 result = result.or(if bindings > 0 {
                     found.uncertain()
                 } else {
@@ -543,14 +421,14 @@ impl Index {
                 continue;
             }
             let found = match found {
-                Export::Found(hits, certain) => {
+                Export::Found(hits, certain, files) => {
                     let hits = (hits.into_iter())
                         .filter(|(_, d)| accepts_use(g, n, d.kind))
                         .collect::<Vec<_>>();
                     if hits.is_empty() {
                         Export::Unknown
                     } else {
-                        Export::Found(hits, certain)
+                        Export::Found(hits, certain, files)
                     }
                 }
                 other => other,
@@ -570,14 +448,14 @@ impl Index {
         match result? {
             Export::Absent => None,
             // The star import ran after every declaration and replaced it.
-            Export::Found(mut hits, true) => {
+            Export::Found(mut hits, true, _) => {
                 hits.truncate(LIMIT + 1);
                 Some(answer(hits, badge(true)))
             }
-            Export::Found(hits, false) => {
+            Export::Found(hits, false, files) => {
                 let mut all = scoped.to_vec();
                 all.extend(hits);
-                Some(answer(all, Badge::BestMatches))
+                Some(modules::with_modules(all, files))
             }
             // A star import may replace the declaration, or supply a name
             // that only an outside module declares.

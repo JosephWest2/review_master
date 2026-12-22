@@ -60,7 +60,7 @@ import web.apps
 #           ^ jump web/apps/__init__.py; known failure: gets list apps-class
 from sym.simplify import simplify
 #        ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
-#                        ^ jump simplify-function
+#                        ^ list simplify-function, sym/simplify/simplify.py
 
 # In code, `web.apps` is the submodule and `sym.simplify.simplify` the
 # function the package binds over its submodule of that name.
@@ -71,13 +71,12 @@ import sym.simplify
 
 sym.simplify.simplify()
 #   ^ jump sym/simplify/__init__.py; known failure: gets list simplify-function
-#            ^ jump simplify-function
+#            ^ list simplify-function, sym/simplify/simplify.py
 
-# From outside, the package has run: `mapper` is what it bound last. A
-# package that binds a submodule's name from another module is not followed.
+# The package imports mapper_fn under the submodule's name.
 from orm import mapper
-#               ^ jump mapper-fn; known failure: gets nothing
+#               ^ list mapper-fn, orm/mapper.py
 
 # Loading the submodule after binding its name sets the name to the submodule.
 from late import tool
-#                ^ jump late/tool.py; known failure: gets list impl-tool
+#                ^ list impl-tool, late/tool.py

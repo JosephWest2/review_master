@@ -2,4 +2,4 @@
 #
 # The package loads this module by a computed name before it binds `x`.
 from dyn_load import x
-#                    ^ jump dyn_load/x.py; known failure: gets list dyn-load-x, cls-load-x, deep-impl-x, early-x, fn-load-x, libpkg-x, loaded-impl-x, outer-x, self-load-x, star-load-x, starlate-impl-x, staronly-impl-x, sub-load-x, top-impl-x
+#                    ^ list dyn-load-x, dyn_load/x.py

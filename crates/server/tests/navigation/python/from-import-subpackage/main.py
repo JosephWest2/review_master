@@ -49,8 +49,6 @@ def pick(kind):
     #      ^ jump pkg/inner/__init__.py
     #            ^ jump inner-f
 
-# A package that may bind the name to something else as well still declines,
-# even when one of its imports is its own submodule. The list holds the
-# declaration the other import re-exports, but not yet the module file.
+# One import binds the submodule and another re-exports a declaration.
 from mixed import tool
-#                 ^ list fast-tool, mixed/tool.py; known failure: gets list fast-tool
+#                 ^ list fast-tool, mixed/tool.py

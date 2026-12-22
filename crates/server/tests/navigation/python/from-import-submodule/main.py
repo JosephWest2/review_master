@@ -17,25 +17,22 @@ print(sub.f())
 print(pkg.sub.f())
 #             ^ jump sub-f
 
-# A name the package itself declares wins over a module file of that name,
-# and so does its member. A method through a class is a list today (#370),
-# but never pkg/shadow.py or its run.
+# The package declares a class with its submodule's name.
 from pkg import shadow
-#               ^ jump package-shadow
+#               ^ list package-shadow, pkg/shadow.py
 
 print(shadow.run())
-#     ^ jump package-shadow
+#     ^ list package-shadow, pkg/shadow.py
 #            ^ jump package-run; known failure: gets list package-run, module-run
 
-# A package that imports the name rebinds it, so the module file is not the
-# answer: the import is followed to the declaration it re-exports.
+# The package imports the function from the same-named submodule.
 from rebind import tool
-#                  ^ jump rebind-tool
+#                  ^ list rebind-tool, rebind/tool.py
 
-# So can a star import in the package, but the package has a submodule
+# A star import binds helper in a package that has a submodule
 # `helper` too, and whichever module loads it sets the name to the module.
 from star import helper
-#                ^ list star-helper
+#                ^ list star-helper, star/helper.py
 
 # Two submodules bound to one name give a list of both files.
 try:
@@ -45,3 +42,7 @@ except ImportError:
 
 print(impl)
 #     ^ list pkg/fast.py, pkg/slow.py
+
+import pkg as package
+package.shadow
+#       ^ list package-shadow, pkg/shadow.py

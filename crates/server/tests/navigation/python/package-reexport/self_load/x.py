@@ -13,4 +13,4 @@ def x():
 
 
 from self_load import x as again
-#                          ^ jump self_load/x.py; known failure: gets outside
+#                          ^ list self-load-x, self_load/x.py

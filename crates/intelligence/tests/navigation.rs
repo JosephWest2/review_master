@@ -5447,3 +5447,61 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
         assert!(!tree.root_node().has_error(), "{path} has a parse error");
     }
 }
+
+#[test]
+fn python_collision_survives_cached_reexports_without_duplicate_modules() {
+    let mut index = Index::default();
+    add(&mut index, "p/__init__.pyi", "from .impl import x", false);
+    add(&mut index, "p/impl.py", "def x(): pass", false);
+    add(&mut index, "bridge.py", "from p import x as y", false);
+    let src = "from bridge import y\nfrom bridge import y\nresult = y";
+    add(&mut index, "use.py", src, false);
+    assert!(matches!(
+        lookup(&index, "use.py", src, "y"),
+        Answer::Jump { .. }
+    ));
+    add(&mut index, "p/x.py", "", false);
+    for _ in 0..2 {
+        let Answer::Matches { targets, .. } = lookup(&index, "use.py", src, "y") else {
+            panic!("expected both the re-export and the submodule");
+        };
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].path, "p/impl.py");
+        assert_eq!(targets[1].path, "p/x.py");
+        assert!(targets[1].kind.is_none());
+    }
+}
+
+#[test]
+fn python_reexported_type_alias_keeps_annotation_uses() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "p/types.py",
+        "Mode = Literal[False, 'auto']",
+        false,
+    );
+    add(
+        &mut index,
+        "p/__init__.py",
+        "from .types import Mode",
+        false,
+    );
+    add(
+        &mut index,
+        "use.py",
+        "from p import Mode\ndef run(mode: Mode): pass",
+        false,
+    );
+    for (path, col) in [("p/types.py", 1), ("use.py", 15)] {
+        let Answer::Matches { targets, .. } = index.references(path, 1, col, 0) else {
+            panic!()
+        };
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.path == "use.py" && t.span.line == 2),
+            "{targets:?}"
+        );
+    }
+}
