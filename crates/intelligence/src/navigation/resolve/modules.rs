@@ -268,7 +268,8 @@ impl Index {
                         .collect::<Vec<_>>();
                     // The module may re-export the member.
                     if found.is_empty()
-                        && let Export::Found(more, certain) = self.python_namespace(module, name)
+                        && let Export::Found(more, certain) =
+                            self.python_namespace(&f.path, module, name)
                     {
                         found = more;
                         found.retain(|(_, d)| accepts_use(g, n, d.kind));

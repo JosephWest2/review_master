@@ -90,7 +90,7 @@ struct Seen<'a> {
 pub(in crate::navigation) struct PythonExports {
     namespaces: HashMap<usize, HashMap<Box<str>, Kept>>,
     modules: HashMap<Box<str>, HashMap<Box<str>, Vec<usize>>>,
-    loaded: HashMap<(usize, u32), Arc<HashSet<usize>>>,
+    loaded: HashMap<(usize, u32), Option<Arc<HashSet<usize>>>>,
 }
 
 #[derive(Clone)]
@@ -143,8 +143,17 @@ impl Index {
         self.exports(&from.path, module, name, &mut Seen::default())
     }
 
-    /// What the module file `m` binds `name` to.
-    pub(super) fn python_namespace<'a>(&'a self, m: &'a File, name: &'a str) -> Export<'a> {
+    /// What the module file `m` binds `name` to, for a use in the file at
+    /// `from`.
+    pub(super) fn python_namespace<'a>(
+        &'a self,
+        from: &str,
+        m: &'a File,
+        name: &'a str,
+    ) -> Export<'a> {
+        if !self.submodule_settled(from, m, name) {
+            return Export::Unknown;
+        }
         self.namespace(m, name, &mut Seen::default())
     }
 
@@ -203,18 +212,19 @@ impl Index {
         };
         imports.all(|i| i.name == name && python_stems(package, &i.module).contains(&sub))
             && !m.symbols.imports.iter().any(takes)
-            && self
-                .paths
-                .get(from)
-                .is_none_or(|id| !self.python_loaded(m, package, line).contains(id))
+            && self.paths.get(from).is_none_or(|id| {
+                (self.python_loaded(m, package, line)).is_some_and(|loaded| !loaded.contains(id))
+            })
     }
 
-    /// The files P's `__init__` `m` loads before the byte `before`, itself or
-    /// through the modules it loads: they can run while P is importing.
-    fn python_loaded(&self, m: &File, package: &str, before: u32) -> Arc<HashSet<usize>> {
-        let Some(&id) = self.paths.get(&m.path) else {
-            return Arc::default();
-        };
+    /// The files P's `__init__` `m` can load up to the statement at
+    /// `before`, itself or through the modules it loads: they can run while
+    /// P is importing. Every import written at module level, in a class body
+    /// or in a function called at module level counts as run. `None`: any
+    /// file can, because the walk reaches a module it cannot read or one that
+    /// imports by computed name.
+    fn python_loaded(&self, m: &File, package: &str, before: u32) -> Option<Arc<HashSet<usize>>> {
+        let id = *self.paths.get(&m.path)?;
         if let Some(kept) = self.kept().loaded.get(&(id, before)) {
             return kept.clone();
         }
@@ -224,33 +234,77 @@ impl Index {
                 .or_else(|| g.path.strip_suffix("/__init__.pyi"))
                 .is_some_and(|d| package == d || package.starts_with(&format!("{d}/")))
         };
+        // An absolute import the index cannot resolve may be of P's own package.
+        let own = |module: &str| (package.split('/')).any(|c| module.split('.').next() == Some(c));
         let mut loaded = HashSet::new();
-        let mut todo = vec![m];
-        while let Some(f) = todo.pop() {
-            let dir = directory(&f.path);
-            for i in (f.symbols.imports.iter().chain(&f.symbols.python_stars))
-                .filter(|i| i.scope.start == 0 && (!std::ptr::eq(f, m) || i.byte < before))
+        let mut all = false;
+        let (mut todo, mut walked) = (vec![m], Vec::new());
+        // Functions called at module level in a walked module, by name.
+        let mut called = HashSet::new();
+        loop {
+            let known = called.len();
+            while let Some(f) = todo.pop()
+                && !all
             {
-                // `import a.b` runs `a` and `a.b`, and `from a import b` can load `a.b`.
-                let dot = if i.module.ends_with('.') { "" } else { "." };
-                let member = format!("{}{dot}{}", i.module, i.name);
-                let prefixes = (i.module.match_indices('.'))
-                    .filter(|&(k, _)| k > 0 && !i.module[..k].ends_with('.'))
-                    .map(|(k, _)| &i.module[..k]);
-                let names = prefixes
-                    .chain([&*i.module])
-                    .chain((!matches!(&*i.name, "*" | "")).then_some(&*member));
-                for g in names.flat_map(|module| self.python_modules(dir, module)) {
-                    if !running(g)
-                        && let Some(&id) = self.paths.get(&g.path)
-                        && loaded.insert(id)
-                    {
-                        todo.push(g);
+                walked.push(f);
+                let here = |byte: u32| !std::ptr::eq(f, m) || byte <= before;
+                called.extend(
+                    (f.symbols.names.iter())
+                        .filter(|o| o.role == Role::Call && o.body_start == 0 && here(o.byte))
+                        .map(|o| &*o.name),
+                );
+                // Whether the function whose body starts at `start` runs.
+                let mut functions = (f.symbols.definitions.values().flatten())
+                    .filter(|d| matches!(d.kind, Kind::Function | Kind::Method))
+                    .map(|d| &f.symbols.names[d.pos as usize])
+                    .collect::<Vec<_>>();
+                functions.sort_by_key(|o| o.byte);
+                let runs = |start: u32| {
+                    let k = functions.partition_point(|o| o.byte < start);
+                    start == 0 || k > 0 && called.contains(&*functions[k - 1].name)
+                };
+                let computed = |o: &&Occurrence| match &*o.name {
+                    "__import__" => true,
+                    "import_module" => (f.symbols.imports.iter()).any(|i| i.module == "importlib"),
+                    _ => false,
+                };
+                all |= f.symbols.uncertain_bindings
+                    || (f.symbols.names.iter())
+                        .filter(computed)
+                        .any(|o| o.role == Role::Call && here(o.byte) && runs(o.body_start));
+                let dir = directory(&f.path);
+                for i in (f.symbols.imports.iter().chain(&f.symbols.python_stars))
+                    .filter(|i| here(i.byte) && (!i.local || runs(i.scope.start)))
+                {
+                    all |= !i.module.starts_with('.')
+                        && own(&i.module)
+                        && self.python_modules(dir, &i.module).is_empty();
+                    // `import a.b` runs `a` and `a.b`, and `from a import b` can load `a.b`.
+                    let dot = if i.module.ends_with('.') { "" } else { "." };
+                    let member = format!("{}{dot}{}", i.module, i.name);
+                    let prefixes = (i.module.match_indices('.'))
+                        .filter(|&(k, _)| k > 0)
+                        .map(|(k, _)| &i.module[..k]);
+                    let names = prefixes
+                        .chain([&*i.module])
+                        .chain((!matches!(&*i.name, "*" | "")).then_some(&*member));
+                    for g in names.flat_map(|module| self.python_modules(dir, module)) {
+                        if !running(g)
+                            && let Some(&id) = self.paths.get(&g.path)
+                            && loaded.insert(id)
+                        {
+                            todo.push(g);
+                        }
                     }
                 }
             }
+            // A function called later can be one a module walked earlier holds.
+            if all || called.len() == known {
+                break;
+            }
+            todo = std::mem::take(&mut walked);
         }
-        let loaded = Arc::new(loaded);
+        let loaded = (!all).then(|| Arc::new(loaded));
         (self.kept().loaded).insert((id, before), loaded.clone());
         loaded
     }
