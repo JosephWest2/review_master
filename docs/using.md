@@ -72,7 +72,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   reviews waiting on the repository and any repository reading list.
 - Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
   `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
-  The old side uses its own path, commit and line numbers. A snapshot without a commit says
+  This works in Peek too. Rendered Markdown uses the source lines of the selected blocks,
+  otherwise the pointed or first visible block. The old side uses its own path, commit and
+  line numbers. A snapshot without a commit says
   `WORKTREE`. To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
 - A comparison shows the whole file with changes inline. Within changed lines, red underlines
   mark removed words and green underlines mark additions. You can split the view, show changes

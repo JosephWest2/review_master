@@ -325,17 +325,17 @@ export function renderCode(
       selection: range instanceof Promise ? null : range,
     };
   }
+  function highlighted(s: Selection) {
+    return (
+      s.whole ||
+      s.anchor.row !== s.focus.row ||
+      s.anchor.column !== s.focus.column
+    );
+  }
   function selectionAt(row: number) {
-    if (!selection || selection.pendingSide) return;
-    const { first, last, end } = selectionBounds(selection);
-    if (
-      row >= first.row &&
-      row <= end &&
-      (selection.whole ||
-        first.row !== last.row ||
-        first.column !== last.column)
-    )
-      return selection;
+    if (!selection || selection.pendingSide || !highlighted(selection)) return;
+    const { first, end } = selectionBounds(selection);
+    if (row >= first.row && row <= end) return selection;
   }
   function selected() {
     if ((pinned || pointer) && lines.has(active) && visible(active)) {
@@ -1459,7 +1459,8 @@ export function renderCode(
     selected,
     referenceSelection() {
       // A highlight survives moving the pointer away from it.
-      if (selection) return selection;
+      if (selection && highlighted(selection))
+        return { selection, highlighted: true };
       const row = visible(active) ? active : heights.row(host.scrollTop);
       const data = rows.data.get(row);
       const point: Point = {
@@ -1468,7 +1469,10 @@ export function renderCode(
           row === active && data?.[side] ? side : data?.head ? "head" : "base",
         column: 1,
       };
-      return { anchor: point, focus: point, whole: true };
+      return {
+        selection: { anchor: point, focus: point, whole: true },
+        highlighted: false,
+      };
     },
     position,
     context,

@@ -88,7 +88,11 @@ export function Code(props: {
   viewer: (viewer?: Viewer) => void;
   source: (info?: FileInfo) => void;
   report: (status: string) => void;
-  mode: (rendered: boolean) => void;
+  mode: (
+    rendered: boolean,
+    line?: () => number | undefined,
+    file?: Rows,
+  ) => void;
   fail: (error: unknown) => void;
   ready: () => void;
   follow: () => void;
@@ -96,6 +100,43 @@ export function Code(props: {
   beginJump: () => () => void;
 }) {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
+  let surface!: HTMLDivElement;
+  let pointed: HTMLElement | null = null;
+  function documentLine() {
+    const doc = surface.querySelector(".document");
+    if (!doc) return;
+    const { top, bottom } = doc.getBoundingClientRect();
+    const visible = (node: HTMLElement) => {
+      const box = node.getBoundingClientRect();
+      return box.bottom > top && box.top < bottom;
+    };
+    // Moving to the toolbar leaves the last visible block as the target.
+    if (pointed && doc.contains(pointed) && visible(pointed))
+      return Number(pointed.dataset.lines?.split("-")[0]);
+    // Skip whole offscreen subtrees. A list or table can span the
+    // viewport even though its first visible row is far from its start.
+    let first: HTMLElement | undefined;
+    let firstTop = bottom;
+    let clipped: HTMLElement | undefined;
+    function visit(parent: Element) {
+      for (const block of parent.children) {
+        if (!(block instanceof HTMLElement) || !block.dataset.lines) continue;
+        const box = block.getBoundingClientRect();
+        if (box.bottom <= top) continue;
+        if (box.top >= bottom || box.top > firstTop) break;
+        if (box.top < top) clipped = block;
+        else if (!first || first.contains(block)) {
+          first = block;
+          firstTop = box.top;
+        }
+        visit(block);
+      }
+    }
+    const article = doc.querySelector("article");
+    if (article) visit(article);
+    const target = first ?? clipped;
+    if (target) return Number(target.dataset.lines?.split("-")[0]);
+  }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
   const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
@@ -116,6 +157,8 @@ export function Code(props: {
       viewer?.destroy();
       // The first tree selection replaces a placeholder, not an open file.
       if (input) props.viewer();
+      pointed = null;
+      props.mode(false);
       props.source();
     });
     setDoc(undefined);
@@ -168,6 +211,7 @@ export function Code(props: {
             side === "head" ? file.input.lines : file.input.base_lines;
           setLine(place.position?.line ?? ranges?.[0]?.[0]);
           setDoc(events);
+          props.mode(true, documentLine, file);
           setMessage("");
           props.report("Markdown");
           props.ready();
@@ -295,7 +339,13 @@ export function Code(props: {
       <Show when={banner()}>
         <div class="banner">{banner()}</div>
       </Show>
-      <div class="readingSurface">
+      <div
+        class="readingSurface"
+        ref={surface}
+        onPointerOver={(event) => {
+          if (doc()) pointed = event.target.closest(".document [data-lines]");
+        }}
+      >
         <Show when={message()}>
           <div class="empty" role="status">
             {message()}

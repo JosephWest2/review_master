@@ -1189,9 +1189,100 @@ Count all three.`,
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await copyReferences(page, { repo, put, commit, agent });
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
   assert.deepEqual(errors, []);
+}
+
+export async function copyReferences(page, { repo, put, commit, agent }) {
+  put("old.ts", "export function price() { return 4; }\n\n// member pricing\n// regular pricing\n");
+  const base = commit();
+  unlinkSync(join(repo, "old.ts"));
+  put(
+    "price.ts",
+    "export function price() { return 5; }\n\n// member pricing\n// regular pricing\n",
+  );
+  put("call.ts", 'import { price } from "./price";\n\n// total\nprice();\n');
+  put("note.md", "# Plan\n\nFirst paragraph.\n\nNext paragraph.");
+  const head = commit();
+  const review = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Copy locations",
+    mode: "non_blocking",
+    items: [{ path: "call.ts" }, { path: "note.md" }, { path: "price.ts" }],
+  });
+  const check = async (path, lines, hash = head) => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await page.keyboard.press("l");
+    await page.waitForFunction(() => window.copied !== undefined);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      `${join(repo, path)}:${lines} @ ${hash}`,
+    );
+  };
+  await page.goto(review.items[0].url);
+  await page.locator(".code .source").first().waitFor();
+  await page.locator(".path").click();
+  const confirmation = page.locator(".path").getByText("Copied");
+  await confirmation.waitFor();
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.write;
+    clipboard.write = () => {
+      clipboard.write = write;
+      throw Error("Clipboard unavailable");
+    };
+  });
+  await page.keyboard.press("l");
+  await page.getByText("Clipboard unavailable").waitFor();
+  assert.equal(await confirmation.count(), 0);
+
+  await page.locator("#row-1 code").dblclick();
+  await point(page, "price();", "price");
+  await check("call.ts", 4);
+  await page.keyboard.press("Escape");
+  await point(page, "price();", "price");
+  await page.keyboard.press("v");
+  await page
+    .locator(".peek .excerpt code")
+    .first()
+    .evaluate((code) => {
+      getSelection().selectAllChildren(code);
+    });
+  await check("price.ts", 1);
+  await page.goto(review.items[1].url);
+  const paragraphs = page.locator(".document p");
+  await paragraphs.first().evaluate((p) => getSelection().selectAllChildren(p));
+  await check("note.md", 3);
+  await paragraphs.evaluateAll(([first, last]) =>
+    getSelection().setBaseAndExtent(first, 0, last, 1),
+  );
+  await check("note.md", "3-5");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await paragraphs.last().hover();
+  await check("note.md", 5);
+  await page.goto(review.items[2].url);
+  await page.locator(".base .word").filter({ hasText: "4" }).dblclick();
+  await check("old.ts", 1, base);
+
+  put("price.ts", "export function price() { return 6; }\n");
+  agent("revise", {
+    review_id: review.review_id,
+    head: "WORKTREE",
+    base: null,
+    notes: "New price",
+  });
+  await page.getByText("newer revision 2", { exact: false }).click();
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await page.locator(".base .word").filter({ hasText: "5" }).dblclick();
+  await check("price.ts", 1, head);
+  await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
+  await check("price.ts", 1, "WORKTREE");
 }

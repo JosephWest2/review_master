@@ -45,7 +45,7 @@ import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
-import { type FileInfo, query } from "./viewer/rows";
+import { type FileInfo, query, type Rows } from "./viewer/rows";
 import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
@@ -918,6 +918,9 @@ export function App() {
     preserve(() => setRendered(!documentMode()));
   }
   const [copied, setCopied] = createSignal<string>();
+  let documentLine: (() => number | undefined) | undefined;
+  let documentRows: Rows | undefined;
+  let copyId = 0;
   let copyTimer: number | undefined;
   onCleanup(() => clearTimeout(copyTimer));
   const showCopied = () => copied() === fullPath(scope(), path() ?? "");
@@ -925,15 +928,25 @@ export function App() {
     const file = path();
     if (!file) return reveal();
     const full = fullPath(scope(), file);
+    const id = ++copyId;
+    setCopied();
     let text: Promise<string>;
     if (withReference) {
       const v = viewer();
       const data = payload();
-      if (!v || !data) return;
-      text = reference(scope(), data, v.rows, v.referenceSelection());
+      const rows = v?.rows ?? documentRows;
+      if (!rows || !data) return;
+      text = reference(
+        scope(),
+        data,
+        rows,
+        v?.referenceSelection(),
+        documentLine,
+      );
     } else text = Promise.resolve(full);
     writeClipboard(text)
       .then(() => {
+        if (id !== copyId) return;
         setCopied(full);
         clearTimeout(copyTimer);
         copyTimer = window.setTimeout(() => setCopied(), 1500);
@@ -952,7 +965,7 @@ export function App() {
       {
         name: "Copy line reference",
         key: "l",
-        enabled: !!viewer(),
+        enabled: !!viewer() || !!documentRows,
         run: () => copyLocation(true),
       },
       {
@@ -1538,7 +1551,11 @@ export function App() {
                     }
                   }}
                   report={setStatus}
-                  mode={setDocumentMode}
+                  mode={(rendered, line, file) => {
+                    documentLine = rendered ? line : undefined;
+                    documentRows = rendered ? file : undefined;
+                    setDocumentMode(rendered);
+                  }}
                   fail={fail}
                   ready={() => {
                     setReady(true);

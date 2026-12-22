@@ -1,5 +1,11 @@
-import { type Revision, request, type View } from "../api";
-import type { Rows } from "./rows";
+import {
+  type Interval,
+  type Revision,
+  request,
+  type Side,
+  type View,
+} from "../api";
+import { Rows } from "./rows";
 import {
   type Point,
   rangeText,
@@ -8,6 +14,7 @@ import {
   selectedText,
   selectionBounds,
   units,
+  type Viewer,
 } from "./target";
 
 export function word(point: Point, text: string): Selection {
@@ -111,20 +118,70 @@ export function fullPath(root: string, path: string) {
   return `${root.replace(/\/$/, "")}/${path}`;
 }
 
+// Peek and rendered Markdown use native selections. A Range orders the
+// endpoints even when the selection was made from bottom to top.
+function selectedLines(root: Element, selector: string): Interval | undefined {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  function edge(node: Node, end: boolean) {
+    const el = node instanceof Element ? node : node.parentElement;
+    const block = el?.closest<HTMLElement>(selector);
+    if (!block || !root.contains(block)) return;
+    return Number(
+      block.dataset.line ?? block.dataset.lines?.split("-")[end ? 1 : 0],
+    );
+  }
+  const first = edge(range.startContainer, false);
+  const last = edge(range.endContainer, true);
+  if (first && last) return [first, last];
+}
+
+async function sourceRangeForCopy(
+  rows: Rows,
+  source?: ReturnType<Viewer["referenceSelection"]>,
+  documentLine?: () => number | undefined,
+) {
+  const peek = document.querySelector<HTMLElement>(".peek");
+  if (peek) {
+    const selected = selectedLines(peek, "[data-line]");
+    const line = Number(
+      peek.querySelector<HTMLElement>("[data-line]:hover")?.dataset.line,
+    );
+    const side = peek.dataset.side as Side;
+    const path = peek.dataset.path;
+    if (path && (selected || (line && !source?.highlighted)))
+      return { path, side, lines: selected ?? ([line, line] as Interval) };
+  }
+  if (source) {
+    const range = await selectedRange(rows, source.selection);
+    if (!range) throw Error("No source lines selected on this side.");
+    const page = await rows.ready;
+    const path =
+      range.side === "base" ? (page.previous ?? page.path) : page.path;
+    return { path, ...range };
+  }
+  const doc = document.querySelector(".document");
+  const lines = doc && selectedLines(doc, "[data-lines]");
+  const line = documentLine?.() ?? 1;
+  const page = await rows.ready;
+  const side: Side = page.after ? "head" : "base";
+  return { path: page.path, side, lines: lines || ([line, line] as Interval) };
+}
+
 export async function reference(
   root: string,
   payload: Revision["payload"],
   rows: Rows,
-  selection: Selection,
+  source?: ReturnType<Viewer["referenceSelection"]>,
+  documentLine?: () => number | undefined,
 ) {
-  const range = await selectedRange(rows, selection);
-  if (!range) throw Error("No source lines selected on this side.");
-  const page = await rows.ready;
+  const range = await sourceRangeForCopy(rows, source, documentLine);
   const {
     side,
+    path,
     lines: [first, last],
   } = range;
-  const path = side === "base" ? (page.previous ?? page.path) : page.path;
   const { review_id, base_revision, exploration_id } = rows.input;
   let snapshot = payload[side];
   if (side === "base" && base_revision && !exploration_id) {
@@ -141,8 +198,26 @@ export async function reference(
     { setting: "viewer.reference_format" },
   );
   if (settings[0].value !== "with_text") return location;
+  if (!("start" in range)) {
+    rows = new Rows({
+      ...rows.input,
+      path,
+      changes_only: false,
+      lines: undefined,
+      base_lines: undefined,
+      [side === "base" ? "base_lines" : "lines"]: [[first, last]],
+    });
+    await rows.ready;
+  }
+  const start = "start" in range ? range.start : await rows.locate(side, first);
+  const end = "end" in range ? range.end : await rows.locate(side, last);
+  if (start === undefined || end === undefined)
+    throw Error("Cannot locate the selected lines.");
   const text = await rangeText(rows, {
-    ...range,
+    side,
+    lines: range.lines,
+    start,
+    end,
     columns: undefined,
     ending: false,
   });

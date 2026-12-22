@@ -45,7 +45,7 @@ export interface Viewer {
   commands(): Command[];
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;
-  referenceSelection(): Selection;
+  referenceSelection(): { selection: Selection; highlighted: boolean };
   position(): Position | undefined;
   context(refresh: () => void): object;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
