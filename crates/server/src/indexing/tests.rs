@@ -199,6 +199,7 @@ impl Run {
 
     fn plan(&self, memory: u64, time: Duration) -> Plan {
         Plan {
+            recheck: false,
             reader: rvw_git::Reader::new(
                 self.data.path(),
                 Arc::new(rvw_git::DirectoryStore::new(self.data.path()).unwrap()),
@@ -216,7 +217,7 @@ impl Run {
 
     async fn run(&self, memory: u64, time: Duration, cancel_after: Option<Duration>) -> Build {
         let start = Build::new("repo".into(), self.recipe, "1".into());
-        let (build, cancel) = self.builds.start(start).ok().unwrap();
+        let (build, cancel) = self.builds.start_one(start).ok().unwrap();
         let plan = self.plan(memory, time);
         let (published, result) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(self.builds.clone().run(
@@ -346,15 +347,15 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
     let builds = Builds::default();
     let recipe = recipe(Format::Gzip, &[]);
     let first = builds
-        .start(Build::new("a".into(), recipe, "1".into()))
+        .start_one(Build::new("a".into(), recipe, "1".into()))
         .ok()
         .unwrap();
     let again = builds
-        .start(Build::new("a".into(), recipe, "1".into()))
+        .start_one(Build::new("a".into(), recipe, "1".into()))
         .ok()
         .unwrap();
     assert_eq!((again.0.id, again.1.is_none()), (first.0.id, true));
-    let other = builds.start(Build::new("b".into(), recipe, "1".into()));
+    let other = builds.start_one(Build::new("b".into(), recipe, "1".into()));
     assert!(other.err().unwrap().to_string().contains("running for a."));
 }
 
@@ -378,9 +379,12 @@ fn a_release_setting_needs_a_version_a_url_and_checksums() {
 fn a_cached_attachment_cannot_replace_a_running_build() {
     let builds = Builds::default();
     let request = || Build::new("repo".into(), &RECIPES[0], "1".into());
-    let (running, _) = builds.start(request()).unwrap();
-    builds.reused("repo").unwrap();
-    let (joined, cancel) = builds.start(request()).unwrap();
+    let (running, _) = builds.start_one(request()).unwrap();
+    let mut cached = request();
+    cached.state = "attached";
+    builds.start(std::slice::from_mut(&mut cached)).unwrap();
+    assert_eq!(cached.state, "attached");
+    let (joined, cancel) = builds.start_one(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
     let listed = builds.list(None).unwrap();
@@ -439,7 +443,7 @@ fn the_installer_uses_the_callers_trust_and_proxy_settings() {
 async fn slow_or_missing_memory_samples_leave_a_visible_time_only_limit() {
     let builds = Builds::default();
     let (b, _) = builds
-        .start(Build::new("repo".into(), &RECIPES[0], "1".into()))
+        .start_one(Build::new("repo".into(), &RECIPES[0], "1".into()))
         .unwrap();
     let start = tokio::time::Instant::now();
     assert!(builds.measure(b.id, std::future::pending()).await.is_none());
@@ -554,7 +558,7 @@ async fn cancellation_and_shutdown_before_publication_discard_the_import() {
         let reader = plan.reader.clone();
         let (build, cancel) = run
             .builds
-            .start(Build::new("repo".into(), run.recipe, "1".into()))
+            .start_one(Build::new("repo".into(), run.recipe, "1".into()))
             .unwrap();
         let builds = &run.builds;
         let directory = tempfile::tempdir().unwrap();
@@ -576,6 +580,7 @@ async fn cancellation_and_shutdown_before_publication_discard_the_import() {
                     &snapshot,
                     Some(&file),
                     Some(&inputs),
+                    None,
                 )
                 .map_err(|e| e.to_string())
             })
@@ -662,7 +667,7 @@ fn repository_markers_and_unsupported_platforms() {
 }
 
 #[tokio::test]
-async fn a_script_build_uses_private_node_and_keeps_the_first_language() {
+async fn a_script_build_uses_private_node_for_each_root_language() {
     use crate::operations::Action;
     let data = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -676,10 +681,7 @@ async fn a_script_build_uses_private_node_and_keeps_the_first_language() {
     let api = crate::Api::open(data.path(), 0, "a".repeat(64))
         .await
         .unwrap();
-    for (language, script, marker) in [
-        ("typescript", "dist/src/main.js", "node_modules"),
-        ("python", "index.js", "virtual environment"),
-    ] {
+    for (language, script) in [("typescript", "dist/src/main.js"), ("python", "index.js")] {
         let r = super::recipe(language).unwrap();
         let mut pin = r.release();
         let (url, hash) = tar_pin(&format!("package/{script}"), b"script");
@@ -713,92 +715,101 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
             )
             .await
             .unwrap();
-        let args = if language == "typescript" {
-            json!({})
-        } else {
-            json!({"language":language})
-        };
-        let build = api
-            .indexing(Action::BuildIndex, scope.clone(), args)
-            .await
-            .unwrap();
-        assert_eq!(build["build"]["language"], language);
-        let result = api
-            .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
-            .await
-            .unwrap();
-        let built = &result["builds"][0];
-        assert_eq!(built["state"], "attached", "{built}");
-        assert!(built["warnings"].to_string().contains(marker), "{built}");
-        assert!(!root.join("tsconfig.json").exists());
-        if language == "typescript" {
-            let kept = api
-                .indexing(
-                    Action::BuildIndex,
-                    scope.clone(),
-                    json!({"language":"python"}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(kept["build"]["language"], "typescript");
-            assert_eq!(kept["build"]["state"], "attached");
-            std::fs::write(root.join("base.json"), "{}").unwrap();
-            let stale = api
-                .indexing(Action::ListIndexers, scope.clone(), json!({}))
-                .await
-                .unwrap();
-            let stale = &stale["builds"][0];
-            assert_eq!(stale["state"], "stale", "{stale}");
-            assert!(stale["error"].as_str().unwrap().contains("base.json"));
-            assert!(stale["attached"].is_null());
-            api.change_index(scope.clone(), "WORKTREE".into(), None)
-                .await
-                .unwrap();
-        } else {
-            let env = json!({"VIRTUAL_ENV":data.path().join("other")});
-            let listed = api
-                .indexing(
-                    Action::ListIndexers,
-                    scope.clone(),
-                    json!({"environment":env}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(listed["builds"][0]["state"], "attached");
-            let opened = api.explore(json!({"path":root})).await.unwrap();
-            let python = opened["navigation"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|r| r["language"] == "python")
-                .unwrap();
-            assert_eq!(python["attached"], true, "{python}");
-            assert_eq!(python["settings"], json!({"VIRTUAL_ENV":null}));
-            let request = api
-                .indexing(
-                    Action::BuildIndex,
-                    scope.clone(),
-                    json!({"language":"python","environment":env}),
-                )
-                .await
-                .unwrap();
-            assert_ne!(request["build"]["state"], "attached");
-            let result = api
-                .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
-                .await
-                .unwrap();
-            let failed = &result["builds"][0];
-            assert_eq!(failed["state"], "failed");
-            assert_eq!(result["builds"][1]["state"], "attached");
-            assert_eq!(result["builds"][1]["settings"], json!({"VIRTUAL_ENV":null}));
-            let message = failed["error"].as_str().unwrap();
-            assert!(
-                message.contains(env["VIRTUAL_ENV"].as_str().unwrap()),
-                "{message}"
-            );
-            assert!(message.contains("Activate or recreate"), "{message}");
-        }
     }
+    let build = async |args: Value| {
+        api.indexing(Action::BuildIndex, scope.clone(), args)
+            .await
+            .unwrap()
+    };
+    let list = async || {
+        api.indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap()
+    };
+    // A failed first job cannot strand the second.
+    std::fs::create_dir(root.join("base.json")).unwrap();
+    let batch = build(json!({})).await;
+    assert_eq!(batch["builds"][0]["language"], "typescript");
+    assert_eq!(batch["builds"][1]["state"], "queued");
+    let result = list().await;
+    assert_eq!(result["builds"][0]["state"], "failed", "{result}");
+    assert_eq!(result["builds"][1]["state"], "attached", "{result}");
+    assert_eq!(
+        result["parser"],
+        json!([{"repo":scope,"language":"typescript"}])
+    );
+    std::fs::remove_dir(root.join("base.json")).unwrap();
+    let batch = build(json!({})).await;
+    assert_eq!(batch["builds"][1]["state"], "attached", "{batch}");
+    let result = list().await;
+    for (i, marker) in ["node_modules", "virtual environment"].iter().enumerate() {
+        let built = &result["builds"][i];
+        assert_eq!(built["state"], "attached", "{result}");
+        assert!(built["warnings"].to_string().contains(marker), "{built}");
+    }
+    assert!(!root.join("tsconfig.json").exists());
+    assert_eq!(result["parser"], json!([]));
+    let kept = build(json!({"language":"python"})).await;
+    assert_eq!(kept["builds"].as_array().unwrap().len(), 1);
+    assert_eq!(kept["build"]["language"], "python");
+    assert_eq!(kept["build"]["state"], "attached");
+    std::fs::write(root.join("base.json"), "{}").unwrap();
+    let stale = list().await;
+    assert_eq!(stale["builds"][0]["state"], "stale", "{stale}");
+    assert!(
+        stale["builds"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("base.json")
+    );
+    assert_eq!(stale["builds"][1]["state"], "attached");
+    api.change_index(scope.clone(), "WORKTREE".into(), None, Some("typescript"))
+        .await
+        .unwrap();
+    assert_eq!(list().await["builds"].as_array().unwrap().len(), 1);
+    std::fs::remove_file(root.join("base.json")).unwrap();
+    let env = json!({"VIRTUAL_ENV":data.path().join("other")});
+    let listed = api
+        .indexing(
+            Action::ListIndexers,
+            scope.clone(),
+            json!({"environment":env}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed["builds"][0]["state"], "attached");
+    let opened = api.explore(json!({"path":root})).await.unwrap();
+    let python = opened["navigation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["language"] == "python")
+        .unwrap();
+    assert_eq!(python["attached"], true, "{python}");
+    assert_eq!(python["settings"], json!({"VIRTUAL_ENV":null}));
+    let request = api
+        .indexing(
+            Action::BuildIndex,
+            scope.clone(),
+            json!({"language":"python","environment":env}),
+        )
+        .await
+        .unwrap();
+    assert_ne!(request["build"]["state"], "attached");
+    let result = api
+        .indexing(Action::ListIndexers, scope.clone(), json!({"wait":true}))
+        .await
+        .unwrap();
+    let failed = &result["builds"][0];
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(result["builds"][1]["state"], "attached");
+    assert_eq!(result["builds"][1]["settings"], json!({"VIRTUAL_ENV":null}));
+    let message = failed["error"].as_str().unwrap();
+    assert!(
+        message.contains(env["VIRTUAL_ENV"].as_str().unwrap()),
+        "{message}"
+    );
+    assert!(message.contains("Activate or recreate"), "{message}");
     api.shutdown().await;
 }
 
@@ -1216,5 +1227,147 @@ test -s "$GOWORK.sum"
     let opened = api.explore(json!({"path":root})).await?;
     assert_eq!(opened["navigation"][0]["attached"], false);
     api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_batch_keeps_one_attempt_per_language() {
+    let run = Run::new("exit 1", &[]);
+    let builds = &run.builds;
+    let request = |i: usize| Build::new("repo".into(), &RECIPES[i], "1".into());
+    let mut batch = [request(0), request(1)];
+    let jobs = builds.start(&mut batch).unwrap();
+    let (joined, cancel) = builds.start_one(request(1)).unwrap();
+    assert!(cancel.is_none());
+    assert_eq!(joined.id, batch[1].id);
+    assert!(builds.start_one(request(2)).is_err());
+    assert!(builds.cancel("other").unwrap().is_none());
+    assert_eq!(builds.cancel("repo").unwrap().unwrap().id, batch[0].id);
+    for (b, transfer) in jobs {
+        assert!(transfer.cancelled());
+        builds
+            .clone()
+            .run(b.id, transfer, run.plan(GIB, MINUTE), |_, _| async {
+                panic!("cancelled build published")
+            })
+            .await;
+    }
+    let cancelled = builds.list(None).unwrap();
+    assert_eq!(cancelled.len(), 2);
+    assert!(cancelled.iter().all(|b| b.state == "cancelled"));
+    let mut cached = request(1);
+    cached.state = "attached";
+    assert!(builds.start(&mut [cached]).unwrap().is_empty());
+    let left = builds.list(None).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, batch[0].id);
+}
+
+#[tokio::test]
+async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Result<()> {
+    use crate::operations::Action::{BuildIndex, ListIndexers};
+    use std::fs;
+    let data = tempfile::tempdir()?;
+    let repo = tempfile::tempdir()?;
+    let root = repo.path().canonicalize()?;
+    let scope = root.to_str().unwrap().to_owned();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()?
+            .success()
+    );
+    fs::write(root.join(".gitignore"), "target/\n")?;
+    let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+    let executable = |file: &Path, script: &str| -> std::io::Result<()> {
+        fs::write(file, script)?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+    };
+    executable(&data.path().join("cargo"), "#!/bin/sh\nexit 0\n")?;
+    executable(&data.path().join("go"), "#!/bin/sh\necho '{}'\n")?;
+    for (lang, file, setup, arg) in [
+        (
+            "rust",
+            "a.rs",
+            "test -f Cargo.lock || echo lock > Cargo.lock",
+            4,
+        ),
+        ("typescript", "a.ts", "echo '{}' > \"$RVW_CONFIGS\"", 6),
+        ("python", "a.py", ":", 4),
+        ("go", "a.go", ":", 3),
+    ] {
+        let r = super::recipe(lang).unwrap();
+        fs::write(root.join(r.markers[0]), "{}")?;
+        fs::write(root.join(file), "fn add() {}\n")?;
+        let dir = install::target(r, data.path(), &api.settings().value(&r.setting()));
+        fs::create_dir_all(&dir)?;
+        let program = dir.join(r.program);
+        let script = format!("#!/bin/sh\nset -e\n{setup}\n/bin/cp \"{file}.scip\" \"${arg}\"\n");
+        executable(&program, &script)?;
+        fs::write(
+            program.with_extension("hash"),
+            blake3::hash(script.as_bytes()).to_string(),
+        )?;
+        fs::write(
+            root.join(format!("{file}.scip")),
+            format!("\x12\x18\x0a\x04{file}\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01"),
+        )?;
+    }
+    let env = json!({"PATH":data.path()});
+    let list = async |app: &crate::Api| {
+        app.indexing(ListIndexers, scope.clone(), json!({"wait":true}))
+            .await
+            .unwrap()
+    };
+    api.indexing(
+        BuildIndex,
+        scope.clone(),
+        json!({"language":"typescript","environment":env}),
+    )
+    .await?;
+    let first = list(&api).await;
+    assert_eq!(first["builds"][0]["state"], "attached", "{first}");
+    assert!(!root.join("Cargo.lock").exists());
+    api.indexing(BuildIndex, scope.clone(), json!({"environment":env}))
+        .await?;
+    let batch = list(&api).await;
+    let tree = api
+        .code
+        .reader(&scope)?
+        .snapshot("WORKTREE")?
+        .tree()
+        .to_owned();
+    assert!(root.join("Cargo.lock").exists());
+    assert_ne!(first["builds"][0]["attached"]["tree"], tree);
+    api.shutdown().await;
+    let restarted = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+    let restored = list(&restarted).await;
+    for result in [&batch, &restored] {
+        assert_eq!(result["parser"], json!([]), "{result}");
+        assert_eq!(result["builds"].as_array().unwrap().len(), 4);
+        for (i, r) in RECIPES.iter().enumerate() {
+            let row = &result["builds"][i];
+            assert_eq!(row["language"], r.language);
+            assert_eq!(row["state"], "attached", "{row}");
+            assert_eq!(row["attached"]["tree"], tree);
+        }
+    }
+    // A Rust rebuild on an unchanged tree must still reuse the other three.
+    restarted
+        .change_index(scope.clone(), "WORKTREE".into(), None, Some("rust"))
+        .await?;
+    restarted
+        .indexing(BuildIndex, scope.clone(), json!({"environment":env}))
+        .await?;
+    let repeated = list(&restarted).await;
+    assert_eq!(repeated["builds"][0]["state"], "attached", "{repeated}");
+    for i in 1..4 {
+        assert_eq!(
+            repeated["builds"][i]["id"], batch["builds"][i]["id"],
+            "{repeated}"
+        );
+    }
+    restarted.shutdown().await;
     Ok(())
 }

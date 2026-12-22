@@ -824,9 +824,30 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         json!({"repo":repo,"commit":"HEAD","file":fixture}),
     );
     assert_eq!(index(&["detach", "HEAD"])["removed"], true);
-    index(&["attach", "HEAD", "../fixture.scip"]);
+    index(&[
+        "attach",
+        "HEAD",
+        "../fixture.scip",
+        "--language",
+        "javascript",
+    ]);
+    mcp.call(
+        "attach_index",
+        json!({"repo":repo,"commit":"HEAD","file":fixture,"language":"python"}),
+    );
     assert_eq!(
-        mcp.call("detach_index", json!({"repo":repo,"commit":"HEAD"}))["removed"],
+        index(&["detach", "HEAD", "--language", "typescript"])["removed"],
+        true
+    );
+    assert_eq!(
+        index(&["detach", "HEAD", "--language", "javascript"])["removed"],
+        false
+    );
+    assert_eq!(
+        mcp.call(
+            "detach_index",
+            json!({"repo":repo,"commit":"HEAD","language":"python"})
+        )["removed"],
         true
     );
 

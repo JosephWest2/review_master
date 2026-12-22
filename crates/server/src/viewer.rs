@@ -86,6 +86,7 @@ impl Api {
         scope: String,
         at: String,
         file: Option<std::path::PathBuf>,
+        language: Option<&'static str>,
     ) -> Result<Value> {
         let permit = self
             .viewer
@@ -93,7 +94,7 @@ impl Api {
             .clone()
             .try_acquire_owned()
             .map_err(|_| invalid("Another SCIP import is in progress"))?;
-        self.import(permit, scope, at, file, None).await
+        self.import(permit, scope, at, file, language, None).await
     }
 
     /// Attach a built index to the working tree as it is now, after any
@@ -106,8 +107,15 @@ impl Api {
     ) -> Result<Value> {
         let permit = self.viewer.importing.clone().acquire_owned().await;
         let permit = permit.map_err(|_| Error::Panic)?;
-        self.import(permit, scope, "WORKTREE".into(), Some(file), Some(inputs))
-            .await
+        self.import(
+            permit,
+            scope,
+            "WORKTREE".into(),
+            Some(file),
+            None,
+            Some(inputs),
+        )
+        .await
     }
 
     async fn import(
@@ -116,6 +124,7 @@ impl Api {
         scope: String,
         at: String,
         file: Option<std::path::PathBuf>,
+        language: Option<&'static str>,
         inputs: Option<crate::scip::Inputs>,
     ) -> Result<Value> {
         let viewer = self.viewer.clone();
@@ -132,6 +141,7 @@ impl Api {
                 &snapshot,
                 file.as_deref(),
                 inputs.as_ref(),
+                language,
             )
             .map_err(|e| invalid(format!("{e:#}")));
             if let Ok(value) = &result

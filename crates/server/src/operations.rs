@@ -141,13 +141,13 @@ macro_rules! operations {
 
 operations! {
     AttachIndex, "attach_index", "index attach", "Attach a prebuilt SCIP file to a Git snapshot for precise definitions, references and documentation. Supply the commit used to generate it and an absolute local file path.",
-        &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
-    DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
-        &["repo","commit"], &[], &["commit","tree","removed"];
-    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. The indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
-        &["repo"], &["language","environment"], &["build"];
-    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the index attached to each current working tree. A running, failed or cancelled attempt is listed separately. Set wait to hold until a running build finishes, for up to a minute.",
-        &[], &["repo","wait","environment"], &["indexers","builds"];
+        &["repo","commit","file"], &["language"], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
+    DetachIndex, "detach_index", "index detach", "Detach one language or, without a language, all indexes from this snapshot.",
+        &["repo","commit"], &["language"], &["commit","tree","removed"];
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Omit language to build every project recognized at the root in sequence. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+        &["repo"], &["language","environment"], &["build","builds"];
+    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. Set wait to hold until a running build finishes, for up to a minute.",
+        &[], &["repo","wait","environment"], &["indexers","builds","parser"];
     CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository. Processes that leave the group can continue. The parser's answers stay.",
         &["repo"], &[], &["build"];
     InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
@@ -215,7 +215,7 @@ fn field(name: &str) -> Value {
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
         "language" => {
-            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Language whose indexer to use. Omit to choose from the files at the repository root."})
+            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Indexer language. A build defaults to all recognized root projects, attach infers the producer and detach defaults to all."})
         }
         "wait" => json!({"type":"boolean"}),
         "environment" => {
@@ -406,7 +406,7 @@ impl Operation {
                 ("id" | "documents" | "occurrences" | "skipped", _) => json!("integer"),
                 ("settings" | "changes", _) => json!("array"),
                 ("tools" | "guidelines" | "build" | "indexer", _) => json!("object"),
-                ("indexers" | "builds", _) => json!("array"),
+                ("indexers" | "builds" | "parser", _) => json!("array"),
                 ("base" | "stats", _) => json!(["object", "null"]),
                 ("cursor", _) => json!(["string", "null"]),
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),

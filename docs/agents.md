@@ -28,8 +28,8 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
-| Attach or remove a prebuilt SCIP index for a snapshot | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
-| Build and attach an index; follow or stop a build | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
+| Attach a SCIP file or detach one language or all | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
+| Build one or all root languages, list or cancel builds | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
 | Fetch or delete a language's indexer | `install_indexer`, `remove_indexer` | `rvw index install`, `remove` |
 | Find settings; change or unset several in one batch | `find_settings`, `change_settings` | `rvw config search`, `set` |
 | Get one setting, list settings, unset one | none: use `find_settings` with `keys` or `modified`, and `change_settings` with no value | `rvw config get`, `list`, `unset` |
@@ -48,9 +48,15 @@ build and its cost. A tool missing from the caller's path and its usual install 
 appears in `missing` with its remedy in `supply`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
-A build chooses the first project it recognizes at the root in that order. Set `language`
-(`--language` on the command line) to choose. One index fits a snapshot. Detach the first
-to switch languages. The parser still answers for uncovered files.
+A build runs each project it recognizes at the root in that order. One failure leaves
+the others running or queued. `builds` reports each language and `build` gives the first.
+Wait with `list_indexers` or `rvw index list --wait`. The list names root languages still
+using the parser in `parser`. Cancelling stops the remaining work for the repository.
+
+Set `language` (`--language` on the command line) to build, attach or detach just one.
+Attach infers the language from a known producer. Other exports share a single prebuilt
+slot unless you name the language. Detach without a language removes all indexes for
+the specified snapshot. Removing an indexer leaves its indexes attached.
 
 A build reuses an index only when its saved tree and the hashes of inputs outside the
 tree still match. If inputs change while indexing, `list_indexers` reports a failed build.

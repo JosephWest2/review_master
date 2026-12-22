@@ -3,7 +3,7 @@
 mod display;
 mod import;
 mod inputs;
-pub(crate) use inputs::{Inputs, repositories};
+pub(crate) use inputs::{Built, Inputs, repositories};
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -41,6 +41,13 @@ pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
         .join(format!("v1-{}.sqlite", key.finalize().to_hex()))
 }
 
+fn producer(tool: &str) -> &'static str {
+    crate::indexing::RECIPES
+        .iter()
+        .find(|r| r.indexer == tool)
+        .map_or("prebuilt", |r| r.language)
+}
+
 pub(crate) fn change(
     root: &Path,
     scope: &str,
@@ -48,11 +55,13 @@ pub(crate) fn change(
     snapshot: &Snapshot,
     file: Option<&Path>,
     inputs: Option<&Inputs>,
+    language: Option<&str>,
 ) -> Result<Value> {
     ensure!(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
         "SCIP needs a complete saved Git tree"
     );
+    let existing = Database::all(root, scope, snapshot, None);
     let target = path(root, scope, snapshot);
     let mut result =
         json!({"commit":snapshot.commit().unwrap_or("WORKTREE"),"tree":snapshot.tree()});
@@ -64,6 +73,23 @@ pub(crate) fn change(
             inputs.check_saved(snapshot)?;
         }
         let stats = import::compile(input, reader, snapshot, tmp.path())?;
+        let language = inputs
+            .map(|i| i.built.language.as_str())
+            .or(language)
+            .unwrap_or_else(|| producer(&stats.tool));
+        result["language"] = json!(language);
+        // Keep replacing an older, unsuffixed publication in its original slot.
+        let target = existing
+            .iter()
+            .find(|db| db.language == language)
+            .map(|db| db.path.clone())
+            .unwrap_or_else(|| {
+                if target.exists() {
+                    target.with_extension(format!("{language}.sqlite"))
+                } else {
+                    target
+                }
+            });
         result["documents"] = json!(stats.documents);
         result["occurrences"] = json!(stats.occurrences);
         result["tool"] = json!(stats.tool);
@@ -90,11 +116,14 @@ pub(crate) fn change(
             tmp.persist(target)?;
         }
     } else {
-        result["removed"] = json!(match fs::remove_file(target) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.into()),
-        });
+        let mut removed = false;
+        for db in existing {
+            if language.is_none_or(|l| l == db.language) {
+                fs::remove_file(db.path)?;
+                removed = true;
+            }
+        }
+        result["removed"] = json!(removed);
     }
     Ok(result)
 }
@@ -103,6 +132,9 @@ pub(crate) struct Database {
     // The identity travels with the immutable file, so an idle cache eviction
     // or a daemon restart cannot invalidate a continuation on its own.
     pub(crate) id: String,
+    pub(crate) stale: std::sync::atomic::AtomicBool,
+    path: PathBuf,
+    pub(crate) language: String,
     extra: Option<HashMap<String, String>>,
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
@@ -137,6 +169,7 @@ struct Definition {
 
 pub(crate) struct File<'a> {
     db: &'a Database,
+    indexes: &'a [&'a Database],
     data: Arc<Contents>,
 }
 struct Contents {
@@ -152,17 +185,41 @@ fn span(row: &rusqlite::Row<'_>) -> rusqlite::Result<Span> {
 }
 
 impl Database {
-    pub(crate) fn open(
+    #[cfg(test)]
+    fn open(
         root: &Path,
         scope: &str,
         snapshot: &Snapshot,
         other: Option<&Snapshot>,
     ) -> Option<Self> {
+        Self::all(root, scope, snapshot, other).into_iter().next()
+    }
+
+    pub(crate) fn all(
+        root: &Path,
+        scope: &str,
+        snapshot: &Snapshot,
+        other: Option<&Snapshot>,
+    ) -> Vec<Self> {
+        let base = path(root, scope, snapshot);
+        std::iter::once(base.clone())
+            .chain(
+                crate::indexing::RECIPES
+                    .iter()
+                    .map(|r| r.language)
+                    .chain(["prebuilt"])
+                    .map(|l| base.with_extension(format!("{l}.sqlite"))),
+            )
+            .filter_map(|p| Self::read(p, snapshot, other))
+            .collect()
+    }
+
+    fn read(path: PathBuf, snapshot: &Snapshot, other: Option<&Snapshot>) -> Option<Self> {
         if snapshot.tree().is_empty() || snapshot.omitted_count() != 0 {
             return None;
         }
         let conn = Connection::open_with_flags(
-            path(root, scope, snapshot),
+            &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
@@ -220,7 +277,10 @@ impl Database {
             })
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
-        Some(Self {
+        let mut db = Self {
+            path,
+            language: String::new(),
+            stale: false.into(),
             built,
             extra,
             id,
@@ -230,7 +290,17 @@ impl Database {
                 last: None,
             }),
             paths,
-        })
+        };
+        db.language = if let Some(b) = &db.built {
+            b.language.clone()
+        } else {
+            let report = db.report().unwrap_or_default();
+            report["language"]
+                .as_str()
+                .unwrap_or_else(|| producer(report["tool"].as_str().unwrap_or_default()))
+                .into()
+        };
+        Some(db)
     }
 
     // Read the source positions in file order. Fetch documentation and the
@@ -250,6 +320,7 @@ impl Database {
         {
             return Ok(File {
                 db: self,
+                indexes: &[],
                 data: data.clone(),
             });
         }
@@ -257,7 +328,11 @@ impl Database {
         if line.is_none() && data.bytes() <= 8 << 20 {
             reader.last = Some((path.to_owned(), data.clone()));
         }
-        Ok(File { db: self, data })
+        Ok(File {
+            db: self,
+            data,
+            indexes: &[],
+        })
     }
 }
 
@@ -371,9 +446,9 @@ impl ReaderState {
     }
 }
 
-impl File<'_> {
+impl Database {
     fn location(&self, (id, span): (usize, Span)) -> Location<'_> {
-        let (path, changed) = &self.db.paths[id];
+        let (path, changed) = &self.paths[id];
         Location {
             path,
             span,
@@ -386,7 +461,20 @@ impl File<'_> {
             changed: *changed,
         }
     }
+}
 
+pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Database> {
+    let mut owners = indexes.iter().copied().filter(|db| db.covers(path));
+    let first = owners.next()?;
+    owners.next().is_none().then_some(first)
+}
+
+impl<'db> File<'db> {
+    pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
+        let mut file = owner(indexes, path)?.file(path, line).ok()?;
+        file.indexes = indexes;
+        Some(file)
+    }
     fn definition<'a>(&'a self, site: &'a Site) -> Option<Answer<'a>> {
         let info = &self.data.symbols[&site.sym];
         let help = site.note.as_deref().unwrap_or(&info.help);
@@ -405,7 +493,7 @@ impl File<'_> {
                     signature,
                     documentation,
                     container: info.owner.as_deref(),
-                    ..self.location((place.file, place.span))
+                    ..self.db.location((place.file, place.span))
                 },
             }),
             choices => Some(Answer::Matches {
@@ -415,7 +503,7 @@ impl File<'_> {
                     .take(LIMIT)
                     .map(|p| Location {
                         signature: p.declaration.as_deref(),
-                        ..self.location((p.file, p.span))
+                        ..self.db.location((p.file, p.span))
                     })
                     .collect(),
                 truncated: choices.len() > LIMIT,
@@ -468,55 +556,94 @@ impl File<'_> {
             .unwrap_or(false)
     }
 
-    /// The length of the use list `lookup` pages through.
-    pub(crate) fn use_count(&self, line: u32, column: u32) -> usize {
-        let Some(site) = self.site(line, column) else {
-            return 0;
-        };
-        let reader = self.db.reader.lock().unwrap();
-        reader
+    // Numeric IDs are private to one export. Only a full global SCIP symbol
+    // can link uses in another. Old exports and local symbols stand alone.
+    fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize)> {
+        let key: Option<String> = self
+            .db
+            .reader
+            .lock()
+            .ok()?
             .conn
-            .query_row(
-                "SELECT count(*) FROM sites JOIN excerpts USING(file,line) WHERE sym=?1",
-                [site.sym],
-                |row| row.get(0),
-            )
-            .unwrap_or(0)
+            .query_row("SELECT symbol FROM globals WHERE id=?", [site.sym], |r| {
+                r.get(0)
+            })
+            .ok()
+            .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
+        let mut targets = vec![];
+        let mut count = 0;
+        for db in std::iter::once(self.db).chain(
+            self.indexes
+                .iter()
+                .copied()
+                .filter(|db| !std::ptr::eq(*db, self.db)),
+        ) {
+            let reader = db.reader.lock().ok()?;
+            let id = if std::ptr::eq(db, self.db) {
+                site.sym
+            } else {
+                let Some(id) = key.as_ref().and_then(|k| {
+                    reader
+                        .conn
+                        .query_row("SELECT id FROM globals WHERE symbol=?", [k], |r| r.get(0))
+                        .ok()
+                }) else {
+                    continue;
+                };
+                id
+            };
+            let mut query=reader.conn.prepare_cached(
+                "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
+                WHERE sym=?1 ORDER BY def DESC,file,line,col").ok()?;
+            let mut rows = query.query([id]).ok()?;
+            while let Some(row) = rows.next().ok()? {
+                let file: usize = row.get(3).ok()?;
+                if self.indexes.len() > 1 && owner(self.indexes, &db.paths[file].0).is_none() {
+                    continue;
+                }
+                count += 1;
+                if count > offset {
+                    targets.push(Location {
+                        kind: row.get::<_, bool>(4).ok()?.then_some(Kind::Declaration),
+                        excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
+                        ..db.location((file, span(row).ok()?))
+                    });
+                    if targets.len() > LIMIT {
+                        return Some((targets, count));
+                    }
+                }
+            }
+        }
+        Some((targets, count))
     }
 
-    pub(crate) fn lookup(
+    #[cfg(test)]
+    fn lookup(
         &self,
         line: u32,
         column: u32,
         uses: bool,
         offset: usize,
     ) -> Option<(Span, Answer<'_>)> {
+        self.page(line, column, uses, offset)
+            .map(|(span, answer, _)| (span, answer))
+    }
+
+    pub(crate) fn page(
+        &self,
+        line: u32,
+        column: u32,
+        uses: bool,
+        offset: usize,
+    ) -> Option<(Span, Answer<'_>, usize)> {
         let site = self.site(line, column)?;
         if !uses {
-            return Some((site.span, self.definition(site)?));
+            return Some((site.span, self.definition(site)?, 0));
         }
         // An unverified local id without a definition or documentation
         // does not own the name in the hover stream or the uses list.
         self.definition(site)?;
-        let reader = self.db.reader.lock().unwrap();
-        let mut query = reader
-            .conn
-            .prepare_cached(
-                "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
-             WHERE sym=?1 ORDER BY def DESC,file,line,col LIMIT 65 OFFSET ?2",
-            )
-            .ok()?;
-        let mut targets = query
-            .query_map(params![site.sym, offset], |row| {
-                Ok(Location {
-                    kind: row.get::<_, bool>(4)?.then_some(Kind::Declaration),
-                    excerpt: Some(row.get::<_, String>(5)?.into_boxed_str()),
-                    ..self.location((row.get(3)?, span(row)?))
-                })
-            })
-            .ok()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .ok()?;
+        let (mut targets, exact) = self.uses(site, offset)?;
         let truncated = targets.len() > LIMIT;
         targets.truncate(LIMIT);
         Some((
@@ -526,6 +653,7 @@ impl File<'_> {
                 targets,
                 truncated,
             },
+            exact,
         ))
     }
 }

@@ -88,7 +88,7 @@ struct State {
     downloads: Vec<std::sync::Weak<Transfer>>,
     /// Failed or cancelled attempts. Successful builds live in the attachment.
     builds: Vec<Build>,
-    running: Option<(Build, Arc<Transfer>)>,
+    running: VecDeque<(Build, Arc<Transfer>)>,
 }
 
 impl State {
@@ -119,6 +119,7 @@ impl Default for Builds {
 
 /// Everything a build needs, chosen before it starts.
 pub(crate) struct Plan {
+    pub recheck: bool,
     pub recipe: &'static Recipe,
     pub release: Value,
     pub data: PathBuf,
@@ -180,48 +181,68 @@ impl Builds {
         .await;
     }
 
-    /// Record a build, or return the one already running for this repository.
-    /// Another repository's running build refuses it, naming that repository.
-    pub(crate) fn start(
+    #[cfg(test)]
+    pub(super) fn start_one(
         &self,
         mut build: Build,
     ) -> rvw_core::Result<(Build, Option<Arc<Transfer>>)> {
-        let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        if let Some((running, _)) = &state.running {
-            return if running.repo == build.repo {
-                Ok((running.clone(), None))
-            } else {
-                Err(rvw_core::Error::Invalid(format!(
-                    "An index build is running for {}. Wait for it or cancel it.",
-                    running.repo
-                )))
-            };
-        }
-        // Published ids outlive this daemon and can appear beside a newer attempt.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        state.next = (state.next + 1).max(now.as_micros() as u64);
-        build.id = state.next;
-        let cancel = state.transfer()?;
-        state.running = Some((build.clone(), cancel.clone()));
-        state.builds.retain(|b| b.repo != build.repo);
-        drop(state);
-        self.changed.send_modify(|v| *v += 1);
-        Ok((build, Some(cancel)))
+        let transfer = self
+            .start(std::slice::from_mut(&mut build))?
+            .pop()
+            .map(|(_, t)| t);
+        Ok((build, transfer))
     }
 
-    pub(super) fn reused(&self, repo: &str) -> rvw_core::Result<()> {
+    // Reserve the entire batch so waiters never see a gap between languages.
+    pub(super) fn start(
+        &self,
+        requests: &mut [Build],
+    ) -> rvw_core::Result<Vec<(Build, Arc<Transfer>)>> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        state.builds.retain(|b| b.repo != repo);
-        Ok(())
+        let existing = !state.running.is_empty();
+        let mut jobs = vec![];
+        for build in requests {
+            if !build.finished() && existing {
+                if let Some((running, _)) = state
+                    .running
+                    .iter()
+                    .find(|(b, _)| b.repo == build.repo && b.language == build.language)
+                {
+                    *build = running.clone();
+                    continue;
+                }
+                return Err(rvw_core::Error::Invalid(format!(
+                    "An index build is running for {}. Wait for it or cancel it.",
+                    state.running[0].0.repo
+                )));
+            }
+            state
+                .builds
+                .retain(|b| b.repo != build.repo || b.language != build.language);
+            if build.finished() {
+                continue;
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            state.next = (state.next + 1).max(now.as_micros() as u64);
+            build.id = state.next;
+            if !jobs.is_empty() {
+                build.state = "queued";
+                build.started = None;
+            }
+            let transfer = state.transfer()?;
+            state.running.push_back((build.clone(), transfer.clone()));
+            jobs.push((build.clone(), transfer));
+        }
+        Ok(jobs)
     }
 
     fn update(&self, id: u64, change: impl FnOnce(&mut Build)) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if let Some((build, _)) = &mut state.running
+        if let Some((build, _)) = state.running.front_mut()
             && build.id == id
         {
             change(build);
@@ -230,7 +251,7 @@ impl Builds {
             }
             if build.finished() {
                 build.started = None;
-                if let Some((done, _)) = state.running.take()
+                if let Some((done, _)) = state.running.pop_front()
                     && done.state != "attached"
                 {
                     state.builds.push(done);
@@ -244,11 +265,13 @@ impl Builds {
     /// Cancel the running build for a repository. Returns it if there was one.
     pub(crate) fn cancel(&self, repo: &str) -> rvw_core::Result<Option<Build>> {
         let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        Ok(state
-            .running
-            .as_ref()
-            .filter(|(b, cancel)| b.repo == repo && cancel.cancel())
-            .map(|(build, _)| build.clone()))
+        let mut first = None;
+        for (b, transfer) in &state.running {
+            if b.repo == repo && transfer.cancel() {
+                first.get_or_insert_with(|| b.clone());
+            }
+        }
+        Ok(first)
     }
 
     /// Install if needed, run the indexer, then hand its output to `attach`.
@@ -262,7 +285,15 @@ impl Builds {
         F: FnOnce(PathBuf, crate::scip::Inputs) -> Fut,
         Fut: Future<Output = Result<Value, String>>,
     {
+        if cancel.cancelled() {
+            return self.update(id, |b| b.state = "cancelled");
+        }
+        self.update(id, |b| {
+            b.started = Some(Instant::now());
+            b.state = "installing";
+        });
         let Plan {
+            recheck,
             reader,
             recipe,
             release,
@@ -278,6 +309,14 @@ impl Builds {
             let env = environment.clone();
             let root = root.clone();
             move || {
+                if recheck {
+                    let snapshot = reader.snapshot("WORKTREE")?;
+                    let scope = root.to_str().unwrap();
+                    let all = crate::scip::Database::all(&data, scope, &snapshot, None);
+                    if super::reusable(&all, scope, &snapshot, recipe.language, &env).is_some() {
+                        return Ok(None);
+                    }
+                }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let mut inputs = crate::scip::Inputs::capture(
                     &root,
@@ -291,14 +330,15 @@ impl Builds {
                     .built
                     .resolution
                     .capture(&root, recipe.language, &env)?;
-                anyhow::Ok((program, inputs))
+                anyhow::Ok(Some((program, inputs)))
             }
         });
         let (program, mut inputs) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
             result = installing => match result {
-                Ok(Ok(program)) => program,
+                Ok(Ok(Some(program))) => program,
+                Ok(Ok(None)) => return self.update(id, |b| b.state = "attached"),
                 Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
                 Err(_) => return self.update(id, |b| b.fail("The install stopped")),
             },
@@ -887,7 +927,7 @@ fn poison_is_reported_instead_of_panicking_on_the_next_request() {
     assert!(builds.cancel("repo").is_err());
     assert!(
         builds
-            .start(Build::new("repo".into(), &super::RECIPES[0], "1".into()))
+            .start_one(Build::new("repo".into(), &super::RECIPES[0], "1".into()))
             .is_err()
     );
 }

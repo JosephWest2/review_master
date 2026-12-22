@@ -181,17 +181,17 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
-  MCP `attach_index`). Where it covers a name, hover, `g`, Peek and *Where used* answer from it and
-  the status line shows **SCIP**; elsewhere the parser answers. *Where used* lists the index's
-  uses, then the parser's possible uses in files the index does not hold. Each side of a
-  comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
-  current working tree. `rvw index detach <rev>` returns to the parser.
-- When an agent opens a Rust, TypeScript, JavaScript, Python or Go project, Review Master
-  reports whether navigation has an index. `rvw index build` (MCP `build_index`) fetches the
-  indexer on first use, including a private Node runtime for TypeScript, JavaScript and Python.
-  The build can run project code. It runs in the background while the parser keeps answering.
-  One index fits a snapshot. [Choose the language](agents.md#which-operations-are-where)
-  or let Review Master pick it.
+  MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
+  Where exactly one current index covers a file, it answers for the names it knows and
+  the status line shows **SCIP**. Elsewhere, including files held by two indexes, the
+  parser answers. *Where used* combines uses across indexes only for identical global
+  SCIP symbols with a scheme, package manager, package name and valid descriptors.
+  Possible uses from the parser follow in files without a unique index.
+- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
+  and Go project recognized at the root, one at a time. The first build fetches the
+  indexer and a private Node runtime where needed. Builds can run project code.
+  The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
+  to build or detach with `--language`. `rvw index detach <rev>` clears them all.
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
@@ -214,7 +214,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
   The window sends no shell environment.
-  The list shows the current working tree's attachment separately from a running, failed
+  The list shows the current working tree's attachments separately from a running, failed
   or cancelled attempt. Use `--repo` to check one working tree. Without it, list checks
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,

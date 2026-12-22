@@ -350,7 +350,15 @@ impl Api {
                 } else {
                     None
                 };
-                self.change_index(scope, decode(v["commit"].take())?, file)
+                let language = v["language"]
+                    .as_str()
+                    .map(|l| {
+                        crate::indexing::recipe(l)
+                            .map(|r| r.language)
+                            .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
+                    })
+                    .transpose()?;
+                self.change_index(scope, decode(v["commit"].take())?, file, language)
                     .await?
             }
             BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
