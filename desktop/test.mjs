@@ -773,34 +773,52 @@ async function installed(t, phase) {
   if (!(await pane.evaluate((el) => el.classList.contains("split"))))
     await page.keyboard.press("s");
   await page.locator(".code.split .row").first().waitFor();
-  const [x, y] = await pane.evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    return [Math.ceil(box.left + el.clientWidth / 2) + 6, Math.floor(box.top + box.height / 2)];
-  });
-  await page.mouse.move(x, y);
+  const divider = page.getByRole("separator", { name: "Left diff width" });
+  const edge = await divider.boundingBox();
+  const number = await pane.locator('[data-side="head"] .number').first().boundingBox();
+  assert.ok(number.x >= edge.x + edge.width - 0.1, "the divider covered the head gutter");
+  const y = Math.floor(edge.y + edge.height / 2);
+  async function commentAfterZoom(x) {
+    await zoom("=", 1.1);
+    const expected = await page.evaluate(
+      async ([x, y, initial]) => {
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const at = document.elementFromPoint(
+          (x * initial) / devicePixelRatio,
+          (y * initial) / devicePixelRatio,
+        );
+        const cell = at.closest("[data-side]");
+        return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
+      },
+      [x, y, ratio],
+    );
+    assert.equal(expected.side, "base");
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(
+      await draft.locator(".blurbTitle b").textContent(),
+      new RegExp(`base line ${expected.line}\\b`),
+      "wrong comment target after zoom",
+    );
+    await page.keyboard.press("Escape");
+  }
+  // Leave the pointer on the handle after a drag. Zoom exposes base code
+  // without another pointer move.
+  const grip = Math.round(edge.x + edge.width / 2);
+  const gutter = Math.ceil(edge.x + edge.width) + 3;
+  await page.mouse.move(gutter, y - 40);
   await pane.locator('.active[data-active="head"]').waitFor();
-  await zoom("=", 1.1);
-  const expected = await page.evaluate(
-    async ([x, y, initial]) => {
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      const at = document.elementFromPoint(
-        (x * initial) / devicePixelRatio,
-        (y * initial) / devicePixelRatio,
-      );
-      const cell = at.closest("[data-side]");
-      return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
-    },
-    [x, y, ratio],
-  );
-  assert.equal(expected.side, "base");
-  await page.keyboard.press("c");
-  await draft.locator("textarea").waitFor();
-  assert.match(
-    await draft.locator(".blurbTitle b").textContent(),
-    new RegExp(`base line ${expected.line}\\b`),
-    "wrong comment target after zoom",
-  );
-  await page.keyboard.press("Escape");
+  await page.mouse.move(grip, y);
+  await page.mouse.down();
+  const moved = grip - Math.round((await pane.boundingBox()).width * 0.04);
+  await page.mouse.move(moved, y, { steps: 4 });
+  await page.mouse.up();
+  await commentAfterZoom(moved);
+  await zoom("0", 1);
+  await divider.dblclick();
+  await page.mouse.move(gutter, y);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await commentAfterZoom(gutter);
   // At 125% the sidebar covers the mouse. Returning to 150% may
   // send neither pointerenter nor pointermove. The comment must follow the cell.
   await zoom("=", 1.25);

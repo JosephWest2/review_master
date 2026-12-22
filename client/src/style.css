@@ -698,9 +698,10 @@ main {
   background:
     linear-gradient(var(--edge), var(--edge)) center / 1px 100% no-repeat;
 }
-/* Keep the hit area on the gutter side of the split, clear of source text. */
+/* Reserve the handle between the left source and the right gutter. */
 :where(.splitTrack) .divider {
   inset: 0 auto 0 100%;
+  width: var(--split-handle);
   background-position: left;
 }
 .panelEdge {
@@ -735,8 +736,15 @@ main {
 }
 .canvas {
   font: 0.86rem var(--mono);
+  --split-handle: 8px;
   --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
-  --split-min: calc(var(--first-gutter) + 2rem + 1.2rem + 5rem);
+  --split-min: calc(
+    var(--first-gutter) +
+    2rem +
+    1.2rem +
+    5rem +
+    var(--split-handle)
+  );
   --left-size: clamp(
     min(50%, var(--split-min)),
     var(--split-width),
@@ -885,11 +893,12 @@ main {
   overflow-wrap: anywhere;
 }
 .split .cell {
-  width: calc(100% - var(--left-size));
+  width: calc(100% - var(--left-size) - var(--split-handle));
   flex: none;
   overflow: hidden;
 }
 .split .cell:first-child {
+  margin-right: var(--split-handle);
   width: var(--left-size);
 }
 /* At extreme zoom even two minimum columns may not fit. */

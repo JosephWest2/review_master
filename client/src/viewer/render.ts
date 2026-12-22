@@ -986,7 +986,12 @@ export function renderCode(
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
         const box = host.getBoundingClientRect();
+        // Releasing capture can send a second leave onto the split handle.
+        // Unlike a floating list, it should let zoom retarget exposed code.
         covered =
+          !(
+            e.relatedTarget instanceof Node && track.contains(e.relatedTarget)
+          ) &&
           e.clientX >= box.left &&
           e.clientX < box.right &&
           e.clientY >= box.top &&
