@@ -202,16 +202,47 @@ export async function markdownEditor(page, root, env, repo, configure) {
   configure("set", `editor.command=${JSON.stringify([join(root, "open"), "{path}:{line}"])}`);
   try {
     await page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
-    const heading = page.locator('.document h2[data-lines="2001-2001"]');
-    for (const key of [true, false]) {
+    async function check(line, key = true) {
       writeFileSync(launch, "");
-      await heading.hover();
       if (key) await page.keyboard.press("o");
       else await page.getByRole("button", { name: "Open in editor" }).click();
       const until = Date.now() + 3000;
       while (!readFileSync(launch, "utf8") && Date.now() < until)
         await new Promise((resolve) => setTimeout(resolve, 20));
-      assert.equal(readFileSync(launch, "utf8"), `${join(repo, "guide.md")}:2001`);
+      assert.equal(readFileSync(launch, "utf8"), `${join(repo, "guide.md")}:${line}`);
+    }
+
+    const doc = page.locator(".document");
+    await doc.focus();
+    for (const selector of ["article > ul > li", "li ul li", "tr.md-row", "pre"]) {
+      const rows = doc.locator(selector);
+      await rows.first().evaluate((row) => row.scrollIntoView());
+      await doc.evaluate(() => new Promise(requestAnimationFrame));
+      await doc.evaluate((el) => {
+        window.scrolled = false;
+        el.addEventListener(
+          "scrollend",
+          () => {
+            window.scrolled = true;
+          },
+          { once: true },
+        );
+      });
+      await page.keyboard.press("PageDown");
+      await page.waitForFunction(() => window.scrolled);
+      const expected = await rows.evaluateAll((rows) => {
+        const { top, bottom } = document.querySelector(".document").getBoundingClientRect();
+        const row = rows.find((r) => r.getBoundingClientRect().top >= top);
+        if (row && row.getBoundingClientRect().top < bottom) return Number(row.textContent);
+        if (rows[0].matches("pre") && rows[0].getBoundingClientRect().bottom > bottom)
+          return Number(rows[0].dataset.lines.split("-")[0]);
+      });
+      assert.ok(expected, selector);
+      await check(expected);
+    }
+    for (const key of [true, false]) {
+      await doc.locator("h2").hover();
+      await check(2001, key);
     }
   } finally {
     configure("unset", "editor.command");
@@ -281,7 +312,18 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     .map((row, i) => row + (i === rows.length - 1 ? "" : i % 2 ? "\r\n" : "\n"))
     .join("");
   put("src/rows.txt", text);
-  put("guide.md", `# Fruit\r\n\r\n${"**Pears** 🍐\n\n".repeat(999)}## End`);
+  // Each list item and table row displays its own source line.
+  const guide = ["# Fruit\r", "\r"];
+  for (const prefix of ["- ", "  - ", "| "]) {
+    if (prefix === "  - ") guide.push("- Nested");
+    if (prefix === "| ") guide.push("| Line |", "| --- |");
+    for (let i = 0; i < 150; i++) guide.push(prefix + (guide.length + 1));
+    guide.push("");
+  }
+  guide.push("```", ...Array(150).fill("Pears"), "```", "");
+  while (guide.length < 2000) guide.push("**Pears** 🍐", "");
+  guide[2000] = "## End";
+  put("guide.md", guide.join("\n"));
   const head = commit();
   const items = [
     {
@@ -638,6 +680,7 @@ Count all three.`,
   assert.ok(currentScroll > 0);
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
+  await page.mouse.move(0, 0);
   await press("x");
   await find(".document h1").waitFor();
   assert.equal(await find(".document h2").textContent(), "End");

@@ -78,8 +78,9 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   To jump to the line under the pointer or the active line, set an editor command, for example
   `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
   except for those two substitutions. In rendered Markdown the line is the start of the last
-  pointed block still visible, otherwise the first visible block. The line defaults to 1 and
-  the path is appended if omitted.
+  pointed block still visible, otherwise the first item or row starting in view. A paragraph
+  or code fence that fills the screen uses its first source line. The line defaults to 1
+  and the path is appended if omitted.
   `rvw config unset editor.command` restores the system opener.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.

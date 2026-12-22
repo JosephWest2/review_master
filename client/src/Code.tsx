@@ -110,10 +110,29 @@ export function Code(props: {
     // Moving to the toolbar leaves the last visible block as the target.
     if (pointed && doc.contains(pointed) && visible(pointed))
       return Number(pointed.dataset.lines?.split("-")[0]);
-    for (const block of doc.querySelectorAll<HTMLElement>(
-      "article > [data-lines]",
-    ))
-      if (visible(block)) return Number(block.dataset.lines?.split("-")[0]);
+    // Skip whole offscreen subtrees. A list or table can span the
+    // viewport even though its first visible row is far from its start.
+    let first: HTMLElement | undefined;
+    let firstTop = bottom;
+    let clipped: HTMLElement | undefined;
+    function visit(parent: Element) {
+      for (const block of parent.children) {
+        if (!(block instanceof HTMLElement) || !block.dataset.lines) continue;
+        const box = block.getBoundingClientRect();
+        if (box.bottom <= top) continue;
+        if (box.top >= bottom || box.top > firstTop) break;
+        if (box.top < top) clipped = block;
+        else if (!first || first.contains(block)) {
+          first = block;
+          firstTop = box.top;
+        }
+        visit(block);
+      }
+    }
+    const article = doc.querySelector("article");
+    if (article) visit(article);
+    const target = first ?? clipped;
+    if (target) return Number(target.dataset.lines?.split("-")[0]);
   }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
