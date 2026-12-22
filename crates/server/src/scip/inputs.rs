@@ -26,6 +26,7 @@ fn manifest(name: &str) -> bool {
 
 pub(crate) struct Inputs {
     saved: Snapshot,
+    stamps: rvw_git::IndexStamps,
     ignored: Hashes,
 }
 
@@ -49,7 +50,12 @@ impl Inputs {
                 }
             }
         }
-        Ok(Self { saved, ignored })
+        let stamps = Reader::index_stamps(root, &saved).context(CHANGED)?;
+        Ok(Self {
+            saved,
+            stamps,
+            ignored,
+        })
     }
 
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
@@ -105,6 +111,10 @@ impl Inputs {
                 extra.entry(lock.clone()).or_insert(digest(root, &lock)?);
             }
         }
+        ensure!(
+            Reader::index_stamps(root, &self.saved).context(CHANGED)? == self.stamps,
+            CHANGED
+        );
         let conn = Connection::open(db)?;
         conn.execute("CREATE TABLE inputs (hashes TEXT)", [])?;
         conn.execute(

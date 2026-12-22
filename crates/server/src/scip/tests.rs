@@ -1193,7 +1193,7 @@ fn built_index_requires_the_original_sources_and_manifests() {
     ]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
-    let inputs = Inputs::capture(&root, f.snapshot.clone()).unwrap();
+    let capture = || Inputs::capture(&root, f.snapshot.clone()).unwrap();
     let file = f
         .write_index(
             &[
@@ -1204,14 +1204,14 @@ fn built_index_requires_the_original_sources_and_manifests() {
             &[],
         )
         .unwrap();
-    let attach = |snapshot: &Snapshot| {
+    let attach = |snapshot: &Snapshot, inputs: &Inputs| {
         change(
             f.dir.path(),
             scope,
             &f.reader,
             snapshot,
             Some(&file),
-            Some(&inputs),
+            Some(inputs),
         )
     };
     for (name, body) in [
@@ -1223,14 +1223,15 @@ fn built_index_requires_the_original_sources_and_manifests() {
     ] {
         let path_on_disk = root.join(name);
         let before = fs::read(&path_on_disk).unwrap();
+        let inputs = capture();
         fs::write(&path_on_disk, body).unwrap();
         let after = f.reader.snapshot("WORKTREE").unwrap();
-        let error = attach(&after).unwrap_err().to_string();
+        let error = attach(&after, &inputs).unwrap_err().to_string();
         assert!(error.contains("Build again"), "{name}: {error}");
         assert!(!path(f.dir.path(), scope, &after).exists());
         fs::write(&path_on_disk, before).unwrap();
     }
-    attach(&f.snapshot).unwrap();
+    attach(&f.snapshot, &capture()).unwrap();
     let open = || Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
     let cached = open();
     assert!(cached.reusable(scope));
@@ -1273,11 +1274,8 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
     assert!(!db.reusable(scope));
 }
 
-#[test]
-fn changing_the_checkout_rejects_even_an_identical_tree() {
-    let f = Fixture::new(&[("a.rs", "fn a() {}")]);
-    let root = f.dir.path().join("source");
-    let git = |args: &[&str]| {
+fn git_at(root: &Path) -> impl Fn(&[&str]) {
+    move |args: &[&str]| {
         assert!(
             std::process::Command::new("git")
                 .args([
@@ -1287,12 +1285,19 @@ fn changing_the_checkout_rejects_even_an_identical_tree() {
                     "user.email=test@example.invalid"
                 ])
                 .args(args)
-                .current_dir(&root)
+                .current_dir(root)
                 .status()
                 .unwrap()
                 .success()
         );
-    };
+    }
+}
+
+#[test]
+fn changing_the_checkout_rejects_even_an_identical_tree() {
+    let f = Fixture::new(&[("a.rs", "fn a() {}")]);
+    let root = f.dir.path().join("source");
+    let git = git_at(&root);
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "a.rs"]);
     git(&["commit", "-qm", "start"]);
@@ -1310,4 +1315,94 @@ fn changing_the_checkout_rejects_even_an_identical_tree() {
             .to_string()
             .contains("Build again")
     );
+}
+
+#[test]
+fn checkout_restored_during_indexing() {
+    restored_during_indexing(false);
+}
+
+#[test]
+fn ignored_reexport_restored_during_indexing_matches_by_content() {
+    restored_during_indexing(true);
+}
+
+fn restored_during_indexing(ignored: bool) {
+    let left = "pub use crate::left::pick;";
+    let right = "pub use crate::right::pick;";
+    let f = Fixture::new(&[
+        (".gitignore", if ignored { "exports.rs\n" } else { "" }),
+        ("exports.rs", left),
+        (
+            "main.rs",
+            "mod left; mod right; mod exports;\nfn main() { exports::pick(); }",
+        ),
+        ("left.rs", "pub fn pick() {}"),
+        ("right.rs", "pub fn pick() {}"),
+    ]);
+    let root = f.dir.path().join("source");
+    let git = git_at(&root);
+    let source = root.join("exports.rs");
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "left"]);
+    if !ignored {
+        git(&["checkout", "-qb", "other"]);
+        fs::write(&source, right).unwrap();
+        git(&["commit", "-qam", "right"]);
+        git(&["checkout", "-q", "main"]);
+    }
+    let before = f.reader.snapshot("WORKTREE").unwrap();
+    assert_eq!(before.files().contains_key("exports.rs"), !ignored);
+    let inputs = Inputs::capture(&root, before.clone()).unwrap();
+    if ignored {
+        fs::write(&source, right).unwrap();
+    } else {
+        git(&["checkout", "-q", "other"]);
+    }
+    assert_eq!(fs::read_to_string(&source).unwrap(), right);
+    let file = f
+        .write_index(
+            &[
+                doc(
+                    "main.rs",
+                    vec![record("right/pick().", false, &[1, 21, 25])],
+                ),
+                doc("right.rs", vec![record("right/pick().", true, &[0, 7, 11])]),
+                doc("exports.rs", vec![]),
+            ],
+            None,
+            &[],
+        )
+        .unwrap();
+    if ignored {
+        fs::write(&source, left).unwrap();
+    } else {
+        git(&["checkout", "-q", "main"]);
+    }
+    let after = f.reader.snapshot("WORKTREE").unwrap();
+    assert_eq!(before.tree(), after.tree());
+    assert_eq!(before.checkout(), after.checkout());
+    let scope = root.to_str().unwrap();
+    let result = change(
+        f.dir.path(),
+        scope,
+        &f.reader,
+        &after,
+        Some(&file),
+        Some(&inputs),
+    );
+    let open = || Database::open(f.dir.path(), scope, &after, None);
+    if ignored {
+        // A generator can rewrite the same bytes. Only the final content
+        // can be checked here, even when the indexer saw another version.
+        result.unwrap();
+        let db = open().unwrap();
+        assert!(db.reusable(scope));
+        fs::write(source, right).unwrap();
+        assert!(!db.reusable(scope));
+    } else {
+        assert!(result.unwrap_err().to_string().contains("Build again"));
+        assert!(open().is_none());
+    }
 }

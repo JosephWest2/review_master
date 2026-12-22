@@ -562,6 +562,109 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
 }
 
 #[test]
+#[ignore = "Live test in an isolated environment with rustup and network access"]
+fn real_indexer_attaches_generated_sources() {
+    let h = Home::repo();
+    let root = h.root.path();
+    let repo = root.join("repo");
+    let build = |dir: &Path| {
+        let run = |args: &[&str]| {
+            let mut cmd = h.agent();
+            for key in ["RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+            cmd.env("CARGO_HOME", root.join("cargo")).current_dir(dir);
+            parse(&success(cmd.args(args).output().unwrap()))
+        };
+        let started = run(&["index", "build"]);
+        let listing = run(&["index", "list", "--wait"]);
+        let built = listing["builds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == started["build"]["id"])
+            .unwrap();
+        assert_eq!(built["state"], "attached", "{built}");
+        assert_eq!(built["attached"]["tool"], "rust-analyzer", "{built}");
+        assert!(built["attached"]["occurrences"].as_u64().unwrap() > 0);
+    };
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname='generated'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(repo.join(".gitignore"), "src/generated.rs\ntarget/\n").unwrap();
+    fs::write(
+        repo.join("src/lib.rs"),
+        "mod generated; pub use generated::pick;",
+    )
+    .unwrap();
+    let generated = repo.join("src/generated.rs");
+    fs::write(&generated, "pub fn pick() {}").unwrap();
+    fs::write(
+        repo.join("build.rs"),
+        r#"
+        fn main() {
+            println!("cargo:rerun-if-changed=always-missing");
+            std::fs::write("src/generated.rs", "pub fn pick() {}").unwrap();
+        }
+    "#,
+    )
+    .unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "Generated source"]);
+    for _ in 0..2 {
+        let before = fs::metadata(&generated).unwrap().modified().unwrap();
+        build(&repo);
+        assert_ne!(
+            before,
+            fs::metadata(&generated).unwrap().modified().unwrap()
+        );
+        assert_eq!(h.rvw(&["index", "detach", "WORKTREE"])["removed"], true);
+    }
+
+    h.git(&[
+        "clone",
+        "-q",
+        "--depth=1",
+        "--branch=2.0.17",
+        "--no-checkout",
+        "https://github.com/dtolnay/thiserror.git",
+        "../thiserror",
+    ]);
+    h.git(&[
+        "-C",
+        "../thiserror",
+        "checkout",
+        "-q",
+        "72ae716e6d6a7f7fdabdc394018c745b4d39ca45",
+    ]);
+    let project = root.join("thiserror");
+    build(&project);
+    let generated_module = |dir: PathBuf| {
+        fs::read_dir(dir.join("debug/build"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("thiserror-")
+                    && entry.path().join("out/private.rs").is_file()
+            })
+    };
+    assert!(
+        generated_module(project.join("target"))
+            || std::env::var_os("CARGO_BUILD_BUILD_DIR")
+                .is_some_and(|dir| generated_module(dir.into()))
+    );
+}
+
+#[test]
 fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     use sha2::Digest;
     let h = Home::repo();

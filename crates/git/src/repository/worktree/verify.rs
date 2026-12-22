@@ -10,7 +10,7 @@ fn timestamp(time: SystemTime) -> Time {
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
-struct Stamp {
+pub(super) struct Stamp {
     device: u64,
     inode: u64,
     modified: Time,
