@@ -381,7 +381,7 @@ export function feedback(
     {
       name: "Push target to agent",
       key: "p",
-      enabled: active() && !!view()?.entry && !!viewer(),
+      enabled: active() && !!viewer(),
       run: () => comment(true),
     },
     { name: "Comment on file", enabled: active() && !!source(), run: file },
@@ -490,7 +490,7 @@ export function feedback(
           pending={pending()}
           active={active()}
           hold={hold()}
-          canPush={!!d.destination.review_id && !!d.anchor?.lines && !d.thread}
+          canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
           togglePush={(value, body) => {
             setPush(value);

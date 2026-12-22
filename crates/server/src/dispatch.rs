@@ -531,9 +531,6 @@ impl Api {
                     core::Watch::Scope(scope)
                 };
                 let until = match v["until"].as_str() {
-                    Some("push") if matches!(watch, core::Watch::Scope(_)) => {
-                        return Err(invalid("Watch reviews or a submitting session for pushes"));
-                    }
                     Some("push") => core::Until::Push,
                     Some("response") => core::Until::Response,
                     Some("any") => core::Until::Any,

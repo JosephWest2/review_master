@@ -210,6 +210,7 @@ impl Kind for Sample {
         Ok(Anchor {
             summary,
             quote: Some("expired".into()),
+            source: None,
             data,
         })
     }

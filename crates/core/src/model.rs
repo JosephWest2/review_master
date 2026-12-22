@@ -398,6 +398,9 @@ pub struct Anchor {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// Saved source of a push, before mapping it onto the review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
     pub data: Value,
 }
 

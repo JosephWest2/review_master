@@ -618,6 +618,7 @@ impl Location {
         Ok(Anchor {
             summary,
             quote,
+            source: None,
             data: serde_json::to_value(self)?,
         })
     }
@@ -646,6 +647,7 @@ impl Operation<'_> {
             return Ok(Anchor {
                 summary: "Review".into(),
                 quote: None,
+                source: None,
                 data,
             });
         }
@@ -660,7 +662,7 @@ impl Operation<'_> {
         let (a, b) = view.entries(&target.path);
         let base = loc.side.as_deref() == Some("base");
         let entry = (if base { a } else { b }).context("missing anchor side")?;
-        loc.path = target.path;
+        loc.path.clone_from(&target.path);
         let quote = if loc.lines.is_some() {
             let contents = self.blobs.get(&entry.id).context("missing anchor source")?;
             let bytes = loc.selected(contents).context("invalid anchor columns")?;
@@ -671,6 +673,26 @@ impl Operation<'_> {
             None
         };
         let mut anchor = loc.anchor(quote)?;
+        // Use the saved side that supplied the quote. A renamed file has
+        // one display path, but a different source path on the base.
+        if anchor.quote.is_some() {
+            let mut source = anchor.data.clone();
+            let path = view.canonical(&target.path);
+            let (snapshot, path, side) = if base {
+                (
+                    view.base.context("missing base")?,
+                    view.base_path(path),
+                    "base",
+                )
+            } else {
+                (view.at, path, "head")
+            };
+            source["path"] = json!(path);
+            source["side"] = json!(side);
+            source["commit"] = json!(snapshot.commit());
+            source["content_id"] = json!(entry.id);
+            anchor.source = Some(source);
+        }
         if let Some(id) = revision.and_then(|r| r.payload.get("exploration_id")) {
             anchor.data["content_id"] = json!(entry.id);
             anchor.data["exploration_id"] = id.clone();
