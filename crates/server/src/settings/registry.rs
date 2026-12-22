@@ -302,6 +302,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         ),
         (
+            "viewer.diff_signs",
+            true,
+            "Show + and − beside added and deleted lines in comparisons.",
+            "global",
+            false,
+        ),
+        (
             "viewer.code_ligatures",
             true,
             "Use programming ligatures and arrows when the code font supports them.",
@@ -360,6 +367,30 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    for (key, default, description) in [
+        (
+            "viewer.added_color",
+            "Green",
+            "Color for added lines and words in comparisons.",
+        ),
+        (
+            "viewer.deleted_color",
+            "Red",
+            "Color for deleted lines and words in comparisons.",
+        ),
+    ] {
+        add(
+            key,
+            "string",
+            json!(default),
+            json!(["Green", "Red", "Blue", "Amber"]),
+            description,
+            "diff colours highlights appearance",
+            "global",
+            false,
+            false,
+        );
+    }
     add(
         "viewer.color_scheme",
         "string",
