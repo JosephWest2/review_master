@@ -2323,11 +2323,133 @@ fn import_limits_skip_a_large_saved_source_and_verify_the_rest() -> Result<()> {
     assert_eq!(result["skipped"], 1);
     assert_eq!(
         result["skipped_files"][0],
-        "a.go: 4 bytes exceed git.diff_bytes=3. Left to the parser."
+        "a.go: 4 bytes exceed git.diff_bytes=3. Too large for navigation. Definitions open at the top of this file."
     );
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
     assert!(!db.covers("a.go"));
     assert!(db.covers("b.go"));
     assert_eq!(db.report(), Some(result));
+    Ok(())
+}
+
+#[test]
+fn skipped_scip_source_keeps_overloads_in_the_definition_list() -> Result<()> {
+    let key = "test npm app 1.0 choose().";
+    let number = "declare function choose(n: number): number;\n";
+    let string = "declare function choose(s: string): string;\n";
+    for extra in [0, 161_320] {
+        let large = format!("{number}{}", "// generated\n".repeat(extra));
+        let f = Fixture::new(&[
+            ("main.ts", "choose(1);"),
+            ("overloads.d.ts", string),
+            ("generated.d.ts", &large),
+        ]);
+        let report = f.attach(&[
+            doc("main.ts", vec![record(key, false, &[0, 0, 6])]),
+            doc("overloads.d.ts", vec![record(key, true, &[0, 17, 23])]),
+            doc("generated.d.ts", vec![record(key, true, &[0, 17, 23])]),
+        ])?;
+        assert_eq!(report["skipped"], usize::from(extra > 0));
+        let db = f.open();
+        let file = db.file("main.ts", None)?;
+        for answer in [
+            file.lookup(1, 1, false, 0).unwrap().1,
+            file.links().next().unwrap().answer,
+        ] {
+            assert!(
+                matches!(answer, Answer::Matches { .. }),
+                "wrong jump: {answer:?}"
+            );
+            let Answer::Matches {
+                targets, truncated, ..
+            } = answer
+            else {
+                unreachable!()
+            };
+            assert!(!truncated);
+            assert_eq!(targets.len(), 2);
+            assert_eq!(targets[0].path, "generated.d.ts");
+            assert_eq!(
+                targets[0].signature.unwrap().contains("too large"),
+                extra > 0
+            );
+            assert_eq!(targets[1].path, "overloads.d.ts");
+            assert_eq!(targets[1].signature, Some(string.trim()));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn skipped_scip_source_marks_other_indexes_even_past_a_full_page() -> Result<()> {
+    let mut f = Fixture::new(&[
+        ("a.ts", "x"),
+        ("b.ts", &"x\n".repeat(66)),
+        ("c.ts", &"x".repeat(133)),
+    ]);
+    f.reader = f.reader.with_budgets(rvw_git::Budgets {
+        diff_bytes: 132,
+        ..Default::default()
+    });
+    let key = "test npm sample 1.0 x.";
+    let source = doc(
+        "b.ts",
+        (0..66).map(|i| record(key, i == 0, &[i, 0, 1])).collect(),
+    );
+    f.export(&[source], Some("scip-typescript"))?;
+    let old = f.open();
+    let other = doc("a.ts", vec![record("local 0", true, &[0, 0, 1])]);
+    let omitted = doc(
+        "c.ts",
+        vec![
+            record("", false, &[0, 0, 1]),
+            record("local 0", true, &[0, 0, 1]),
+            record(key, false, &[123, 456, 789]),
+        ],
+    );
+    let report = f.export(&[other, omitted], Some("scip-go"))?;
+    assert_eq!(report["occurrences"], 1);
+    assert_eq!(report["documents"], 1);
+    let dbs = Database::all(f.dir.path(), "project", &f.snapshot, None);
+    let other = dbs.iter().find(|d| d.covers("a.ts")).unwrap();
+    let both = [&old, other];
+    let file = File::at(&both, "b.ts", None).unwrap();
+    for offset in [0, 64] {
+        let (_, _, count, incomplete) = file.page(1, 1, true, offset).unwrap();
+        assert_eq!(count, if offset == 0 { 65 } else { 66 });
+        assert!(incomplete);
+    }
+    let (_, _, _, incomplete) = File::at(&both, "a.ts", None)
+        .unwrap()
+        .page(1, 1, true, 0)
+        .unwrap();
+    assert!(!incomplete);
+    assert!(File::at(&both, "c.ts", None).is_none());
+    Ok(())
+}
+
+#[test]
+fn skipped_scip_source_legacy_files_preserve_precise_signatures() -> Result<()> {
+    let f = Fixture::new(&[("a.ts", "let a = 0;")]);
+    let mut d = doc("a.ts", vec![record("local 0", true, &[0, 4, 5])]);
+    d.symbols.push(wire::Symbol {
+        symbol: "local 0".into(),
+        signature: Some(wire::Signature {
+            text: "let a: number".into(),
+        }),
+        ..Default::default()
+    });
+    f.attach(&[d])?;
+    let p = f.open().path;
+    Connection::open(p)?
+        .execute_batch("ALTER TABLE files DROP COLUMN skipped; DROP INDEX missing;")?;
+    let db = f.open();
+    assert!(db.covers("a.ts"));
+    let file = db.file("a.ts", None)?;
+    let (_, Answer::Jump { target, .. }) = file.lookup(1, 5, false, 0).unwrap() else {
+        panic!()
+    };
+    assert_eq!(target.signature, Some("let a: number"));
+    assert!(!file.page(1, 5, true, 0).unwrap().3);
     Ok(())
 }

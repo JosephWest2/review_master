@@ -344,9 +344,12 @@ The result names the first limit exceeded and the value reached. Raise that sett
 to its maximum or export a narrower project. Symbols count both descriptions (including
 external ones) and distinct identities, each against the same limit.
 
-The parser handles files missing from the snapshot, files that disagree with the saved
-text and files over the reader's `git.diff_bytes` limit. The result counts skipped files
-and gives up to ten paths with reasons. At least one usable name must remain.
+The result counts skipped files and gives up to ten paths with reasons. Files missing
+from the snapshot or disagreeing with saved text lose precise navigation. Files over
+`git.diff_bytes` have no navigation inside them. The parser also skips files over 1 MiB.
+Definitions in oversized files open at the top with a size notice in the signature.
+They remain choices alongside other definitions. *Where used* shows *Index incomplete*
+for names with sites in those files. At least one usable name must remain.
 
 Fixed safeguards limit a record to 16 MiB and the direct entries in each document's
 symbol and occurrence vectors to 32 MiB. Path storage is limited to 16 MiB and cumulative

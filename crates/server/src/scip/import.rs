@@ -232,7 +232,7 @@ impl Import {
             self.describe(sym, false)?;
         }
         conn.execute(
-            "INSERT INTO files VALUES(?1,?2)",
+            "INSERT INTO files(id,path) VALUES(?1,?2)",
             params![id, doc.relative_path],
         )?;
         let mut lines = conn.prepare_cached("INSERT OR IGNORE INTO excerpts VALUES(?1,?2,?3)")?;
@@ -408,11 +408,12 @@ pub(super) fn compile(
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-4096;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
         CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
-        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
+        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0);
         CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
+        CREATE INDEX missing ON sites(sym) WHERE line=0;
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
     let transaction = conn.transaction()?;
     let mut import = Import {
@@ -449,8 +450,22 @@ pub(super) fn compile(
         for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
             // The reader returns None for saved regular blobs over its read limit.
             let Some(bytes) = bytes else {
+                // Line zero records presence only. No excerpt, so it cannot appear
+                // in a use list. Never trust coordinates in a blob we cannot read.
+                transaction.execute("INSERT INTO files VALUES(?,?,1)", params![id, name])?;
+                let mut mark = transaction.prepare(
+                    "INSERT INTO sites VALUES(?,0,1,1,?,?,NULL,NULL)
+                    ON CONFLICT DO UPDATE SET def=max(def,excluded.def)",
+                )?;
+                for raw in wire::Document::decode(record)?.occurrences {
+                    let site = wire::Occurrence::decode(raw)?;
+                    if !site.symbol.is_empty() && !site.symbol.starts_with("local ") {
+                        mark.execute(params![id, import.intern(site.symbol)?, site.roles & 1])?;
+                    }
+                }
+                id += 1;
                 skipped.push(format!(
-                    "{name}: {size} bytes exceed git.diff_bytes={}. Left to the parser.",
+                    "{name}: {size} bytes exceed git.diff_bytes={}. Too large for navigation. Definitions open at the top of this file.",
                     reader.budgets().diff_bytes
                 ));
                 continue;
@@ -535,7 +550,9 @@ pub(super) fn compile(
         SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word)",
     )?;
     let occurrences: usize =
-        transaction.query_row("SELECT count(*) FROM sites", [], |row| row.get(0))?;
+        transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {
+            row.get(0)
+        })?;
     if let (0, Some(first)) = (occurrences, skipped.first()) {
         anyhow::bail!("No SCIP document matches this snapshot. The first: {first}");
     }

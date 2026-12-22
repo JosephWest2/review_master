@@ -231,7 +231,7 @@ pub(crate) struct Database {
     extra: Option<HashMap<String, String>>,
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
-    paths: Vec<(String, bool)>,
+    paths: Vec<(String, bool, bool)>,
 }
 
 // An open file can be read repeatedly as the parser catches up or a
@@ -328,13 +328,14 @@ impl Database {
             "legacy".to_owned()
         };
         let paths = conn
-            .prepare("SELECT path FROM files ORDER BY id")
+            .prepare("SELECT * FROM files ORDER BY id")
             .ok()?
             .query_map([], |row| {
-                let name: String = row.get(0)?;
+                let name: String = row.get("path")?;
                 let changed =
                     other.is_some_and(|b| b.files().get(&name) != snapshot.files().get(&name));
-                Ok((name, changed))
+                // Older attachments have no skipped column.
+                Ok((name, changed, row.get("skipped").unwrap_or(false)))
             })
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -402,8 +403,8 @@ impl Database {
     /// only come from the parser.
     pub(crate) fn covers(&self, path: &str) -> bool {
         self.paths
-            .binary_search_by(|(p, _)| p.as_str().cmp(path))
-            .is_ok()
+            .binary_search_by(|(p, ..)| p.as_str().cmp(path))
+            .is_ok_and(|i| !self.paths[i].2)
     }
 
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
@@ -514,8 +515,12 @@ impl ReaderState {
                     .collect::<rusqlite::Result<_>>()?;
                 // A symbol-wide signature cannot distinguish overloads. For
                 // a list, show the individual lines from the saved files.
-                if definitions.len() > 1 {
-                    for d in definitions.iter_mut().take(LIMIT) {
+                let multiple = definitions.len() > 1;
+                for d in definitions.iter_mut().take(LIMIT) {
+                    if d.span.line == 0 {
+                        d.span.line = 1;
+                        d.declaration = Some("Defined in this file · too large to index".into());
+                    } else if multiple {
                         d.declaration = Some(
                             declaration
                                 .query_row(params![d.file, d.span.line], |row| {
@@ -541,7 +546,7 @@ impl ReaderState {
 
 impl Database {
     fn location(&self, (id, span): (usize, Span)) -> Location<'_> {
-        let (path, changed) = &self.paths[id];
+        let (path, changed, _) = &self.paths[id];
         Location {
             path,
             span,
@@ -583,7 +588,7 @@ impl<'db> File<'db> {
             [place] => Some(Answer::Jump {
                 badge: Badge::Scip,
                 target: Location {
-                    signature,
+                    signature: place.declaration.as_deref().or(signature),
                     documentation,
                     container: info.owner.as_deref(),
                     ..self.db.location((place.file, place.span))
@@ -651,7 +656,7 @@ impl<'db> File<'db> {
 
     // Numeric IDs are private to one export. Only a full global SCIP symbol
     // can link uses in another. Old exports and local symbols stand alone.
-    fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize)> {
+    fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
         let key: Option<String> = self
             .db
             .reader
@@ -665,6 +670,7 @@ impl<'db> File<'db> {
             .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
         let mut targets = vec![];
         let mut count = 0;
+        let mut incomplete = false;
         for db in std::iter::once(self.db).chain(
             self.indexes
                 .iter()
@@ -685,11 +691,16 @@ impl<'db> File<'db> {
                 };
                 id
             };
+            let missing = "SELECT 1 FROM sites WHERE sym=? AND line=0";
+            let mut check = reader.conn.prepare_cached(missing).ok()?;
+            incomplete |= check.exists([id]).ok()?;
             let mut query=reader.conn.prepare_cached(
                 "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
                 WHERE sym=?1 ORDER BY def DESC,file,line,col").ok()?;
             let mut rows = query.query([id]).ok()?;
-            while let Some(row) = rows.next().ok()? {
+            while targets.len() <= LIMIT
+                && let Some(row) = rows.next().ok()?
+            {
                 let file: usize = row.get(3).ok()?;
                 if self.indexes.len() > 1 && owner(self.indexes, &db.paths[file].0).is_none() {
                     continue;
@@ -701,13 +712,10 @@ impl<'db> File<'db> {
                         excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
                         ..db.location((file, span(row).ok()?))
                     });
-                    if targets.len() > LIMIT {
-                        return Some((targets, count));
-                    }
                 }
             }
         }
-        Some((targets, count))
+        Some((targets, count, incomplete))
     }
 
     #[cfg(test)]
@@ -719,7 +727,7 @@ impl<'db> File<'db> {
         offset: usize,
     ) -> Option<(Span, Answer<'_>)> {
         self.page(line, column, uses, offset)
-            .map(|(span, answer, _)| (span, answer))
+            .map(|(span, answer, _, _)| (span, answer))
     }
 
     pub(crate) fn page(
@@ -728,15 +736,15 @@ impl<'db> File<'db> {
         column: u32,
         uses: bool,
         offset: usize,
-    ) -> Option<(Span, Answer<'_>, usize)> {
+    ) -> Option<(Span, Answer<'_>, usize, bool)> {
         let site = self.site(line, column)?;
         if !uses {
-            return Some((site.span, self.definition(site)?, 0));
+            return Some((site.span, self.definition(site)?, 0, false));
         }
         // An unverified local id without a definition or documentation
         // does not own the name in the hover stream or the uses list.
         self.definition(site)?;
-        let (mut targets, exact) = self.uses(site, offset)?;
+        let (mut targets, exact, incomplete) = self.uses(site, offset)?;
         let truncated = targets.len() > LIMIT;
         targets.truncate(LIMIT);
         Some((
@@ -747,6 +755,7 @@ impl<'db> File<'db> {
                 truncated,
             },
             exact,
+            incomplete,
         ))
     }
 }

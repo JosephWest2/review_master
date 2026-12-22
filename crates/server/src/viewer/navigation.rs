@@ -281,7 +281,7 @@ impl Subject {
                 "answer": answer,
             }))
         };
-        if let Some((span, mut answer, exact)) = semantic
+        if let Some((span, mut answer, exact, incomplete)) = semantic
             .as_ref()
             .and_then(|file| file.page(line, column, uses, req.offset))
         {
@@ -325,7 +325,7 @@ impl Subject {
             return json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
-                "incomplete": pending || unchecked,
+                "incomplete": pending || unchecked || incomplete,
                 "columns": span.columns,
                 "answer": answer,
             }));
