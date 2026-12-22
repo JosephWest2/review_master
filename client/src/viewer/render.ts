@@ -65,7 +65,16 @@ export function renderCode(
   options: Options,
 ): Viewer {
   const { total } = page;
-  const split = page.comparison && rows.input.layout === "split";
+  const split =
+    page.comparison &&
+    rows.input.layout === "split" &&
+    page.base.lines > 0 &&
+    page.head.lines > 0;
+  const rowLayout = split
+    ? "split"
+    : page.comparison && rows.input.layout === "unified"
+      ? "unified"
+      : "single";
   const { wrap } = options;
   const controller = new AbortController();
   const { signal } = controller;
@@ -587,7 +596,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, page, split);
+        node = paintRow(row, i, total, rowLayout);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));

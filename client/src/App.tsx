@@ -112,6 +112,7 @@ export function App() {
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
+  const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
   const [changes, setChanges] = createSignal(false);
   const [wrap, setWrap] = createSignal(
@@ -181,7 +182,12 @@ export function App() {
       painted() !== snapshot(),
   );
   const layout = () => ({
-    layout: split() ? ("split" as const) : ("unified" as const),
+    layout:
+      compared() && newOnly()
+        ? ("new" as const)
+        : split()
+          ? ("split" as const)
+          : ("unified" as const),
     changes_only: compared() && changes(),
   });
   const input = createMemo(() => {
@@ -359,6 +365,7 @@ export function App() {
       badge: atDestination ? arrival()?.badge : undefined,
       changes: changes(),
       split: split(),
+      newOnly: newOnly(),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -391,6 +398,7 @@ export function App() {
       setDocumentMode(false);
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
+      if (next.newOnly !== undefined) setNewOnly(next.newOnly);
       setPlace(next);
     });
     remember(next, initial);
@@ -400,6 +408,12 @@ export function App() {
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
+  }
+  function showLayout(splitView: boolean) {
+    preserve(() => {
+      setNewOnly(false);
+      setSplit(splitView);
+    });
   }
   function preserve(action: () => void) {
     const here = place();
@@ -547,6 +561,7 @@ export function App() {
               badge: route.badge,
               changes: route.changes,
               split: route.split,
+              newOnly: route.newOnly,
             }
           : target
             ? itemPlace(snapshot, target)
@@ -571,10 +586,12 @@ export function App() {
         document.activeElement?.classList.contains("code") === true;
       batch(() => {
         if (layoutSetting) {
+          setNewOnly(layoutSetting === "new");
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
         }
         if (next.changes !== undefined) setChanges(next.changes);
+        if (next.newOnly !== undefined) setNewOnly(next.newOnly);
         if (next.split !== undefined) setSplit(next.split);
         setShot(exploration);
         setPending();
@@ -761,6 +778,7 @@ export function App() {
       target,
       position,
       split: split(),
+      newOnly: side === "head" && newOnly(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
@@ -817,6 +835,7 @@ export function App() {
     path,
     viewer,
     compared,
+    newOnly,
     locations,
     () => {
       setRendered(false);
@@ -835,7 +854,10 @@ export function App() {
     async ({ snapshot: shot, seq }, target) => {
       if (target) {
         setChanges(false);
-        await open({ ...shot, target }, { show: seq });
+        await open(
+          { ...shot, target, newOnly: target.base_lines ? false : undefined },
+          { show: seq },
+        );
       } else {
         lastScope = scope();
         lastComparison = compared() ? snapshot() : undefined;
@@ -1005,7 +1027,13 @@ export function App() {
       {
         name: "Toggle split",
         key: "s",
-        run: () => preserve(() => setSplit(!split())),
+        run: () => showLayout(newOnly() || !split()),
+        enabled: compareOn,
+      },
+      {
+        name: "Toggle new side only",
+        key: "u",
+        run: () => preserve(() => setNewOnly(!newOnly())),
         enabled: compareOn,
       },
       {
@@ -1408,24 +1436,41 @@ export function App() {
                     <div class="segment">
                       <button
                         type="button"
-                        aria-pressed={!split()}
-                        onClick={() => preserve(() => setSplit(false))}
+                        aria-pressed={!newOnly() && !split()}
+                        onClick={() => showLayout(false)}
                       >
                         Unified
                       </button>
                       <button
                         type="button"
-                        aria-pressed={split()}
-                        onClick={() => preserve(() => setSplit(true))}
+                        aria-pressed={!newOnly() && split()}
+                        onClick={() => showLayout(true)}
                       >
                         Split
                       </button>
                       <button
                         type="button"
-                        aria-pressed={changes()}
-                        onClick={() => preserve(() => setChanges(!changes()))}
+                        aria-pressed={newOnly()}
+                        title="New only (u)"
+                        onClick={() => preserve(() => setNewOnly(true))}
                       >
-                        {changes() ? "Whole file" : "Changes only"}
+                        New only
+                      </button>
+                    </div>
+                    <div class="segment">
+                      <button
+                        type="button"
+                        aria-pressed={!changes()}
+                        onClick={() => preserve(() => setChanges(false))}
+                      >
+                        Whole file
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={changes()}
+                        onClick={() => preserve(() => setChanges(true))}
+                      >
+                        Changes only
                       </button>
                     </div>
                   </Show>
@@ -1625,7 +1670,7 @@ export function App() {
                         });
                     }}
                   >
-                    <Show when={viewer()?.rows.page?.base.lines}>
+                    <Show when={!newOnly() && viewer()?.rows.page?.base.lines}>
                       <select name="side" aria-label="Line side">
                         <Show when={viewer()?.rows.page?.head.lines}>
                           <option value="head" selected>

@@ -5,6 +5,47 @@ import { join } from "node:path";
 import { point } from "./navigation.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
+async function diffViews(page) {
+  const code = page.locator(".code");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const pressed = async (name) =>
+    assert.equal(await button(name).getAttribute("aria-pressed"), "true");
+  const file = async (path) => {
+    await page.locator(`.file[data-path="${path}"]`).click();
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+  };
+  await file("extra");
+  await pressed("New only");
+  await pressed("Whole file");
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".source").count(), 16);
+  assert.equal(await code.locator('[data-side="base"]').count(), 0);
+  await button("Changes only").click();
+  await pressed("Changes only");
+  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 8);
+  await button("Whole file").click();
+  await button("Split").click();
+  await code.locator(".base .word").first().waitFor();
+  await button("New only").click();
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".base").count(), 0);
+  await page.keyboard.press("u");
+  await code.locator(".base .word").first().waitFor();
+  await pressed("Split");
+  for (const [path, side] of [
+    ["retired", "base"],
+    ["src/rows.txt", "head"],
+  ]) {
+    await file(path);
+    await pressed("Split");
+    const cell = code.locator(`.${side}`).first();
+    assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
+    assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
+  }
+  await page.locator('[data-item="jump"] .itemLink').click();
+  await page.locator(".code.split .base.range").first().waitFor();
+}
+
 // Exercise the same packaged font files and preferences in both readers.
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
@@ -732,12 +773,12 @@ Count all three.`,
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
-  await button("Whole file").waitFor();
+  assert.equal(await button("Changes only").getAttribute("aria-pressed"), "true");
   await find(".code:focus .head .source").first().click();
   await press("Control+a");
   await copied(extra);
   await press("z");
-  await button("Changes only").waitFor();
+  assert.equal(await button("Whole file").getAttribute("aria-pressed"), "true");
   assert.equal(await find(".item").count(), 3);
   await button("Clear").click();
   await find('.file[data-path="keep"]').waitFor();
@@ -954,6 +995,13 @@ Count all three.`,
     mode: "non_blocking",
     items: [{ id: "jump", path: "src/compare.txt", base_lines: [[400, 400]] }],
   });
+  run(rvw, ["config", "set", "--repo", ".", "viewer.default_layout=new"]);
+  try {
+    await page.goto(comparison.url);
+    await diffViews(page);
+  } finally {
+    run(rvw, ["config", "unset", "--repo", ".", "viewer.default_layout"]);
+  }
   // The middle deletion precedes its replacement. Jump from the deletion to
   // an unloaded addition or vice versa, then copy before the anchor arrives.
   for (const [split, keys, expected] of [

@@ -53,18 +53,23 @@ export function highlight(
     if (word && word[1] < column) w++;
   }
 }
-export function paintRow(row: Row, index: number, page: Page, split: boolean) {
+export function paintRow(
+  row: Row,
+  index: number,
+  total: number,
+  layout: "unified" | "split" | "single",
+) {
   const line = element("div", "row");
   line.id = `row-${index}`;
   line.role = "option";
   line.ariaPosInSet = String(index + 1);
-  line.ariaSetSize = String(page.total);
+  line.ariaSetSize = String(total);
   line.dataset.row = String(index);
   const labels: string[] = [];
   function cell(side: Side) {
     const c = row[side];
     const changed = row.changed && c;
-    const range = c?.selected || (!split && row.base?.selected);
+    const range = c?.selected || (layout === "unified" && row.base?.selected);
     const box = element(
       "div",
       `cell ${changed ? side : ""}${range ? " range" : ""}`,
@@ -74,8 +79,7 @@ export function paintRow(row: Row, index: number, page: Page, split: boolean) {
     if (!c) return;
     const number = (value: Cell | null) =>
       element("span", "number", value ? String(value.line) : "");
-    if (page.comparison && !split)
-      box.append(number(row.base), number(row.head));
+    if (layout === "unified") box.append(number(row.base), number(row.head));
     else box.append(number(c));
     const source = element("code", "source");
     highlight(source, c.text, c.tokens, c.words);
@@ -87,7 +91,7 @@ export function paintRow(row: Row, index: number, page: Page, split: boolean) {
       `${side} line ${c.line}${changed ? (side === "head" ? ", added" : ", removed") : ""}, ${c.text || "blank"}`,
     );
   }
-  if (split) {
+  if (layout === "split") {
     cell("base");
     cell("head");
   } else cell(row.head ? "head" : "base");

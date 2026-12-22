@@ -371,7 +371,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "viewer.default_layout",
         "string",
         json!("unified"),
-        json!(["unified", "changes_only", "split"]),
+        json!(["unified", "changes_only", "split", "new"]),
         "How a changed file opens.",
         "side by side diff view",
         BOTH,

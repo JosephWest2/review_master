@@ -976,15 +976,15 @@ export async function followExploration(page, { repo, review }) {
   await page.locator(".code .base").first().waitFor();
   await peek("base", 1);
   await press("z");
-  await page.getByRole("button", { name: "Whole file" }).waitFor();
+  await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
   await point(page, "math.compute", "compute", "base");
   await press("g");
   await page.locator('.code[aria-label="lib.ts"] .row.active[data-active=base]').waitFor();
   await page.goBack();
-  await page.getByRole("button", { name: "Whole file" }).waitFor();
+  await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
   await page.locator('.code[aria-label="main.ts"] .row.active[data-active=base]').waitFor();
   await press("z");
-  await page.getByRole("button", { name: "Changes only" }).waitFor();
+  await page.getByRole("button", { name: "Whole file", pressed: true }).waitFor();
   await press("d");
   await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
   await point(page, "math.compute", "compute");

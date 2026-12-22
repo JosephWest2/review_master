@@ -70,8 +70,11 @@ here get you started. Work that is decided but not built is in [planned.md](plan
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list.
-- A comparison shows the whole file with changes inline and changed words marked; it can also be
-  split, show changes only, or wrap. Reviews open in `viewer.default_layout`.
+- **Unified** shows changes inline. **Split** (`s`) puts the sides next to each other and gives
+  the full width to the side with text when the other is empty. **New only** (`u`) keeps the
+  new side with changes marked. Press `u` again to return. Set `viewer.default_layout` to
+  `new` to open comparisons this way.
+- Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
 - The strip on the right maps the file: green for changes, amber for requested ranges, and marks
   for comments and annotations. Click to jump, drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed

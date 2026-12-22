@@ -571,6 +571,10 @@ main {
   gap: 0;
   flex: none;
 }
+.segment button[aria-pressed="true"] {
+  background: var(--highlight);
+  box-shadow: inset 0 -2px var(--blue);
+}
 .segment button {
   padding: 0.22rem 0.7rem;
   border-radius: 0;

@@ -13,6 +13,7 @@ enum Layout {
     #[default]
     Unified,
     Split,
+    New,
 }
 
 #[derive(Deserialize)]
@@ -292,6 +293,13 @@ impl Cache {
             let mut flags = keep.into_iter();
             layout.retain(|_| flags.next().unwrap());
         }
+        // Keep context around deletions, then page and mark only visible head rows.
+        if matches!(req.layout, Layout::New) && file.comparison {
+            layout.retain_mut(|row| {
+                row.left = None;
+                row.right.is_some()
+            });
+        }
         let total = layout.len();
         let selected = |r: &SplitRow| {
             (
@@ -353,7 +361,7 @@ impl Cache {
         if file.comparison && base.lines > 0 && head.lines > 0 && rows.iter().any(|r| r.changed) {
             match req.layout {
                 Layout::Split => mark_words(&mut rows, &layout[offset..next]),
-                Layout::Unified => mark_words(&mut rows, &data.split()),
+                Layout::Unified | Layout::New => mark_words(&mut rows, &data.split()),
             }
         }
         let bytes = json(Page {
