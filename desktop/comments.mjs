@@ -874,6 +874,40 @@ export async function feedbackList(page, root, { agent }) {
     await source("function delay").waitFor();
     await press("Escape");
     await postOn("file", "Retry policy file");
+    // Choosing another thread must leave the original draft on its line.
+    const push = page.getByRole("checkbox", { name: "Push" });
+    for (const kind of ["comment", "push", "reply"]) {
+      const line = kind === "reply" ? "Math.min" : "function delay";
+      if (kind === "reply") {
+        await press("t");
+        await rows.nth(2).click();
+        await topic.filter({ hasText: "head line 4" }).waitFor();
+      } else {
+        await source(line).hover();
+        await press(kind === "push" ? "p" : "c");
+      }
+      const draft = `Unfinished ${kind}`;
+      await field.fill(draft);
+      for (const method of ["click", "Enter"]) {
+        await post.focus();
+        await press("t");
+        await list.waitFor();
+        if (method === "click") await rows.nth(1).click();
+        else {
+          await press("ArrowDown");
+          await press("Enter");
+        }
+        await page.locator(".reply").filter({ hasText: "Should this limit" }).waitFor();
+        await press("Escape");
+        await source(line).hover();
+        await press("c");
+        assert.equal(await field.inputValue(), draft);
+        if (kind !== "reply") assert.equal(await push.isChecked(), kind === "push");
+      }
+      if (kind === "push") await push.uncheck();
+      await field.fill("");
+      await press("Escape");
+    }
     await page.goto(review.items[1].url);
     await source("function twice").waitFor();
     await postOn("file", "Why was this helper removed?");

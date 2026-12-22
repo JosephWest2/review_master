@@ -218,7 +218,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **Feedback** (`t`) lists the discussions in this review or repository, oldest first.
   A push shows **Waiting** until an agent replies. The first published agent reply is the
   **Answer**, even if the thread stays open. The list updates as replies arrive.
-- Click a row or choose with ↑ and ↓ (or `j` and `k`) and press Enter. Esc returns focus.
+- Click a row or choose with ↑ and ↓ (or `j` and `k`) and press Enter. Opening another
+  discussion keeps your draft in this tab. Esc returns focus.
   **Moved** takes you to the new lines. **Outdated** shows the original quote when the
   lines no longer match. **Open original** takes you back to the saved snapshot when available.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*

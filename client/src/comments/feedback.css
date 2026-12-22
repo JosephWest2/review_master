@@ -171,6 +171,7 @@
   font-size: 1rem;
 }
 .feedbackMenu {
+  z-index: 5;
   bottom: 2.5rem;
   width: min(38rem, 96vw);
   left: min(15rem, max(2vw, 48vw - 19rem));
