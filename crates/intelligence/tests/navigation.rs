@@ -209,8 +209,85 @@ fn cpp_module_lookalikes_are_ordinary_declarations() {
 }
 
 #[test]
+fn cpp_only_module_files_suppress_directives() {
+    let source = "import A;\nint A(int);\nint run() { return A(); }";
+    for path in [
+        "test.cpp",
+        "test.cc",
+        "test.h",
+        "test.hpp",
+        "test.tcc",
+        "test.inl",
+        "test.cppm",
+    ] {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "A.cppm",
+            "export module A; export int A() { return 3; }",
+            false,
+        );
+        add(&mut index, path, source, false);
+        let Answer::Matches { targets, .. } = lookup(&index, path, source, "A") else {
+            panic!("{path}");
+        };
+        assert_eq!(targets.len(), 2, "{path}");
+        assert_eq!(
+            targets.iter().any(|t| t.path == path && t.span.line == 1),
+            path != "test.cppm"
+        );
+    }
+    for prefix in [
+        "#define module int\nint x;",
+        "#define import int\nint x;",
+        "int x; struct module {};",
+    ] {
+        let ty = if prefix.contains("import") {
+            "import"
+        } else {
+            "module"
+        };
+        for splice in ["", "\\  "] {
+            let source = format!("{prefix} int f() {{ {splice}\n{ty} x;\nreturn sizeof(x); }}");
+            let mut index = Index::default();
+            add(&mut index, "test.cpp", &source, false);
+            let local = source.lines().count() as u32 - 1;
+            assert!(
+                matches!(lookup(&index, "test.cpp", &source, "x"),
+                Answer::Jump { target, .. } if target.span.line == local),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cpp_module_symbols_depend_on_the_path() {
+    let mut index = Index::default();
+    let source = "import A;\nint f() { return A(); }";
+    add(&mut index, "M.cppm", source, false);
+    assert!(matches!(
+        index.links("M.cppm").last().unwrap().answer,
+        Answer::None
+    ));
+    let other = "int g() { return A(); }";
+    add(&mut index, "other.cpp", other, false);
+    assert!(matches!(
+        lookup(&index, "other.cpp", other, "A"),
+        Answer::None
+    ));
+    add(&mut index, "same.cpp", source, false);
+    assert!(
+        matches!(lookup(&index, "same.cpp", source, "A"), Answer::Jump { target, .. } if target.span.line == 1)
+    );
+    assert!(
+        matches!(lookup(&index, "other.cpp", other, "A"), Answer::Matches { targets, .. } if targets.len() == 1 && targets[0].path == "same.cpp")
+    );
+}
+
+#[test]
 fn cpp_module_directives_are_outside_ordinary_lookup() {
-    let path = "test.cpp";
+    let path = "test.cppm";
     let controls = [
         "int module = 1; int import = 3;\nint f(){ module = 2; return ::import + module; }",
         "int import(int x){return x;}\nint module(int x){return x;}\nint f(int x){return module(x) + import(x);}",
@@ -231,6 +308,10 @@ fn cpp_module_directives_are_outside_ordinary_lookup() {
         "module;\nexport module M;",
         "export module M;\nmodule :private;",
         "export module M [[vendor::tag]];",
+        "[[tag]] import A;",
+        "export [[tag]] import A;",
+        "export /* head */ module M;",
+        "import A [[tag]] [[X]];",
         "module X;",
         "export module M;\nimport A;",
         "export module M;\nimport :part;",

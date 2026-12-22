@@ -65,7 +65,6 @@ pub struct Span {
 // reference metadata doesn't add another machine word to every occurrence.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OccurrenceKind {
-    ModuleDirective,
     Definition,
     Reference,
     // A property key or import can still have a syntactic match in the
@@ -88,6 +87,7 @@ struct Occurrence {
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
     kind: OccurrenceKind,
+    directive: bool,
     qualified: bool,
 }
 
@@ -321,6 +321,7 @@ pub struct Symbols {
 // a name can belong to.
 #[derive(Default)]
 struct CppScopes {
+    directives: HashSet<Name>,
     // The qualifiers of each out-of-line function body, outermost first.
     bodies: Vec<(std::ops::Range<u32>, Name)>,
     // Each with the index of the namespace around it.
@@ -441,6 +442,7 @@ impl Symbols {
             + (self.containers.capacity() + self.cpp.bodies.capacity()) * 64
             + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
             + self.cpp.friends.capacity() * 8
+            + self.cpp.directives.capacity() * 24
             + self.cpp.calls.capacity() * 8
             + self.cpp.usings.capacity() * 48
             + self.cpp.angled.iter().map(|p| 16 + p.len()).sum::<usize>()
@@ -584,6 +586,7 @@ impl<'a> Identifier<'a> {
 }
 
 struct File {
+    cppm: bool,
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
@@ -888,6 +891,10 @@ impl Index {
                 .or_default()
                 .push(id);
         }
+        // Identical blobs can be indexed under both .cpp and .cppm paths.
+        let cppm = path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cppm"));
         for (name, defs) in &symbols.definitions {
             if symbols.grammar == Grammar::CSharp {
                 for (j, d) in defs.iter().enumerate().filter(|(_, d)| !d.local) {
@@ -908,7 +915,10 @@ impl Index {
             {
                 self.js_instance_properties.insert(Some(name.clone()));
             }
-            if defs.iter().any(|d| !d.local) {
+            if defs
+                .iter()
+                .any(|d| !(d.local || cppm && symbols.names[d.pos as usize].directive))
+            {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))
                     .or_default()
@@ -917,10 +927,11 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in
-            symbols.names.iter().enumerate().filter(|(_, n)| {
-                matches!(n.kind, OccurrenceKind::Reference | OccurrenceKind::Other)
-            })
+        for (i, n) in symbols
+            .names
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.kind != OccurrenceKind::Definition && !(cppm && n.directive))
         {
             self.references
                 .entry(n.name.clone())
@@ -938,6 +949,7 @@ impl Index {
         }
         let scopes = resolve::Scopes::new(&symbols);
         self.files.push(File {
+            cppm,
             path,
             symbols,
             changed,

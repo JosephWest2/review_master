@@ -184,6 +184,7 @@ impl Index {
             role: Role::Type,
             receiver: None,
             kind: OccurrenceKind::Reference,
+            directive: false,
             qualified: false,
         };
         let (path, span) = match self.resolve(f, &first, Expansion::Names) {

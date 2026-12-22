@@ -423,11 +423,7 @@ impl Grammar {
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
-        let mut directives = (self == Grammar::Cpp)
-            .then(|| cpp_directives(source))
-            .into_iter()
-            .flatten()
-            .peekable();
+        let mut directive_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
@@ -519,6 +515,15 @@ impl Grammar {
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
+            }
+            if self == Grammar::Cpp
+                && matches!(
+                    kind,
+                    "declaration" | "labeled_statement" | "expression_statement"
+                )
+                && cpp_directive(node, source)
+            {
+                directive_end = node.end_byte();
             }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
@@ -672,6 +677,7 @@ impl Grammar {
                         role: Role::Read,
                         receiver: None,
                         kind: OccurrenceKind::Reference,
+                        directive: node.start_byte() < directive_end,
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
@@ -709,13 +715,10 @@ impl Grammar {
                     {
                         out.js_this.insert(n.byte, receiver);
                     }
-                    let at = node.start_byte();
-                    while directives.peek().is_some_and(|m| m.end() <= at) {
-                        directives.next();
+                    if n.directive {
+                        out.cpp.directives.insert(n.name.clone());
                     }
-                    if directives.peek().is_some_and(|m| m.start() <= at) {
-                        n.kind = OccurrenceKind::ModuleDirective;
-                    } else if let Some(mut def) = site.binding(
+                    if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
                         &mut out,
@@ -2006,28 +2009,15 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
-/// The C++ grammar recovers module directives as declarations, labels or
-/// expressions. Match the entire directive independently of those boundaries.
-fn cpp_directives(source: &str) -> impl Iterator<Item = regex::Match<'_>> {
-    use std::sync::LazyLock;
-    static DIRECTIVE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let gap = r"(?:[ \t\r]|\\\r?\n|/\*(?:[^*]|\*+[^*/])*\*+/)*";
-        let id = r"[_\p{XID_Start}][_\p{XID_Continue}]*";
-        let name = format!(r"{id}(?:{gap}\.{gap}{id})*");
-        let partition = format!(r":{gap}{name}");
-        let header = r#"(?:<[^>\n]+>|"[^"\n]+")"#;
-        let module = format!(r"module\b{gap}{name}(?:{gap}{partition})?");
-        let import = format!(r"import\b{gap}(?:{name}|{partition}|{header})");
-        let attrs = r#"\[\[(?:[^\]";]|\][^\]]|"[^"]*")*\]\]"#;
-        regex::Regex::new(&format!(
-            r"(?m)^{gap}(?:module\b{gap}(?::{gap}private{gap})?;|(?:export\b{gap})?(?:{module}|{import}){gap}(?:{attrs}{gap})*;)"
-        )).unwrap()
-    });
-    DIRECTIVE.find_iter(source).filter(|m| {
-        // A physical line continued from ordinary code cannot start a directive.
-        let prefix = &source[..m.start()];
-        !prefix.ends_with("\\\n") && !prefix.ends_with("\\\r\n")
-    })
+/// The grammar can wrap the keyword in an ERROR or a declarator.
+/// Read the first token after export and attributes in the parsed statement.
+fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
+    while let Some(first) = node.children(&mut node.walk()).find(|c| {
+        !matches!(c.kind(), "comment" | "attribute_declaration") && &src[c.byte_range()] != "export"
+    }) {
+        node = first;
+    }
+    matches!(&src[node.byte_range()], "module" | "import")
 }
 
 fn is_name(k: &str) -> bool {
