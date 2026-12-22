@@ -347,7 +347,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.equal(result.tool, "example");
   };
   const card = page.locator(".signature");
-  const attached = page.locator("footer").filter({ hasText: /\bSCIP\b/ });
+  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
   const press = (key) => page.keyboard.press(key);
   const requests = [];
   const watch = (req) => {
