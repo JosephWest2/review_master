@@ -35,6 +35,12 @@ pub(super) fn binding(name: &str) -> &str {
         .map_or(name, |(root, _)| root.trim_end())
 }
 
+/// `binding(alias) == name`, without splitting every import of a file for
+/// each name in it.
+pub(super) fn binds(alias: &str, name: &str) -> bool {
+    alias.starts_with(name) && binding(alias) == name
+}
+
 impl File {
     pub(super) fn class_lookup(&self, n: &Occurrence, name: &str) -> ClassLookup {
         let mut lookup = ClassLookup::default();
@@ -43,10 +49,10 @@ impl File {
         }
         let here = |class: ClassBinding| class.depth == n.python_class;
         lookup.local = self
-            .named(name)
+            .named_at(name, n.byte)
             .any(|d| d.class.is_some_and(here) && d.scope.contains(&n.byte))
             || self.symbols.imports.iter().any(|i| {
-                binding(&i.alias) == name && i.class.is_some_and(here) && i.scope.contains(&n.byte)
+                binds(&i.alias, name) && i.class.is_some_and(here) && i.scope.contains(&n.byte)
             });
         for deletion in self.symbols.class_deletions.get(name).into_iter().flatten() {
             if !here(deletion.class) || !deletion.scope.contains(&n.byte) {
@@ -81,7 +87,7 @@ impl ClassLookup {
             .symbols
             .imports
             .iter()
-            .filter(move |i| binding(&i.alias) == root && self.import_visible(i, n));
+            .filter(move |i| binds(&i.alias, root) && self.import_visible(i, n));
         let inner = imports.clone().min_by_key(|i| i.scope.len())?;
         if bound.is_some_and(|d| d.scope.len() <= inner.scope.len()) {
             return None;
