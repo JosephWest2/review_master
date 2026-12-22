@@ -120,6 +120,7 @@ export function Code(props: {
   display: (display?: Display) => void;
   fail: (error: unknown) => void;
   ready: () => void;
+  landed: () => void;
   follow: (action: NameAction) => void;
   moved: () => void;
   beginJump: () => () => void;
@@ -405,6 +406,9 @@ export function Code(props: {
           setMessage(String(error));
           props.ready();
         }
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) props.landed();
       });
   });
   return (

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
 import { selectionFiles } from "./selections.mjs";
@@ -738,5 +738,124 @@ async function zoomBackBeforeNextFrame(page, zoom) {
     await zoom("-", 1);
   } finally {
     await page.evaluate(() => window.releaseFrames());
+  }
+}
+
+// The same list in the installed reader and a paired browser.
+export async function feedbackList(page, root, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = "backoff.js";
+  const file = join(repo, path);
+  const code = [
+    "export function delay(attempt) {",
+    "  const initial = 500;",
+    "  const ceiling = 30000;",
+    "  return Math.min(ceiling, initial * 2 ** attempt);",
+    "}",
+  ].join("\n");
+  writeFileSync(file, code);
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    base: "HEAD",
+    title: "Cap retry delays",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  const press = (key) => page.keyboard.press(key);
+  const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
+  const list = page.getByRole("listbox", { name: "Feedback" });
+  const rows = list.getByRole("option");
+  const field = page.locator(".blurb textarea");
+  const topic = page.locator(".blurbTitle");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const send = async (text, body, key) => {
+    await source(text).hover();
+    await press(key);
+    await field.fill(body);
+    await field.press("Control+Enter");
+    if (key === "p") {
+      await page.getByText("You · Push").waitFor();
+      await press("Escape");
+    }
+    await field.waitFor({ state: "detached" });
+  };
+  try {
+    await page.goto(url);
+    await source("function delay").waitFor();
+    await page.locator(".code").focus();
+    await press("t");
+    await list.waitFor();
+    await press("Escape");
+    assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+    await page.locator(".feedbackButton").click();
+    await page.getByLabel("Hold until I publish").click();
+    await page.locator(".feedbackButton").filter({ hasText: "Holding" }).waitFor();
+    await press("Escape");
+    await send("initial =", "Name this value in milliseconds.", "c");
+    await send("ceiling =", "Should this limit be configurable?", "p");
+    await send("Math.min", "How long is the first retry delayed?", "p");
+    await press("t");
+    await rows.nth(2).filter({ hasText: "Waiting" }).waitFor();
+    assert.match(await rows.first().textContent(), /Held/);
+    const thread_id = agent("wait", { reviews: [review_id], until: "push" }).events.at(-1).thread
+      .id;
+    agent("reply", {
+      thread_id,
+      claim: true,
+      body: "The first retry waits 500 ms. The delay then doubles up to 30 seconds.",
+    });
+    await rows.nth(2).filter({ hasText: "Answered" }).waitFor();
+    assert.match(await rows.nth(1).textContent(), /Waiting/);
+    await press("ArrowDown");
+    await press("j");
+    await press("Enter");
+    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await page
+      .locator(".reply")
+      .filter({ hasText: "Answer" })
+      .filter({ hasText: "500 ms" })
+      .waitFor();
+    await button("Resolve").click();
+    await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+    await press("Escape");
+    for (const layout of ["Split", "New only", "Unified"]) {
+      await button(layout).click();
+      await source("Math.min").waitFor();
+      await press("t");
+      await rows.nth(2).filter({ hasText: "Answered" }).click();
+      await topic.filter({ hasText: "head line 4" }).waitFor();
+      await press("Escape");
+    }
+    writeFileSync(file, `// Retry policy\n${code}`);
+    agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
+    await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();
+    await source("Retry policy").waitFor();
+    await press("Control+p");
+    await page
+      .getByLabel("Find a file", { exact: true })
+      .filter({ visible: true })
+      .last()
+      .fill("selection-peek");
+    await page.locator(".finder .option").first().click();
+    await source("function twice").waitFor();
+    await press("t");
+    await rows.nth(2).filter({ hasText: "Moved" }).click();
+    await topic.filter({ hasText: "head line 5" }).waitFor();
+    await source("Math.min").waitFor();
+    await button("Open original").click();
+    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await press("Escape");
+    writeFileSync(file, "// Replaced\n");
+    agent("revise", { review_id, head: "WORKTREE", notes: "Remove old implementation" });
+    await page.locator(".top .link").filter({ hasText: "newer revision 3" }).click();
+    await source("Replaced").waitFor();
+    await press("t");
+    await rows.nth(2).filter({ hasText: "Outdated" }).click();
+    await page.locator(".threadLog pre").filter({ hasText: "Math.min" }).waitFor();
+    await press("Escape");
+  } finally {
+    agent("withdraw", { review_id });
+    unlinkSync(file);
   }
 }

@@ -3,6 +3,7 @@ import { selectedRange, type Viewer } from "../viewer/target";
 
 export type Anchor = {
   path: string;
+  exploration_id?: string;
   side: Side;
   lines?: Interval;
   columns?: Interval;
@@ -32,6 +33,14 @@ export interface Thread {
   anchor: Location;
   comments: Comment[];
   intent?: string; // Legacy display only.
+}
+
+export function answer(t: Thread) {
+  return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
+}
+
+export function moved(t: Thread) {
+  return !t.outdated && describe(t.anchor.data) !== describe(t.original.data);
 }
 
 // Peek uses a browser selection over syntax spans, separate from the viewer.
