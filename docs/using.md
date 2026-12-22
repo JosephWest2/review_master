@@ -108,8 +108,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   or code fence that fills the screen uses its first source line. The line defaults to 1
   and the path is appended if omitted.
   `rvw config unset editor.command` restores the system opener.
-- The strip on the right maps the file: green for changes, amber for requested ranges, and marks
-  for comments and annotations. Click to jump, drag to scroll.
+- Amber bars to the left of the line numbers mark reading list ranges. The scroll bar shows
+  each range from first line to last on the left, changes in green on the right, and marks for
+  comments and annotations. Click an amber range to jump to its first line, or drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
