@@ -1,13 +1,16 @@
 mod builtins;
+mod cpp;
 mod cs;
 mod exports;
 mod go;
 mod java;
 mod modules;
+mod scopes;
 use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
+pub(super) use scopes::Scopes;
 use std::cmp::Reverse;
 
 const LIMIT: usize = 64;
@@ -240,7 +243,7 @@ pub(super) fn c_enum_constant(f: &File, d: &Definition) -> bool {
 }
 /// The declaration whose own name `n` is, other than a parameter.
 fn own_declaration<'a>(f: &'a File, n: &Occurrence) -> Option<&'a Definition> {
-    f.named(&n.name)
+    f.named_at(&n.name, n.byte)
         .find(|d| d.kind != Kind::Parameter && f.symbols.names[d.pos as usize].byte == n.byte)
 }
 /// A trait's associated type is named at its own declaration or through
@@ -318,6 +321,27 @@ impl Index {
             .filter(move |(other, d)| {
                 file.symbols.grammar != Grammar::CSharp || other.cs_visible_from(d, file)
             })
+    }
+
+    /// The hits `candidates` gives in files with `f`'s package name, the
+    /// only ones `package` accepts, in the same order.
+    fn package_candidates<'a, 'n>(
+        &'a self,
+        f: &'a File,
+        name: &'n str,
+    ) -> impl Iterator<Item = Hit<'a>> + use<'a, 'n> {
+        let g = family(f.symbols.grammar);
+        let declaring = (self.definitions.get(&g))
+            .and_then(|by_name| by_name.get(name))
+            .map_or(0, Vec::len);
+        let same = (self.package_files.get(&g))
+            .and_then(|by_package| by_package.get(&f.symbols.package))
+            .filter(|ids| ids.len() < declaring);
+        let files = same.into_iter().flatten().map(|&id| &self.files[id]);
+        let narrow =
+            files.flat_map(move |o| o.named(name).filter(|d| !d.local).map(move |d| (o, d)));
+        let wide = same.is_none().then(|| self.candidates(f, name));
+        narrow.chain(wide.into_iter().flatten())
     }
 
     pub(super) fn resolve<'a>(
@@ -513,7 +537,7 @@ impl Index {
                 };
                 let class = f.class_lookup(n, binding);
                 let bound = f
-                    .named(binding)
+                    .named_at(binding, n.byte)
                     .filter(|d| {
                         d.visible_at(n)
                             && class.allows(d.class, &d.scope, f.symbols.names[d.pos as usize].byte)
@@ -563,6 +587,9 @@ impl Index {
                 return result;
             }
         }
+        if let Some(result) = self.cpp_namespace_member(f, n) {
+            return result;
+        }
         self.ranked(f, n, known, expand, hint)
     }
 
@@ -591,7 +618,7 @@ impl Index {
                 self.python_imported(f, n, path)
             } else {
                 let imports = f.symbols.imports.iter().filter(|i| {
-                    python::binding(&i.alias) == name
+                    python::binds(&i.alias, name)
                         && class.import_visible(i, n)
                         && self.binds_path_module(f, n, path, i)
                 });
@@ -632,7 +659,8 @@ impl Index {
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
         let mut depth = usize::MAX;
-        for d in f.named(name) {
+        // Every other declaration of the name is skipped below.
+        for d in f.named_at(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
             let own = byte == n.byte;
             if own_function && d.kind == Kind::Parameter
@@ -777,7 +805,7 @@ impl Index {
         if matches!(g, Rust | Python) {
             let imports = f.symbols.imports.iter().filter(|i| match g {
                 Rust => i.alias == name && i.local && i.visible_at(n),
-                _ => python::binding(&i.alias) == name && class.import_visible(i, n),
+                _ => python::binds(&i.alias, name) && class.import_visible(i, n),
             });
             if let Some(inner) = imports.clone().min_by_key(|i| i.scope.len())
                 && (inner.scope.len() < depth
@@ -896,7 +924,7 @@ impl Index {
             }
         }
         if shared && known {
-            for (other, d) in self.candidates(f, name) {
+            for (other, d) in self.package_candidates(f, name) {
                 if !std::ptr::eq(other, f)
                     && package(f, other)
                     && accepts_definition(f, n, d)
@@ -1208,6 +1236,9 @@ impl Index {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };
+        // From a use that reaches a namespace member, the uses are those its
+        // own declaration lists.
+        let namespace = self.cpp_namespace_member(file, at).is_some();
         let local = target.as_ref().and_then(|t| {
             file.named(&at.name).find(|d| {
                 d.local
@@ -1247,6 +1278,7 @@ impl Index {
                 }
                 let site = &f.symbols.names[pos as usize];
                 if local.is_none()
+                    && !namespace
                     && target
                         .as_ref()
                         .and_then(|t| t.kind)
