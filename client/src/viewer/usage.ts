@@ -134,7 +134,7 @@ export function placeNavigation(
     const top = list.getBoundingClientRect().top - list.scrollTop;
     const end = row.getBoundingClientRect().bottom - top;
     const line = Number.parseFloat(getComputedStyle(row).lineHeight);
-    return { list, end: line ? Math.min(end, 3 * line) : end };
+    return { list, row, end: line ? Math.min(end, 3 * line) : end };
   };
   // UsageResults caps its height at the configured number of uses,
   // including their file headings, or all the rows for a shorter list.
@@ -186,7 +186,7 @@ export function placeNavigation(
       return false;
     const box = panel.getBoundingClientRect();
     const beside = keep.arrow === "left";
-    const above = keep.arrow === "down";
+    let above = keep.arrow === "down";
     const left = Math.max(
       pane.left,
       Math.min(keep.left + dx, pane.right - box.width),
@@ -195,14 +195,34 @@ export function placeNavigation(
     const top = beside
       ? Math.max(pane.top, Math.min(name.top + keep.dy, lowest))
       : name.bottom + 8;
-    const room = above ? name.top - 8 - pane.top : pane.bottom - top;
+    const upper = name.top - 8 - pane.top;
+    const lower = pane.bottom - top;
+    let room = above ? upper : lower;
     if (beside && (left <= name.right || room < 200)) return false;
     const at = first();
     // Each result list already reveals the chosen row on resize.
     if (!at) return false;
     const controls = box.height - at.list.clientHeight;
-    const rows = definition ? at.end + 1 : wanted(at.list);
-    if (Math.min(room, box.height) < controls + rows) return false;
+    // A list filling the pane beside its name cannot gain more rows
+    // by changing sides. If the pane grows, try the full height again.
+    const full = beside && box.height >= pane.bottom - pane.top - 1;
+    const rows = definition || full ? at.end + 1 : wanted(at.list);
+    let height = box.height;
+    if (Math.min(room, height) < controls + rows) {
+      if (definition || beside || dx) return false;
+      // Above and below have the same width. Compare both heights without
+      // laying out the list again. Switch sides only to fit or gain a row.
+      const other = above ? lower : upper;
+      height = controls + rows;
+      if (
+        room < height &&
+        other >= Math.min(height, room + at.row.offsetHeight)
+      ) {
+        above = !above;
+        room = other;
+      }
+      if (room < controls + at.end + 1) return false;
+    }
     // --room is inherited by every result. Only the declaration uses it
     // here, so leave it alone while the declaration fits at both heights.
     const declaration = panel.querySelector(".usageDeclaration");
@@ -216,7 +236,7 @@ export function placeNavigation(
       )
         return false;
     }
-    const height = Math.min(room, box.height);
+    height = Math.min(room, height);
     if (
       hidden(
         new DOMRect(
@@ -250,6 +270,10 @@ export function placeNavigation(
         return;
       }
       if (dx) style.left = `${left}px`;
+      if (!beside && above !== (keep.arrow === "down")) {
+        panel.dataset.arrow = keep.arrow = above ? "down" : "up";
+        style.top = style.bottom = "";
+      }
       if (above) style.bottom = `${bottom}px`;
       else style.top = `${top}px`;
       style.maxHeight = `${keep.fixed ?? room}px`;
@@ -356,9 +380,9 @@ export function placeNavigation(
         style.top = `${pane.bottom - Math.min(h, panel.offsetHeight)}px`;
     };
     put(docked === "top" ? "top" : "bottom");
-    if (free()) return;
+    if (free()) return avoid;
     put(docked === "top" ? "bottom" : "top");
-    if (free()) return;
+    if (free()) return avoid;
     let band = [pane.top, pane.top];
     let from = pane.top;
     for (const r of [...avoid, new DOMRect(0, pane.bottom + 4, 0, 0)].sort(
@@ -369,6 +393,7 @@ export function placeNavigation(
       from = Math.max(from, r.bottom + 4);
     }
     fill(band[0], Math.min(h, band[1] - band[0]));
+    return avoid;
   };
 
   const measure = (name: DOMRect | undefined, rest: DOMRect[]) => {
@@ -411,18 +436,22 @@ export function placeNavigation(
     const seen = source?.excerpt ? name : visible()(name);
     const layout = () => {
       if (shown && name && atName(name, pane)) docked = "";
-      else dock(pane, seen);
+      else return dock(pane, seen);
     };
-    layout();
+    const avoid = layout();
     // Only where no place in the pane shows the controls and first result
     // clear of the name and the destination does the list extend above
     // the pane, by as much as they need.
-    if (clipped()) {
+    if (avoid && clipped()) {
+      // Extend the same band docking tried, above every name it avoids.
       const top = Math.max(code.getBoundingClientRect().top, 0);
-      const ends = [spot(), seen].map((r) =>
-        r ? Math.max(r.top, top) - 4 : pane.bottom,
+      const ends = avoid
+        .filter((r) => r.bottom > top)
+        .map((r) => Math.max(r.top, top) - 4);
+      pane.top = Math.max(
+        6,
+        Math.min(pane.top, Math.min(pane.bottom, ...ends) - need()),
       );
-      pane.top = Math.max(6, Math.min(pane.top, Math.min(...ends) - need()));
       layout();
     }
     // The chosen result stays in view as the list's box changes.

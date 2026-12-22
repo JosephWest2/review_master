@@ -600,7 +600,9 @@ export function renderCode(
     const y = host.scrollTop;
     if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
-    const bottom = heights.row(y + host.clientHeight);
+    // Include the horizontal scrollbar when choosing rows to mount.
+    // Otherwise a long last row can add the bar and evict itself on resize.
+    const bottom = heights.row(y + host.offsetHeight);
     const movement = top - (previousTop ?? top);
     const scrolling = movement && Math.abs(movement) <= bottom - top;
     // Count travel even during a fetch. A redraw without movement neither
