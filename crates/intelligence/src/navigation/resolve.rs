@@ -92,12 +92,10 @@ impl File {
             return None;
         }
         let byte = self.symbols.names[d.pos as usize].byte;
-        self.symbols.imports.iter().find(|i| {
-            i.commonjs
-                && (i.byte == byte || i.imported.start == byte)
-                && i.alias == alias
-                && i.visible_at(n)
-        })
+        self.symbols
+            .imports
+            .iter()
+            .find(|i| i.commonjs && i.byte == byte && i.alias == alias && i.visible_at(n))
     }
 
     fn owner(&self, n: &Occurrence) -> Option<&str> {
@@ -784,18 +782,15 @@ impl Index {
         }
         let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript
-            && scoped.len() == 1
-            && let Some(i) = f.require_binding(scoped[0].1, name, n)
-            && !i.module.starts_with('.')
-        {
-            return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
-        }
-        if family(g) == Typescript
             && let [(_, d)] = scoped[..]
             && let Some(i) = f.require_binding(d, name, n)
-            && let Some(result) = self.required(f, i)
         {
-            return Some(result);
+            if !i.module.starts_with('.') {
+                return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+            }
+            if let Some(result) = self.required(f, i, i.required_name()) {
+                return Some(result);
+            }
         }
         let conditional = scoped
             .iter()
@@ -1340,28 +1335,18 @@ impl Index {
         // Like the declaration name, keep syntactic member uses where the
         // receiver is unknown, but exclude jumps to a different declaration.
         let mut keys = HashSet::new();
-        if family(from.symbols.grammar) == Grammar::Typescript {
-            for (id, f) in self.files.iter().enumerate() {
-                for e in &f.symbols.js_exports {
-                    if e.commonjs
-                        && &*e.name != name
-                        && &*e.name != "module.exports"
-                        && &*e.name != "*"
-                    {
-                        let exported = self.export_map(id, &mut Vec::new()).0.get(&e.name);
-                        if let [d] = exported.decls[..]
-                            && let Some((file, def)) = self.js_declaration(d)
-                            && file.path == t.path
-                            && file.symbols.names[def.pos as usize].span == t.span
-                        {
-                            keys.insert(&*e.name);
-                        }
-                    }
+        for (id, f) in self.files.iter().enumerate() {
+            for key in f.symbols.commonjs.keys().filter(|k| k.as_ref() != name) {
+                if let Some(target) = self.commonjs_target(id, key, exports::JS_DEPTH)
+                    && target.path == t.path
+                    && target.span == t.span
+                {
+                    keys.insert(&**key);
                 }
             }
         }
-        let mut bound = Vec::new();
-        for (id, f) in self.files.iter().enumerate() {
+        let mut spellings = keys.iter().copied().collect::<Vec<_>>();
+        for f in &self.files {
             if f.changed != changed || !compatible(from, f) {
                 continue;
             }
@@ -1369,17 +1354,14 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
-                    || family(f.symbols.grammar) == Grammar::Typescript
-                        && (i.commonjs || i.name == "default" || keys.contains(&*i.name))
+                    || i.commonjs
+                    || i.name == "default" && family(f.symbols.grammar) == Grammar::Typescript
+                    || keys.contains(&*i.name)
                 {
-                    bound.push((&*i.alias, id as u32));
+                    spellings.push(&*i.alias);
                 }
             }
         }
-        bound.sort_unstable();
-        bound.dedup();
-        let mut spellings = bound.iter().map(|&(alias, _)| alias).collect::<Vec<_>>();
-        spellings.extend(keys.iter().copied());
         spellings.sort_unstable();
         spellings.dedup();
         let mut sites = Vec::new();
@@ -1387,22 +1369,15 @@ impl Index {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
                 let site = &f.symbols.names[pos as usize];
-                let member = keys.contains(alias) && site.receiver.is_some();
-                if f.changed == changed
-                    && (member || bound.binary_search(&(alias, id)).is_ok())
-                    && match self.resolve(f, site, Expansion::Names) {
-                        Answer::Jump { target, .. } => {
-                            target.path == t.path && target.span == t.span
-                        }
-                        _ => {
-                            member
-                                && f.symbols
-                                    .imports
-                                    .iter()
-                                    .any(|i| Some(i.alias.as_str()) == site.receiver.as_deref())
-                        }
-                    }
-                {
+                let member = keys.contains(alias)
+                    && f.symbols
+                        .imports
+                        .iter()
+                        .any(|i| Some(i.alias.as_str()) == site.receiver.as_deref());
+                if match self.resolve(f, site, Expansion::Names) {
+                    Answer::Jump { target, .. } => target.path == t.path && target.span == t.span,
+                    _ => member,
+                } {
                     sites.push((id, pos));
                 }
             }

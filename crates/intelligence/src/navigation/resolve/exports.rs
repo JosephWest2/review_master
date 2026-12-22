@@ -12,8 +12,6 @@ pub(crate) struct Exported {
     pub(super) decls: Vec<(u32, u32)>,
     pub(super) modules: Vec<u32>,
     pub(super) uncertain: bool,
-    // A module on the way uses its CommonJS exports in a way not followed.
-    pub(super) commonjs_cut: bool,
     // Gathered through `export *` rather than named by the module.
     star: bool,
 }
@@ -31,7 +29,6 @@ impl Exported {
             }
         }
         self.uncertain |= other.uncertain;
-        self.commonjs_cut |= other.commonjs_cut;
     }
 }
 
@@ -42,7 +39,6 @@ pub(crate) struct ExportMap {
     // Names may be missing: the module's exports were cut short when read,
     // or the map met a limit.
     cut: bool,
-    commonjs_cut: bool,
     // The map met a module still being built: itself, in a cycle, or the
     // depth limit. It is kept only for lookups that start at this module.
     cyclic: bool,
@@ -51,64 +47,186 @@ pub(crate) struct ExportMap {
 impl ExportMap {
     /// What the module exports as `name`. Nothing is certain about a map
     /// that was cut short, so it answers nothing for any name.
-    pub(super) fn get(&self, name: &str) -> Exported {
+    fn get(&self, name: &str) -> Exported {
         if self.cut {
             return Exported {
                 uncertain: true,
                 ..Default::default()
             };
         }
-        let mut x = self.names.get(name).cloned().unwrap_or_default();
-        x.commonjs_cut |= self.commonjs_cut;
-        x
+        self.names.get(name).cloned().unwrap_or_default()
     }
 }
 
 // The extensions a module path can leave out, in the files the index reads.
 const JS_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
 // A chain of modules longer than this gives a list.
-const JS_DEPTH: usize = 32;
+pub(super) const JS_DEPTH: usize = 32;
 // Names an `export *` may collect into one map before it gives lists.
 const JS_STAR_NAMES: usize = 20_000;
 
+impl Import {
+    pub(super) fn required_name(&self) -> &str {
+        if self.name.is_empty() {
+            "module.exports"
+        } else {
+            &self.name
+        }
+    }
+}
+
 impl Index {
+    fn require_path(&self, f: &File, module: &str) -> Option<usize> {
+        if !matches!(module, "." | "..") && !module.starts_with("./") && !module.starts_with("../")
+        {
+            return None;
+        }
+        let mut path = relative(directory(&f.path), module)?;
+        // Node tries files first. JSON, native code and a package manifest
+        // can all preempt index.js, but we don't read their exports or main.
+        if !matches!(module.rsplit('/').next(), Some("" | "." | "..")) {
+            let stem = path.len();
+            for ext in ["", ".js", ".json", ".node"] {
+                path.truncate(stem);
+                path.push_str(ext);
+                if self.require_blockers.contains(&path) {
+                    return None;
+                }
+                if let Some(&id) = self.paths.get(&path) {
+                    return Some(id);
+                }
+            }
+            path.truncate(stem);
+        }
+        if !path.is_empty() {
+            path.push('/');
+        }
+        if self
+            .require_blockers
+            .contains(&format!("{path}package.json"))
+        {
+            return None;
+        }
+        path.push_str("index.js");
+        self.paths.get(&path).copied()
+    }
+
+    fn forwarded_module(&self, mut id: usize) -> Option<usize> {
+        for _ in 0..JS_DEPTH {
+            let f = &self.files[id];
+            if f.symbols.unsafe_loader {
+                return None;
+            }
+            let Some(CommonJs::Forward(module)) = f.symbols.commonjs.get("*") else {
+                return Some(id);
+            };
+            id = self.require_path(f, module)?;
+        }
+        None
+    }
+
+    // Follow one key, never expand a forwarding module into a copy of its
+    // dependency's exports. A cycle or a long chain leaves ordinary lookup intact.
+    pub(super) fn commonjs_target<'a>(
+        &'a self,
+        id: usize,
+        name: &str,
+        depth: usize,
+    ) -> Option<Location<'a>> {
+        if depth == 0 {
+            return None;
+        }
+        let id = if self.files[id].symbols.commonjs.contains_key("*") {
+            let mut cache = self.forwarded.lock().unwrap();
+            (*cache.entry(id).or_insert_with(|| self.forwarded_module(id)))?
+        } else {
+            id
+        };
+        let f = &self.files[id];
+        let s = &f.symbols;
+        if s.unsafe_loader {
+            return None;
+        }
+        let entry = s.commonjs.get(name)?;
+        let byte = |d: &Definition| s.names[d.pos as usize].byte;
+        let target = match entry {
+            CommonJs::Property(at) => f
+                .named(name)
+                .find(|d| byte(d) == *at)
+                .map(|d| f.location(d)),
+            CommonJs::Anonymous => Some(f.start()),
+            CommonJs::Forward(_) => None,
+            CommonJs::Local(local) => {
+                let mut declared = f.named(local).filter(|d| !d.local && !d.js_member);
+                let d = declared.next()?;
+                if declared.next().is_some() {
+                    return None;
+                }
+                if let Some(i) = s.imports.iter().find(|i| i.byte == byte(d)) {
+                    self.commonjs_target(
+                        self.require_path(f, &i.module)?,
+                        i.required_name(),
+                        depth - 1,
+                    )
+                } else {
+                    Some(f.location(d))
+                }
+            }
+        }?;
+        // A forwarding key can lead to the one write that defines it.
+        // Compare with the final declaration, not the intermediate binding.
+        if let Some(write) = self.member_writes.get(name) {
+            let (file, at) = (*write)?;
+            if self.files[file].path != target.path
+                || self
+                    .at(target.path, target.span.line, target.span.columns[0])?
+                    .1
+                    .byte
+                    != at
+            {
+                return None;
+            }
+        }
+        Some(target)
+    }
+
+    pub(super) fn required<'a>(&'a self, f: &File, i: &Import, name: &str) -> Option<Answer<'a>> {
+        if i.local || f.symbols.unsafe_loader {
+            return None;
+        }
+        let id = if i.commonjs {
+            self.require_path(f, &i.module)?
+        } else {
+            if !i.module.starts_with('.') {
+                return None;
+            }
+            let [id] = self.js_modules(f, &i.module)[..] else {
+                return None;
+            };
+            id
+        };
+        let target = self.commonjs_target(id, name, JS_DEPTH)?;
+        Some(if self.incomplete {
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: vec![target],
+                truncated: false,
+            }
+        } else {
+            Answer::Jump {
+                badge: Badge::Resolved,
+                target,
+            }
+        })
+    }
+
     /// The files that relative module path `module` names from `f`: the path
     /// itself, with an extension, or its `index` file. `./x.js` also names
     /// `x.ts`, which compiles to it.
-    fn js_modules(&self, f: &File, module: &str, commonjs: bool) -> Vec<usize> {
+    fn js_modules(&self, f: &File, module: &str) -> Vec<usize> {
         let Some(target) = relative(directory(&f.path), module) else {
             return Vec::new();
         };
-        if commonjs {
-            // Node tries files first. JSON, native code and a package manifest
-            // can all preempt index.js, but we don't read their exports or main.
-            let mut path = target;
-            if !matches!(module.rsplit('/').next(), Some("" | "." | "..")) {
-                let stem = path.len();
-                for ext in ["", ".js", ".json", ".node"] {
-                    path.truncate(stem);
-                    path.push_str(ext);
-                    if self.require_blockers.contains(&path) {
-                        return vec![];
-                    }
-                    if let Some(&id) = self.paths.get(&path) {
-                        return vec![id];
-                    }
-                }
-                path.truncate(stem);
-            }
-            if !path.is_empty() {
-                path.push('/');
-            }
-            if self
-                .require_blockers
-                .contains(&format!("{path}package.json"))
-            {
-                return vec![];
-            }
-            path.push_str("index.js");
-            return self.paths.get(&path).copied().into_iter().collect();
-        }
         let mut files = Vec::new();
         let mut path = String::with_capacity(target.len() + 12);
         let mut add = |path: &str| {
@@ -138,10 +256,10 @@ impl Index {
     }
 
     /// What the modules `module` names from `f` export as `name`.
-    pub(super) fn js_imported(&self, f: &File, i: &Import, name: &str) -> Exported {
+    pub(super) fn js_imported(&self, f: &File, module: &str, name: &str) -> Exported {
         let mut found = Exported::default();
-        if i.module.starts_with('.') {
-            for id in self.js_modules(f, &i.module, i.commonjs) {
+        if module.starts_with('.') {
+            for id in self.js_modules(f, module) {
                 found.merge(&self.export_map(id, &mut Vec::new()).0.get(name));
             }
         }
@@ -154,11 +272,7 @@ impl Index {
     /// position of the earliest such map is returned with it. A map at the
     /// start of a cycle is kept only for lookups that start there, so that
     /// no answer depends on which module was looked up first.
-    pub(super) fn export_map(
-        &self,
-        m: usize,
-        building: &mut Vec<usize>,
-    ) -> (Arc<ExportMap>, usize) {
+    fn export_map(&self, m: usize, building: &mut Vec<usize>) -> (Arc<ExportMap>, usize) {
         if let Some(map) = self.js_exports.lock().unwrap().get(&m)
             && (building.is_empty() || !map.cyclic)
         {
@@ -169,9 +283,9 @@ impl Index {
         }
         if building.len() >= JS_DEPTH {
             let cut = ExportMap {
+                names: HashMap::new(),
                 cut: true,
                 cyclic: true,
-                ..Default::default()
             };
             return (Arc::new(cut), 0);
         }
@@ -200,45 +314,20 @@ impl Index {
         for e in symbols.js_exports.iter().filter(|e| &*e.name != "*") {
             let mut found = Exported::default();
             match (&e.module, &*e.local) {
-                // A key of an object that `module.exports` is set to.
-                (None, "") if let Some(at) = e.declaration => {
-                    let declared = f.named(&e.name).find(|d| byte(d) == at);
-                    found.decls.extend(declared.map(|d| (id, d.pos)));
-                }
                 (None, "") => found.modules.push(id),
                 (None, local) => {
-                    let imports = || symbols.imports.iter().filter(|i| *i.alias == *local);
-                    // `const { a } = require("./a")` binds what it requires.
-                    let required = |d: &&Definition| {
-                        imports()
-                            .any(|i| i.commonjs && [i.byte, i.imported.start].contains(&byte(d)))
-                    };
                     // A declaration of the module, not an object's member.
                     let declared = f.named(local).filter(top).filter(|d| !d.js_member);
-                    found
-                        .decls
-                        .extend(declared.filter(|d| !required(d)).map(|d| (id, d.pos)));
+                    found.decls.extend(declared.map(|d| (id, d.pos)));
                     // `import { a } from "./a"; export { a };`
                     if found.decls.is_empty() {
-                        for i in imports() {
-                            let name = if i.name.is_empty() {
-                                "module.exports"
-                            } else {
-                                &i.name
-                            };
-                            self.js_follow(
-                                f,
-                                &i.module,
-                                (name, i.commonjs),
-                                building,
-                                &mut low,
-                                &mut found,
-                            );
+                        for i in symbols.imports.iter().filter(|i| *i.alias == *local) {
+                            self.js_follow(f, &i.module, &i.name, building, &mut low, &mut found);
                         }
                     }
                 }
                 (Some(module), local) => {
-                    self.js_follow(f, module, (local, false), building, &mut low, &mut found)
+                    self.js_follow(f, module, local, building, &mut low, &mut found)
                 }
             }
             names.entry(e.name.clone()).or_default().merge(&found);
@@ -246,10 +335,6 @@ impl Index {
         // `export *` adds what the module does not export itself, and never
         // a default.
         let mut cut = symbols.js_exports_cut;
-        // A `module` or `exports` the file declares is not Node's.
-        let node =
-            |n| (f.named(n).filter(top)).any(|d| matches!(d.kind, Kind::Variable | Kind::Function));
-        let mut commonjs_cut = symbols.commonjs_cut || node("module") || node("exports");
         let mut star = HashMap::<Box<str>, Exported>::new();
         let mut uncertain = false;
         for e in symbols.js_exports.iter().filter(|e| &*e.name == "*") {
@@ -257,13 +342,12 @@ impl Index {
                 uncertain = true;
                 continue;
             };
-            let targets = self.js_modules(f, module, e.commonjs);
+            let targets = self.js_modules(f, module);
             uncertain |= targets.is_empty();
             for t in targets {
                 let (child, l) = self.export_map(t, building);
                 low = low.min(l);
                 cut |= child.cut;
-                commonjs_cut |= child.commonjs_cut;
                 for (name, x) in &child.names {
                     if &**name != "default" && !names.contains_key(name) {
                         star.entry(name.clone()).or_default().merge(x);
@@ -284,7 +368,6 @@ impl Index {
         let map = Arc::new(ExportMap {
             names,
             cut,
-            commonjs_cut,
             cyclic: low <= k,
         });
         if low < k {
@@ -300,13 +383,13 @@ impl Index {
         &self,
         f: &File,
         module: &str,
-        (name, commonjs): (&str, bool),
+        name: &str,
         building: &mut Vec<usize>,
         low: &mut usize,
         out: &mut Exported,
     ) {
         let targets = if module.starts_with('.') {
-            self.js_modules(f, module, commonjs)
+            self.js_modules(f, module)
         } else {
             Vec::new()
         };
@@ -326,43 +409,6 @@ impl Index {
                 x.uncertain |= l != usize::MAX && map.names.get(name).is_none_or(|e| e.star);
                 out.merge(&x);
             }
-        }
-    }
-
-    /// What a relative `require` binds: the export it names, or the whole
-    /// `module.exports`. None where the module's exports are unsure.
-    pub(super) fn required<'a>(&'a self, f: &File, i: &Import) -> Option<Answer<'a>> {
-        let name = if i.name.is_empty() {
-            "module.exports"
-        } else {
-            &i.name
-        };
-        let exported = self.js_imported(f, i, name);
-        if i.local || exported.uncertain || exported.commonjs_cut {
-            return None;
-        }
-        let hits = (exported.decls.iter())
-            .filter_map(|&d| self.js_declaration(d))
-            .collect::<Vec<_>>();
-        match (&hits[..], &exported.modules[..]) {
-            ([], [module]) if self.incomplete => Some(Answer::Matches {
-                badge: Badge::BestMatches,
-                targets: vec![self.files[*module as usize].start()],
-                truncated: false,
-            }),
-            ([], [module]) => Some(Answer::Jump {
-                badge: Badge::Resolved,
-                target: self.files[*module as usize].start(),
-            }),
-            ([_, ..], []) => Some(answer(
-                hits,
-                if self.incomplete {
-                    Badge::BestMatches
-                } else {
-                    Badge::Resolved
-                },
-            )),
-            _ => None,
         }
     }
 

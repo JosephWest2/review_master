@@ -5431,6 +5431,11 @@ fn commonjs_target(source: &str, dependency: &str, expected: &str) {
 #[test]
 fn commonjs_only_follows_an_unmodified_loader() {
     let call = "const {a: useMe} = require('./dep'); useMe()";
+    commonjs_target(
+        call,
+        "other.require = function(){}; module.exports = require('./plain')",
+        "plain.js",
+    );
     let forward = "module.exports = require('./plain')";
     commonjs_target(call, forward, "plain.js");
     for prefix in [
@@ -5511,6 +5516,7 @@ fn commonjs_rejects_ambiguous_or_mutated_exports() {
         }
     }
     for bad in [
+        "function a(){}; module.exports = {a, [other]: null}",
         "function a(){}; module.exports = {a, a: null}",
         "function a(){}; module.exports = {a}; module.exports = null",
         "function a(){}; module.exports = {}; module.exports = {a}",
@@ -5533,7 +5539,7 @@ fn commonjs_rejects_ambiguous_or_mutated_exports() {
 }
 
 #[test]
-fn commonjs_multiple_declarations_are_not_a_jump() {
+fn commonjs_multiple_declarations_keep_the_local_answer() {
     let mut index = Index::default();
     add(
         &mut index,
@@ -5544,7 +5550,7 @@ fn commonjs_multiple_declarations_are_not_a_jump() {
     let app = "const {a} = require('./dep'); a()";
     add(&mut index, "app.js", app, false);
     assert!(
-        matches!(lookup(&index, "app.js", app, "a"),Answer::Matches {targets, ..} if targets.len() == 2)
+        matches!(lookup(&index, "app.js", app, "a"),Answer::Jump {target, ..} if target.path=="app.js")
     );
     let duplicate = "var run = require('./fn'); var run = local; run()";
     add(&mut index, "fn.js", "module.exports = () => {}", false);
@@ -5636,24 +5642,11 @@ fn commonjs_stops_before_an_index_when_a_non_source_file_wins() {
 }
 
 #[test]
-fn commonjs_member_writes_and_skipped_files_give_best_matches() {
+fn commonjs_skipped_files_give_best_matches() {
     let mut index = Index::default();
-    add(
-        &mut index,
-        "dep.js",
-        "exports.a = () => {}; delete exports.a",
-        false,
-    );
     add(&mut index, "x/index.js", "exports.a = () => {}", false);
-    let app = "const m = require('./dep'); m.a()\nconst {a: y} = require('./x'); y()";
+    let app = "const {a: y} = require('./x'); y()";
     add(&mut index, "app.js", app, false);
-    assert!(matches!(
-        index.lookup("app.js", 1, 31),
-        Answer::Matches {
-            badge: Badge::BestMatches,
-            ..
-        }
-    ));
     index.incomplete = true;
     assert!(matches!(
         lookup(&index, "app.js", app, "y"),
@@ -5662,4 +5655,346 @@ fn commonjs_member_writes_and_skipped_files_give_best_matches() {
             ..
         }
     ));
+}
+
+#[test]
+fn commonjs_declining_keeps_the_existing_member_jump() {
+    let app = "const m = require('./x'); m.a()";
+    for extra in [
+        "exports[Symbol()] = 1",
+        "const z = exports.a",
+        "exports.module = 1",
+        "exports.exports = 1",
+        "if (true) exports.b = 1",
+        "function f(exports) { return exports.a }",
+        "delete exports.a",
+    ] {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "x.js",
+            &format!("exports.a = function old() {{}}\n{extra}"),
+            false,
+        );
+        add(&mut index, "app.js", app, false);
+        assert!(
+            matches!(lookup(&index,"app.js",app,"a()"),Answer::Jump{target,badge:Badge::Resolved} if target.path=="x.js" && target.span.line==1 && target.span.columns[0]==9),
+            "{extra}"
+        );
+    }
+    commonjs_target(
+        "const m = require('./dep'); m.useMe()",
+        "exports = module.exports = {}; exports.useMe = function old() {}",
+        "dep.js",
+    );
+}
+
+#[test]
+fn commonjs_member_writes_compete_across_the_snapshot() {
+    let src = "function old(){}; module.exports = {a: old}";
+    let app = "const m = require('./leaf'); m.a()";
+    for writer in [
+        "require('./leaf').a = function fresh() {}",
+        "const other = require('./leaf'); const alias = other; alias.a = function fresh() {}",
+        "module.exports = require('./leaf'); module.exports.a = function fresh() {}",
+        r"require('./leaf').\u0061 = null",
+        r"require('./leaf').\u{61} = null",
+        "require('./leaf')['a'] = null",
+        r"require('./leaf')['\u0061'] = null",
+        r"require('./leaf')[`\x61`] = null",
+        "Object.assign(require('./leaf'), {a: 2})",
+        "delete require('./leaf').a",
+        "require('./leaf').a++",
+    ] {
+        let mut index = Index::default();
+        add(&mut index, "leaf.js", src, false);
+        add(&mut index, "app.js", app, false);
+        assert!(
+            matches!(lookup(&index,"app.js",app,"a()"),Answer::Jump{target,..} if target.path=="leaf.js")
+        );
+        add(&mut index, "patch.js", writer, false);
+        let answer = lookup(&index, "app.js", app, "a()");
+        assert!(
+            !matches!(answer, Answer::Jump { .. }),
+            "{writer}: {answer:?}"
+        );
+    }
+    let call = "const {a: useMe} = require('./dep'); useMe()";
+    for dep in [
+        "exports.a = function old() {}; this.a = function fresh() {}",
+        r"function old(){}; module.exports = {a: old}; module.exports.\u0061 = null",
+        "function old(){}; module.exports = {a: old}; const alias = {module}; alias.module.exports = {}",
+        "function old(){}; module.exports = {a: old}; module.exports.b = 2; module.exports.b = 3",
+        "module.exports = require('./plain'); module.exports.extra = 3",
+    ] {
+        commonjs_target(call, dep, "app.js");
+    }
+}
+
+#[test]
+fn commonjs_uses_only_the_outer_require_and_relative_paths() {
+    for prefix in [
+        r"requ\u0069re = () => ({a: 2});",
+        "arguments[1] = () => ({a: 2});",
+        "(() => {arguments[1] = null})()",
+    ] {
+        commonjs_target(
+            &format!("{prefix} const {{a: useMe}} = require('./dep'); useMe()"),
+            "module.exports = require('./plain')",
+            "app.js",
+        );
+    }
+    let app = "const {a: useMe} = require('./dep'); useMe()";
+    commonjs_target(
+        app,
+        "function f(require) {return arguments[0]} module.exports = require('./plain')",
+        "plain.js",
+    );
+    let mut index = Index::default();
+    add(&mut index, "empty.js", "module.exports = {}", false);
+    add(
+        &mut index,
+        "leaf.js",
+        "function old(){}; module.exports = {a:old}",
+        false,
+    );
+    add(
+        &mut index,
+        "dep.js",
+        "const {a} = require('./empty'); function f() {const {a} = require('./leaf')} module.exports = {a}",
+        false,
+    );
+    add(&mut index, "app.js", app, false);
+    assert!(
+        matches!(lookup(&index,"app.js",app,"useMe"),Answer::Jump{target,..} if target.path=="app.js")
+    );
+    add(
+        &mut index,
+        ".x.js",
+        "function old(){}; module.exports = {a:old}",
+        false,
+    );
+    add(
+        &mut index,
+        "node_modules/.x/index.js",
+        "exports.a = 2",
+        false,
+    );
+    let pkg = "const m = require('.x'); m.a()";
+    add(&mut index, "pkg.js", pkg, false);
+    assert!(!matches!(
+        lookup(&index, "pkg.js", pkg, "a()"),
+        Answer::Jump { .. }
+    ));
+}
+
+#[test]
+fn commonjs_shares_forwarders_and_handles_root_paths() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "index.js",
+        "function old(){}; module.exports = {a: old}",
+        false,
+    );
+    add(
+        &mut index,
+        "first.js",
+        "module.exports = require('.')",
+        false,
+    );
+    add(
+        &mut index,
+        "second.js",
+        "module.exports = require('./first')",
+        false,
+    );
+    add(
+        &mut index,
+        "third.js",
+        "module.exports = require('./second')",
+        false,
+    );
+    for (path, module, expected) in [
+        ("sub/app.js", "..", "index.js"),
+        ("one.js", "./second", "index.js"),
+        ("two.js", "./third", "index.js"),
+        ("sub/m.js", "../index", "index.js"),
+    ] {
+        let app = format!("const {{a}} = require('{module}'); a()");
+        add(&mut index, path, &app, false);
+        assert!(
+            matches!(lookup(&index,path,&app,"a()"),Answer::Jump{target,..} if target.path==expected),
+            "{module}"
+        );
+    }
+}
+
+#[test]
+fn commonjs_binding_identity_and_alias_sites() {
+    let mut index = Index::default();
+    let dep = "function c() {}\nconst other = {b(){}};\nmodule.exports = { b: c, d(){} }";
+    add(&mut index, "x.js", dep, false);
+    add(
+        &mut index,
+        "y.js",
+        "function other(){}; module.exports = {b:other}",
+        false,
+    );
+    let app = "import {b as renamed} from './x.js'\nrenamed()\nconst m = require('./x')\nm.b()\nm.d()\nconst z = require('./y')\nz.b()\nunknown.b()\nconst unrelated = {renamed}\nunrelated.renamed()\nm.renamed()";
+    add(&mut index, "use.mjs", app, true);
+    let sites = uses(&index, "x.js", dep, "c()");
+    assert!(sites.contains(&"use.mjs:2:1".to_string()), "{sites:?}");
+    assert!(sites.contains(&"use.mjs:4:3".to_string()), "{sites:?}");
+    assert!(
+        !sites.iter().any(|s| s.starts_with("use.mjs:7:")
+            || s.starts_with("use.mjs:8:")
+            || s.starts_with("use.mjs:11:")
+            || s.starts_with("use.mjs:10:")),
+        "{sites:?}"
+    );
+    let provider = "const x = {read(){}}\nmodule.exports = {read(){}}";
+    add(&mut index, "methods.js", provider, false);
+    let call = "const {read} = require('./methods'); read()";
+    add(&mut index, "use.js", call, false);
+    assert!(
+        matches!(lookup(&index,"use.js",call,"read()"),Answer::Jump{target,..} if target.path=="methods.js" && target.span.line==2)
+    );
+}
+
+#[test]
+fn commonjs_forwarding_only_follows_the_matching_declaration() {
+    let app = "const {a: useMe} = require('./dep'); useMe()";
+    for dep in [
+        "const other = require('./plain'); function a(){}; module.exports = {a}",
+        "function f(){ const {a} = require('./plain') }; function a(){}; module.exports = {a}",
+        "const o = {module: 1}; function a(){}; module.exports = {a}",
+        "other.c = function(){}; function c(){}; module.exports = {a:c}",
+        "const o = {require(){}}; function a(){}; module.exports = {a}",
+        "function a(){}; module.exports = {a}; exportsOther = 1",
+        "function a(){}; module.exports = {a}; exportsIgnored = 1; module.exports.require = 2",
+    ] {
+        commonjs_target(app, dep, "dep.js");
+    }
+    for dep in [
+        "const {a} = require('./dep'); module.exports = {a}",
+        "module.exports = require('./dep')",
+        "module.exports = require('plain')",
+        "export function other(){}; function a(){}; module.exports = {a}",
+        "const module = {}; function a(){}; module.exports = {a}",
+        "function a(){}; module.exports = {a}; const obj = {exports}",
+        "function a(){}; module.exports = {a}; module.exports = require('./plain')",
+    ] {
+        commonjs_target(app, dep, "app.js");
+    }
+    commonjs_target(
+        "function f(){ const {a: useMe} = require('./dep'); useMe() }",
+        "module.exports = require('./plain')",
+        "app.js",
+    );
+    commonjs_target(
+        "const {a: useMe} = require('./dep'); useMe()",
+        "function a(){}; module.exports = {a}; module.exports.module = 1",
+        "dep.js",
+    );
+}
+
+#[test]
+fn commonjs_cache_tracks_the_snapshot_and_respects_packages() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "via.js",
+        "module.exports = require('./leaf')",
+        false,
+    );
+    let app = "const {a} = require('./via'); a()";
+    add(&mut index, "app.js", app, false);
+    let check = |index: &Index, path: &str| {
+        assert!(
+            matches!(lookup(index,"app.js",app,"a()"), Answer::Jump {target,..} if target.path==path),
+            "{path}"
+        )
+    };
+    check(&index, "app.js");
+    add(
+        &mut index,
+        "leaf.js",
+        "function a(){}; module.exports = {a}",
+        false,
+    );
+    check(&index, "leaf.js");
+    index.add_require_blocker("leaf");
+    check(&index, "app.js");
+    let pkg = "import {a} from 'leaf'; a()";
+    add(&mut index, "package.mjs", pkg, false);
+    assert!(
+        !matches!(lookup(&index,"package.mjs",pkg,"a()"),Answer::Jump{target,..} if target.path=="leaf.js")
+    );
+}
+
+#[test]
+fn commonjs_whole_binding_is_an_alias_only_after_its_initializer() {
+    let mut index = Index::default();
+    let src = "function make(){}; module.exports=make";
+    add(&mut index, "factory.js", src, false);
+    let app = "run()\nvar run = require('./factory')\nrun()";
+    add(&mut index, "app.js", app, true);
+    assert!(
+        !matches!(index.lookup("app.js",1,1), Answer::Jump{target,..} if target.path=="factory.js")
+    );
+    assert!(uses(&index, "factory.js", src, "make()").contains(&"app.js:3:1".to_string()));
+}
+
+#[test]
+fn commonjs_renamed_binding_lists_each_member_once() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "x.js",
+        "function a(){}; module.exports = {a}",
+        false,
+    );
+    let app = "const {a: renamed} = require('./x')\nconst m = require('./x')\nm.a()\nrenamed()";
+    add(&mut index, "app.js", app, true);
+    let sites = uses(&index, "app.js", app, "renamed()");
+    assert_eq!(
+        sites.iter().filter(|s| s.as_str() == "app.js:3:3").count(),
+        1,
+        "{sites:?}"
+    );
+}
+
+#[test]
+fn commonjs_compares_writes_with_the_final_export() {
+    let mut index = Index::default();
+    add(&mut index, "leaf.js", "exports.a = function old(){}", false);
+    add(
+        &mut index,
+        "via.js",
+        "const {a} = require('./leaf'); module.exports = {a}",
+        false,
+    );
+    let app = "const {a} = require('./via'); a()";
+    add(&mut index, "app.js", app, false);
+    assert!(
+        matches!(lookup(&index,"app.js",app,"a()"),Answer::Jump{target,..} if target.path=="leaf.js")
+    );
+    add(
+        &mut index,
+        "patch.js",
+        "require('./via').a = function fresh() {}",
+        false,
+    );
+    assert!(
+        matches!(lookup(&index,"app.js",app,"a()"),Answer::Jump{target,..} if target.path=="app.js")
+    );
+}
+
+#[test]
+fn commonjs_mutation_identity_needs_file_and_byte() {
+    let app = "const {a: useMe} = require('./dep'); useMe()";
+    let dep = "function old(){}; module.exports = {a:old}";
+    commonjs_target(&format!("consumer.a = 2;\n{app}"), dep, "app.js");
+    commonjs_target(app, &format!("{dep}; require('./dep').a = 2"), "app.js");
 }

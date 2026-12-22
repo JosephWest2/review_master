@@ -251,7 +251,6 @@ impl Import {
 /// A top-level JavaScript or TypeScript export that no export keyword on a
 /// declaration states: an export list, a default export or a re-export.
 struct JsExport {
-    commonjs: bool,
     /// The name other modules import: `default`, or `*` for `export * from`.
     name: Box<str>,
     /// The local name, or the name in `module`. `*` is the whole module, and
@@ -272,6 +271,13 @@ struct JsThis {
     is_static: bool,
 }
 
+enum CommonJs {
+    Local(Box<str>),
+    Property(u32),
+    Anonymous,
+    Forward(Box<str>),
+}
+
 pub struct Symbols {
     grammar: Grammar,
     parse_error: bool,
@@ -285,8 +291,9 @@ pub struct Symbols {
     js_exports: Vec<JsExport>,
     // A limit dropped part of the module's exports when it was read.
     js_exports_cut: bool,
-    // A use of the CommonJS export object that the reader does not follow.
-    commonjs_cut: bool,
+    commonjs: HashMap<Box<str>, CommonJs>,
+    unsafe_loader: bool,
+    member_writes: Vec<(Name, u32)>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
     // Python parameter defaults of a function with type parameters, and the
@@ -400,6 +407,19 @@ impl Symbols {
                         + e.module.as_deref().map_or(0, str::len)
                 })
                 .sum::<usize>()
+            + self.commonjs.capacity() * 48
+            + self
+                .commonjs
+                .iter()
+                .map(|(k, v)| {
+                    k.len()
+                        + match v {
+                            CommonJs::Local(n) | CommonJs::Forward(n) => n.len(),
+                            _ => 0,
+                        }
+                })
+                .sum::<usize>()
+            + self.member_writes.capacity() * size_of::<(Name, u32)>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
             + self.rust_unread.capacity() * 48
@@ -622,6 +642,8 @@ pub struct Index {
     paths: HashMap<String, usize>,
     // Non-source files can win Node's search before an indexed module.
     require_blockers: HashSet<String>,
+    // A single write can be the export itself. Two writes always conflict.
+    member_writes: HashMap<Name, Option<(usize, u32)>>,
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
     // Go, Java and PHP files by their package name.
     package_files: HashMap<Grammar, HashMap<String, Vec<usize>>>,
@@ -667,12 +689,15 @@ pub struct Index {
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
+    // A forwarding module shares the final module's entries.
+    forwarded: std::sync::Mutex<HashMap<usize, Option<usize>>>,
     pub incomplete: bool,
 }
 
 impl Index {
     pub fn add_require_blocker(&mut self, path: &str) {
         self.js_exports.get_mut().unwrap().clear();
+        self.forwarded.get_mut().unwrap().clear();
         self.require_blockers.insert(path.to_owned());
     }
 
@@ -834,6 +859,7 @@ impl Index {
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         self.js_exports.get_mut().unwrap().clear();
+        self.forwarded.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
         self.local_statistics |= path
@@ -889,6 +915,12 @@ impl Index {
             }
         }
         let id = self.files.len();
+        for (name, byte) in &symbols.member_writes {
+            self.member_writes
+                .entry(name.clone())
+                .and_modify(|v| *v = None)
+                .or_insert(Some((id, *byte)));
+        }
         assert!(self.paths.insert(path.clone(), id).is_none());
         if matches!(symbols.grammar, Grammar::Go | Grammar::Java | Grammar::Php) {
             let packages = self.package_files.entry(symbols.grammar).or_default();

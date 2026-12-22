@@ -324,8 +324,11 @@ impl Index {
                 } else {
                     wanted
                 };
-                let exported = self.js_imported(origin, i, wanted);
-                unresolved |= exported.uncertain || i.commonjs && exported.commonjs_cut;
+                if let Some(answer) = self.required(origin, i, wanted) {
+                    return Some(answer);
+                }
+                let exported = self.js_imported(origin, &i.module, wanted);
+                unresolved |= exported.uncertain;
                 for hit in exported
                     .decls
                     .iter()

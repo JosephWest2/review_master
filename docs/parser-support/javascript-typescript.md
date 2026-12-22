@@ -12,11 +12,23 @@ type annotation (`s: Searcher`, `s?: Searcher`) puts that class's methods first.
 by `new Searcher()` does not. A member of a TypeScript namespace (`N.x`) gets no answer. Named,
 default and namespace imports from relative paths jump, through export lists and chains of
 re-exports. Package imports give an outside answer, or a list when the repository declares the
-name. `tsconfig` path aliases give a list, the name only or nothing. A relative `require` jumps
-through `exports.a =` and a single top-level `module.exports =`. It checks the exact file, then
+name. `tsconfig` path aliases give a list, the name only or nothing.
+
+A relative `require` uses `..`, `.`, `../` or `./`. The reader checks the exact file, then
 `.js`, `.json` and `.node` before a directory's `index.js`. A directory with a `package.json`
-keeps the local binding or a list because the parser does not read `main`. A skipped source
-file makes cross-file answers best matches.
+stops this search because the reader does not read the manifest. A skipped source file makes
+cross-file answers best matches.
+
+The reader follows one top-level `module.exports =` of an object with plain, distinct keys,
+a name, a function, a class or a literal relative `require`. A property assignment may add a
+key once, at top level, on `exports` or `module.exports`. Only the latter can add to a replacement.
+A forwarded module must stand alone. Spreads, computed keys, deletes, aliases of the export
+object and other uses of it stop this lookup, except for a conventional `__esModule` marker.
+
+The new jump needs a unique top-level binding and no other indexed write to the same key,
+even on a different receiver. Escaped identifiers, the wrapper’s `arguments`, or a changed
+loader also stop it. In these cases ordinary lookup still applies. It can jump to an existing
+`exports.a =` assignment even if a later write changed its value.
 
 For `module.exports = {b: c}`, Where used on `c` includes calls through `m.b()` and renamed
 bindings. The list is syntactic. It includes unresolved members of imported modules spelled
@@ -88,7 +100,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | `require` bound to a name | `const api = require('./dep'); api.read()` | Jump to `exports.read`. An outside answer for a package. | Works | `js.imp.commonjs-require-binding` |
 | A `require` binding that changes | `let api = require('./dep'); api = o; api.read();` | A list. | List | `js.imp.require-binding-validity` |
 | Destructured `require` | `const {read, write: save} = require('./dep'); read()` | Jump to what `dep` exports, as for an ES import. The local line for a package, `let` or `var`, a shadowed or reassigned loader, a `require` inside a function or block, and a default value. | Works | `js.imp.commonjs-destructured-require` |
-| CommonJS export forms | `module.exports = {a, b: c, m() {}}`, `= require('./x')`, `= fn`, `= class {}` | Jump through one top-level assignment of an object with plain keys, a name, a function, a class or a literal relative `require`. Top-level property assignments can add distinct keys once. Spreads, repeated or computed keys, conditional writes, deletion, aliases, `Object.assign` and shadowed exports leave the local binding or a list. | Works | `js.imp.commonjs-export-shapes` |
+| CommonJS export forms | `module.exports = {a, b: c, m() {}}`, `= require('./x')`, `= fn`, `= class {}` | Jump through the forms above. Otherwise keep the ordinary local binding, member jump or list. | Works | `js.imp.commonjs-export-shapes` |
 | A CommonJS export of another name | `exports.a = b`, `exports.a = require('./x').b`, `defineProperty(exports, 'a', …)` | Jump to the `exports.a =` line, not to `b`. `defineProperty` is not read: the local line. † | Gap, to fix | `js.imp.commonjs-export-values` [#596](https://github.com/JosephWest2/review_master/issues/596) |
 
 ## Reference cards
