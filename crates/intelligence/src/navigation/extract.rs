@@ -677,7 +677,6 @@ impl Grammar {
                         role: Role::Read,
                         receiver: None,
                         kind: OccurrenceKind::Reference,
-                        directive: node.start_byte() < directive_end,
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
@@ -715,7 +714,8 @@ impl Grammar {
                     {
                         out.js_this.insert(n.byte, receiver);
                     }
-                    if n.directive {
+                    if node.start_byte() < directive_end {
+                        out.cpp.directive_bytes.insert(n.byte);
                         out.cpp.directives.insert(n.name.clone());
                     }
                     if let Some(mut def) = site.binding(

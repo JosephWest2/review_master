@@ -29,7 +29,8 @@ pub(super) fn family(g: Grammar) -> Grammar {
 }
 /// These names have no definition or uses.
 fn blank(f: &File, n: &Occurrence) -> bool {
-    f.cppm && n.directive || f.symbols.grammar == Grammar::Go && &*n.name == "_"
+    f.cppm && f.symbols.cpp.directive_bytes.contains(&n.byte)
+        || f.symbols.grammar == Grammar::Go && &*n.name == "_"
 }
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
@@ -90,7 +91,7 @@ impl File {
             .get(name)
             .into_iter()
             .flatten()
-            .filter(|d| !(self.cppm && self.symbols.names[d.pos as usize].directive))
+            .filter(|d| !(self.cppm && self.symbols.directive(d)))
     }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {

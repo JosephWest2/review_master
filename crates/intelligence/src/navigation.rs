@@ -87,7 +87,6 @@ struct Occurrence {
     // Some("") for complex receivers. These must never fall through to locals.
     receiver: Option<Name>,
     kind: OccurrenceKind,
-    directive: bool,
     qualified: bool,
 }
 
@@ -322,6 +321,7 @@ pub struct Symbols {
 #[derive(Default)]
 struct CppScopes {
     directives: HashSet<Name>,
+    directive_bytes: HashSet<u32>,
     // The qualifiers of each out-of-line function body, outermost first.
     bodies: Vec<(std::ops::Range<u32>, Name)>,
     // Each with the index of the namespace around it.
@@ -356,6 +356,11 @@ struct CppScopes {
 }
 
 impl Symbols {
+    fn directive(&self, d: &Definition) -> bool {
+        self.cpp
+            .directive_bytes
+            .contains(&self.names[d.pos as usize].byte)
+    }
     pub fn len(&self) -> usize {
         self.names.len()
     }
@@ -443,7 +448,7 @@ impl Symbols {
             + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
             + self.cpp.friends.capacity() * 8
             + self.cpp.directives.capacity() * 24
-            + self.cpp.calls.capacity() * 8
+            + (self.cpp.calls.capacity() + self.cpp.directive_bytes.capacity()) * 8
             + self.cpp.usings.capacity() * 48
             + self.cpp.angled.iter().map(|p| 16 + p.len()).sum::<usize>()
             + self.cpp.misread.capacity() * 40
@@ -917,7 +922,7 @@ impl Index {
             }
             if defs
                 .iter()
-                .any(|d| !(d.local || cppm && symbols.names[d.pos as usize].directive))
+                .any(|d| !(d.local || cppm && symbols.directive(d)))
             {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))
@@ -927,12 +932,10 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in symbols
-            .names
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind != OccurrenceKind::Definition && !(cppm && n.directive))
-        {
+        for (i, n) in symbols.names.iter().enumerate().filter(|(_, n)| {
+            n.kind != OccurrenceKind::Definition
+                && !(cppm && symbols.cpp.directive_bytes.contains(&n.byte))
+        }) {
             self.references
                 .entry(n.name.clone())
                 .or_default()
