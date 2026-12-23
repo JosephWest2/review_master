@@ -91,7 +91,7 @@ export async function reviewComparison(page, repo, agent, path) {
     [3, "later edit"],
   ]);
   await page.locator(".items input").click();
-  await page.locator(".progress").filter({ hasText: "1 of 1" }).waitFor();
+  await page.locator(".progress").filter({ hasText: "1/1" }).waitFor();
   await pick("At", "main");
   await source("new value").waitFor();
   assert.ok(await source("second snapshot").isVisible());

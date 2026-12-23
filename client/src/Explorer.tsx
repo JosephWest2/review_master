@@ -9,7 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
-import { Heading } from "./Heading";
+import { Count, Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
@@ -559,15 +559,15 @@ export function Explorer(props: {
         when={expanded() && (filtered() || more() || warning() || failure())}
       >
         <div class="hint">
-          {failure() ||
-            [
-              `${loaded()}${filtered() && total() ? ` of ${total()}` : ""} files`,
-              more() && "Loading…",
-              warning(),
-              scanNotice(),
-            ]
+          <Show when={!failure()} fallback={failure()}>
+            <Show when={filtered() && total()} fallback={`${loaded()} files`}>
+              <Count n={loaded()} total={total()} unit="files" />
+            </Show>
+            {[more() && "Loading…", warning(), scanNotice()]
               .filter(Boolean)
-              .join(" · ")}
+              .map((note) => ` · ${note}`)
+              .join("")}
+          </Show>
         </div>
       </Show>
       <div

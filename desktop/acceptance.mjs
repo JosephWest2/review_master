@@ -252,7 +252,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const item = (id) => find(`.reading [data-item="${id}"]`);
   const check = (id) => item(id).getByRole("checkbox").click();
   const progress = (n) =>
-    find(".reading .progress").getByText(`${n} of 3 read`, { exact: true }).waitFor();
+    find(".reading .progress").getByText(`${n}/3 read`, { exact: true }).waitFor();
   await check("offset");
   await progress(1);
   await button("Hide read items").click();

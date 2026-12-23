@@ -17,7 +17,7 @@ import {
   request,
 } from "./api";
 import type { Thread } from "./comments/model";
-import { Heading } from "./Heading";
+import { Count, Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { nameTip } from "./nameTip";
@@ -199,7 +199,7 @@ export function Reading(props: {
           toggle={() => setExpanded(!expanded())}
         >
           <span class="progress">
-            {count()} of {props.items.length} read
+            <Count n={count()} total={props.items.length} unit="read" />
           </span>
         </Heading>
         <button
