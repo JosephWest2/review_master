@@ -189,6 +189,10 @@ kbd {
 .bar button:where(.answer, .compact):where(:hover) {
   background: color-mix(in srgb, var(--ink) 12%, var(--raised));
 }
+/* A toggle that is on rests on its own fill, so that hovering it still shows. */
+:is(.bar, .segment) button[aria-pressed="true"]:where(:not(:hover)) {
+  background: var(--highlight);
+}
 .bar :is(button, select):where(:active:not(:disabled)) {
   background: var(--highlight);
 }
@@ -711,9 +715,6 @@ main {
 }
 .segment button[aria-pressed="true"] {
   box-shadow: inset 0 -2px var(--blue);
-}
-.segment button[aria-pressed="true"]:where(:not(:hover)) {
-  background: var(--highlight);
 }
 .segment button {
   padding: 0.22rem 0.7rem;
