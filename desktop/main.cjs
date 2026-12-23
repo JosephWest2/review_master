@@ -276,6 +276,10 @@ async function run() {
   });
   restrict(window.webContents, origin);
   zoomShortcuts(window.webContents);
+  // Fill the window with the page's own colour while it is being resized.
+  window.webContents.on("did-change-theme-color", (_event, color) => {
+    if (color) window.setBackgroundColor(color);
+  });
   if (!mac) {
     windowButtons(window);
     offerClose(window);

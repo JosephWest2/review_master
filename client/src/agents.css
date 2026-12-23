@@ -1,5 +1,5 @@
 .marker.annotation {
-  --amber: var(--annotation);
+  --note: var(--annotation);
 }
 .code .marker.annotation {
   border-radius: 50%;

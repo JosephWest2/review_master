@@ -543,7 +543,31 @@ async function diffAppearance(page) {
     );
   await page.locator(".code .base .word").first().waitFor();
   const original = await read();
-  await page.locator(".top .settingsButton").click();
+  // The colours and the signs are in two groups. This finds both.
+  const open = async () => {
+    await page.locator(".top .settingsButton").click();
+    await dialog.getByRole("searchbox").fill("comparisons");
+  };
+  // Escape clears the search first when a reset has moved focus there.
+  const close = async () => {
+    await dialog.getByRole("searchbox").fill("");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  };
+  const reset = dialog.getByRole("button", { name: "Reset colors", exact: true });
+  // The pickers show what the page paints, so they follow it.
+  const picked = (name, value) =>
+    page.waitForFunction(
+      ([name, value]) => document.querySelector(`[aria-label="Pick ${name}"]`).value === value,
+      [name, value],
+    );
+  await open();
+  // A fill here would cover the tint of a changed line that ends on the same pixel.
+  const number = dialog.locator(".appearancePreview .cell:not(.head, .base) .number").first();
+  assert.equal(
+    await number.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgba(0, 0, 0, 0)",
+  );
   assert.equal(await added.inputValue(), "Green");
   assert.equal(await deleted.inputValue(), "Red");
   assert.ok(await signs.isChecked());
@@ -557,18 +581,18 @@ async function diffAppearance(page) {
   assert.ok(await picker.evaluate((e) => e === document.activeElement));
   await picker.fill("#aabbcc");
   await line.getByText("Modified").waitFor();
-  assert.equal(await swatch.inputValue(), "#aabbcc");
+  await picked("Added underline", "#aabbcc");
   await swatch.fill("#112233");
   await underline.getByText("Modified").waitFor();
   await dialog
     .getByRole("button", { name: "Follow line for Added underline", exact: true })
     .click();
   await underline.getByText("Modified").waitFor({ state: "detached" });
-  assert.equal(await swatch.inputValue(), "#aabbcc");
+  await picked("Added underline", "#aabbcc");
   await dialog.getByRole("button", { name: "Follow scheme for Added lines", exact: true }).click();
   await line.getByText("Modified").waitFor({ state: "detached" });
-  assert.equal(await picker.inputValue(), originalColor);
-  assert.equal(await swatch.inputValue(), originalColor);
+  await picked("Added lines", originalColor);
+  await picked("Added underline", originalColor);
   await added.fill("Red");
   await deleted.fill("Green");
   await signs.uncheck();
@@ -578,8 +602,10 @@ async function diffAppearance(page) {
     assert.deepEqual(side.slice(0, 3), original[1 - i].slice(0, 3));
     assert.equal(side[3], "rgba(0, 0, 0, 0)");
   }
-  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await signs.check();
+  await reset.click();
   await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
+  await picked("Added lines", originalColor);
   assert.deepEqual(await read(), original);
   const release = Promise.withResolvers();
   await page.route(
@@ -597,16 +623,12 @@ async function diffAppearance(page) {
   } finally {
     release.resolve();
   }
-  await page.waitForFunction(
-    () => document.querySelector('[aria-label="Pick Added lines"]').value === "#113355",
-  );
+  await picked("Added lines", "#113355");
   assert.equal(await added.inputValue(), "#cf");
   assert.ok(await added.evaluate((el) => document.activeElement === el));
   await added.fill("rgb(100%, 0, 0)");
   await added.press("Enter");
-  await page.waitForFunction(
-    () => document.querySelector('[aria-label="Pick Added lines"]').value === "#ff0000",
-  );
+  await picked("Added lines", "#ff0000");
   assert.equal(await added.inputValue(), "rgb(100%, 0, 0)");
   const red = await read();
   assert.notEqual(red[0][0], "rgba(0, 0, 0, 0)");
@@ -621,7 +643,7 @@ async function diffAppearance(page) {
     },
     red.map((side) => side[0]),
   );
-  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await reset.click();
   // A pending reset shows the default in the input before the reader repaints.
   await page.waitForFunction(
     (bg) =>
@@ -630,7 +652,7 @@ async function diffAppearance(page) {
     original[0][0],
   );
   assert.deepEqual(await read(), original);
-  await page.keyboard.press("Escape");
+  await close();
   const layout = (name) => page.getByRole("button", { name, exact: true }).click();
   const word = ".code .head .word";
   const readWord = (selector) =>
@@ -645,7 +667,7 @@ async function diffAppearance(page) {
     await layout(mode);
     await page.locator(word).first().waitFor();
     const before = await readWord(word);
-    await page.locator(".top .settingsButton").click();
+    await open();
     await dialog.getByLabel("Added word highlight", { exact: true }).selectOption("Faint");
     await page.waitForFunction(
       ([selector, bg]) => getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
@@ -661,7 +683,7 @@ async function diffAppearance(page) {
       word,
     );
     const after = await readWord(word);
-    const sample = await readWord(".diffSettings .head .word");
+    const sample = await readWord(".appearancePreview .head .word");
     assert.notEqual(before.color, after.color);
 
     assert.equal(after.backgroundColor, sample.backgroundColor);
@@ -691,19 +713,126 @@ async function diffAppearance(page) {
       }, base);
       assert.deepEqual(await readWord(word), after);
     }
-    await dialog.getByRole("button", { name: "Reset appearance" }).click();
+    await reset.click();
     await page.waitForFunction(
       ([selector, shadow]) =>
         getComputedStyle(document.querySelector(selector)).boxShadow === shadow,
       [word, before.boxShadow],
     );
     assert.deepEqual(await readWord(word), before);
-    await page.keyboard.press("Escape");
+    await close();
   }
   await layout("Unified");
 }
 
 // Exercise the same packaged font files and preferences in both readers.
+// Give every colour of the scheme its own value at once, as an agent would.
+async function schemeColors(page, config) {
+  const colors = JSON.parse(config("schema"))
+    .settings.filter((s) => s.key.startsWith("viewer.colors."))
+    .map(({ key, accepted }, i) => {
+      const n = i + 1;
+      const value = `#${[n * 4, 255 - n * 4, n].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+      return { key, name: accepted.property, value, rgb: `rgb(${n * 4}, ${255 - n * 4}, ${n})` };
+    });
+  assert.ok(colors.length > 50);
+  const settled = (theme, overridden, among = colors) =>
+    page.waitForFunction(
+      ([theme, colors, overridden]) => {
+        const root = document.documentElement;
+        const painted = getComputedStyle(root);
+        return (
+          root.dataset.theme === theme &&
+          colors.every(
+            ({ name, value }) =>
+              painted.getPropertyValue(`--${name}`).startsWith(value) === overridden,
+          )
+        );
+      },
+      [theme, among, overridden],
+    );
+  const background = () =>
+    page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+  const original = await background();
+  // Menus and check boxes, which the browser draws, go by the background.
+  const drawn = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+  assert.equal(await drawn(), "dark");
+  const changes = colors.map(({ key, value }) => ({ key, value }));
+  config("set", "--changes", JSON.stringify(changes));
+  await settled("One Dark", true);
+  assert.equal(await drawn(), "light");
+  const notice = page.locator(".messages > div").filter({ hasText: "viewer.colors." }).first();
+  await notice.filter({ hasText: `and ${colors.length - 5} more` }).waitFor();
+  await page.locator(".top .settingsButton").click();
+  const preview = page.locator(".appearancePreview");
+  // A click on it must not reach a setting that has scrolled behind it.
+  await preview.click();
+  const shown = await preview.evaluate((el) =>
+    [el, ...el.querySelectorAll("*")]
+      .flatMap((e) =>
+        [e, "::before", "::after"].map((p) => getComputedStyle(e, p === e ? null : p)),
+      )
+      .map((s) =>
+        [
+          s.color,
+          s.background,
+          s.borderTop,
+          s.borderLeft,
+          s.outline,
+          s.boxShadow,
+          s.textDecoration,
+        ].join(),
+      )
+      .join(),
+  );
+  // The backdrop is behind the window that holds the preview.
+  assert.deepEqual(
+    colors.filter(({ rgb }) => !shown.includes(rgb)).map(({ name }) => name),
+    ["scrim"],
+  );
+  await page.keyboard.press("Escape");
+  config("set", "viewer.color_scheme=Nord");
+  await settled("Nord", true);
+  // A window starts in its last colours, before any setting has arrived. What
+  // the page cannot have stored is dropped: another property, or no colour.
+  const inline = () =>
+    page.evaluate(() =>
+      ["paper", "bar-height"].map((name) =>
+        document.documentElement.style.getPropertyValue(`--${name}`),
+      ),
+    );
+  await page.evaluate(() => {
+    const look = JSON.parse(localStorage.getItem("rvw.look"));
+    Object.assign(look.colors, { paper: "url(/probe.png)", "bar-height": "#ffffffff" });
+    localStorage.setItem("rvw.look", JSON.stringify(look));
+  });
+  const release = Promise.withResolvers();
+  await page.route("**/owner/find_settings", async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.reload({ waitUntil: "commit" });
+    await page.locator("#root > *").first().waitFor();
+    await settled(
+      "Nord",
+      true,
+      colors.filter(({ name }) => name !== "paper"),
+    );
+    assert.deepEqual(await inline(), ["", ""]);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await settled("Nord", true);
+  // A change without a value puts the default back.
+  const keys = ["viewer.color_scheme", ...colors.map(({ key }) => key)];
+  config("set", "--changes", JSON.stringify(keys.map((key) => ({ key }))));
+  await settled("One Dark", false);
+  assert.equal(await background(), original);
+  assert.equal(await drawn(), "dark");
+}
+
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
   const scheme = dialog.getByRole("combobox", { name: "Color scheme", exact: true });
@@ -786,8 +915,10 @@ async function appearance(page, dialog) {
     release.resolve();
   }
   await custom();
+  await dialog.getByRole("searchbox").fill("comparisons");
   assert.equal(await dialog.getByLabel("Pick Added lines").inputValue(), "#116329");
   assert.equal(await dialog.getByLabel("Pick Deleted lines").inputValue(), "#cf222e");
+  await dialog.getByRole("searchbox").fill("");
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");
@@ -1117,6 +1248,7 @@ Count all three.`,
   await diffAppearance(page);
   await generatedSettings(page);
   await outsideEdits(page, env, (...args) => run(rvw, ["config", ...args]));
+  await schemeColors(page, (...args) => run(rvw, ["config", ...args]));
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();
