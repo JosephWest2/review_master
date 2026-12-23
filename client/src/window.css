@@ -1,18 +1,53 @@
-/* Electron supplies the unobstructed rectangle, in CSS pixels at the current zoom. */
-.window-controls {
-  --controls-height: env(titlebar-area-height, 0px);
-  --controls-left: env(titlebar-area-x, 0px);
-  --controls-right: max(
-    0px,
-    100vw -
-    var(--controls-left) -
-    env(titlebar-area-width, 100vw)
+/* On macOS Electron supplies the unobstructed rectangle, in CSS pixels at the
+   current zoom. Elsewhere the desktop shell draws the buttons, and sets their
+   number and least height. Not on the root, because a breakpoint changes them and
+   the root is the container it measures. */
+.window-controls > * {
+  --button-width: 3.1rem;
+  --controls-height: env(
+    titlebar-area-height,
+    max(var(--bar-height), var(--buttons-height, 0px))
   );
-  --header-height: max(3.7rem, var(--controls-height));
+  --controls-left: calc(
+    env(titlebar-area-x, 0px) +
+    var(--buttons-left, 0) *
+    var(--button-width)
+  );
+  --controls-right: calc(
+    max(
+      0px,
+      100vw -
+      env(titlebar-area-x, 0px) -
+      env(titlebar-area-width, 100vw)
+    ) +
+    var(--buttons-right, 0) *
+    var(--button-width)
+  );
+  --header-height: max(var(--bar-height), var(--controls-height));
 }
 .window-controls .app {
   grid-template-rows: var(--header-height) minmax(0, 1fr) 2rem;
-  background: linear-gradient(var(--panel) var(--header-height), transparent 0);
+  background: linear-gradient(var(--bar) var(--header-height), transparent 0);
+}
+.windowButtons {
+  height: var(--controls-height);
+  color: var(--muted);
+  app-region: no-drag;
+}
+/* The dialog's backdrop dims the bar behind the buttons. */
+dialog .windowButtons {
+  color: var(--ink);
+}
+.windowButtons button {
+  width: var(--button-width);
+  padding: 0;
+}
+.windowButtons .close {
+  --over: var(--red);
+  --down: color-mix(in srgb, var(--ink) 24%, var(--red));
+  &:hover {
+    color: var(--paper);
+  }
 }
 /* Keep even a horizontally scrolling header inside the safe area. */
 .window-controls .top {
@@ -23,16 +58,28 @@
    Keep room for their labels below the window's top resize edge. */
 .window-controls .top,
 .window-controls .top .answers {
-  scrollbar-width: thin;
+  /* The standard properties would override the height below. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.window-controls .top::-webkit-scrollbar,
+.window-controls .top .answers::-webkit-scrollbar {
+  height: 0.45rem;
+}
+.window-controls .top::-webkit-scrollbar-thumb,
+.window-controls .top .answers::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  border-radius: 0.25rem;
+}
+/* Always leave a place to drag the window by. */
+.window-controls .top .spacer {
+  min-width: 2.5rem;
 }
 .window-controls .top > .link {
   flex: none;
 }
-.window-controls .top h1 {
-  min-width: min(3rem, 10vw);
-}
 .window-controls .top .answers {
-  /* Let the answers scroll in the space left by the title and links.
+  /* Let the answers scroll in the space left by the controls and links.
      A second scrollbar pushes the labels into the window resize area. */
   flex-shrink: 1;
   min-width: 8rem;
@@ -43,7 +90,7 @@
 .window-controls .launcher header {
   --inset: 2rem;
   padding-inline: calc(var(--controls-left) + var(--inset))
-    calc(var(--controls-right) + var(--inset));
+    var(--controls-right);
   min-height: var(--header-height);
 }
 .window-controls .launcher input {
@@ -74,16 +121,21 @@
   inset-block-start: var(--controls-height);
   max-height: min(90vh, 100dvh - var(--controls-height) - 1rem);
 }
-@media (width > 57rem) {
+@container window (width > 70.16rem) {
   .window-controls .launcher {
     grid-template-rows: max(4.9rem, var(--controls-height)) minmax(0, 1fr);
   }
+  :root:has(> body > #root > .app > .launcher) .windowButtons {
+    height: max(4.9rem, var(--controls-height));
+  }
 }
-@media (max-width: 42rem) {
+@container window (max-width: 51.7rem) {
   .window-controls .launcher header {
     gap: 0.5rem;
     --inset: 0.5rem;
-    padding-block: 0.5rem;
+  }
+  .window-controls .launcher header input {
+    margin-block: 0.5rem;
   }
   .window-controls .launcher header button {
     flex: none;
@@ -92,7 +144,7 @@
     display: none;
   }
 }
-@media (max-width: 57rem) {
+@container window (max-width: 70.16rem) {
   .window-controls .launcher {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -105,24 +157,23 @@
     overflow: auto;
   }
 }
-@media (42rem < width <= 57rem) {
+@container window (51.7rem < width <= 70.16rem) {
   .window-controls .launcher header {
     --inset: 1rem;
   }
 }
-@media (max-width: 34rem) {
-  .window-controls .top {
-    gap: 0.25rem;
-    padding-inline: 0.35rem;
+@container window (max-width: 41.85rem) {
+  .window-controls > * {
+    --button-width: 2.5rem;
   }
-  .window-controls .top .btn {
-    padding-inline: 0.35rem;
+  .window-controls .top {
+    --bar-inset: 0.35rem;
   }
   .window-controls .brand svg {
     display: none;
   }
 }
-@media (max-width: 25rem) {
+@container window (max-width: 30.77rem) {
   /* Let search and Back use the full width below the window controls. */
   .window-controls .launcher header {
     display: grid;

@@ -1,0 +1,47 @@
+use super::*;
+
+#[test]
+fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<()> {
+    let mut strings = Strings((384 << 20) - 1);
+    strings.charge(1)?;
+    assert!(strings.charge(1).is_err());
+
+    let mut import = Import {
+        typescript: false,
+        globals: Default::default(),
+        locals: Default::default(),
+        symbols: Vec::new(),
+        strings: Strings::default(),
+        limit: Limit {
+            key: "index.max_symbols",
+            value: 10,
+            ceiling: 10,
+        },
+    };
+    import.intern("abc".into())?;
+    assert_eq!(import.strings.0, 3);
+    let info = wire::Symbol {
+        symbol: "abc".into(),
+        display_name: "abc".into(),
+        signature: Some(wire::Signature {
+            text: "fn abc".into(),
+        }),
+        documentation: vec!["0123456789".into()],
+    };
+    import.describe(info, false)?;
+    assert_eq!(import.strings.0, 3 + 3 + 6 + 10);
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch("CREATE TABLE files(id,path);
+        CREATE TABLE excerpts(file,line,preview);
+        CREATE TABLE sites(file,line,col,last,sym,def,word,note,PRIMARY KEY(file,line,col,last,sym))")?;
+    let d = super::super::tests::doc(
+        "a",
+        vec![super::super::tests::record("local 0", true, &[0, 0, 3])],
+    );
+    import.document(&conn, 0, d, "abc = 1")?;
+    assert_eq!(
+        import.strings.0,
+        22 + import.locals.keys().next().unwrap().capacity() + 3 + 7
+    );
+    Ok(())
+}

@@ -5,6 +5,7 @@ use rustix::fs::{Mode, OFlags};
 use std::io::ErrorKind;
 
 mod worktree;
+pub use worktree::IndexStamps;
 
 pub(super) fn path_ok(path: &str) -> Result<()> {
     ensure!(
@@ -52,11 +53,22 @@ fn header(line: &str, id: &str, kind: &str) -> Result<usize> {
     Ok(fields.next().context("missing object size")?.parse()?)
 }
 
+#[derive(Debug)]
+pub struct ShallowRepository;
+
+impl std::fmt::Display for ShallowRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("shallow repository: local history is incomplete")
+    }
+}
+
+impl std::error::Error for ShallowRepository {}
+
 impl Operation<'_> {
     pub(super) fn resolve(&mut self, name: &str) -> Result<(String, Option<String>)> {
         ensure!(
             self.text(&["rev-parse", "--is-shallow-repository"])? == "false",
-            "shallow repository: local history is incomplete"
+            ShallowRepository
         );
         self.resolve_local(name)
     }

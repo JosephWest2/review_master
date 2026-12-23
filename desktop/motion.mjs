@@ -1,0 +1,349 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { change, motion } from "./installation.mjs";
+import { point } from "./navigation.mjs";
+
+const settings = (page) => page.getByRole("dialog", { name: "Settings", exact: true });
+const gear = (page) => page.locator(".top .settingsButton");
+
+function review(root, env, rvw) {
+  const repo = join(root, "bakery");
+  mkdirSync(join(repo, "src"), { recursive: true });
+  const options = {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "motion-test" },
+    encoding: "utf8",
+  };
+  const run = (binary, args, input) => execFileSync(binary, args, { ...options, input });
+  const git = (...args) =>
+    run("git", ["-c", "user.name=Example", "-c", "user.email=test@example.invalid", ...args]);
+  git("init", "-q", "-b", "main");
+  for (let i = 0; i < 40; i++) writeFileSync(join(repo, `src/loaf${i}.txt`), `Loaf ${i}\n`);
+  git("add", ".");
+  git("commit", "-qm", "Loaves");
+  writeFileSync(join(repo, "src/bun.js"), "const rye = 1;\nconst loaf = rye;\n");
+  const body = {
+    repo,
+    base: "HEAD",
+    head: "WORKTREE",
+    mode: "non_blocking",
+    summary: "Two loaves.",
+  };
+  const items = [{ path: "src/bun.js", lines: [[1, 1]] }, { path: "src/loaf1.txt" }];
+  const input = JSON.stringify({ ...body, items });
+  const { review_id, url } = JSON.parse(run(rvw, ["submit", "--json", "--input", "-"], input));
+  const withdraw = () => run(rvw, ["withdraw", "--input", "-"], JSON.stringify({ review_id }));
+  return { url, withdraw };
+}
+
+// Lists what takes a click but looks the same under the pointer.
+async function plain(page, cdp) {
+  await page.evaluate(() => {
+    const top = [...document.querySelectorAll("dialog[open]")].at(-1) ?? document;
+    const known = 'button, select, summary, [type="checkbox"], [type="color"], .pressable';
+    const pointer = (el) => getComputedStyle(el).cursor === "pointer";
+    for (const el of top.querySelectorAll("*")) {
+      const found = el.matches(known) || (pointer(el) && !pointer(el.parentElement));
+      // A label's box shows the change. The backdrop only closes the panel,
+      // and the overview has its own cursor.
+      if (!found || el.matches("label:not(.pressable), .scrim, .marks, :disabled")) continue;
+      if (el.checkVisibility() && !el.closest("[inert]")) el.dataset.control = "";
+    }
+  });
+  const fills = () =>
+    page.evaluate(() => {
+      const paint = new OffscreenCanvas(1, 1).getContext("2d");
+      return [...document.querySelectorAll("[data-control]")].map((el) => {
+        const parents = [];
+        for (let at = el; at; at = at.parentElement) parents.unshift(at);
+        for (const at of parents) {
+          paint.fillStyle = getComputedStyle(at).backgroundColor;
+          paint.fillRect(0, 0, 1, 1);
+        }
+        return {
+          name: `${el.localName}.${el.className} ${el.ariaLabel ?? el.textContent.trim()}`,
+          fill: [...paint.getImageData(0, 0, 1, 1).data],
+          pointer: getComputedStyle(el).cursor === "pointer",
+        };
+      });
+    });
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const force = async (selector, forcedPseudoClasses) => {
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+    for (const nodeId of nodeIds)
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
+  };
+  // A row that lights up as a whole is lit before the pointer is on a button in it.
+  await force(".entry", ["hover"]);
+  const rest = await fills();
+  await force("[data-control]", ["hover"]);
+  const hover = await fills();
+  await force("[data-control]", ["hover", "active"]);
+  const press = await fills();
+  await force("[data-control], .entry", []);
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll("[data-control]")) delete el.dataset.control;
+  });
+  const close = (a, b) => a.fill.reduce((sum, v, i) => sum + Math.abs(v - b.fill[i]), 0) < 12;
+  const same = rest.filter(
+    (el, i) => !el.pointer || close(el, hover[i]) || close(hover[i], press[i]),
+  );
+  return { count: rest.length, same: same.map(({ name }) => name) };
+}
+
+// Every control changes under the pointer and while it is pressed.
+async function controls(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("DOM.enable");
+  await cdp.send("CSS.enable");
+  const check = async (window, least) => {
+    await page.mouse.move(600, 8);
+    const { count, same } = await plain(page, cdp);
+    assert.ok(count >= least, `${window} has ${count} controls`);
+    assert.deepEqual(same, [], `${window} has controls without a hover or pressed colour`);
+  };
+  await page.locator(".cap .filter").click();
+  await page.getByLabel("Include", { exact: true }).waitFor();
+  await check("The reader", 30);
+  await page.locator(".cap .filter").click();
+  await page.getByRole("button", { name: "Compare with" }).click();
+  await page.locator(".choices button").filter({ hasText: "main" }).waitFor();
+  await check("The commit picker", 30);
+  await page.keyboard.press("Escape");
+  await page.locator(".summaryToggle").click();
+  await page.locator(".summary").waitFor();
+  await check("The summary", 30);
+  await page.keyboard.press("Escape");
+  await page.locator(".code").press("c");
+  await page.locator(".blurb").waitFor();
+  await check("The comment box", 30);
+  await page.keyboard.press("Escape");
+  await gear(page).click();
+  await settings(page).locator(".setting").first().waitFor();
+  await check("Settings", 20);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Launcher" }).click();
+  await page.locator(".launcher .entry").first().waitFor();
+  await check("The launcher", 8);
+  await page.keyboard.press("Escape");
+  await cdp.detach();
+}
+
+// With the animations held at their first frame, what the page does at once and
+// what only follows can be told apart.
+async function movement(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Animation.enable");
+  const hold = (held) => cdp.send("Animation.setPlaybackRate", { playbackRate: held ? 0.0001 : 1 });
+  const moving = (selector) =>
+    page.evaluate(
+      (selector) =>
+        document
+          .getAnimations()
+          .filter(({ effect }) => effect.target.closest(selector))
+          .map((a) => a.transitionProperty ?? a.animationName),
+      selector,
+    );
+  const still = () => page.waitForFunction(() => !document.getAnimations().length);
+  const level = (value) =>
+    page.waitForFunction((value) => document.documentElement.dataset.motion === value, value);
+  const dialog = settings(page);
+  const panel = page.locator(".panelButton");
+
+  await motion(page, "Full");
+  await page.reload();
+  await page.locator(".source").first().waitFor();
+  assert.deepEqual(await moving("*"), [], "a page that opens is simply there");
+  await page.mouse.move(400, 400);
+  await level("Full");
+
+  // Resizing the window does not slide the panel.
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  const aside = page.locator("aside");
+  await hold(true);
+  await page.setViewportSize({ ...size, width: 600 });
+  await aside.waitFor({ state: "hidden" });
+  assert.ok(!(await moving("aside")).includes("translate"));
+  await page.setViewportSize(size);
+  await aside.waitFor();
+  assert.ok(!(await moving("aside")).includes("translate"));
+  await hold(false);
+  await still();
+
+  // The code takes its new place at once. Only the panel and its icon slide.
+  const left = () => page.locator("main").evaluate((el) => el.getBoundingClientRect().left);
+  const open = await left();
+  assert.ok(open > 100);
+  await hold(true);
+  await panel.click();
+  assert.equal(await left(), 0);
+  assert.ok((await moving("aside")).includes("translate"));
+  assert.ok((await moving(".shade")).includes("transform"));
+  assert.deepEqual(await moving("main"), []);
+  const inert = (els) => els.map((el) => el.inert);
+  assert.deepEqual(await page.locator("aside, .scrim").evaluateAll(inert), [true, true]);
+  await panel.click();
+  assert.equal(await left(), open);
+  await hold(false);
+  await still();
+
+  // A folder's rows arrive when it opens, not when they are scrolled to. Rows
+  // that the pointer has left do not keep fading.
+  const folder = page.locator('.tree [data-path="src"]');
+  await folder.click();
+  await folder.and(page.locator('[aria-expanded="false"]')).waitFor();
+  await still();
+  await hold(true);
+  await folder.click();
+  await page.locator('.tree [data-path="src/loaf1.txt"]').waitFor();
+  assert.ok((await moving(".tree")).includes("arrive"));
+  await hold(false);
+  await still();
+  await hold(true);
+  await page.locator(".tree").evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await page.locator('.tree [data-path="src/loaf9.txt"]').waitFor();
+  assert.ok(!(await moving(".tree")).includes("arrive"));
+  await hold(false);
+  const rows = page.locator(".tree .file:not(.current)");
+  await rows.nth(3).hover();
+  await still();
+  await hold(true);
+  await rows.nth(4).hover();
+  const fading = () => document.getAnimations().map(({ effect }) => effect.target.dataset.path);
+  assert.deepEqual(
+    [...new Set(await page.evaluate(fading))],
+    [await rows.nth(4).getAttribute("data-path")],
+  );
+  await hold(false);
+
+  // A stylesheet shows at once, everywhere, and its rules win over the shared ones.
+  const restyle = async (css, text) => {
+    change(page, "viewer.stylesheet", css);
+    await page.waitForFunction(
+      (text) => getComputedStyle(document.documentElement).getPropertyValue("--ink") === text,
+      text,
+    );
+  };
+  const ink = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--ink"),
+  );
+  await gear(page).click();
+  await dialog.waitFor();
+  await still();
+  await hold(true);
+  await restyle(
+    `:root { --ink: red; --edge: red; --strong: red; --muted: red; --panel: #123456; }
+    button { background: #010203; padding: 7px; transition: scale 3s; }`,
+    "red",
+  );
+  assert.deepEqual(await moving("header, .workspace, dialog"), []);
+  const style = await gear(page).evaluate((el) => {
+    const { backgroundColor, padding, transitionProperty } = getComputedStyle(el);
+    return [backgroundColor, padding, transitionProperty];
+  });
+  assert.deepEqual(style, ["rgb(1, 2, 3)", "7px", "scale"]);
+  await hold(false);
+
+  // An endless animation of the person's own does not keep a closed window.
+  await restyle(
+    `:root { --ink: blue; --ease: 300ms; --move: 300ms; } @keyframes pulse { to { opacity: 0.8; } }
+    [data-area="settings"], [data-area="top-bar"] { animation: pulse 1s infinite; }`,
+    "blue",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.leaving").waitFor({ state: "detached" });
+
+  // None ends what is on its way, and the stylesheet's durations with it.
+  await hold(true);
+  await panel.click();
+  assert.ok((await moving("aside")).includes("translate"));
+  await motion(page);
+  await level("None");
+  assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
+  assert.equal(await page.evaluate(() => localStorage.getItem("rvw.motion")), "None");
+  await panel.click();
+  assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
+  await panel.click();
+  await hold(false);
+  await restyle("", ink);
+  await motion(page, "Full");
+  await level("Full");
+  await panel.click();
+  await still();
+
+  // A window on its way out takes neither keys nor clicks.
+  await page.locator(".source").first().click();
+  await gear(page).click();
+  await dialog.waitFor();
+  await still();
+  await hold(true);
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.leaving").waitFor();
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+  await page.keyboard.press("c");
+  await page.locator(".blurb textarea").fill("Rise");
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
+  await page.locator(".blurb:not([inert])").waitFor({ state: "detached" });
+  await page.locator(".blurb.leaving").waitFor();
+  await page.locator(".code .marker").hover();
+  await page.locator(".markPreview").waitFor();
+  // The card at a name turns into its list without fading in again.
+  await point(page, "const loaf = rye", "rye");
+  await page.locator(".signature").waitFor();
+  await page.keyboard.press("w");
+  await page.locator(".navigationResults .results button").first().waitFor();
+  assert.ok(!(await moving(".navigationResults")).includes("appear"));
+  await page.keyboard.press("Escape");
+  await page.locator(".summaryToggle").click();
+  await page.locator(".summary").waitFor();
+  await page.locator(".summary .cap button").click();
+  await page.locator(".summary:not([inert])").waitFor({ state: "detached" });
+  await hold(false);
+  await page.locator(".leaving").first().waitFor({ state: "detached" });
+
+  // Reduced keeps the fades.
+  await motion(page, "Reduced");
+  await level("Reduced");
+  await hold(true);
+  await panel.click();
+  assert.deepEqual(await moving("aside, .shade"), ["opacity"]);
+  await gear(page).click();
+  assert.ok((await moving("dialog")).includes("arrive"));
+  assert.equal(
+    await dialog.locator(".contents").evaluate((el) => getComputedStyle(el).translate),
+    "0px",
+  );
+  await hold(false);
+  await page.keyboard.press("Escape");
+  await panel.click();
+
+  await motion(page);
+  await level("None");
+  await still();
+  await hold(true);
+  await panel.click();
+  await panel.click();
+  await gear(page).click();
+  await dialog.waitFor();
+  const leaving = await dialog.locator(".cap button").evaluate(async (button) => {
+    button.click();
+    await undefined;
+    return document.querySelectorAll(".leaving").length;
+  });
+  assert.equal(leaving, 0);
+  assert.deepEqual(await moving("*"), []);
+  await hold(false);
+  await cdp.detach();
+}
+
+export async function controlsAndMotion(page, root, env, rvw) {
+  const { url, withdraw } = review(root, env, rvw);
+  await page.goto(url);
+  await page.locator(".source").first().waitFor();
+  await controls(page);
+  await movement(page);
+  // Later checks count the reviews in the launcher.
+  withdraw();
+}

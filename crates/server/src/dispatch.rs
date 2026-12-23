@@ -149,6 +149,31 @@ fn items(values: &[core::Item], url: Option<&str>) -> Value {
             .collect(),
     )
 }
+// What the reader has ticked in an item with several ranges. Agents read it,
+// and only the reader writes it.
+fn add_progress(
+    result: &mut Value,
+    items: &[core::Item],
+    checks: &std::collections::BTreeMap<String, core::CheckOff>,
+    partial: &core::Partial,
+) {
+    for (result, item) in result.as_array_mut().into_iter().flatten().zip(items) {
+        let read = checks.contains_key(&item.id);
+        let ticks = partial.get(&item.id);
+        let ranges = item.ranges();
+        if ranges.len() < 2 {
+            continue;
+        }
+        let ranges: Vec<_> = ranges
+            .into_iter()
+            .map(|(range, lines)| {
+                let read = read || ticks.is_some_and(|t| t.contains(&range));
+                json!({"side":range.side,"index":range.index,"lines":lines,"read":read})
+            })
+            .collect();
+        result["progress"] = json!({"read":read,"ranges":ranges});
+    }
+}
 fn list(value: core::ReadingList) -> Value {
     json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
 }
@@ -290,7 +315,12 @@ impl Api {
         .map_err(|_| Error::Panic)??;
         if !matches!(
             action,
-            Action::Gate | Action::AttachIndex | Action::DetachIndex
+            Action::Gate
+                | Action::AttachIndex
+                | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
+                | Action::ListIndexers
         ) {
             self.store.register_scope(name.clone()).await?;
         }
@@ -345,8 +375,19 @@ impl Api {
                 } else {
                     None
                 };
-                self.change_index(scope, decode(v["commit"].take())?, file)
+                let language = v["language"]
+                    .as_str()
+                    .map(|l| {
+                        crate::indexing::recipe(l)
+                            .map(|r| r.language)
+                            .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
+                    })
+                    .transpose()?;
+                self.change_index(scope, decode(v["commit"].take())?, file, language)
                     .await?
+            }
+            BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
+                self.indexing(op.action, scope, v).await?
             }
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
             | Schema | Guidance | Context | Show | Annotate => unreachable!(),
@@ -415,7 +456,13 @@ impl Api {
                 )
                 .await?,
             ),
-            GetList => list(db.reading_list(scope).await?),
+            GetList => {
+                let view = db.list_view(scope).await?;
+                let items = view.list.items.clone();
+                let mut result = list(view.list);
+                add_progress(&mut result["items"], &items, &view.checks, &view.partial);
+                result
+            }
             RemoveList => {
                 db.remove_reading_list(session, key, scope).await?;
                 json!({"removed":true})
@@ -482,6 +529,12 @@ impl Api {
                 // Item links always open the latest list, where an id can mean something else.
                 let latest = state.revision.number == state.review.latest_revision;
                 let mut rev = revision(&state.revision, latest.then_some(&url));
+                add_progress(
+                    &mut rev["items"],
+                    &state.revision.items,
+                    &state.checks,
+                    &state.partial,
+                );
                 rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
@@ -531,9 +584,6 @@ impl Api {
                     core::Watch::Scope(scope)
                 };
                 let until = match v["until"].as_str() {
-                    Some("push") if matches!(watch, core::Watch::Scope(_)) => {
-                        return Err(invalid("Watch reviews or a submitting session for pushes"));
-                    }
                     Some("push") => core::Until::Push,
                     Some("response") => core::Until::Response,
                     Some("any") => core::Until::Any,
@@ -632,10 +682,44 @@ impl Api {
         action: &str,
         mut v: Value,
     ) -> Result<Value> {
-        if let Some(op) = operations::OPERATIONS
-            .iter()
-            .find(|o| (o.settings() || o.action == Action::Amend) && o.name == action)
-        {
+        use Action::{
+            BuildIndex, CancelBuild, DetachIndex, InstallIndexer, ListIndexers, RemoveIndexer,
+        };
+        let operation = operations::OPERATIONS.iter().find(|o| o.name == action);
+        if let Some(op) = operation.filter(|o| {
+            matches!(
+                o.action,
+                ListIndexers
+                    | DetachIndex
+                    | BuildIndex
+                    | CancelBuild
+                    | InstallIndexer
+                    | RemoveIndexer
+            )
+        }) {
+            let fields = v
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected a JSON object"))?;
+            let (repo, revision) = self.viewer_subject(fields).await?;
+            if matches!(op.action, ListIndexers | DetachIndex) {
+                return self.window_indexes(op.action, repo, revision, v).await;
+            }
+
+            // Derive the working tree from the viewer. The window supplies no shell environment.
+            let mut args = json!({});
+            if matches!(op.action, BuildIndex | CancelBuild) {
+                if self.scope(&repo, op.action).await? != repo {
+                    return Err(invalid("Reopen the repository before indexing"));
+                }
+                args["repo"] = json!(repo);
+            }
+            if let Some(language) = fields.remove("language") {
+                args["language"] = language;
+            }
+            validate(op, &args)?;
+            return self.indexing(op.action, repo, args).await;
+        }
+        if let Some(op) = operation.filter(|o| o.settings() || o.action == Action::Amend) {
             validate(op, &v)?;
             if v.get("caller").is_some() {
                 return Err(invalid("The browser session identifies this request"));
@@ -681,12 +765,16 @@ impl Api {
                 .await;
         }
         if action == "refs" {
-            let (repo, _) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
+            let details = v["details"] == true;
+            let (repo, revision) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
             let code = self.code.clone();
             return tokio::task::spawn_blocking(move || {
                 let reader = code
                     .reader(&repo)
                     .map_err(|_| invalid("Cannot open repository"))?;
+                if details {
+                    return Ok(reader.comparison_details(&revision.payload));
+                }
                 Ok(json!(reader.refs()?))
             })
             .await
@@ -703,7 +791,7 @@ impl Api {
         }
         if matches!(
             action,
-            "add_items" | "check_item" | "remove_own_item" | "get_reading_list"
+            "add_items" | "check_item" | "check_range" | "remove_own_item" | "get_reading_list"
         ) {
             let target = if let Some(repo) = v.get("repo") {
                 if v.get("review_id").is_some() || v.get("revision").is_some() {
@@ -763,14 +851,21 @@ impl Api {
                     .await?;
                 return Ok(json!({"received":true}));
             }
-            if action == "check_item" {
+            // A range has its own action, so a daemon from before it refuses the
+            // call instead of checking the whole item.
+            if matches!(action, "check_item" | "check_range") {
+                let range = (action == "check_range")
+                    .then(|| decode(v["range"].take()))
+                    .transpose()?;
                 let item = decode(v["item"].take())?;
                 let read = decode(v["read"].take())?;
                 let expected = v["target"].take();
                 if !expected.is_object() {
                     return Err(invalid("Include the item's target from the owner view"));
                 }
-                self.store.check_item(target, item, expected, read).await?;
+                self.store
+                    .check_item(target, item, expected, range, read)
+                    .await?;
                 return Ok(json!({"received":true}));
             }
             return Err(invalid("Supply a repository path"));
@@ -794,10 +889,15 @@ impl Api {
         let id = review(&v["review_id"])?;
         if matches!(
             action,
-            "opened" | "close_review" | "undo_response" | "hold_comments" | "publish"
+            "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
                 "opened" => self.store.opened(id).await?,
+                "set_flag" => {
+                    self.store
+                        .set_flag(id, decode(v["flagged"].take())?)
+                        .await?
+                }
                 "close_review" => self.store.close(id).await?,
                 "hold_comments" => {
                     self.store
@@ -824,7 +924,9 @@ impl Api {
                     .mapped_threads(&shot.repo, &to, view.threads, Some(&view.revision))
                     .await?;
             }
-            return Ok(json!(view));
+            let mut view = json!(view);
+            crate::viewer::note_events(&mut view["revision"]["items"]);
+            return Ok(view);
         }
         let revision = decode(v["revision"].take())?;
         match action {
@@ -846,14 +948,7 @@ impl Api {
             }
             "respond" => {
                 self.store
-                    .respond_from(
-                        Some(browser),
-                        id,
-                        revision,
-                        (decode(v["option"].take())?, decode(v["displayed"].take())?),
-                        decode(v["note"].take())?,
-                        Value::Null,
-                    )
+                    .respond_from(Some(browser), id, revision, decode(v)?, Value::Null)
                     .await?;
                 Ok(json!({"received":true}))
             }

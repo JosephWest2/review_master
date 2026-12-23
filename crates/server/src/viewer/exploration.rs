@@ -139,6 +139,7 @@ impl Api {
     pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
         let set_base = input.get("compare").is_some();
         let mut open: Open = decode(input)?;
+        let report = open.path.is_some().then(|| self.clone());
         let permit = self
             .viewer
             .capacity
@@ -257,6 +258,7 @@ impl Api {
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
                 }
             }
+            let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
             let bytes = json(Exploration {
                 repo,
                 git,
@@ -271,7 +273,11 @@ impl Api {
                 file.write_all(&bytes)?;
                 file.persist(dest).map_err(|e| Error::Io(e.error))?;
             }
-            Ok(json!({"exploration_id":id,"changed":changed}))
+            let mut result = json!({"exploration_id":id,"changed":changed});
+            if let Some(status) = navigation {
+                result["navigation"] = status;
+            }
+            Ok(result)
         })
         .await
         .map_err(|_| Error::Panic)?
@@ -290,11 +296,13 @@ impl Api {
         };
         let mut title = None;
         let mut checks = Default::default();
+        let mut partial = Default::default();
         match self.store.list_view(shot.repo.clone()).await {
             Ok(list) => {
                 title = Some(list.list.title);
                 revision.items = list.list.items;
                 checks = list.checks;
+                partial = list.partial;
             }
             Err(Error::Missing(rvw_core::Missing::ReadingList)) => {}
             Err(e) => return Err(e),
@@ -308,9 +316,9 @@ impl Api {
                 obj.remove("manifest");
             }
         }
-        Ok(
-            json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"threads":threads}),
-        )
+        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"partial":partial,"threads":threads});
+        note_events(&mut view["revision"]["items"]);
+        Ok(view)
     }
 }
 
@@ -421,7 +429,8 @@ impl Api {
         let anchor = tokio::task::spawn_blocking(move || {
             let mut anchor = code.anchor(&repo, Some(&rev), data)?;
             if let Some(submitted) = submitted {
-                if let Some(mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
+                if let Some(mut mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
+                    mapped.source = anchor.source;
                     return Ok(mapped);
                 }
                 if push {

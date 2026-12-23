@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { saved } from "./installation.mjs";
+
+function toolCall(name, args) {
+  return {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name,
+      arguments: args,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  };
+}
 
 function tools(root, env, rvw, session = "author") {
   const repo = join(root, "thread-test");
@@ -16,23 +34,96 @@ function tools(root, env, rvw, session = "author") {
       }),
     );
   function mcp(name, args) {
-    const result = run(["mcp"], {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name,
-        arguments: args,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    });
+    const result = run(["mcp"], toolCall(name, args));
     assert.equal(result.result?.isError, false, JSON.stringify(result));
     return result.result.structuredContent;
   }
   return { repo, run, mcp };
+}
+
+// Both waits describe the base pane. The thread stays on revision 1's head.
+export async function previousRevisionPush(page, root, env, rvw, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = "selection-peek.js";
+  const file = join(repo, path);
+  const original = readFileSync(file);
+  const [commit, content_id] = execFileSync("git", ["rev-parse", "HEAD", `HEAD:${path}`], {
+    cwd: repo,
+    env,
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n");
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "HEAD",
+    mode: "non_blocking",
+    title: "Previous pane",
+    items: [{ path }],
+  });
+  try {
+    writeFileSync(file, "future\n");
+    agent("revise", { review_id, head: "WORKTREE", notes: "Replace function" });
+  } finally {
+    writeFileSync(file, original);
+  }
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const field = page.locator(".blurb textarea");
+  await page.goto(url);
+  await page.locator(".source").filter({ hasText: "future" }).first().waitFor();
+  await button("Previous revision").click();
+  const labels = [];
+  for (const [layout, key, push] of [
+    ["Split", "p", true],
+    ["Unified", "c", true],
+    ["Unified", "c", false],
+  ]) {
+    await button(layout).click();
+    const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
+    await pane
+      .locator(".source")
+      .filter({ hasText: "function twice" })
+      .dblclick({ position: { x: 8, y: 8 } });
+    await page.keyboard.press(key);
+    labels.push(await page.locator(".blurbTitle b").textContent());
+    if (key === "c" && push) await page.getByRole("checkbox", { name: "Push" }).check();
+    await field.fill("Why?");
+    await field.press("Control+Enter");
+    if (push) {
+      await page.getByText("You · Push").waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await field.waitFor({ state: "detached" });
+  }
+  const args = { reviews: [review_id], until: "push" };
+  const { events } = agent("wait", args);
+  // EOF cancels MCP waits. Keep stdin open until the reply starts.
+  const wait = promisify(execFile)(rvw, ["mcp"], {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "author" },
+    timeout: 10000,
+  });
+  wait.child.stdout.once("data", () => wait.child.stdin.end());
+  wait.child.stdin.write(`${JSON.stringify(toolCall("wait_for_feedback", args))}\n`);
+  const { result } = JSON.parse((await wait).stdout);
+  assert.equal(result.isError, false, JSON.stringify(result));
+  assert.deepEqual(result.structuredContent.events, events);
+  assert.equal(events.length, 2);
+  const data = { path, side: "head", lines: [1, 1], columns: [1, 8] };
+  for (const { thread } of events) {
+    assert.equal(thread.revision, 1);
+    assert.equal(thread.original.quote, "function");
+    assert.deepEqual(thread.original.data, data);
+    assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
+  }
+  assert.deepEqual(labels, Array(3).fill(`${path} · base line 1 · 1–8`));
+  const ordinary = agent("wait", { reviews: [review_id] })
+    .events.filter((e) => e.type === "thread.created")
+    .at(-1).thread;
+  assert.equal(ordinary.revision, 1);
+  assert.deepEqual(ordinary.original.data, data);
+  assert.equal(ordinary.original.source, undefined);
+  agent("withdraw", { review_id });
 }
 
 // With no reading list, the tree picks the first changed file. There is
@@ -1684,7 +1775,7 @@ export async function viewerWindows(
 async function amber(page) {
   const canvas = page.locator(".marks canvas:not(.findMarks)");
   const point = await canvas.evaluate((canvas) => {
-    const x = canvas.width - 5;
+    const x = 7;
     const pixels = canvas.getContext("2d").getImageData(x, 0, 1, canvas.height).data;
     for (let y = canvas.height - 1; y >= 0; y--) {
       const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
@@ -1696,9 +1787,74 @@ async function amber(page) {
   await page.locator(".marks").click({ position: point });
 }
 
+// A single-row range can fit entirely under a comment or note at either end.
+async function overlappingMarks(page, agent, repo) {
+  const path = "ranges.txt";
+  const text = (line) => `Line ${line}.`;
+  writeFileSync(join(repo, path), Array.from({ length: 1200 }, (_, i) => text(i + 1)).join("\n"));
+  const lines = [
+    [1, 1],
+    [1200, 1200],
+  ];
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path, lines }],
+  });
+  unlinkSync(join(repo, path));
+  await page.goto(url);
+  await page.locator(".code .range").first().waitFor();
+  const strip = page.locator(".marks");
+  const height = await strip.evaluate((el) => el.clientHeight);
+  const code = page.locator(".code");
+  for (const [line] of lines) {
+    await code.press(line === 1 ? "Home" : "End");
+    await page.locator(`#row-${line - 1}.active`).waitFor();
+    await code.press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(`Comment ${line}.`);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  agent("annotate", {
+    review_id,
+    set: "Ranges",
+    notes: lines.map(([line]) => ({
+      path,
+      lines: [line, line],
+      quote: text(line),
+      body: `Note ${line}.`,
+    })),
+  });
+  for (const [line] of lines) {
+    const comment = strip.locator(`.marker[aria-label*="Comment ${line}."]`);
+    const note = strip.locator(`.annotation[aria-label*="Note ${line}."]`);
+    await comment.waitFor();
+    await note.waitFor();
+    await strip.click({ position: { x: 7, y: line === 1 ? 2 : height - 2 } });
+    await page.locator(`#row-${line - 1}.active`).waitFor();
+    assert.equal(await page.locator(".blurb, .annotationBox").count(), 0);
+    await comment.click();
+    await page
+      .locator(".reply")
+      .filter({ hasText: `Comment ${line}.` })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    await note.click();
+    await page
+      .locator(".annotationBox")
+      .filter({ hasText: `Note ${line}.` })
+      .waitFor();
+    await page.keyboard.press("Escape");
+  }
+  agent("withdraw", { review_id });
+}
+
 export async function checkedRanges(page, root, env, rvw, { agent }) {
   const { repo, mcp } = tools(root, env, rvw);
   const path = "selection-offset.txt";
+  await overlappingMarks(page, agent, repo);
   const file = join(repo, path);
   const earlier = readFileSync(file, "utf8").replace("stable 800", "total = net");
   writeFileSync(file, earlier);
@@ -1782,4 +1938,162 @@ export async function checkedRanges(page, root, env, rvw, { agent }) {
     assert.equal(thread.original.quote, quote);
   }
   agent("withdraw", { review_id });
+}
+
+export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-offset.txt";
+  const item = {
+    id: "many",
+    path,
+    lines: [
+      [1, 1],
+      [100, 101],
+    ],
+    base_lines: [[700, 700]],
+  };
+  const items = [item, { id: "last", path, lines: [[300, 300]] }];
+  const { review_id, url } = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items });
+  await page.goto(url);
+  const row = (tab, name) =>
+    tab.locator(".items .rangeRow").filter({ hasText: new RegExp(`^${name}(Base)?$`) });
+  const box = (tab, name) => row(tab, name).getByRole("checkbox");
+  const whole = (tab) => tab.locator('[data-item="many"]').getByRole("checkbox");
+  const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
+  const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
+
+  // Going to a range marks it as current and ticks nothing.
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
+  await page.locator(".items .rangeRow.current").getByText("100–101").waitFor();
+  await count(page, "0/3");
+  // Tab reaches the box, Space ticks it and the focus stays there.
+  await whole(page).focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  await count(page, "1/3");
+  assert.equal(await box(page, "1").evaluate((el) => el === document.activeElement), true);
+  assert.equal(await box(page, "1").isChecked(), true);
+  assert.equal(await whole(page).evaluate((el) => el.indeterminate), true);
+  await page.locator(".progress").filter({ hasText: "0/2" }).waitFor();
+
+  const ticked = (items) =>
+    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
+  await saved(() => ticked(agent("status", { review_id }).revision.items), 1);
+  execFileSync(rvw, ["open", "--browser", review_id], { env, cwd: repo });
+  const second = await browser.newPage();
+  second.setDefaultTimeout(5000);
+  try {
+    // Opening the review again takes up the first unticked range.
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await at(second, "Range 2 of 3");
+    await count(second, "1/3");
+    await box(page, "100–101").click();
+    await count(second, "2/3");
+    // The page still shows the old list when it sends this tick.
+    await page.route(
+      "**/owner/check_range",
+      async (route) => {
+        const lines = [
+          [1, 1],
+          [90, 101],
+        ];
+        agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await box(page, "1").click();
+    await page.locator(".messages").getByText("The item now points somewhere else").waitFor();
+    await count(page, "0/3");
+    agent("amend", { review_id, revision: 1, items });
+    await row(page, "100–101").waitFor();
+    await count(page, "0/3");
+    for (const name of ["1", "100–101", "700"]) await box(page, name).click();
+    await count(page, "3/3");
+    for (const tab of [page, second]) {
+      await tab.locator('[data-item="many"].read').waitFor();
+      await tab.locator(".progress").filter({ hasText: "1/2" }).waitFor();
+    }
+    await whole(second).click();
+    await count(page, "0/3");
+    // Quick clicks act on what the list shows and are saved in their order.
+    for (const [slow, boxes, left] of [
+      ["check_item", [whole(page), box(page, "1")], "2/3"],
+      ["check_range", [box(page, "1"), whole(page)], "0/3"],
+    ]) {
+      const delay = async (route) => {
+        await new Promise((done) => setTimeout(done, 800));
+        await route.continue();
+      };
+      await page.route(`**/owner/${slow}`, delay, { times: 1 });
+      for (const click of boxes) await click.click();
+      for (const tab of [page, second]) await count(tab, left);
+    }
+  } finally {
+    await second.close();
+  }
+  agent("withdraw", { review_id });
+
+  // A response waits for the checks made before it, so required reading sees them.
+  const policy = (command, value) =>
+    execFileSync(rvw, ["config", command, "--repo", ".", value], { env, cwd: repo });
+  policy("set", "review.require_read=true");
+  try {
+    const one = { ...item, base_lines: [], lines: [...item.lines, [300, 300]] };
+    const input = { repo, base: "HEAD", head: "WORKTREE", mode: "blocking", items: [one] };
+    const required = agent("submit", input);
+    await page.goto(required.url);
+    const reply = Promise.withResolvers();
+    const hold = async (route) => {
+      const response = await route.fetch();
+      await reply.promise;
+      await route.fulfill({ response });
+    };
+    await page.route("**/owner/check_item", hold, { times: 1 });
+    await whole(page).click();
+    await box(page, "1").click();
+    await page.locator(".progress").filter({ hasText: "0/1" }).waitFor();
+    await page.locator(".top .answer").filter({ hasText: "Approve" }).click();
+    await page.getByRole("button", { name: "Record response" }).click();
+    reply.resolve();
+    await page.locator("dialog").getByText("Read all listed items before answering").waitFor();
+    await page.keyboard.press("Escape");
+    agent("withdraw", { review_id: required.review_id });
+  } finally {
+    policy("unset", "review.require_read");
+  }
+
+  // A repository's list resumes the same way, whatever its items are called.
+  const names = ["constructor", "__proto__"];
+  const lines = [...item.lines, [300, 300]];
+  const input = { repo, title: "Explore", items: names.map((id) => ({ id, path, lines })) };
+  const list = (command, value) =>
+    JSON.parse(
+      execFileSync(rvw, ["reading-list", command, "--input", "-", "--json"], {
+        env: { ...env, RVW_SESSION: "author" },
+        cwd: repo,
+        input: JSON.stringify(value),
+      }),
+    );
+  const open = async () => {
+    await page.goto(new URL("/", url).href);
+    await page.locator(".launcher").getByTitle(repo, { exact: true }).click();
+    await page.getByRole("button", { name: "Explore thread-test" }).click();
+  };
+  list("set", input);
+  await open();
+  await row(page, "300").waitFor();
+  assert.equal(await page.locator(".items .rangeRow").count(), 3);
+  await page.locator('[data-item="constructor"]').getByRole("checkbox").click();
+  await page.locator('[data-item="constructor"].read').waitFor();
+  await page.locator('[data-item="__proto__"]').getByText("0/3").click();
+  await box(page, "1").last().click();
+  await count(page, "1/3");
+  await saved(() => ticked(list("get", { repo }).items), 4);
+  await open();
+  await at(page, "Range 2 of 3");
+  await page.locator('[data-item="__proto__"].current').waitFor();
+  list("set", { ...input, items: [] });
 }

@@ -1,0 +1,105 @@
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
+import type { Setting } from "./Settings";
+
+export interface Colors {
+  color: string;
+  property: string;
+  choices: string[];
+  palette: string[];
+  follows: string | null;
+  transparent: string | null;
+}
+
+// Only paint the daemon's parsed colour or a declared palette entry.
+// The person's spelling belongs in the text field alone.
+export function cssColor(s?: Setting) {
+  if (!s) return;
+  if (s.color_hex) return s.color_hex;
+  const colors = s.accepted as Colors;
+  if (s.value === colors.transparent) return "transparent";
+  const name = colors.palette.find((item) => item === s.value);
+  if (name) return `var(--${name.toLowerCase()})`;
+}
+
+// What a colour comes to now. Many are mixed from others or see-through, and a
+// picker holds only a solid colour, so paint it over the page.
+let pixel: CanvasRenderingContext2D | null | undefined;
+function solidColor(el: HTMLElement, property: string) {
+  pixel ??= document
+    .createElement("canvas")
+    .getContext("2d", { willReadFrequently: true });
+  if (!pixel) return "#000000";
+  for (const name of ["paper", property]) {
+    el.style.color = `var(--${name})`;
+    pixel.fillStyle = getComputedStyle(el).color;
+    pixel.fillRect(0, 0, 1, 1);
+  }
+  const [r, g, b] = pixel.getImageData(0, 0, 1, 1).data;
+  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+}
+
+export function ColorField(props: {
+  setting: Setting;
+  description: string;
+  invalid: boolean;
+  value: string;
+  line?: Setting;
+  edit: (text: string) => void;
+  save: (value: string, draft?: string) => void;
+}) {
+  const colors = props.setting.accepted as Colors;
+  const [painted, repaint] = createSignal(0);
+  const changed = () => repaint((n) => n + 1);
+  document.addEventListener("rvw-theme", changed);
+  onCleanup(() => document.removeEventListener("rvw-theme", changed));
+  let swatch!: HTMLInputElement;
+  const [resolved, setResolved] = createSignal("#000000");
+  createEffect(() => {
+    painted();
+    // A colour that is off shows the one its line has.
+    const shown = props.value === colors.transparent ? props.line : undefined;
+    const { property } = (shown ?? props.setting).accepted as Colors;
+    setResolved(
+      props.setting.color_hex?.slice(0, 7) ?? solidColor(swatch, property),
+    );
+  });
+  return (
+    <div class="colorField">
+      <input
+        aria-label={props.setting.label}
+        aria-describedby={props.description}
+        aria-invalid={props.invalid}
+        value={props.value}
+        onInput={(e) => props.edit(e.currentTarget.value)}
+        onChange={(e) =>
+          props.save(e.currentTarget.value.trim(), e.currentTarget.value)
+        }
+      />
+      <input
+        ref={swatch}
+        type="color"
+        aria-label={`Pick ${props.setting.label}`}
+        aria-describedby={props.description}
+        value={resolved()}
+        onChange={(e) => {
+          const value = e.currentTarget.value;
+          e.currentTarget.value = resolved();
+          props.save(value, value);
+        }}
+      />
+      <Show when={colors.transparent}>
+        {(off) => (
+          <button
+            type="button"
+            class="btn"
+            aria-label={`${off()} for ${props.setting.label}`}
+            aria-pressed={props.value === off()}
+            onClick={() => props.save(off())}
+          >
+            {off()}
+          </button>
+        )}
+      </Show>
+    </div>
+  );
+}

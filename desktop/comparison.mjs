@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { saved } from "./installation.mjs";
 
 export async function reviewComparison(page, repo, agent, path) {
   const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
@@ -91,7 +92,8 @@ export async function reviewComparison(page, repo, agent, path) {
     [3, "later edit"],
   ]);
   await page.locator(".items input").click();
-  await page.locator(".progress").filter({ hasText: "1 of 1" }).waitFor();
+  await page.locator(".progress").filter({ hasText: "1/1" }).waitFor();
+  await saved(() => agent("status", { review_id }).review.items.read, 1);
   await pick("At", "main");
   await source("new value").waitFor();
   assert.ok(await source("second snapshot").isVisible());

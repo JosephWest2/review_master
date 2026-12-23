@@ -16,10 +16,11 @@ import {
   type Target,
   transient,
 } from "./api";
+import type { Command } from "./commands";
 import type { ExplorerActions, Filters } from "./Explorer";
 import type { Location, Locations } from "./locations";
 import { Markdown, type MarkdownEvent } from "./Markdown";
-import { Overlay } from "./Overlay";
+import { Keys, Overlay } from "./Overlay";
 import type { Marker } from "./viewer/markers";
 import type { Viewer } from "./viewer/target";
 import "./agents.css";
@@ -448,9 +449,9 @@ export function agents(
     });
     setPopup();
   }
-  function commands() {
+  function commands(): Command[] {
     return [
-      { name: "Toggle annotations", key: "n", run: toggle },
+      { id: "annotations", run: toggle },
       ...sets().flatMap((set) => [
         {
           name: `Step through annotations · ${set.set} · ${by(set)}`,
@@ -473,7 +474,8 @@ export function agents(
   const Controls = () => (
     <Show when={sets().length}>
       <button type="button" aria-pressed={shown()} onClick={toggle}>
-        <kbd>n</kbd> Annotations
+        <Keys id="annotations" first />
+        Annotations
       </button>
       <Show
         when={
@@ -494,7 +496,7 @@ export function agents(
   const Banner = () => (
     <Show when={notice()}>
       {(action) => (
-        <div class="agentBanner">
+        <div class="agentBanner bar">
           <span>
             {by(action())} · {action().locations[0]?.status ?? "View updated"}
           </span>

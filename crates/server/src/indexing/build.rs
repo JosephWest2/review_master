@@ -1,0 +1,960 @@
+//! One index build at a time, in the daemon's background. The indexer runs
+//! in its own process group so that cancelling, a bound or stopping the
+//! daemon ends the processes still in that group.
+use super::{Cause, Format, Recipe, install::Transfer};
+use serde::Serialize;
+use serde_json::Value;
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    sync::{Notify, watch},
+};
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Build {
+    pub id: u64,
+    pub repo: String,
+    pub language: &'static str,
+    pub indexer: &'static str,
+    pub version: String,
+    /// installing, running, attaching, attached, failed or cancelled.
+    pub state: &'static str,
+    pub progress: String,
+    pub seconds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supply: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached: Option<Value>,
+    #[serde(rename = "settings", serialize_with = "settings")]
+    pub(super) resolution: super::Resolution,
+    #[serde(skip)]
+    started: Option<Instant>,
+}
+
+fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
+    r.settings.serialize(serializer)
+}
+
+impl Build {
+    pub(crate) fn new(repo: String, recipe: &'static Recipe, version: String) -> Self {
+        Self {
+            id: 0,
+            repo,
+            language: recipe.language,
+            indexer: recipe.indexer,
+            version,
+            state: "installing",
+            progress: String::new(),
+            seconds: 0,
+            error: None,
+            missing: None,
+            supply: None,
+            warnings: vec![],
+            attached: None,
+            resolution: Default::default(),
+            started: Some(Instant::now()),
+        }
+    }
+    pub(crate) fn finished(&self) -> bool {
+        matches!(self.state, "reused" | "attached" | "failed" | "cancelled")
+    }
+    pub(crate) fn fail(&mut self, error: impl Into<String>) {
+        self.state = "failed";
+        self.error = Some(error.into());
+    }
+    fn lack(&mut self, missing: &str, supply: &str) {
+        self.fail(format!("Missing {missing}. {supply}"));
+        self.missing = Some(missing.into());
+        self.supply = Some(supply.into());
+    }
+}
+
+#[derive(Default)]
+struct State {
+    next: u64,
+    stopping: bool,
+    downloads: Vec<std::sync::Weak<Transfer>>,
+    /// Failed or cancelled attempts. Successful builds live in the attachment.
+    builds: Vec<Build>,
+    // Last build outcomes for the window, separate from the live attachments.
+    reused: Vec<(String, &'static str)>,
+    running: VecDeque<(Build, Arc<Transfer>)>,
+}
+
+impl State {
+    fn transfer(&mut self) -> rvw_core::Result<Arc<Transfer>> {
+        if self.stopping {
+            return Err(rvw_core::Error::Invalid("The daemon is stopping".into()));
+        }
+        let transfer = Arc::new(Transfer::default());
+        self.downloads.retain(|d| d.strong_count() > 0);
+        self.downloads.push(Arc::downgrade(&transfer));
+        Ok(transfer)
+    }
+}
+
+pub(crate) struct Builds {
+    state: Mutex<State>,
+    changed: watch::Sender<u64>,
+}
+
+impl Default for Builds {
+    fn default() -> Self {
+        Self {
+            state: Default::default(),
+            changed: watch::channel(0).0,
+        }
+    }
+}
+
+/// Everything a build needs, chosen before it starts.
+pub(crate) struct Plan {
+    pub recheck: bool,
+    pub recipe: &'static Recipe,
+    pub release: Value,
+    pub data: PathBuf,
+    pub root: PathBuf,
+    pub reader: rvw_git::Reader,
+    /// The caller's values for the names in ENVIRONMENT.
+    pub environment: Vec<(String, String)>,
+    pub memory: u64,
+    pub time: Duration,
+}
+
+impl Builds {
+    pub(super) fn transfer(&self) -> rvw_core::Result<Arc<Transfer>> {
+        self.state
+            .lock()
+            .map_err(|_| rvw_core::Error::Panic)?
+            .transfer()
+    }
+
+    pub(crate) fn stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.stopping = true;
+        let downloads = std::mem::take(&mut state.downloads);
+        drop(state);
+        for transfer in downloads.into_iter().filter_map(|d| d.upgrade()) {
+            transfer.cancel();
+        }
+    }
+
+    pub(crate) fn list(&self, repo: Option<&str>) -> rvw_core::Result<Vec<Build>> {
+        let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        Ok(state
+            .builds
+            .iter()
+            .chain(state.running.iter().map(|(build, _)| build))
+            .filter(|b| repo.is_none_or(|r| b.repo == r))
+            .cloned()
+            .map(|mut b| {
+                if let Some(start) = b.started.filter(|_| !b.finished()) {
+                    b.seconds = start.elapsed().as_secs();
+                }
+                b
+            })
+            .collect())
+    }
+    pub(crate) fn reused(&self, repo: &str) -> rvw_core::Result<Vec<&'static str>> {
+        let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        Ok(state
+            .reused
+            .iter()
+            .filter_map(|(r, l)| (r == repo).then_some(*l))
+            .collect())
+    }
+
+    pub(crate) fn clear_reuse(&self, repo: &str, language: Option<&str>) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .reused
+                .retain(|(r, l)| r != repo || language.is_some_and(|name| name != *l));
+        }
+    }
+
+    /// Wait until no build for these repositories is running, or the deadline.
+    pub(crate) async fn settle(&self, repo: Option<&str>, limit: Duration) {
+        let mut changed = self.changed.subscribe();
+        let _ = tokio::time::timeout(limit, async {
+            while self
+                .list(repo)
+                .is_ok_and(|list| list.iter().any(|b| !b.finished()))
+            {
+                if changed.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_one(
+        &self,
+        mut build: Build,
+    ) -> rvw_core::Result<(Build, Option<Arc<Transfer>>)> {
+        let transfer = self
+            .start(std::slice::from_mut(&mut build))?
+            .pop()
+            .map(|(_, t)| t);
+        Ok((build, transfer))
+    }
+
+    // Reserve the entire batch so waiters never see a gap between languages.
+    pub(super) fn start(
+        &self,
+        requests: &mut [Build],
+    ) -> rvw_core::Result<Vec<(Build, Arc<Transfer>)>> {
+        let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        let existing = !state.running.is_empty();
+        let mut jobs = vec![];
+        for build in requests {
+            if !build.finished() && existing {
+                if let Some((running, _)) = state
+                    .running
+                    .iter()
+                    .find(|(b, _)| b.repo == build.repo && b.language == build.language)
+                {
+                    *build = running.clone();
+                    continue;
+                }
+                return Err(rvw_core::Error::Invalid(format!(
+                    "An index build is running for {}. Wait for it or cancel it.",
+                    state.running[0].0.repo
+                )));
+            }
+            state
+                .builds
+                .retain(|b| b.repo != build.repo || b.language != build.language);
+            state
+                .reused
+                .retain(|(r, l)| *r != build.repo || *l != build.language);
+            if build.finished() {
+                if build.state == "attached" {
+                    state.reused.push((build.repo.clone(), build.language));
+                }
+                continue;
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            state.next = (state.next + 1).max(now.as_micros() as u64);
+            build.id = state.next;
+            if !jobs.is_empty() {
+                build.state = "queued";
+                build.started = None;
+            }
+            let transfer = state.transfer()?;
+            state.running.push_back((build.clone(), transfer.clone()));
+            jobs.push((build.clone(), transfer));
+        }
+        Ok(jobs)
+    }
+
+    fn update(&self, id: u64, change: impl FnOnce(&mut Build)) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if let Some((build, _)) = state.running.front_mut()
+            && build.id == id
+        {
+            change(build);
+            if let Some(start) = build.started {
+                build.seconds = start.elapsed().as_secs();
+            }
+            if build.finished() {
+                build.started = None;
+                if let Some((done, _)) = state.running.pop_front() {
+                    match done.state {
+                        "reused" => state.reused.push((done.repo, done.language)),
+                        "attached" => {}
+                        _ => state.builds.push(done),
+                    }
+                }
+            }
+        }
+        drop(state);
+        self.changed.send_modify(|v| *v += 1);
+    }
+
+    /// Cancel the running build for a repository. Returns it if there was one.
+    pub(crate) fn cancel(&self, repo: &str) -> rvw_core::Result<Option<Build>> {
+        let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        let mut first = None;
+        for (b, transfer) in &state.running {
+            if b.repo == repo && transfer.cancel() {
+                first.get_or_insert_with(|| b.clone());
+            }
+        }
+        Ok(first)
+    }
+
+    /// Install if needed, run the indexer, then hand its output to `attach`.
+    pub(crate) async fn run<F, Fut>(
+        self: Arc<Self>,
+        id: u64,
+        cancel: Arc<Transfer>,
+        plan: Plan,
+        attach: F,
+    ) where
+        F: FnOnce(PathBuf, crate::scip::Inputs) -> Fut,
+        Fut: Future<Output = Result<Value, String>>,
+    {
+        if cancel.cancelled() {
+            return self.update(id, |b| b.state = "cancelled");
+        }
+        self.update(id, |b| {
+            b.started = Some(Instant::now());
+            b.state = "installing";
+        });
+        let Plan {
+            recheck,
+            reader,
+            recipe,
+            release,
+            data,
+            root,
+            environment,
+            memory,
+            time,
+        } = plan;
+        let installing = tokio::task::spawn_blocking({
+            let data = data.clone();
+            let transfer = cancel.clone();
+            let env = environment.clone();
+            let root = root.clone();
+            move || {
+                if recheck {
+                    let snapshot = reader.snapshot("WORKTREE")?;
+                    let scope = root.to_str().unwrap();
+                    let all = crate::scip::Database::all(&data, scope, &snapshot, None);
+                    if super::reusable(&all, scope, &snapshot, recipe.language, &env).is_some() {
+                        return Ok(None);
+                    }
+                }
+                let program = super::install(&transfer, recipe, &release, &data, &env)?;
+                let mut inputs = crate::scip::Inputs::capture(
+                    &root,
+                    reader.snapshot("WORKTREE")?,
+                    transfer,
+                    recipe.language,
+                )?;
+                inputs.built.id = id;
+                inputs.built.version = release["version"].as_str().unwrap_or_default().into();
+                inputs
+                    .built
+                    .resolution
+                    .capture(&root, recipe.language, &env)?;
+                anyhow::Ok(Some((program, inputs)))
+            }
+        });
+        let (program, mut inputs) = tokio::select! {
+            biased;
+            _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
+            result = installing => match result {
+                Ok(Ok(Some(program))) => program,
+                Ok(Ok(None)) => return self.update(id, |b| b.state = "reused"),
+                Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
+                Err(_) => return self.update(id, |b| b.fail("The install stopped")),
+            },
+        };
+        let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+        let mut path = given("PATH")
+            .map(Into::into)
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default();
+        for need in recipe.needs {
+            match find(need.program, need.homes, &path) {
+                Some(dir) => {
+                    let mut dirs = vec![dir];
+                    dirs.extend(std::env::split_paths(&path));
+                    path = std::env::join_paths(dirs).unwrap_or(path);
+                }
+                None => return self.update(id, |b| b.lack(need.missing, need.supply)),
+            }
+        }
+        self.update(id, |b| {
+            b.state = "running";
+            b.progress = format!("Starting {}", recipe.indexer);
+        });
+        let output = data.join("indexers").join(format!(".build-{id}.scip"));
+        let mut environment = environment;
+        environment.retain(|(k, _)| k != "PATH");
+        environment.push(("PATH".into(), path.to_string_lossy().into_owned()));
+        let result = self
+            .index(
+                id,
+                &cancel.notify,
+                &program,
+                &mut inputs.built.resolution,
+                recipe,
+                &root,
+                &output,
+                &environment,
+                memory,
+                time,
+            )
+            .await;
+        let result = match result {
+            Ok(warnings) => {
+                self.update(id, |b| {
+                    b.resolution = inputs.built.resolution.clone();
+                    b.state = "attaching";
+                    b.progress = "Attaching the index".into();
+                    b.warnings.extend(warnings);
+                    inputs.built.warnings = b.warnings.clone();
+                    inputs.built.seconds = b.started.map_or(0, |s| s.elapsed().as_secs());
+                });
+                match attach(output.clone(), inputs).await {
+                    Err(_) if cancel.cancelled() => Err(Outcome::Cancelled),
+                    result => result.map_err(Outcome::Failed),
+                }
+            }
+            Err(outcome) => Err(outcome),
+        };
+        let dir = output.parent().unwrap().display();
+        let _ = std::fs::remove_file(&output);
+        self.update(id, |b| match result {
+            Ok(_) => b.state = "attached",
+            Err(Outcome::Cancelled) => b.state = "cancelled",
+            Err(Outcome::Failed(e)) => b.fail(e),
+            Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
+            Err(Outcome::Lacks(cause, line)) => {
+                b.lack(cause.missing, cause.supply);
+                b.error = Some(format!(
+                    "{} The indexer said: {line}",
+                    b.error.take().unwrap_or_default()
+                ));
+            }
+        });
+    }
+
+    pub(super) async fn measure(
+        &self,
+        id: u64,
+        sample: impl Future<Output = Option<u64>>,
+    ) -> Option<u64> {
+        let used = tokio::time::timeout(Duration::from_millis(500), sample)
+            .await
+            .ok()
+            .flatten();
+        if used.is_none() {
+            self.update(id, |b| b.warnings.push("Cannot measure memory. The memory limit is not enforced. The time limit still applies.".into()));
+        }
+        used
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn index(
+        &self,
+        id: u64,
+        cancel: &Notify,
+        program: &Path,
+        resolution: &mut super::Resolution,
+        recipe: &'static Recipe,
+        root: &Path,
+        output: &Path,
+        environment: &[(String, String)],
+        memory: u64,
+        time: Duration,
+    ) -> Result<Vec<String>, Outcome> {
+        let start = Instant::now();
+        let mut command = tokio::process::Command::new(program);
+        let mut warnings = vec![];
+        let mut configs = vec![];
+        let mut trace = None;
+        if recipe.language == "typescript" {
+            let hook = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+            std::fs::write(hook.path(), include_str!("configs.cjs"))?;
+            command.arg("--require").arg(hook.path());
+            configs.push(hook);
+        }
+        let mut config = |value| {
+            let file = private_config(output, value)?;
+            let path = file.path().to_owned();
+            configs.push(file);
+            Ok::<_, Outcome>(path)
+        };
+        if let Format::Node(script) = recipe.format {
+            command.arg(program.parent().unwrap().join("package").join(script));
+        }
+        command.args((recipe.args)(root, output));
+        let configure = |cmd: &mut tokio::process::Command| {
+            cmd.current_dir(root)
+                .envs(environment.iter().map(|(k, v)| (k, v)));
+        };
+        configure(&mut command);
+        let setup = |role, path, e| Outcome::Failed(format!("Cannot prepare {role} {path:?}. {e}"));
+        let work;
+        match recipe.language {
+            "go" => {
+                // scip-go can exit successfully with unresolved packages.
+                // Check the same package set, without fetching missing modules.
+                let remaining = || time.saturating_sub(start.elapsed());
+                let offline = |cmd: &mut tokio::process::Command| {
+                    configure(cmd);
+                    cmd.env("GOPROXY", "off")
+                        .env("GONOPROXY", "none")
+                        .env("GOTOOLCHAIN", "local");
+                };
+                let go = async |args: &[&str]| -> Result<Value, Outcome> {
+                    let out = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+                    let mut cmd = tokio::process::Command::new("go");
+                    offline(&mut cmd);
+                    cmd.args(args).stdout(out.reopen()?);
+                    let (ok, log) = self
+                        .run_command(id, cancel, recipe, cmd, memory, remaining())
+                        .await?;
+                    if !ok {
+                        return Err(Outcome::Failed(format!("Go setup failed. {}", log.tail())));
+                    }
+                    if !args.contains(&"-json") {
+                        return Ok(Value::Null);
+                    }
+                    serde_json::from_reader(out.reopen()?).map_err(|e| Outcome::Io(e.into()))
+                };
+                let query = "env -json GOENV GOWORK GOFLAGS GOOS GOARCH CGO_ENABLED GOVERSION";
+                let info = go(&query.split_whitespace().collect::<Vec<_>>()).await?;
+                resolution.settings = info.clone();
+                for name in ["GOENV", "GOWORK"] {
+                    if let Some(file) = info[name].as_str().filter(|s| !s.is_empty() && *s != "off")
+                    {
+                        resolution.record(file.into())?;
+                    }
+                }
+                let mut check = tokio::process::Command::new("go");
+                offline(&mut check);
+                offline(&mut command);
+                // Even readonly go list writes go.work.sum beside the workspace.
+                let file = info["GOWORK"].as_str().unwrap_or_default();
+                if !file.is_empty() && file != "off" {
+                    work = tempfile::tempdir_in(output.parent().unwrap())?;
+                    let copy = work.path().join("go.work");
+                    let dest = copy
+                        .to_str()
+                        .ok_or_else(|| Outcome::Failed("Expected UTF-8".into()))?;
+                    let base = Path::new(file).parent().unwrap();
+                    std::fs::copy(file, &copy).map_err(|e| Outcome::Failed(format!("Cannot copy Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
+                    let sum = PathBuf::from(format!("{file}.sum"));
+                    resolution.record(sum.clone())?;
+                    if sum.exists() {
+                        std::fs::copy(&sum, work.path().join("go.work.sum"))
+                            .map_err(|e| setup("workspace checksums", &sum, e))?;
+                    }
+                    let vendor = base.join("vendor");
+                    resolution.record(vendor.join("modules.txt"))?;
+                    if vendor.is_dir() {
+                        std::os::unix::fs::symlink(&vendor, work.path().join("vendor"))
+                            .map_err(|e| setup("vendored Go modules", &vendor, e))?;
+                    }
+                    let spec = go(&["work", "edit", "-json", dest]).await?;
+                    let edits = relocate(&spec, base, file)?;
+                    if !edits.is_empty() {
+                        let mut args = vec!["work", "edit"];
+                        args.extend(edits.iter().map(String::as_str));
+                        args.push(dest);
+                        go(&args).await?;
+                    }
+                    command.env("GOWORK", dest);
+                    check.env("GOWORK", dest);
+                } else {
+                    let flags = info["GOFLAGS"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace("-mod=mod", "-mod=readonly");
+                    for cmd in [&mut check, &mut command] {
+                        cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
+                    }
+                }
+                check
+                    .args(["list", "-deps", "-test", "./..."])
+                    .stdout(Stdio::null());
+                let (ok, log) = self
+                    .run_command(id, cancel, recipe, check, memory, remaining())
+                    .await?;
+                if !ok {
+                    if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+                        return Err(Outcome::Lacks(cause, line));
+                    }
+                    return Err(Outcome::Lacks(
+                        &Cause {
+                            text: "",
+                            missing: "Go packages required by this module",
+                            supply: "Run go mod download with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+                        },
+                        log.tail(),
+                    ));
+                }
+            }
+            "typescript" => {
+                let report = config(Value::Null)?;
+                command.env("RVW_CONFIGS", &report);
+                trace = Some(report);
+                if !root.join("node_modules").is_dir() && root.join("package.json").is_file() {
+                    warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
+                }
+                if !root.join("tsconfig.json").is_file() {
+                    // --infer-tsconfig writes into the repository. The indexer
+                    // also treats jsconfig as tsconfig without implicit allowJs.
+                    let defaults = config(serde_json::json!({
+                        "compilerOptions":{"allowJs":true,"noEmit":true},
+                        "include":[root.join("**/*")],
+                        "exclude":[root.join("**/node_modules")]
+                    }))?;
+                    let js = root.join("jsconfig.json");
+                    command.arg(if js.is_file() {
+                        // Let TypeScript merge the project's own paths and
+                        // options over the defaults, including JSON comments.
+                        config(serde_json::json!({"extends":[defaults,js]}))?
+                    } else {
+                        defaults
+                    });
+                }
+            }
+            "python" if super::python_environment(environment).is_none() => {
+                command
+                    .arg("--environment")
+                    .arg(config(serde_json::json!([]))?);
+                warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
+            }
+            _ => {}
+        }
+        command.stdout(Stdio::piped());
+        let (success, log) = self
+            .run_command(
+                id,
+                cancel,
+                recipe,
+                command,
+                memory,
+                time.saturating_sub(start.elapsed()),
+            )
+            .await?;
+        if success && let Some(report) = trace {
+            let paths: std::collections::BTreeMap<PathBuf, String> =
+                serde_json::from_reader(std::fs::File::open(report)?)
+                    .map_err(std::io::Error::other)?;
+            for (path, hash) in paths {
+                resolution.files.entry(path).or_insert(hash);
+            }
+        }
+        drop(configs);
+        warnings.extend(
+            log.causes(recipe.warnings)
+                .into_iter()
+                .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply)),
+        );
+        if let Some(line) = log
+            .head
+            .iter()
+            .find(|l| l.contains("succeeded result with `--no-deps`"))
+        {
+            let dependency = line
+                .split_once("failed to get `")
+                .and_then(|(_, s)| s.split_once('`'))
+                .map_or("project dependencies", |(name, _)| name);
+            warnings.push(format!("Cargo could not load {dependency}. Names from it will not resolve. Restore the dependency or fetch it with Cargo, then build again."));
+        }
+        if success && output.is_file() {
+            Ok(warnings)
+        } else if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+            Err(Outcome::Lacks(cause, line))
+        } else {
+            Err(Outcome::Failed(format!(
+                "{} stopped without an index. Its last output:\n{}",
+                recipe.indexer,
+                log.tail()
+            )))
+        }
+    }
+
+    async fn run_command(
+        &self,
+        id: u64,
+        cancel: &Notify,
+        recipe: &'static Recipe,
+        mut command: tokio::process::Command,
+        memory: u64,
+        time: Duration,
+    ) -> Result<(bool, Log), Outcome> {
+        command
+            .env("RUST_BACKTRACE", "0")
+            .env("RUST_LIB_BACKTRACE", "0")
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut child = command
+            .spawn()
+            .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;
+        let group = child.id().map(|p| p as i32);
+        let _guard = Group(group);
+        let log = Arc::new(Mutex::new(Log {
+            progress: recipe.progress,
+            ..Log::default()
+        }));
+        for stream in [
+            child
+                .stdout
+                .take()
+                .map(|s| Box::new(s) as Box<dyn Unpin + Send + tokio::io::AsyncRead>),
+            child.stderr.take().map(|s| Box::new(s) as _),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let log = log.clone();
+            let builds = self.changed.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stream).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    log.lock().unwrap().push(line);
+                    builds.send_modify(|v| *v += 1);
+                }
+            });
+        }
+        let deadline = tokio::time::sleep(time);
+        tokio::pin!(deadline);
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut enforcing = true;
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                _ = cancel.notified() => return Err(Outcome::Cancelled),
+                _ = &mut deadline => return Err(Outcome::Failed(format!(
+                    "{} ran longer than {} minutes and was stopped. Raise index.timeout_minutes to allow more.",
+                    recipe.indexer, time.as_secs() / 60
+                ))),
+                used = async {
+                    tick.tick().await;
+                    if enforcing { self.measure(id, resident(group)).await } else { None }
+                } => {
+                    enforcing = used.is_some();
+                    if used.is_some_and(|bytes| bytes > memory) {
+                        return Err(Outcome::Failed(format!(
+                            "{} used more than {} MB and was stopped. Raise index.memory_mb to allow more.",
+                            recipe.indexer, memory >> 20
+                        )));
+                    }
+                    let last = log.lock().unwrap().last.clone();
+                    self.update(id, |b| b.progress = last);
+                }
+            }
+        };
+        // Let the readers take the last lines.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut log = std::mem::take(&mut *log.lock().unwrap());
+        let status = status.map_err(|e| Outcome::Failed(e.to_string()))?;
+        if !status.success() {
+            log.push(status.to_string());
+        }
+        Ok((status.success(), log))
+    }
+}
+
+// Let Go parse and rewrite the workspace, preserving its other directives.
+fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String>> {
+    let mut edits = vec![];
+    for entry in spec["Use"].as_array().into_iter().flatten() {
+        if let Some(path) = entry["DiskPath"]
+            .as_str()
+            .filter(|p| Path::new(p).is_relative())
+        {
+            edits.push(format!("-dropuse={path}"));
+            // Go compares module roots literally, including a trailing "/.".
+            let absolute = base.join(path).canonicalize().map_err(|e| {
+                std::io::Error::other(format!("Cannot open workspace member {path} from {file}. Restore the member or update the workspace. {e}"))
+            })?;
+            edits.push(format!("-use={}", absolute.display()));
+        }
+    }
+    for entry in spec["Replace"].as_array().into_iter().flatten() {
+        let new = &entry["New"];
+        if new["Version"].is_null()
+            && let Some(path) = new["Path"].as_str().filter(|p| Path::new(p).is_relative())
+        {
+            let old = &entry["Old"];
+            let version = old["Version"]
+                .as_str()
+                .map_or(String::new(), |v| format!("@{v}"));
+            edits.push(format!(
+                "-replace={}{version}={}",
+                old["Path"].as_str().unwrap(),
+                base.join(path).display()
+            ));
+        }
+    }
+    Ok(edits)
+}
+
+fn private_config(output: &Path, value: Value) -> Result<tempfile::NamedTempFile, Outcome> {
+    let file = tempfile::Builder::new()
+        .suffix(".json")
+        .tempfile_in(output.parent().unwrap())?;
+    serde_json::to_writer(&file, &value).map_err(std::io::Error::other)?;
+    Ok(file)
+}
+
+impl From<std::io::Error> for Outcome {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+enum Outcome {
+    Io(std::io::Error),
+    Cancelled,
+    Failed(String),
+    Lacks(&'static Cause, String),
+}
+
+/// What the indexer printed: the first lines for finding causes, the
+/// latest for progress and for a failure nobody recognised.
+#[derive(Default)]
+struct Log {
+    progress: &'static [&'static str],
+    head: Vec<String>,
+    lines: VecDeque<String>,
+    last: String,
+}
+
+impl Log {
+    fn push(&mut self, line: String) {
+        let line: String = line.chars().take(400).collect();
+        if self.head.len() < 10_000 {
+            self.head.push(line.clone());
+        }
+        if self.progress.iter().any(|p| line.starts_with(p)) {
+            self.last = line.trim().to_owned();
+        }
+        self.lines.push_back(line);
+        if self.lines.len() > 20 {
+            self.lines.pop_front();
+        }
+    }
+    fn tail(&self) -> String {
+        Vec::from(self.lines.clone()).join("\n")
+    }
+    /// Each cause found, with the first line that shows it.
+    fn causes(&self, causes: &'static [Cause]) -> Vec<(&'static Cause, String)> {
+        causes
+            .iter()
+            .filter_map(|c| {
+                let line = self
+                    .head
+                    .iter()
+                    .chain(&self.lines)
+                    .find(|l| l.to_lowercase().contains(c.text))?;
+                Some((c, line.trim().to_owned()))
+            })
+            .collect()
+    }
+}
+
+/// The directory holding `program`, on PATH or where its installer puts it.
+pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    std::env::split_paths(path)
+        .chain(homes.iter().filter_map(|h| Some(home.as_ref()?.join(h))))
+        .find(|dir| {
+            dir.join(program)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+        })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
+    let group = group?;
+    tokio::task::spawn_blocking(move || {
+        // SAFETY: sysconf has no pointer arguments and getpgid only queries a PID.
+        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+        let mut total = 0;
+        for entry in std::fs::read_dir("/proc").ok()? {
+            let entry = entry.ok()?;
+            let Ok(pid) = entry.file_name().to_str()?.parse::<i32>() else {
+                continue;
+            };
+            if unsafe { libc::getpgid(pid) } != group {
+                continue;
+            }
+            let stat = match std::fs::read_to_string(entry.path().join("statm")) {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            total += stat.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+        }
+        (total > 0).then_some(total * page)
+    })
+    .await
+    .ok()?
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
+    let group = group?;
+    let out = tokio::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pgid=,rss="])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut total = 0;
+    for line in std::str::from_utf8(&out.stdout).ok()?.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next()?.parse::<i32>().ok()? == group {
+            total += fields.next()?.parse::<u64>().ok()? << 10;
+        }
+    }
+    (total > 0).then_some(total)
+}
+
+fn kill(group: i32) {
+    // SAFETY: a negative pid names the group the indexer leads.
+    unsafe {
+        libc::kill(-group, libc::SIGKILL);
+    }
+}
+
+struct Group(Option<i32>);
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            kill(group);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn poison_is_reported_instead_of_panicking_on_the_next_request() {
+    let builds = Builds::default();
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = builds.state.lock().unwrap();
+        panic!("poison");
+    });
+    assert!(builds.list(None).is_err());
+    assert!(builds.cancel("repo").is_err());
+    assert!(
+        builds
+            .start_one(Build::new("repo".into(), &super::RECIPES[0], "1".into()))
+            .is_err()
+    );
+}

@@ -376,10 +376,14 @@ impl Grammar {
             js_derived: HashSet::new(),
             java_derived: vec![],
             java_cases: vec![],
+            java_excluded: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
             declared_imports: Vec::new(),
+            python_stars: Vec::new(),
+            python_all: None,
+            python_deleted: Vec::new(),
             python_defaults: Vec::new(),
         };
         if !self.navigable() {
@@ -389,6 +393,10 @@ impl Grammar {
             out.cpp.branches = cpp_branches(source);
         }
         let js_receivers = out.read_imports(source, tree, deadline)?;
+        if self == Grammar::Python {
+            out.python_all = python::read_all(tree.root_node(), source);
+            out.python_deleted = python::module_deletions(tree.root_node(), source);
+        }
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
@@ -426,6 +434,7 @@ impl Grammar {
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
+        let mut directive_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
@@ -504,8 +513,7 @@ impl Grammar {
                     }
                 }
             }
-            if self == Grammar::Python && kind == "wildcard_import"
-                || self == Grammar::Rust && kind == "use_wildcard"
+            if self == Grammar::Rust && kind == "use_wildcard"
                 || self == Grammar::Go && kind == "dot"
             {
                 out.uncertain_bindings = true;
@@ -518,6 +526,15 @@ impl Grammar {
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
+            if self == Grammar::Cpp
+                && matches!(
+                    kind,
+                    "declaration" | "labeled_statement" | "expression_statement"
+                )
+                && cpp_directive(node, source)
+            {
+                directive_end = node.end_byte();
+            }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
             }
@@ -528,7 +545,43 @@ impl Grammar {
                     .into_iter()
                     .map(|t| intern(&mut pool, t))
                     .collect();
-                out.java_derived.push((range(node), supertypes));
+                let body =
+                    (node.named_children(&mut node.walk())).find(|c| c.kind().ends_with("body"));
+                let body = body.map_or(node.end_byte(), |b| b.start_byte()) as u32;
+                out.java_derived.push((range(node), body, supertypes));
+            }
+            // Member-type precedence models only simple names in the bodies
+            // of ordinary top-level or member classes, interfaces and enums.
+            // Exclude a whole unsupported scope, including its header and any
+            // declarations that would otherwise look like outer members.
+            if self == Grammar::Java
+                && match kind {
+                    "record_declaration"
+                    | "annotation_type_declaration"
+                    | "permits"
+                    | "scoped_type_identifier" => true,
+                    "class_declaration" | "enum_declaration" | "interface_declaration" => {
+                        !matches!(
+                            node.parent().map(|p| p.kind()),
+                            Some(
+                                "program"
+                                    | "class_body"
+                                    | "interface_body"
+                                    | "enum_body_declarations"
+                            )
+                        )
+                    }
+                    "class_body" => matches!(
+                        node.parent().map(|p| p.kind()),
+                        Some("object_creation_expression" | "enum_constant")
+                    ),
+                    "object_creation_expression" => {
+                        node.child(0).is_some_and(|c| c.kind() != "new")
+                    }
+                    _ => false,
+                }
+            {
+                out.java_excluded.push(range(node));
             }
             if self == Grammar::Java && node.kind() == "switch_label" {
                 let mut cursor = node.walk();
@@ -747,6 +800,10 @@ impl Grammar {
                         && let Some(receiver) = site.javascript_this()
                     {
                         out.js_this.insert(n.byte, receiver);
+                    }
+                    if node.start_byte() < directive_end {
+                        out.cpp.directive_bytes.insert(n.byte);
+                        out.cpp.directives.insert(n.name.clone());
                     }
                     if let Some(mut def) = site.binding(
                         &n,
@@ -2067,6 +2124,17 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The grammar can wrap the keyword in an ERROR or a declarator.
+/// Read the first token after export and attributes in the parsed statement.
+fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
+    while let Some(first) = node.children(&mut node.walk()).find(|c| {
+        !matches!(c.kind(), "comment" | "attribute_declaration") && &src[c.byte_range()] != "export"
+    }) {
+        node = first;
+    }
+    matches!(&src[node.byte_range()], "module" | "import")
+}
+
 fn is_name(k: &str) -> bool {
     matches!(
         k,
@@ -2245,7 +2313,7 @@ fn simple(s: &str) -> &str {
 /// type an anonymous class extends. None for any other node.
 fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
     let k = node.kind();
-    let types = if k == "object_creation_expression" {
+    let types = if matches!(k, "object_creation_expression" | "enum_constant") {
         node.named_children(&mut node.walk())
             .find(|c| c.kind() == "class_body")?;
         node.child_by_field_name("type").into_iter().collect()
@@ -2265,9 +2333,6 @@ fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
                     types.push(t);
                 }
             }
-        }
-        if types.is_empty() {
-            return None;
         }
         types
     } else {

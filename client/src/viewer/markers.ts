@@ -5,6 +5,8 @@ import type { Rows } from "./rows";
 export interface Marker {
   side: Side;
   line: number;
+  // The part of the line it is about. The end can be on a later line.
+  columns?: [number, number?];
   title: string;
   kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
@@ -19,11 +21,12 @@ export function markerLayer(
   rows: Rows,
   lines: Map<number, HTMLElement>,
   split: boolean,
-  jump: (row: number, side: Side) => void,
+  jump: (row: number, side: Side, columns?: Marker["columns"]) => void,
   fail: (error: unknown) => void,
   signal: AbortSignal,
 ) {
   const preview = element("div", "markPreview");
+  preview.dataset.area = "pop-up";
   preview.hidden = true;
   root.parentElement?.append(preview);
   signal.addEventListener("abort", () => preview.remove());
@@ -48,7 +51,7 @@ export function markerLayer(
     if (top !== undefined) mark.style.top = `${top}px`;
     else if (group.length > 1) mark.textContent = String(group.length);
     mark.onpointerenter = () => {
-      if (document.querySelector(".blurb")) return;
+      if (document.querySelector(".blurb:not([inert])")) return;
       const box = mark.getBoundingClientRect();
       preview.textContent = label;
       preview.hidden = false;
@@ -71,7 +74,7 @@ export function markerLayer(
       const stripLines: Partial<Record<Side, number>> = {};
       for (const { row, mark } of items)
         if (row === item.row) stripLines[mark.side] = mark.line;
-      jump(item.row, item.mark.side);
+      jump(item.row, item.mark.side, item.mark.columns);
       item.mark.open(item.row, stripLines);
     };
     return mark;

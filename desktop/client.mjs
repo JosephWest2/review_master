@@ -2,14 +2,536 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
+import { removedLines } from "./removed.mjs";
+import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
+import { textAndParts } from "./text.mjs";
+
+async function diffViews(page) {
+  const code = page.locator(".code");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const pressed = async (name) =>
+    assert.equal(await button(name).getAttribute("aria-pressed"), "true");
+  const file = async (path) => {
+    await page.locator(`.file[data-path="${path}"]`).click();
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+  };
+  const old = code.locator(".active .base.range .source").filter({ hasText: "Original line 400" });
+  await old.waitFor();
+  await pressed("Split");
+  await button("New only").click();
+  await code.locator(".base").first().waitFor({ state: "detached" });
+  await code.focus();
+  await page.keyboard.press("x");
+  await old.waitFor();
+  assert.equal(await page.locator('[data-item="jump"] input').isChecked(), false);
+  await page.locator('.file[data-path="emptied"]').click();
+  await page.getByText(/All lines removed/).waitFor();
+  await file("extra");
+  await pressed("New only");
+  await pressed("Whole file");
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".source").count(), 16);
+  assert.equal(await code.locator('[data-side="base"]').count(), 0);
+  await code.focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  const removal = code.locator(".active .removed.before");
+  await removal.waitFor();
+  assert.equal(await removal.textContent(), "−2");
+  await button("Changes only").click();
+  await pressed("Changes only");
+  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
+  await code.locator(".removed.before").waitFor();
+  await button("Whole file").click();
+  await button("Split").click();
+  await code.locator(".base .word").first().waitFor();
+  await button("New only").click();
+  await code.locator(".head .word").first().waitFor();
+  assert.equal(await code.locator(".base").count(), 0);
+  await page.keyboard.press("u");
+  await code.locator(".base .word").first().waitFor();
+  await pressed("Split");
+  for (const [path, side] of [
+    ["retired", "base"],
+    ["src/rows.txt", "head"],
+  ]) {
+    await file(path);
+    await pressed("Split");
+    const cell = code.locator(`.${side}`).first();
+    assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
+    assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
+  }
+  await button("New only").click();
+  await page.locator('[data-item="jump"] .itemLink').click();
+  await old.waitFor();
+  await pressed("Split");
+}
+
+// Whether a field leaves a key to the input method that is composing.
+const composing = (el, key) =>
+  el.dispatchEvent(
+    new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true }),
+  );
+
+// A future daemon can add a setting without this client knowing its key.
+async function generatedSettings(page) {
+  const declarations = [
+    ["switch", false, true, [true, false]],
+    ["choice", "First", "Second", ["First", "Second"]],
+    ["number", 5, 7, { minimum: 0, maximum: 9 }],
+    ["text", "", "g?", "text"],
+    ["list", [], ["a\nb"], "strings"],
+    ["json", {}, { hello: "world" }, "object"],
+    [
+      "color",
+      "#101010",
+      "#abcdef",
+      { color: "CSS color", choices: [], palette: [], follows: null, transparent: null },
+    ],
+    ["font", "First", "Second", { font: "font name", choices: ["First", "Second"] }],
+  ];
+  const settings = declarations.map(([control, value, , accepted], i) => ({
+    key: `future.${i}`,
+    group: i === 3 ? "Other" : "Examples",
+    section: i === 0 ? "Later" : "",
+    revision: 0,
+    control,
+    value,
+    accepted,
+    default: value,
+    layer: "default",
+    modified: false,
+    label: `Example ${i}`,
+    unit: "px",
+    description: "Special behaviour",
+    aliases: "unfamiliar",
+  }));
+  settings[6].color_hex = "#101010ff";
+  settings[2].rejected = [{ scope: "", value: 999, reason: "Example 2 accepts 0–9" }];
+  settings[2].overrides = 1;
+  settings[1].separate_reset = "Keeps the assistant connection and provider key.";
+  const extra = Array.from({ length: 300 }, (_, i) => ({
+    ...settings[0],
+    key: `extra.${i}`,
+    label: `Extra ${i}`,
+    group: "More",
+    aliases: "",
+  }));
+  extra[0].control = null;
+  extra[0].layer = "user";
+  const find = "**/owner/find_settings";
+  const change = "**/owner/change_settings";
+  let unreadable = false;
+  const read = (route) => {
+    if (unreadable) return route.abort();
+    return Object.keys(route.request().postDataJSON()).length
+      ? route.continue()
+      : route.fulfill({ json: { settings: [...settings, ...extra] } });
+  };
+  let refuse = 0;
+  let held;
+  let id = 0;
+  const write = async (route) => {
+    await held?.promise;
+    if (refuse) return route.fulfill({ status: refuse, json: { error: { message: "Refused" } } });
+    id++;
+    const changes = [];
+    for (const { key, value } of route.request().postDataJSON().changes) {
+      const row = settings.find((s) => s.key === key);
+      assert.ok(row, key);
+      row.layer = value === undefined ? "default" : "user";
+      row.value = value ?? row.default;
+      if (row.control === "color") row.color_hex = `${row.value}ff`;
+      row.modified = value !== undefined;
+      row.revision = id;
+      changes.push({ key, new: value ?? null, after: row.value });
+    }
+    return route.fulfill({ json: { id, changes } });
+  };
+  await page.route(find, read);
+  await page.route(change, write);
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox", { name: "Search settings" });
+  const button = (name) => dialog.getByRole("button", { name, exact: true });
+  try {
+    await page.locator(".top .settingsButton").click();
+    const group = (name) => dialog.getByRole("radio", { name });
+    await group("Examples 7").waitFor();
+    assert.ok(await search.evaluate((el) => el === document.activeElement));
+    assert.equal(await dialog.locator(".setting").count(), 7);
+    assert.equal(await dialog.locator("h3 ~ .setting legend").textContent(), "Example 0");
+    // The groups are one Tab stop, and the arrows choose.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    assert.ok(await group("More 299").isChecked());
+    // Only the settings scroll. The dialog has nothing below its frame.
+    assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight));
+    const size = page.viewportSize();
+    for (const width of [390, 427]) {
+      await page.setViewportSize({ width, height: 600 });
+      const crowded = await dialog.locator(".settingsSide").evaluate((side) => {
+        const items = [...side.children].filter((el) => el.clientWidth);
+        const boxes = items.map((el) => el.getBoundingClientRect());
+        return (
+          side.querySelector("select").clientWidth < 100 ||
+          items.some((el) => el.scrollWidth > el.clientWidth) ||
+          boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.bottom > b.top && a.right > b.left))
+        );
+      });
+      assert.ok(!crowded, `Settings at ${width} px`);
+    }
+    await page.setViewportSize(size);
+    await page.locator('[name="settings-group"]:checked').focus();
+    await page.keyboard.press("ArrowDown");
+    await dialog.getByRole("heading", { name: "Other" }).waitFor();
+    assert.equal(await dialog.locator(".setting").count(), 1);
+    await page.keyboard.press("q");
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".top .settingsButton").click();
+    await group("Examples 7").waitFor();
+    await search.pressSequentially("g?");
+    assert.equal(await search.inputValue(), "g?");
+    await search.fill("extra.0");
+    assert.equal(await dialog.locator(".setting").count(), 0);
+    await search.fill("EXAMPLE special unfamiliar");
+    assert.equal(await dialog.locator(".setting").count(), declarations.length);
+    await dialog.getByText(/Rejected 999.*accepts 0–9/).waitFor();
+    await dialog.getByText("1 repository overrides this.").waitFor();
+    // A group narrows the matches, and the next search starts from all of them.
+    await group("Other 1").check();
+    await dialog.getByText("1 matching setting", { exact: true }).waitFor();
+    await search.fill("example special");
+    assert.ok(await group("All groups 8").isChecked());
+    assert.ok(await group("More 0").isDisabled());
+    // A save that fails after the window closed says so, with a way back.
+    const text = dialog.getByLabel("Example 3", { exact: true });
+    refuse = 400;
+    await text.fill("late");
+    await page.keyboard.press("Escape");
+    await page
+      .locator(".messages > div")
+      .filter({ hasText: "Example 3 was not saved. Refused" })
+      .getByRole("button", { name: "Show" })
+      .click();
+    await dialog.getByRole("alert").filter({ hasText: "Refused" }).waitFor();
+    assert.equal(await text.inputValue(), "late");
+    await search.fill("future.0");
+    const unsaved = dialog.getByRole("status").filter({ hasText: "Not saved: Example 3" });
+    await unsaved.waitFor();
+    // It stays in sight, also when the failed row is a scroll away.
+    await search.fill("special");
+    await dialog.locator(".setting").nth(200).waitFor();
+    await dialog.locator(".setting").last().scrollIntoViewIfNeeded();
+    const [frame, notice] = [await dialog.boundingBox(), await unsaved.boundingBox()];
+    assert.ok(notice.y > frame.y && notice.y + notice.height < frame.y + frame.height);
+    await unsaved.getByRole("button").click();
+    assert.ok(await search.evaluate((el) => el === document.activeElement));
+    refuse = 0;
+    await button("Retry").click();
+    await dialog.getByText("Modified").waitFor();
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    assert.equal(settings[3].value, "late");
+    assert.ok(await text.evaluate((el) => el === document.activeElement));
+    await search.fill("unfamiliar");
+    async function reopen() {
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.locator(".top .settingsButton").click();
+      await search.fill("unfamiliar");
+    }
+    for (const [i, [kind]] of declarations.entries()) {
+      const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
+      const control = row.getByLabel(`Example ${i}`, { exact: true });
+      const input = kind === "list" ? row.getByLabel(`Example ${i} 1`, { exact: true }) : control;
+      const refused = { list: "bad", text: "bad", json: '{"n":1}', number: "8", color: "invalid" }[
+        kind
+      ];
+      async function edit() {
+        const value = declarations[i][2];
+        if (kind === "choice" || kind === "font") return control.selectOption(value);
+        if (kind === "switch") return control.press("Space");
+        if (kind === "list" && refuse) await row.getByRole("button", { name: "Add item" }).click();
+        if (kind === "color" && !refuse) return row.getByLabel(`Pick Example ${i}`).fill(value);
+        await input.fill(
+          refuse ? refused : kind === "json" ? JSON.stringify(value) : String(value),
+        );
+        if (refuse) await input.press("Tab");
+        else await reopen();
+      }
+      if (kind === "number") {
+        for (const text of ["10", "-7", "7e0", "3.0000000000000001", ""]) {
+          await control.fill("");
+          await control.pressSequentially(text);
+          await control.press("Enter");
+          await row.getByText("Enter a whole number from 0 to 9.").waitFor();
+          assert.equal(await control.inputValue(), text);
+          assert.ok(await control.evaluate((el) => el === document.activeElement));
+          await row.getByRole("button", { name: "Use current" }).click();
+          assert.equal(await control.inputValue(), "5");
+        }
+        assert.ok(await control.evaluate(composing, "ArrowUp"));
+        await control.press("ArrowUp");
+        await row.getByText("Modified").waitFor();
+        assert.equal(settings[i].value, 6);
+        // Closing submits the field, so a refusal has to be told outside it.
+        await control.fill("10");
+        await reopen();
+        await page.locator(".messages").getByText("Example 2 was not saved. Enter").waitFor();
+        await row.getByRole("button", { name: "Use current" }).click();
+        assert.equal(await control.inputValue(), "6");
+      }
+      if (kind === "json") {
+        await control.fill("secret");
+        await reopen();
+        await row.getByText("Enter a valid JSON object.").waitFor();
+        assert.equal(
+          await page
+            .locator(".messages")
+            .getByText(/secret/)
+            .count(),
+          0,
+        );
+        assert.equal(await row.getByText(/secret/).count(), 0);
+      }
+      refuse = 400;
+      await edit();
+      await row.getByText("Refused").waitFor();
+      if (refused) assert.equal(await input.inputValue(), refused);
+      refuse = 0;
+      if (refused) await edit();
+      else await row.getByRole("button", { name: "Retry" }).click();
+      await row.getByText("Modified").waitFor();
+      assert.deepEqual(settings[i].value, declarations[i][2]);
+    }
+    // What was saved stays, although the settings cannot be read again.
+    unreadable = true;
+    const count = dialog.getByLabel("Example 2", { exact: true });
+    await count.fill("8");
+    await count.press("Enter");
+    await dialog.getByText("Cannot refresh settings.").waitFor();
+    assert.equal(await count.inputValue(), "8");
+    unreadable = false;
+    await button("Retry").click();
+    await dialog.getByRole("alert").waitFor({ state: "detached" });
+    const first = dialog.getByRole("group", { name: "Example 0" });
+    await first.getByRole("button", { name: "Reset" }).click();
+    await first.getByText("Modified").waitFor({ state: "detached" });
+    assert.equal(settings[0].value, false);
+    // Whether another writer made the same change is unknown until it is read.
+    await first.getByRole("checkbox").press("Space");
+    await first.getByText("Modified").waitFor();
+    settings[0].value = false;
+    settings[0].modified = false;
+    await reopen();
+    await first.getByText("Off", { exact: true }).waitFor();
+    refuse = 409;
+    unreadable = true;
+    await first.getByRole("button", { name: "Reset" }).click();
+    await first.getByText("Refused").waitFor();
+    refuse = 0;
+    unreadable = false;
+    await first.getByRole("button", { name: "Use mine" }).click();
+    await first.getByRole("alert").waitFor({ state: "detached" });
+    await search.fill("future.2");
+    assert.equal(
+      await dialog.getByText("Keeps the assistant connection and provider key.").count(),
+      2,
+    );
+    held = Promise.withResolvers();
+    refuse = 400;
+    await button("Reset examples").click();
+    await dialog.getByRole("button", { name: /Close/ }).click();
+    await dialog.waitFor({ state: "detached" });
+    held.resolve();
+    await page.getByText("Settings were not reset. Refused").waitFor();
+    refuse = 0;
+    await page.locator(".top .settingsButton").click();
+    await search.fill("future.2");
+    await button("Reset examples").click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    assert.equal(settings[3].value, "g?");
+    await button("Reset all settings").click();
+    await dialog.locator("button:disabled").filter({ hasText: "Reset all settings" }).waitFor();
+    await search.fill("unfamiliar");
+    assert.equal(settings[1].value, "Second");
+    await dialog
+      .getByRole("group", { name: "Example 1" })
+      .getByRole("button", { name: "Reset" })
+      .click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    assert.deepEqual(
+      settings.map((s) => s.value),
+      declarations.map(([, value]) => value),
+    );
+    await search.fill("");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  } finally {
+    await page.unroute(find, read);
+    await page.unroute(change, write);
+  }
+}
+
+async function outsideEdits(page, env, config) {
+  const dir =
+    process.platform === "darwin"
+      ? join(env.HOME, "Library/Application Support")
+      : env.XDG_CONFIG_HOME;
+  const file = join(dir, "review-master", "config.toml");
+  config("set", 'editor.command=["editor","old"]');
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox");
+  await page.locator(".top .settingsButton").click();
+  await search.fill("editor.command");
+  const argument = dialog.getByLabel("Editor command 2", { exact: true });
+  await argument.fill("draft");
+  config("set", 'editor.command=["different-editor","new","extra"]');
+  await argument.press("Tab");
+  await dialog.getByRole("alert").filter({ hasText: "different-editor" }).waitFor();
+  assert.equal(await argument.inputValue(), "draft");
+  await dialog.getByRole("button", { name: "Use current" }).click();
+  assert.equal(await argument.inputValue(), "new");
+  assert.equal(await dialog.getByLabel("Editor command 3", { exact: true }).inputValue(), "extra");
+  await dialog.getByRole("button", { name: "Reset Editor command" }).click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+
+  await search.fill("assistant.model");
+  const model = dialog.getByLabel("Model", { exact: true });
+  await model.fill("x");
+  await model.fill("");
+  await model.press("Tab");
+  config("set", "assistant.model=outside");
+  await dialog.getByText("Modified").waitFor();
+  assert.equal(await model.inputValue(), "outside");
+  const revert = async () => {
+    await model.press("End");
+    await model.press("x");
+    await model.press("Backspace");
+    await model.press("Tab");
+  };
+  const submit = async (text) => {
+    await model.fill(text);
+    await model.press("Tab");
+  };
+  const reset = dialog.getByRole("button", {
+    name: "Reset assistant",
+    exact: true,
+  });
+  for (const outside of [false, true]) {
+    const saved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const sent = [];
+    const change = "**/owner/change_settings";
+    const delayFirst = async (route) => {
+      sent.push(route.request().postDataJSON().changes[0].value);
+      if (sent.length > 1) return route.continue();
+      const response = await route.fetch();
+      saved.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    };
+    await page.route(change, delayFirst);
+    try {
+      await submit("first");
+      await saved.promise;
+      await submit("second");
+      await submit("third");
+      await revert();
+      if (outside) config("set", "assistant.model=newer");
+    } finally {
+      release.resolve();
+    }
+    if (outside) {
+      await dialog.getByRole("alert").filter({ hasText: "newer" }).waitFor();
+      await revert();
+      assert.equal(await model.inputValue(), "third");
+      await dialog.getByRole("button", { name: "Use mine" }).click();
+      await dialog.getByRole("alert").waitFor({ state: "detached" });
+    }
+    await reset.click({ trial: true });
+    await page.unroute(change, delayFirst);
+    assert.deepEqual(sent, outside ? ["first", "third", "third"] : ["first", "third"]);
+    assert.equal(await model.inputValue(), "third");
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    await reset.click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+  }
+  // Both writers chose the same value, so there is nothing to ask.
+  await model.fill("identical");
+  config("set", "assistant.model=identical");
+  await model.press("Tab");
+  await dialog.getByText("Modified").waitFor();
+  await reset.click({ trial: true });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  config("set", "assistant.model=alpha\nbeta");
+  await dialog.getByText("Modified").waitFor();
+  assert.equal(await model.inputValue(), "alpha\nbeta");
+  await model.press("Control+End");
+  await model.press("Shift+Enter");
+  await model.press("x");
+  assert.ok(await model.evaluate(composing, "Enter"));
+  await model.press("Enter");
+  await reset.click({ trial: true });
+  assert.ok(await model.evaluate((el) => el === document.activeElement));
+  assert.match(config("get", "assistant.model"), /alpha(\n|\\n)beta(\n|\\n)x/);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  // An option set removed elsewhere takes no unsaved text with it.
+  config("set", 'options.sets.apple={"options":[{"id":"a","label":"A"}]}');
+  await search.fill("options.sets");
+  const set = dialog.getByLabel("Option set: Apple", { exact: true });
+  const draft = '{"options":[{"id":"b","label":"B"}]}';
+  await set.fill(draft);
+  const order = await dialog.locator(".setting legend").allTextContents();
+  assert.ok(order.length > 1);
+  config("unset", "options.sets.apple");
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await set.inputValue(), draft);
+  assert.ok(await set.evaluate((el) => el === document.activeElement));
+  assert.deepEqual(await dialog.locator(".setting legend").allTextContents(), order);
+  await set.press("Tab");
+  await dialog.getByRole("button", { name: "Use mine" }).click();
+  await dialog.getByText("Modified").waitFor();
+  await set.fill("{}");
+  config("unset", "options.sets.apple");
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await set.press("Tab");
+  await dialog.getByRole("button", { name: "Use current" }).click();
+  await set.waitFor({ state: "detached" });
+  await search.fill("viewer.usage_rows");
+  // The pinned-list phases already saved the default in this file.
+  config("set", "viewer.usage_rows=16");
+  await dialog.getByText("Modified").waitFor();
+  const original = readFileSync(file, "utf8");
+  const invalid = original.replace(/(usage_rows\s*=\s*)16/, (_, key) => `${key}99`);
+  assert.notEqual(invalid, original);
+  try {
+    const warning = dialog.getByText(/Rejected 99.*2–30/);
+    writeFileSync(file, invalid);
+    await warning.waitFor();
+    assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "16");
+    writeFileSync(file, original);
+    await warning.waitFor({ state: "detached" });
+  } finally {
+    writeFileSync(file, original);
+    config("unset", "viewer.usage_rows");
+  }
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.getByRole("button", { name: /Close/ }).click();
+}
 
 async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const added = dialog.getByLabel("Added lines");
-  const deleted = dialog.getByLabel("Deleted lines");
-  const signs = dialog.getByLabel("Show + and − in comparisons");
+  const added = dialog.getByLabel("Added lines", { exact: true });
+  const deleted = dialog.getByLabel("Deleted lines", { exact: true });
+  const signs = [/^\+ on added/, /^− on deleted/].map((name) => dialog.getByLabel(name));
+  const hidden = (names) =>
+    page.waitForFunction((names) => document.documentElement.dataset.hide === names, names);
   const read = () =>
     page.evaluate(() =>
       ["head", "base"].map((side) => {
@@ -26,30 +548,307 @@ async function diffAppearance(page) {
     );
   await page.locator(".code .base .word").first().waitFor();
   const original = await read();
-  await page.locator(".top .settingsButton").click();
+  // The colours and the signs are in two groups. This finds both.
+  const open = async () => {
+    await page.locator(".top .settingsButton").click();
+    await dialog.getByRole("searchbox").fill("comparisons");
+  };
+  // Escape clears the search first when a reset has moved focus there.
+  const close = async () => {
+    await dialog.getByRole("searchbox").fill("");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  };
+  const reset = dialog.getByRole("button", { name: "Reset colors", exact: true });
+  // The pickers show what the page paints, so they follow it.
+  const picked = (name, value) =>
+    page.waitForFunction(
+      ([name, value]) => document.querySelector(`[aria-label="Pick ${name}"]`).value === value,
+      [name, value],
+    );
+  await open();
+  // A fill here would cover the tint of a changed line that ends on the same pixel.
+  const number = dialog.locator(".appearancePreview .cell:not(.head, .base) .number").first();
+  assert.equal(
+    await number.evaluate((el) => getComputedStyle(el).backgroundColor),
+    "rgba(0, 0, 0, 0)",
+  );
   assert.equal(await added.inputValue(), "Green");
   assert.equal(await deleted.inputValue(), "Red");
-  assert.ok(await signs.isChecked());
-  await added.selectOption("Red");
-  await deleted.selectOption("Green");
-  await signs.uncheck();
-  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "off");
+  for (const sign of signs) assert.ok(await sign.isChecked());
+  const picker = dialog.getByLabel("Pick Added lines", { exact: true });
+  const line = dialog.getByRole("group", { name: "Added lines", exact: true });
+  const underline = dialog.getByRole("group", { name: "Added underline", exact: true });
+  const swatch = underline.getByLabel("Pick Added underline");
+  const originalColor = await picker.inputValue();
+  await added.focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await picker.evaluate((e) => e === document.activeElement));
+  await picker.fill("#aabbcc");
+  await line.getByText("Modified").waitFor();
+  await picked("Added underline", "#aabbcc");
+  await swatch.fill("#112233");
+  await underline.getByText("Modified").waitFor();
+  await dialog
+    .getByRole("button", { name: "Follow line for Added underline", exact: true })
+    .click();
+  await underline.getByText("Modified").waitFor({ state: "detached" });
+  await picked("Added underline", "#aabbcc");
+  await dialog.getByRole("button", { name: "Follow scheme for Added lines", exact: true }).click();
+  await line.getByText("Modified").waitFor({ state: "detached" });
+  await picked("Added lines", originalColor);
+  await picked("Added underline", originalColor);
+  await added.fill("Red");
+  await deleted.fill("Green");
+  // Each sign has a setting of its own.
+  await signs[1].uncheck();
+  await hidden("deleted_sign");
+  assert.deepEqual(
+    (await read()).map((side) => side[3] === "rgba(0, 0, 0, 0)"),
+    [false, true],
+  );
+  await signs[0].uncheck();
+  await hidden("added_sign deleted_sign");
   const changed = await read();
   for (const [i, side] of changed.entries()) {
     assert.deepEqual(side.slice(0, 3), original[1 - i].slice(0, 3));
     assert.equal(side[3], "rgba(0, 0, 0, 0)");
   }
-  await dialog.getByRole("button", { name: "Reset appearance" }).click();
-  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
+  for (const sign of signs) await sign.check();
+  await reset.click();
+  await hidden("");
+  await picked("Added lines", originalColor);
   assert.deepEqual(await read(), original);
-  await page.keyboard.press("Escape");
+  const release = Promise.withResolvers();
+  await page.route(
+    "**/owner/change_settings",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await added.fill("#113355");
+    await added.press("Enter");
+    await added.fill("#cf");
+  } finally {
+    release.resolve();
+  }
+  await picked("Added lines", "#113355");
+  assert.equal(await added.inputValue(), "#cf");
+  assert.ok(await added.evaluate((el) => document.activeElement === el));
+  await added.fill("rgb(100%, 0, 0)");
+  await added.press("Enter");
+  await picked("Added lines", "#ff0000");
+  assert.equal(await added.inputValue(), "rgb(100%, 0, 0)");
+  const red = await read();
+  assert.notEqual(red[0][0], "rgba(0, 0, 0, 0)");
+  await dialog.getByLabel("Added line tint", { exact: true }).selectOption("Off");
+  await dialog.getByLabel("Deleted line tint", { exact: true }).selectOption("Faint");
+  await page.waitForFunction(
+    ([head, base]) => {
+      const bg = (side) =>
+        getComputedStyle(document.querySelector(`.code .${side} .word`).closest(".cell"))
+          .backgroundColor;
+      return bg("head") !== head && bg("base") !== base;
+    },
+    red.map((side) => side[0]),
+  );
+  await reset.click();
+  // A pending reset shows the default in the input before the reader repaints.
+  await page.waitForFunction(
+    (bg) =>
+      getComputedStyle(document.querySelector(".code .head .word").closest(".cell"))
+        .backgroundColor === bg,
+    original[0][0],
+  );
+  assert.deepEqual(await read(), original);
+  await close();
+  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
+  const word = ".code .head .word";
+  const readWord = (selector) =>
+    page
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const { color, backgroundColor, boxShadow } = getComputedStyle(el);
+        return { color, backgroundColor, boxShadow };
+      });
+  for (const mode of ["Unified", "Split", "New only"]) {
+    await layout(mode);
+    await page.locator(word).first().waitFor();
+    const before = await readWord(word);
+    await open();
+    await dialog.getByLabel("Added word highlight", { exact: true }).selectOption("Faint");
+    await page.waitForFunction(
+      ([selector, bg]) => getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
+      [word, before.backgroundColor],
+    );
+    await dialog.getByLabel("Keep syntax colors on added words", { exact: true }).check();
+    const hex = dialog.getByLabel("Pick added underline");
+    await hex.fill("#123abc");
+    await hex.press("Tab");
+    await page.waitForFunction(
+      (selector) =>
+        getComputedStyle(document.querySelector(selector)).boxShadow.includes("18, 58, 188"),
+      word,
+    );
+    const after = await readWord(word);
+    const sample = await readWord(".appearancePreview .head .word");
+    assert.notEqual(before.color, after.color);
+
+    assert.equal(after.backgroundColor, sample.backgroundColor);
+    assert.equal(after.boxShadow, sample.boxShadow);
+    if (mode === "Unified") {
+      const base = ".code .base .word";
+      const old = await readWord(base);
+      const highlight = dialog.getByLabel("Deleted word highlight color", { exact: true });
+      await highlight.fill("rgb(20 60 110)");
+      await highlight.press("Enter");
+      await page.waitForFunction(
+        ([selector, bg]) =>
+          getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
+        [base, old.backgroundColor],
+      );
+      await dialog.getByLabel("Deleted word highlight", { exact: true }).selectOption("Off");
+      await dialog
+        .getByRole("group", { name: "Deleted underline" })
+        .getByRole("button", { name: "Off" })
+        .click();
+      await page.waitForFunction((selector) => {
+        const style = getComputedStyle(document.querySelector(selector));
+        return (
+          style.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          style.boxShadow.includes("rgba(0, 0, 0, 0)")
+        );
+      }, base);
+      assert.deepEqual(await readWord(word), after);
+    }
+    await reset.click();
+    await page.waitForFunction(
+      ([selector, shadow]) =>
+        getComputedStyle(document.querySelector(selector)).boxShadow === shadow,
+      [word, before.boxShadow],
+    );
+    assert.deepEqual(await readWord(word), before);
+    await close();
+  }
+  await layout("Unified");
 }
 
 // Exercise the same packaged font files and preferences in both readers.
+// Give every colour of the scheme its own value at once, as an agent would.
+async function schemeColors(page, config) {
+  const colors = JSON.parse(config("schema"))
+    .settings.filter((s) => s.key.startsWith("viewer.colors."))
+    .map(({ key, accepted }, i) => {
+      const n = i + 1;
+      const value = `#${[n * 4, 255 - n * 4, n].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+      return { key, name: accepted.property, value, rgb: `rgb(${n * 4}, ${255 - n * 4}, ${n})` };
+    });
+  assert.ok(colors.length > 50);
+  const settled = (theme, overridden, among = colors) =>
+    page.waitForFunction(
+      ([theme, colors, overridden]) => {
+        const root = document.documentElement;
+        const painted = getComputedStyle(root);
+        return (
+          root.dataset.theme === theme &&
+          colors.every(
+            ({ name, value }) =>
+              painted.getPropertyValue(`--${name}`).startsWith(value) === overridden,
+          )
+        );
+      },
+      [theme, among, overridden],
+    );
+  const background = () =>
+    page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+  const original = await background();
+  // Menus and check boxes, which the browser draws, go by the background.
+  const drawn = () => page.evaluate(() => getComputedStyle(document.documentElement).colorScheme);
+  assert.equal(await drawn(), "dark");
+  const changes = colors.map(({ key, value }) => ({ key, value }));
+  config("set", "--changes", JSON.stringify(changes));
+  await settled("One Dark", true);
+  assert.equal(await drawn(), "light");
+  const notice = page.locator(".messages > div").filter({ hasText: "viewer.colors." }).first();
+  await notice.filter({ hasText: `and ${colors.length - 5} more` }).waitFor();
+  await page.locator(".top .settingsButton").click();
+  const preview = page.locator(".appearancePreview");
+  // A click on it must not reach a setting that has scrolled behind it.
+  await preview.click();
+  const shown = await preview.evaluate((el) =>
+    [el, ...el.querySelectorAll("*")]
+      .flatMap((e) =>
+        [e, "::before", "::after"].map((p) => getComputedStyle(e, p === e ? null : p)),
+      )
+      .map((s) =>
+        [
+          s.color,
+          s.background,
+          s.borderTop,
+          s.borderLeft,
+          s.outline,
+          s.boxShadow,
+          s.textDecoration,
+        ].join(),
+      )
+      .join(),
+  );
+  // The backdrop is behind the window that holds the preview.
+  assert.deepEqual(
+    colors.filter(({ rgb }) => !shown.includes(rgb)).map(({ name }) => name),
+    ["scrim"],
+  );
+  await page.keyboard.press("Escape");
+  config("set", "viewer.color_scheme=Nord");
+  await settled("Nord", true);
+  // A window starts in its last colours, before any setting has arrived. What
+  // the page cannot have stored is dropped: another property, or no colour.
+  const inline = () =>
+    page.evaluate(() =>
+      ["paper", "bar-height"].map((name) =>
+        document.adoptedStyleSheets[0].cssRules[0].cssRules[0].style.getPropertyValue(`--${name}`),
+      ),
+    );
+  await page.evaluate(() => {
+    const look = JSON.parse(localStorage.getItem("rvw.look"));
+    Object.assign(look.colors, { paper: "url(/probe.png)", "bar-height": "#ffffffff" });
+    localStorage.setItem("rvw.look", JSON.stringify(look));
+  });
+  const release = Promise.withResolvers();
+  await page.route("**/owner/find_settings", async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await page.reload({ waitUntil: "commit" });
+    await page.locator("#root > *").first().waitFor();
+    await settled(
+      "Nord",
+      true,
+      colors.filter(({ name }) => name !== "paper"),
+    );
+    assert.deepEqual(await inline(), ["", ""]);
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await settled("Nord", true);
+  // A change without a value puts the default back.
+  const keys = ["viewer.color_scheme", ...colors.map(({ key }) => key)];
+  config("set", "--changes", JSON.stringify(keys.map((key) => ({ key }))));
+  await settled("One Dark", false);
+  assert.equal(await background(), original);
+  assert.equal(await drawn(), "dark");
+}
+
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
   const scheme = dialog.getByRole("combobox", { name: "Color scheme", exact: true });
-  const ligatures = dialog.getByLabel("Ligatures and arrows");
+  const ligatures = dialog.getByLabel("Ligatures and arrows", { exact: true });
   const reset = dialog.getByRole("button", { name: "Reset appearance" });
   const applied = (family, paper, joins) =>
     page.waitForFunction(
@@ -86,6 +885,7 @@ async function appearance(page, dialog) {
     "Source Code Pro",
     "IBM Plex Mono",
     "System monospace",
+    "Another font",
   ]);
   assert.deepEqual(await scheme.locator("option").allTextContents(), [
     "One Dark",
@@ -108,9 +908,40 @@ async function appearance(page, dialog) {
   const separate = await glyphs();
   for (const i of [0, 1]) assert.ok(!joined[i].equals(separate[i]), "operator did not change");
   assert.deepEqual(await widths(), columns);
-  await font.selectOption({ label: "JetBrains Mono" });
-  await scheme.selectOption({ label: "GitHub Light" });
+  // Any other font is typed.
+  await font.selectOption({ label: "Another font" });
+  const typed = dialog.getByLabel("Code font name", { exact: true });
+  await typed.fill("Another Mono");
+  await typed.press("Enter");
+  await page.waitForFunction(() =>
+    getComputedStyle(document.querySelector(".code")).fontFamily.startsWith('"Another Mono", '),
+  );
+  await font.selectOption({ label: "Commit Mono" });
+  await typed.waitFor({ state: "detached" });
+  const release = Promise.withResolvers();
+  await page.route(
+    "**/owner/change_settings",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await font.selectOption({ label: "JetBrains Mono" });
+    await scheme.selectOption({ label: "GitHub Light" });
+    await page.keyboard.press("Escape");
+    await gear.click();
+    assert.equal(await font.inputValue(), "JetBrains Mono");
+    assert.equal(await scheme.inputValue(), "GitHub Light");
+  } finally {
+    release.resolve();
+  }
   await custom();
+  await dialog.getByRole("searchbox").fill("comparisons");
+  assert.equal(await dialog.getByLabel("Pick Added lines").inputValue(), "#116329");
+  assert.equal(await dialog.getByLabel("Pick Deleted lines").inputValue(), "#cf222e");
+  await dialog.getByRole("searchbox").fill("");
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");
@@ -148,11 +979,11 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   assert.ok(bottom > 100);
   await page.locator(".top .settingsButton").click();
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const joins = dialog.getByLabel("Ligatures and arrows");
+  const joins = dialog.getByLabel("Ligatures and arrows", { exact: true });
   await joins.uncheck();
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
   assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
-  await dialog.getByLabel("Code font").selectOption({ label: "Source Code Pro" });
+  await dialog.getByLabel("Code font", { exact: true }).selectOption({ label: "Source Code Pro" });
   await page.waitForFunction(() => document.documentElement.dataset.font === "Source Code Pro");
   assert.ok(
     await code.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),
@@ -181,13 +1012,13 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await point(page, "answerForCurrentRequest = lookup", "lookup");
   await page.keyboard.press("Control+,");
   await dialog.waitFor();
-  for (const label of ["Color scheme", "Added lines", "Deleted lines", "Ligatures and arrows"]) {
+  const settingsSearch = dialog.getByRole("searchbox", { name: "Search settings" });
+  await settingsSearch.pressSequentially("ligatures");
+  const toggle = dialog.getByRole("checkbox", { name: "Ligatures and arrows" });
+  await toggle.waitFor();
+  for (let i = 0; i < 6 && !(await toggle.evaluate((el) => document.activeElement === el)); i++)
     await page.keyboard.press("Tab");
-    assert.ok(
-      await dialog.getByLabel(label).evaluate((el) => document.activeElement === el),
-      label,
-    );
-  }
+  assert.ok(await toggle.evaluate((el) => document.activeElement === el));
   await page.keyboard.press("Space");
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
   await page.keyboard.press("Escape");
@@ -212,7 +1043,9 @@ export async function reviewSettings(page) {
   assert.deepEqual(
     await page
       .locator(".reading .cap button")
-      .evaluateAll((buttons) => buttons.map((b) => b.ariaLabel ?? b.textContent)),
+      .evaluateAll((buttons) =>
+        buttons.map((b) => b.ariaLabel ?? b.querySelector(".cut").textContent),
+      ),
     ["Reading list", "Hide read items", "Add item"],
   );
   const check = async () => {
@@ -234,11 +1067,13 @@ export async function reviewSettings(page) {
     await search.fill(name);
     const result = page.locator("dialog .option").filter({ hasText: name });
     assert.equal(await result.count(), 1);
-    if (name === "Settings") assert.equal(await result.locator("kbd").textContent(), "Ctrl-,");
+    if (name === "Settings")
+      assert.match(await result.locator("kbd").textContent(), /^(Ctrl|⌘)-,$/);
     await search.press("Enter");
     await check();
   }
   await appearance(page, dialog);
+  await motion(page);
 }
 
 export async function markdownEditor(page, root, env, repo, configure) {
@@ -331,22 +1166,22 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
   );
   put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
-  const context = "no change\n".repeat(14);
-  put("extra", `Before\n${context}Before\n`);
+  const context = "no change\n".repeat(7);
+  put("extra", `Before\n${context}check();\nstop();\n${context}Before\n`);
   put("keep", "Keep\n");
-  const oldSide = Array.from({ length: 1200 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  put("emptied", "check();\n");
+  const shared = Array.from({ length: 1199 }, (_, i) => `Original line ${i + 1}\n`).join("");
+  const oldSide = shared + "Removed\n".repeat(123);
   const newSide =
-    "Added first\n" +
-    oldSide
-      .replace("Original line 400\n", "New content on line 400\n")
-      .replace("Original line 1200\n", "");
+    "Added first\n" + shared.replace("Original line 400\n", "New content on line 400\n");
   put("src/compare.txt", oldSide);
   put("retired", "No longer in the tree.\n");
   const base = commit();
   git("switch", "-qc", "change");
   unlinkSync(join(repo, "retired"));
+  put("emptied", "");
   put("src/plan.rs", 'fn pick() { count("🍐", 200); }\n');
-  const extra = `After\n${context}After\n`;
+  const extra = `After\n${context}${context}After\n`;
   put("extra", extra);
   put("src/compare.txt", newSide);
   put(".review-master/rubric.md", "Check quantities");
@@ -381,7 +1216,7 @@ export async function exerciseClient(page, rvw, root, env, phase) {
       id: "rows",
       section: "Read second",
       lines: [
-        [2, 4],
+        [2, 302],
         [1190, 1191],
       ],
     },
@@ -420,6 +1255,7 @@ Count all three.`,
   const press = (key) => page.keyboard.press(key);
   const active = async (row) => find(`.code[aria-activedescendant="row-${row}"]`).waitFor();
   const read = () => agent("status", { review_id }).review;
+  const savedChecks = (count) => saved(() => read().items.read, count);
   // Read exactly the blob passed to the clipboard, without touching an OS
   // clipboard or normalizing CRLF on the host.
   await page.addInitScript(() => {
@@ -436,6 +1272,10 @@ Count all three.`,
   await find(".code:focus").waitFor();
   await reviewSettings(page);
   await diffAppearance(page);
+  await motion(page);
+  await generatedSettings(page);
+  await outsideEdits(page, env, (...args) => run(rvw, ["config", ...args]));
+  await schemeColors(page, (...args) => run(rvw, ["config", ...args]));
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();
@@ -466,7 +1306,6 @@ Count all three.`,
     "rows.txt",
     "guide.md",
   ]);
-  await button("Expand").click();
   await find(".expanded li").waitFor();
   await button("Collapse").click();
   // Summary is a view toggle. A divider separates it from the offered
@@ -478,15 +1317,79 @@ Count all three.`,
     const [info, line, answer] = await Promise.all(
       [summary, separator, control].map((el) => el.boundingBox()),
     );
-    assert.ok(info.x + info.width < line.x && line.x + line.width < answer.x);
+    assert.ok(info.x + info.width <= line.x + 0.1 && line.x + line.width <= answer.x + 0.1);
     assert.ok(line.height > info.height / 2 && line.width === 1);
     const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
     assert.notEqual(await background(summary), await background(control));
   };
+  // Every control fills its row and meets the next one. Labels and the free
+  // space beside the path are the only places without a control.
+  const checkBars = () =>
+    page.evaluate(() => {
+      const height = 3.1 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const problems = [];
+      for (const bar of document.querySelectorAll(".top, .toolbar")) {
+        const controls = [...bar.querySelectorAll("button, select")].filter(
+          (el) => el.getClientRects().length,
+        );
+        if (controls.length < 4) problems.push("missing controls");
+        const boxes = controls.map((el) => el.getBoundingClientRect());
+        const { top } = bar.getBoundingClientRect();
+        boxes.forEach((box, i) => {
+          const name = controls[i].ariaLabel ?? controls[i].textContent;
+          const row = (box.top - top) / height;
+          if (Math.abs(box.height - height) > 1 || Math.abs(row - Math.round(row)) > 0.05)
+            problems.push(`${name}: ${box.top - top}, ${box.height}`);
+          const next = boxes[i + 1];
+          // A label such as "vs" may stand between two controls.
+          const joined =
+            controls[i].nextElementSibling === controls[i + 1] &&
+            !controls[i].nextSibling.data?.trim();
+          if (next && joined && Math.abs(next.top - box.top) < 1 && next.left - box.right > 1)
+            problems.push(`gap after ${name}`);
+        });
+      }
+      const path = document.querySelector(".path");
+      const name = path.querySelector(".name");
+      if (name.scrollWidth > name.clientWidth) problems.push("file name cut");
+      const [box, slot] = [path, path.parentElement].map((el) => el.getBoundingClientRect());
+      if (Math.abs(box.left + box.right - slot.left - slot.right) > 2)
+        problems.push("path off centre");
+      return problems;
+    });
+  // The colour under the pointer must visibly change, in place of whatever
+  // fill or bar was there before.
+  const checkHover = async () => {
+    const same = [];
+    const ground = (el) =>
+      el.evaluate((node) => {
+        for (let at = node; at; at = at.parentElement) {
+          const colour = getComputedStyle(at).backgroundColor;
+          const [r, g, b, alpha = 1] = colour.match(/[\d.]+/g).map(Number);
+          if (alpha) return [r, g, b].map((n) => (colour.startsWith("color(") ? n * 255 : n));
+        }
+      });
+    for (const control of await find(":is(.top, .toolbar) :is(button, select):enabled").all()) {
+      if (!(await control.isVisible())) continue;
+      await page.mouse.move(0, page.viewportSize().height - 1);
+      const before = await ground(control);
+      await control.hover();
+      const after = await ground(control);
+      if (Math.max(...before.map((n, i) => Math.abs(n - after[i]))) < 8)
+        same.push(await control.evaluate((el) => el.ariaLabel ?? el.textContent));
+    }
+    assert.deepEqual(same, [], "every bar control shows the pointer");
+  };
   await checkHeader(find(".answers button").first());
+  await checkHover();
+  // With a single revision there is nothing to choose.
+  assert.equal(await page.getByLabel("Revision", { exact: true }).count(), 0);
+  assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 620, height: 740 });
   await checkHeader(button("Respond"));
+  await checkHover();
+  assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Summary").click();
   assert.equal(await button("Summary").getAttribute("aria-expanded"), "true");
@@ -584,18 +1487,28 @@ Count all three.`,
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
   await find(".split .base .word").filter({ hasText: "100" }).waitFor();
-  async function copied(value) {
+  async function copied(value, key = "Control+c") {
     await page.evaluate(() => {
       window.copied = undefined;
     });
-    await press("Control+c");
+    await press(key);
     await page.waitForFunction((expected) => window.copied === expected, value);
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  const plan = join(repo, "src/plan.rs");
+  await find(".toolbar .path").click();
+  await find(".messages .brief")
+    .filter({ hasText: `Copied ${plan}` })
+    .waitFor();
+  assert.equal(await page.evaluate(() => window.copied), plan);
+  // Moving away from the highlighted word must not change its side.
+  await copied(`${plan}:1 @ ${base}`, "l");
   await press("y");
   await find(".code.wrap.split .head .word").dblclick();
   await copied("200");
+  await press("Escape");
+  await copied(`${plan}:1 @ ${head}`, "l");
   await press("y");
   await find(".code.split:not(.wrap) .word").first().waitFor();
   await press("s");
@@ -645,7 +1558,7 @@ Count all three.`,
   await find('[data-item="pick"].current').waitFor();
   await press("x");
   await find('[data-item="rows"].current').waitFor();
-  await find(".progress").filter({ hasText: "1 of 3" }).waitFor();
+  await find(".progress").filter({ hasText: "1/3" }).waitFor();
   await button("Hide read items").click();
   assert.deepEqual(await find(".items h3").allTextContents(), ["Read second"]);
   await button("Show read items").click();
@@ -653,19 +1566,47 @@ Count all three.`,
   await page.goto(receipt.items[1].url);
   await active(1);
   const code = find(".code");
-  // The second range is far outside the first file_rows response. Click
-  // the actual amber pixel, independent of scale and viewport height.
-  const mark = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
+  await press("Shift+k");
+  await active(1);
+  await press("Shift+j");
+  await active(1189);
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 1190–1191" }).waitFor();
+  assert.equal(await code.locator(".currentRange").count(), 2);
+  await press("Shift+j");
+  await active(1189);
+  await press("Shift+k");
+  await active(1);
+  await find("#row-3 .currentRange").waitFor();
+  await find('[data-item="rows"].current').waitFor();
+  const stripe = await code
+    .locator("#row-1 .number:first-child")
+    .evaluate((el) => getComputedStyle(el).boxShadow);
+  assert.match(stripe, /4px 0px .*inset/);
+  // The first 301-line range must extend past the old 24px cap. The second
+  // range is offscreen. Clicking its bar must still jump to its first row.
+  const marks = await find(".marks canvas:not(.findMarks)").evaluate((canvas) => {
     const { width, height } = canvas;
     const ctx = canvas.getContext("2d");
-    const x = width - 5;
-    for (let y = Math.floor(height * 0.9); y < height; y++) {
-      const [red, green, blue] = ctx.getImageData(x, y, 1, 1).data;
-      if (red > green && green > blue) return { x, y };
-    }
+    const x = 7;
+    const pixels = ctx.getImageData(x, 0, 1, height).data;
+    const amber = (y) => {
+      const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
+      return r > g && g > b;
+    };
+    const end = Math.ceil((302 * height) / 1200);
+    let y = Math.floor(height / 1200);
+    while (y < height && amber(y)) y++;
+    const [r, g] = ctx.getImageData(width - 7, 1, 1, 1).data;
+    return {
+      width,
+      changeOnRight: g > r,
+      continuous: y === end,
+      point: { x, y: Math.floor((1189 * height) / 1200) + 1 },
+    };
   });
-  assert.ok(mark);
-  await find(".marks").click({ position: mark });
+  assert.ok(marks.width >= 28);
+  assert.ok(marks.continuous && marks.changeOnRight);
+  await find(".marks").click({ position: marks.point });
   await active(1189);
   await code.focus();
   await press("Home");
@@ -692,7 +1633,7 @@ Count all three.`,
   await press("Home");
   // Hit shaped glyphs in two distinct visual lines of one wrapped row.
   const offsets = [rows[1].indexOf("🍐"), rows[1].lastIndexOf("日本語")];
-  const [from, to] = await find("#row-1 code").evaluate(
+  const [from, to] = await find("#row-1 .ink").evaluate(
     (node, offsets) =>
       offsets.map((offset) => {
         const r = document.createRange();
@@ -717,11 +1658,17 @@ Count all three.`,
   assert.equal(await find("#row-1199").getAttribute("aria-posinset"), "1200");
   assert.equal(await find("#row-1199").getAttribute("aria-setsize"), "1200");
   await copied(text);
+  run(rvw, ["config", "set", "viewer.reference_format=with_text"]);
+  try {
+    await copied(`${join(repo, "src/rows.txt")}:1-1200 @ ${head}\n${text}`, "l");
+  } finally {
+    run(rvw, ["config", "unset", "viewer.reference_format"]);
+  }
   await press("ArrowUp");
   await active(1198);
   const currentScroll = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Fresh harvest" });
-  await find(".top h1").filter({ hasText: "Fresh harvest" }).waitFor();
+  await find(".toolbar h1").filter({ hasText: "Fresh harvest" }).waitFor();
   assert.ok(currentScroll > 0);
   assert.equal(await code.evaluate((el) => el.scrollTop), currentScroll);
   await find(".code:focus").waitFor();
@@ -776,7 +1723,8 @@ Count all three.`,
   await press("m");
   await find(".code .source").filter({ hasText: "Fruit" }).waitFor();
   await press("x");
-  await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
+  await find(".progress").filter({ hasText: "3/3" }).waitFor();
+  await savedChecks(3);
   await press("Shift+e");
   const include = page.getByLabel("Include");
   const lacks = page.getByLabel("Lacks", { exact: true });
@@ -788,6 +1736,8 @@ Count all three.`,
     await find(".code:visible, .document:visible").focus();
     await press("d");
   };
+  await include.press("l");
+  assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
   await contains.fill("E");
   await lacks.fill("aFtEr");
@@ -801,11 +1751,11 @@ Count all three.`,
   assert.equal(await find('.file[data-path="keep"]').count(), 0);
   // Keep both filters active as the comparison adds or removes a base-only file.
   const countLabel = find(".files .hint");
-  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 8 files" }).waitFor();
+  await countLabel.filter({ hasText: "1/9 files" }).waitFor();
   await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   await find(".filter b").waitFor({ state: "detached" });
@@ -838,16 +1788,16 @@ Count all three.`,
   await include.fill("extra|keep");
   await page.getByLabel("Exclude").fill("keep");
   await changedFiles.check();
-  await find(".files .hint").filter({ hasText: "1 of" }).waitFor();
+  await find(".files .hint").filter({ hasText: "1/" }).waitFor();
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
-  await button("Whole file").waitFor();
+  assert.equal(await button("Changes only").getAttribute("aria-pressed"), "true");
   await find(".code:focus .head .source").first().click();
   await press("Control+a");
   await copied(extra);
   await press("z");
-  await button("Changes only").waitFor();
+  assert.equal(await button("Whole file").getAttribute("aria-pressed"), "true");
   assert.equal(await find(".item").count(), 3);
   await button("Clear").click();
   await find('.file[data-path="keep"]').waitFor();
@@ -855,16 +1805,17 @@ Count all three.`,
   await button("Add item").click();
   await page.getByLabel("Section", { exact: true }).fill("Mine");
   await find("dialog button[type=submit]").click();
-  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await press("x");
-  await find(".progress").filter({ hasText: "4 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "4/4" }).waitFor();
+  await savedChecks(4);
   await press("r");
   await press("1");
   const note = find("dialog textarea");
   await note.fill("Ready to land.");
   const before = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Autumn harvest", mode: "non_blocking" });
-  await find(".top h1").filter({ hasText: "Autumn harvest" }).waitFor();
+  await find(".toolbar h1").filter({ hasText: "Autumn harvest" }).waitFor();
   assert.equal(await badge.count(), 0);
   assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await note.evaluate((el) => el === document.activeElement), true);
@@ -876,7 +1827,7 @@ Count all three.`,
     0,
   );
   await button("Record response").press("Enter");
-  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
   await code.focus();
   await press("r");
   await find("dialog")
@@ -920,7 +1871,7 @@ Count all three.`,
   await press("1");
   await note.fill("Ready.");
   await button("Record response").click();
-  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
   assert.equal(await find(".top .answerDivider").count(), 0);
   await find(".launcher").waitFor();
   await press("Escape");
@@ -935,7 +1886,7 @@ Count all three.`,
   await find(".messages > div")
     .filter({ hasText: /browser:.*review.undo_ms/ })
     .waitFor();
-  await button("Launcher").click();
+  await press("Shift+l");
   await find(".resolved").click();
   const reviewed = find(".entry").filter({ hasText: "Autumn harvest" });
   const historyAnswer = reviewed.locator("small").filter({ hasText: "responded" });
@@ -960,7 +1911,8 @@ Count all three.`,
       await find(`[data-item="${id}"] input:checked`).waitFor();
     }
   }
-  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "3/4" }).waitFor();
+  await savedChecks(3);
   await find(".answers button").first().click();
   assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
@@ -972,12 +1924,14 @@ Count all three.`,
     409,
   );
   await press("x");
-  await find(".progress").filter({ hasText: "4 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "4/4" }).waitFor();
+  await savedChecks(4);
   await missing.locator("input").click();
-  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "3/4" }).waitFor();
+  await savedChecks(3);
   await find('[data-item="pick"] .itemLink').click();
   await button("Remove extra").click();
-  await find(".progress").filter({ hasText: "of 3" }).waitFor();
+  await find(".progress").filter({ hasText: "/3" }).waitFor();
   await button("Previous revision").click();
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
   await button("Compare with").click();
@@ -999,8 +1953,26 @@ Count all three.`,
   await settings.getByRole("button", { name: /Close/ }).click();
   await page.setViewportSize({ width: 360, height: 480 });
   const selectRevision = page.getByLabel("Revision", { exact: true });
+  assert.deepEqual(await selectRevision.locator("option").allTextContents(), [
+    "Revision 2",
+    "Revision 1",
+  ]);
+  assert.match(await selectRevision.getAttribute("title"), /2 is the newest/);
+  // The list is native, but reads as one more picker in the row.
+  const look = (label) =>
+    page.getByLabel(label, { exact: true }).evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { height } = el.getBoundingClientRect();
+      return [Math.round(height), style.fontSize, style.fontWeight, style.paddingLeft].concat([
+        style.borderRadius,
+        style.backgroundColor,
+        style.color,
+      ]);
+    });
+  assert.deepEqual(await look("Revision"), await look("At"));
+  await checkHover();
   await selectRevision.selectOption("1");
-  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  await find(".top .link").filter({ hasText: "Revision 1 · Open newer revision 2" }).waitFor();
   assert.ok(await find(".top").evaluate((el) => el.scrollWidth <= el.clientWidth));
   assert.equal(await button("Settings").getAttribute("aria-description"), "Policy files changed");
   await button("Settings").click();
@@ -1066,6 +2038,13 @@ Count all three.`,
     mode: "non_blocking",
     items: [{ id: "jump", path: "src/compare.txt", base_lines: [[400, 400]] }],
   });
+  run(rvw, ["config", "set", "--repo", ".", "viewer.default_layout=new"]);
+  try {
+    await page.goto(comparison.url);
+    await diffViews(page);
+  } finally {
+    run(rvw, ["config", "unset", "--repo", ".", "viewer.default_layout"]);
+  }
   // The middle deletion precedes its replacement. Jump from the deletion to
   // an unloaded addition or vice versa, then copy before the anchor arrives.
   for (const [split, keys, expected] of [
@@ -1103,6 +2082,59 @@ Count all three.`,
     await page.waitForFunction(() => typeof window.copied === "string");
     assert.equal(await page.evaluate(() => window.copied), expected, keys.join(" "));
   }
+  await press("Shift+j");
+  assert.equal(await find(".currentRange").count(), 0);
+  agent("amend", {
+    review_id: comparison.review_id,
+    revision: 1,
+    items: [
+      {
+        id: "jump",
+        path: "src/compare.txt",
+        lines: [[1200, 1200]],
+        base_lines: [
+          [400, 400],
+          [900, 902],
+        ],
+      },
+    ],
+  });
+  await page.goto(comparison.url);
+  await find(".code:focus .active .base.range").waitFor();
+  await press("s");
+  await find(".code.split:focus").waitFor();
+  await press("z");
+  await button("Whole file").waitFor();
+  await find(".code.split:focus .active .base.range").waitFor();
+  await press("Shift+j");
+  await button("Changes only").waitFor();
+  await find('.split .active [data-side="base"].currentRange').waitFor();
+  await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
+  // New only borrows Split for a base range. The last head line carries both
+  // the current range and the count of lines removed after it.
+  await press("s");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("Shift+k");
+  await find(".split .active .base.currentRange").waitFor();
+  await press("Shift+k");
+  const count = find(".code:not(.split) .active .currentRange .removed.after");
+  await count.waitFor();
+  assert.equal(await count.textContent(), "−123");
+  // Leave two pixels between the count and the five-pixel range inset.
+  const gap = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(gap >= 7, `Removal count has only ${gap}px before the gutter edge`);
+  await find(".banner").filter({ hasText: "Range 1 of 3 · head line 1200" }).waitFor();
+  await press("Shift+j");
+  await find(".split .active .base.currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 3 · base line 400" }).waitFor();
+  await press("u");
+  await find(".code:not(.split):focus").waitFor();
+  await press("u");
+  assert.equal(await button("Unified").getAttribute("aria-pressed"), "true");
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
@@ -1110,7 +2142,7 @@ Count all three.`,
   for (const change of ["amend", "revise"]) {
     await button("Launcher").click();
     await entry("Plain snapshot").click();
-    await find(".top h1").filter({ hasText: "Plain snapshot" }).waitFor();
+    await find(".toolbar h1").filter({ hasText: "Plain snapshot" }).waitFor();
     await button("Launcher").click();
     const match = "**/owner/get_review";
     const pause = async (route) => {
@@ -1129,7 +2161,7 @@ Count all three.`,
     };
     await page.route(match, pause);
     await entry(change === "amend" ? "Fast keyboard selections" : "Amended selections").click();
-    await find(".top h1").filter({ hasText: "Amended selections" }).waitFor();
+    await find(".toolbar h1").filter({ hasText: "Amended selections" }).waitFor();
     await badge.waitFor();
     await page.unroute(match, pause);
   }
@@ -1160,7 +2192,7 @@ Count all three.`,
   });
   await find(".messages").filter({ hasText: "Blocking review · Waiting for review" }).waitFor();
   await find(".messages").filter({ hasText: "Policy warning" }).waitFor();
-  assert.equal(await find(".top h1").textContent(), "Amended selections");
+  assert.equal(await find(".toolbar h1").textContent(), "Amended selections");
   await page.goto(required.url);
   await badge.waitFor();
   await button("Review warnings").click();
@@ -1193,8 +2225,14 @@ Count all three.`,
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await wrappedAppearance(page, { repo, put, agent });
+  await motion(page);
+  const config = (...args) => run(rvw, ["config", ...args]);
+  await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied });
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
+  phase("client text sizes and parts");
+  const cli = (...args) => run(rvw, args);
+  await textAndParts(page, { dir: join(root, "sizes"), git, agent, cli, copied });
   phase("client responses");
   // The reader asks the submitting agent to record the answer and finish.
   const delegated = agent("submit", {
@@ -1212,7 +2250,7 @@ Count all three.`,
     note: "Ready to ship.",
     close: true,
   });
-  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   await button("Summary").click();
   await find(".summary").getByText("Recorded by agent session reader-test").waitFor();
   await find(".summary").getByText("Ready to ship.").waitFor();
@@ -1222,8 +2260,8 @@ Count all three.`,
   const finished = find(".entry").filter({ hasText: "Final inventory" });
   await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
   assert.equal(await finished.locator(".resolve").count(), 0);
-  await finished.getByRole("button").click();
-  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await entry("Final inventory").click();
+  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   // Revisions submitted before settings existed have no saved rules.
   const legacy = agent("submit", {
     repo,
@@ -1248,8 +2286,9 @@ Count all three.`,
     assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
     await button("Keep left").click();
+    await button("Flag this review").click();
     await button("Record response").click();
-    await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
+    await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
@@ -1286,13 +2325,302 @@ Count all three.`,
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await copyReferences(page, { repo, put, commit, agent });
   phase("files panel");
   await filesPanel(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {
     const { measure } = await import("./measure.mjs");
     await measure(page, { repo, git, put, agent, run });
   }
+  phase("empty working tree side");
+  const emptySide = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Empty side",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "src/compare.txt",
+        lines: [[1, 1]],
+        base_lines: [
+          [100, 102],
+          [700, 702],
+        ],
+      },
+    ],
+  });
+  put("src/compare.txt", "");
+  await page.goto(emptySide.items[0].url);
+  await find(".code .source").filter({ hasText: "Added first" }).waitFor();
+  await button("At").click();
+  await find(".picker .choices button").filter({ hasText: "Working tree" }).click();
+  await find("#row-99 .base .source").filter({ hasText: "Original line 100" }).waitFor();
+  await press("Shift+j");
+  await find("#row-699.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find("#row-99.active .currentRange").waitFor();
+  await press("Shift+k");
+  await find(".banner").filter({ hasText: "Range 1 of 2 · base lines 100–102" }).waitFor();
+  assert.equal(await find(".currentRange").count(), 3);
+  put("src/compare.txt", newSide);
+
+  phase("deleted Markdown ranges");
+  unlinkSync(join(repo, "guide.md"));
+  const deleted = agent("submit", {
+    repo,
+    base: head,
+    head: commit(),
+    title: "Removed guide",
+    mode: "non_blocking",
+    items: [
+      {
+        path: "guide.md",
+        base_lines: [
+          [3, 5],
+          [705, 707],
+        ],
+      },
+    ],
+  });
+  await page.goto(deleted.items[0].url);
+  await find(".code:focus .active .range").waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await press("Shift+k");
+  assert.ok(await find(".document h1").isVisible());
+  await press("Shift+j");
+  await find("#row-704.active .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+
+  phase("shortened reading list file");
+  run(rvw, [
+    "reading-list",
+    "set",
+    "--repo",
+    repo,
+    "--title",
+    "Shortened",
+    "--items",
+    JSON.stringify([
+      {
+        id: "short",
+        path: "src/rows.txt",
+        lines: [
+          [2, 3],
+          [50, 52],
+          [900, 903],
+        ],
+      },
+    ]),
+  ]);
+  put("src/rows.txt", rows.slice(0, 80).join("\n"));
+  const exploration = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    return (await (await owner("explore", { repo })).json()).exploration_id;
+  }, repo);
+  await page.goto(`${new URL(page.url()).origin}/#explore=${exploration}`);
+  await find('[data-item="short"] .itemLink').click();
+  await find(".code:focus .row").first().waitFor();
+  await press("Shift+j");
+  await active(49);
+  await find("#row-51 .currentRange").waitFor();
+  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
+  await press("Shift+j");
+  await active(49);
+  phase("repository indexes");
+  await repositoryIndexes(page, {
+    repo,
+    put,
+    agent,
+    commit,
+    cli: (...args) => run(rvw, args),
+  });
   assert.deepEqual(errors, []);
+}
+
+export async function copyReferences(page, { repo, put, commit, agent }) {
+  put("old.ts", "export function price() { return 4; }\n\n// member pricing\n// regular pricing\n");
+  const base = commit();
+  unlinkSync(join(repo, "old.ts"));
+  put(
+    "price.ts",
+    "export function price() { return 5; }\n\n// member pricing\n// regular pricing\n",
+  );
+  put("call.ts", 'import { price } from "./price";\n\n// total\nprice();\n');
+  put("note.md", "# Plan\n\nFirst paragraph.\n\nNext paragraph.");
+  const head = commit();
+  const review = agent("submit", {
+    repo,
+    base,
+    head,
+    title: "Copy locations",
+    mode: "non_blocking",
+    items: [{ path: "call.ts" }, { path: "note.md" }, { path: "price.ts" }],
+  });
+  const check = async (path, lines, hash = head) => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await page.keyboard.press("l");
+    await page.waitForFunction(() => window.copied !== undefined);
+    assert.equal(
+      await page.evaluate(() => window.copied),
+      `${join(repo, path)}:${lines} @ ${hash}`,
+    );
+  };
+  await page.goto(review.items[0].url);
+  await page.locator(".code .source").first().waitFor();
+  // Record every change to the path, however short, and every toast added.
+  const file = page.locator(".path");
+  const width = (await file.boundingBox()).width;
+  await page.evaluate(() => {
+    window.pathChanges = 0;
+    window.mostToasts = 0;
+    new MutationObserver(() => window.pathChanges++).observe(document.querySelector(".path"), {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    const messages = document.querySelector(".messages");
+    new MutationObserver(() => {
+      window.mostToasts = Math.max(window.mostToasts, messages.querySelectorAll(".brief").length);
+    }).observe(messages, { childList: true });
+  });
+  const confirmation = page.locator(".messages[aria-live=polite] .brief");
+  for (let i = 0; i < 3; i++) await file.click();
+  await confirmation.filter({ hasText: `Copied ${join(repo, "call.ts")}` }).waitFor();
+  assert.equal((await file.boundingBox()).width, width);
+  await confirmation.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => [window.pathChanges, window.mostToasts]), [0, 1]);
+  await page.locator(".code").focus();
+  await check("call.ts", 1);
+  await confirmation.filter({ hasText: `call.ts:1 @ ${head}` }).waitFor();
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+  await page.evaluate(() => {
+    const clipboard = navigator.clipboard;
+    const write = clipboard.write;
+    clipboard.write = () => {
+      clipboard.write = write;
+      throw Error("Clipboard unavailable");
+    };
+  });
+  await page.keyboard.press("l");
+  await page.locator(".messages").getByText("Could not copy · Clipboard unavailable").waitFor();
+  assert.equal(await confirmation.count(), 0);
+
+  await page.locator("#row-1 code").dblclick();
+  await point(page, "price();", "price");
+  await check("call.ts", 4);
+  await page.keyboard.press("Escape");
+  await point(page, "price();", "price");
+  await page.keyboard.press("v");
+  await page
+    .locator(".peek .excerpt code")
+    .first()
+    .evaluate((code) => {
+      getSelection().selectAllChildren(code);
+    });
+  await check("price.ts", 1);
+  const peek = page.locator(".peek .excerpt code");
+  async function drag(from, to, dx = 0, dy = 0) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    const start = await from.boundingBox();
+    const end = await to.boundingBox();
+    await page.mouse.move(start.x + 24, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + dx, end.y + end.height / 2 + dy, { steps: 5 });
+    await page.mouse.up();
+  }
+  await drag(peek.nth(2), page.locator(".peek .locationHeader"), 60);
+  await check("price.ts", "1-3");
+  await drag(peek.nth(2), peek.nth(3), -60);
+  await check("price.ts", 3);
+  await drag(peek.nth(2), page.locator("footer"), 120);
+  await check("price.ts", "3-4");
+  await page
+    .locator(".peek .locationHeader strong")
+    .evaluate((title) => getSelection().selectAllChildren(title));
+  await page.keyboard.press("l");
+  await page.getByText("No source lines selected in this pane.").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), `${join(repo, "price.ts")}:3-4 @ ${head}`);
+  const third = page.locator("#row-2 code");
+  const fourth = page.locator("#row-3 code");
+  await drag(peek.nth(2), third, 5);
+  await check("price.ts", "1-3");
+  await drag(third, peek.nth(2), 150);
+  await check("call.ts", "3-4");
+  await drag(third, fourth);
+  await check("call.ts", 3);
+
+  await page.goto(review.items[1].url);
+  const paragraphs = page.locator(".document p");
+  await drag(paragraphs.first(), paragraphs.last());
+  await check("note.md", 3);
+  await paragraphs.first().evaluate((p) => getSelection().selectAllChildren(p));
+  await check("note.md", 3);
+  await paragraphs.evaluateAll(([first, last]) =>
+    getSelection().setBaseAndExtent(first, 0, last, 1),
+  );
+  await check("note.md", "3-5");
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await paragraphs.last().hover();
+  await check("note.md", 5);
+  await page.goto(review.items[2].url);
+  await page.locator(".base .word").filter({ hasText: "4" }).dblclick();
+  await check("old.ts", 1, base);
+
+  put("price.ts", "export function price() { return 6; }\n");
+  agent("revise", {
+    review_id: review.review_id,
+    head: "WORKTREE",
+    base: null,
+    notes: "New price",
+  });
+  await page.getByText("newer revision 2", { exact: false }).click();
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await page.locator(".base .word").filter({ hasText: "5" }).dblclick();
+  await check("price.ts", 1, head);
+  await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
+  await check("price.ts", 1, "WORKTREE");
+}
+
+// Each heading's bar collapses its section, up to the buttons at its right end.
+async function panelHeadings(page, filter, include) {
+  const arrows = [];
+  for (const [section, content] of [
+    [".reading", ".items"],
+    [".files", ".tree"],
+  ]) {
+    const bar = page.locator(`${section} .cap`);
+    const heading = bar.locator(".heading");
+    const body = page.locator(content);
+    const arrow = () => heading.locator("svg").evaluate((el) => getComputedStyle(el).rotate);
+    const [outer, box, next] = await Promise.all(
+      [bar, heading, bar.locator(".heading + button")].map((part) => part.boundingBox()),
+    );
+    assert.ok(Math.abs(box.x - outer.x) < 1 && Math.abs(box.height - outer.height) < 1);
+    assert.ok(Math.abs(box.x + box.width - next.x) < 1);
+    const open = await arrow();
+    await heading.click({ position: { x: box.width - 3, y: box.height - 3 } });
+    await body.waitFor({ state: "hidden" });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    const closed = await arrow();
+    await heading.press("Enter");
+    await body.waitFor();
+    assert.equal(await heading.getAttribute("aria-expanded"), "true");
+    assert.equal(await arrow(), open);
+    arrows.push([open, closed]);
+  }
+  await page.getByRole("button", { name: /^Reading list \d+ of \d+ read$/ }).waitFor();
+  assert.ok(!(await include.isVisible()));
+  assert.deepEqual(arrows[0], arrows[1]);
+  assert.notEqual(...arrows[0]);
+  await filter.click({ position: { x: 3, y: 20 } });
+  await include.waitFor();
+  assert.ok(await page.locator(".tree").isVisible());
+  await filter.click();
 }
 
 export async function filesPanel(page, repo, agent) {
@@ -1363,9 +2691,8 @@ export async function filesPanel(page, repo, agent) {
     });
   }
   const button = page.locator(".cap .filter");
-  const box = await button.boundingBox();
-  assert.ok(box.width >= 80 && box.height >= 30);
   const include = page.getByLabel("Include", { exact: true });
+  await panelHeadings(page, button, include);
   await button.click();
   await include.fill("Queue");
   await button.click();

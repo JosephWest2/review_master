@@ -1,7 +1,7 @@
 # Using Review Master
 
 Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
-started. Work that is decided but not built is in [planned.md](planned.md).
+started, and you can [change any of them](#shortcuts). Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -32,29 +32,47 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
-- `l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
+- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
   asked and from which session.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Expand *Message* to read the note sent with an answer without reopening the review.
   You can also reopen a review or close one yourself.
+- Select *Flag this review* when answering to mark it for later. The flag appears on delivery
+  and stays through new revisions. Choose *Flagged* in the launcher to see only marked reviews.
+  In the launcher, click the flag beside any open or resolved review to mark or unmark it
+  immediately. You can also clear a flag when recording a response. Agents cannot see your flags.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
-  the browser already has permission.
+  the browser already has permission. The desktop window has none. `notify.blocking`,
+  `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about, also per repository.
 
 ## Reviewing
 
-- The header shows the title, a *Blocking* mark on blocking reviews only, *Summary* and the
+- The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows the agent's summary and, on the latest pending revision,
   *Make informational* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
-- The reading list keeps the author's sections and order. Each item shows its file, ranges, check
-  and open threads, and its note above the code; the header counts what you have read.
-  Reopen a review from the launcher to go to the first unchecked item. If all or none are checked,
-  you start at the top. A link to a specific item still takes you there.
-- `x` checks the item off and moves to the next, and the eye hides checked items. A check means
-  "read", not a verdict; the agent sees only counts.
+- The review name and commit pickers sit to the left of the file path. The reading list keeps
+  the author's sections and order, with each file's ranges, check and open threads.
+  The header counts what you have read.
+  Reopen a review or a repository from the launcher to go to the first unchecked item, at its
+  first unticked range if you have read part of it. If all or none are checked, you start at the top. A link to
+  a specific item still takes you there.
+- The current item's note opens at the top right, below the controls in a narrow window.
+  Scroll inside it to read a long note, or use *Collapse* to give the code more room.
+- `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
+  forward and back by starting line, head ranges first, then base ranges. They stop at either
+  end. A jump opens the whole source, even from changes only, marks the range in blue and
+  shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
+- An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
+  them. Tick each range as you read it. The last one checks the item off, and the item's own box
+  ticks or clears them all. Going to a range does not tick it.
+- `x` checks the item off and moves to the next (`review.after_check` can make the boxes do so
+  too, or stay), and the eye hides checked items. A check means
+  "read", not a verdict. Agents see counts, and which ranges of an item
+  you have ticked. They cannot change them.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
@@ -64,10 +82,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
-  the review during the undo window. If you undo, switch reviews or answer an older revision,
+  the review during the undo window. `review.after_answer` can open the next review instead, or stay. If you undo, switch reviews or answer an older revision,
   you stay in the reader.
-- *Revision* chooses the submission to read; a newer one arrives as a notice, and you can still
-  answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
+- *Revision* appears once the agent has sent a second version and chooses which one to read.
+  A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
   submitted one. A comment made there anchors to the review's head or base when its line exists,
@@ -75,52 +93,166 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Reading code
 
-- Two header pickers choose what you look at and what it is compared with; *None* means no diff.
+- The heavier outline marks **Reading (new side)**. The other picker shows **Compared against
+  (old side)**. Hover or focus either for the commit, date, subject and which commit is checked
+  out in the working tree. A merge base is the common ancestor used for the comparison.
+  *None* means no comparison.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
-- A comparison shows the whole file with changes inline. By default, red underlines mark removed
-  words and green underlines mark additions. You can split the view, show changes only, or
-  wrap lines. Reviews open in `viewer.default_layout`.
-- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+- Click the path above the code to copy the absolute path. A toast shows what was
+  copied. Press `l` to copy a reference such as
+  `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
+  A drag out of Peek copies only the source lines selected inside it. Stopping at the start
+  of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
+  or the pointed or first visible block. The old side uses its own path, commit and line
+  numbers. A snapshot without a commit says `WORKTREE`.
+  To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
+- **Unified** shows changes inline. **Split** (`s`) puts the sides next to each other and gives
+  the full width to the side with text when the other is empty. **New only** (`u`) keeps the
+  new side. A rule counts removed lines even with signs off. Point at the rule or its count to
+  see the lines. Click it, or press `Shift+U` on its line, to show them in place, and again to
+  fold them. They fold when you open another file or comparison. Press `u` again to return. Set
+  `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
+  target switches to **Split** for that visit without changing the default.
+- Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
+- Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
+  and `→`. In split view each side has its own bar.
+- Middle click code, a panel or a document, then move the pointer to scroll that way. Click, press a
+  key or turn the wheel to stop. You can also hold the button, move and let go.
+- Changed words have a highlight and underline by default, red for removals and green for
+  additions. Change either in *Settings → Appearance*.
+- Drag the right edge of the side panel, the divider below the expanded reading list, or the
+  divider in a split comparison. The panes resize as you drag. Escape cancels the drag.
+  Tab to a divider and use the arrow keys to move it. Double-click to restore the default for that divider.
+- Sizes apply across windows and repositories. `viewer.panel_width` is in pixels (0 uses the
+  usual width), `viewer.list_height` is a percentage of the panel (0 fits the list up to 49%),
+  and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
+  The window limits the sizes to keep both panes visible. Moving a divider updates open
+  windows quietly. Changes made with `rvw config` still show an Undo notice.
+- **Open in editor** (`o`) opens the file from the working tree at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.
-  To jump to the line under the pointer or the active line, set an editor command, for example
+  To jump to the line under the pointer or the active line, pick one of the editors found on
+  this computer in *Settings → Reading → Editor command*, or type a command there. The same
+  setting from a terminal is
   `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
   except for those two substitutions. In rendered Markdown the line is the start of the last
   pointed block still visible, otherwise the first item or row starting in view. A paragraph
   or code fence that fills the screen uses its first source line. The line defaults to 1
   and the path is appended if omitted.
-  `rvw config unset editor.command` restores the system opener.
-- The strip on the right maps the file: green for changes, amber for requested ranges, and marks
-  for comments and annotations. Click to jump, drag to scroll.
+  `rvw config unset editor.command` restores the system opener. A command that cannot start, or
+  fails within five seconds, shows a message.
+- Amber bars to the left of the line numbers mark reading list ranges. The scroll bar shows
+  each range from first line to last on the left, changes in green on the right, and marks for
+  comments and annotations. Click an amber range to jump to its first line, or drag to scroll.
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
-  can switch. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
+  can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
   the same way; links show their destination and images their description.
 - You can read without a mouse, and screen readers hear the active row's side, line and text.
 
 ## Pointing and navigating
 
-- There is no text cursor: the token, line or function under the pointer is the target, and keys
-  act on it. A selection is the target while the pointer is on it. A pointer resting on a list
-  over the code stays inactive until it moves, even when a zoom uncovers code under it.
-- `g` goes to the definition; *Peek definition* opens it below the line and *Where used* lists
-  uses, changed files first. They work in a review and while exploring.
+- Point at a name or click it to select it. The selected name stays marked while you hover
+  over other names to read their documentation. Click another name in the viewer or
+  Peek to move the selection. While the name is out of view, keys use the pointer again.
+  Scroll back to resume using the name. Click outside a name or press Esc to clear the
+  selection. Esc closes open panels first. So does `q`, except while you type in a text field.
+  Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
+- Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
+  or `f` to search the open file. In Peek you can select a name the same way, and its list opens
+  in the excerpt. A right click keeps its browser action.
+- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly.
+  Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
+  zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
+- Choices and *Where used* open beside the name, in place of its card, with an
+  arrow at the name. Parser and index answers look the same. The pop-up opens above or below
+  the name when the lines leave no room beside it. It is fixed there: it scrolls with the code
+  and leaves the view with its name. It takes a new place only when its rows arrive, when the
+  pane or the layout changes, or when a Find match, line or change you go to is under it.
+  Follow one of its rows out of view of the name, and it waits in the corner of the pane until
+  the name is back.
+- Pin a list of definitions with `g` or `v`, or a list of uses with `w`. Point at another name
+  to see its card and pin that list too. You can keep three lists open. A fourth closes the
+  oldest. Set `viewer.pin_limit` to keep fewer. Switching between definitions and uses at the
+  same name reuses its pop-up.
+- Each pop-up leaves the other pinned names clear where space allows.
+  In a crowded pane the lists can overlap. The newest is on top. Use the × at the top right to
+  close one. *Where used* shows up to eight uses before it scrolls (`viewer.usage_rows`),
+  fewer if the space runs out. File headings don’t count as uses.
+- `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere,
+  even one out of view.
+  `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
+  step through it. Over a row, `g` opens that row and `v` shows it in Peek, even with a name
+  selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
+- Click **Parser** or **SCIP** on the status line or press `Shift-i` for *Repository indexes*.
+  The panel opens on the side you were reading. Choose *head* or *base* to see that snapshot's
+  indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
+  `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
+- *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
+  *Detach* removes one language's index from the selected snapshot. *Build* and *Rebuild*
+  always use the working tree on disk. The panel says when it reuses a current index.
+  Only matching snapshots gain its answers. *Cancel build* also cancels queued languages
+  in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
-  MCP `attach_index`). Where it covers a name, hover, `g`, Peek and *Where used* answer from it and
-  the status line shows **SCIP**; elsewhere the parser answers. *Where used* lists the index's
-  uses, then the parser's possible uses in files the index does not hold. Each side of a
-  comparison uses the index attached to its own commit and tree, and `WORKTREE` takes one for the
-  current working tree. `rvw index detach <rev>` returns to the parser.
+  MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
+  Where exactly one current index covers a file, it answers for the names it knows and
+  the status line shows **SCIP**. Elsewhere, including files held by two indexes, the
+  parser answers. *Where used* combines uses across indexes only for identical global
+  SCIP symbols with a scheme, package manager, package name and valid descriptors.
+  Possible uses from the parser follow in files without a unique index.
+  With current index files, when two readable manifests in the saved tree declare the same
+  package manager, name and version, the parser answers for that package, including hover
+  and *Where used*.
+  Go modules, Python packages without a version and Cargo packages inheriting a workspace
+  version can match any version of the same name.
+  Definition jumps use only the index covering the calling file. A declaration or overload
+  in a separate index can be missing from the answer.
+- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
+  and Go project recognized at the root, one at a time. The first build fetches the
+  indexer and a private Node runtime where needed. Builds can run project code and take minutes.
+  The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
+  to build or detach with `--language`. `rvw index detach <rev>` clears them all.
+- The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
+  Go workspace checksum writes go to a private copy. For missing module checksums, run
+  `go mod download all` in the module to populate `go.sum`, then build again.
+  Install the project's JavaScript packages or activate its Python environment for names
+  from dependencies. The result says what was missing and how to retry. With no TypeScript
+  or JavaScript config, Review Master uses a temporary one outside the repository.
+- If the checkout or an input differs at the end, the build discards the result and asks you
+  to build again. An edit to an ignored source that is undone during indexing can still leave
+  a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
+  later, the reader falls back to the parser.
+- Cargo can create `Cargo.lock` and leave build files in its target directory (usually
+  `target/`). Git shows them as untracked unless you ignore them. Rust builds keep Cargo's
+  choice of directory because moving it outside the project can hide generated signatures
+  from hover and *Where used*.
+- Review Master rechecks resolution inputs when it serves links, definitions or uses, reports
+  navigation or build status, and refreshes indexed links on window focus. A jump or selection
+  from an indexed list checks the source again before opening the destination. Hover uses cached
+  links. An edit while a file stays open takes effect at the next check. An out-of-date index
+  gives way to the parser. Rebuild with `rvw index build`.
+- TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
+  manager install markers. Python checks the active virtual environment, interpreter, package
+  names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
+  manifest, toolchain and Go settings. An index answers for the settings shown by
+  `rvw index list` and when opening a repository. Only `rvw index build` compares the
+  caller's environment and rebuilds for different settings, even after a restart.
+  The window sends no shell environment.
+  The list shows the current working tree's attachments separately from a running, failed
+  or cancelled attempt. Use `--repo` to check one working tree. Without it, list checks
+  each repository with a saved index.
+  A hand edit inside an unexported installed package or the Go module cache that leaves names,
+  versions and install markers unchanged can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
@@ -131,7 +263,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   files or one directory. Both ignore case by default and offer whole word and regular expressions.
 - `f` on a name (or a one-line selection) searches the open file for it, whole word and with its
   case, starting from that occurrence, without moving the code.
-- Find a file by fuzzy name, changed files first, or go to a line.
+- Find a file with Ctrl+P by typing words in any order, skipping letters as needed.
+  A capital makes that word case-sensitive, `'word` matches consecutive letters,
+  `^word` and `word$` anchor the path and `!word` excludes it.
+- Go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
 - A chain of single directories such as `main/java/org/messaging` opens and closes as one row.
@@ -148,9 +283,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
 - In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
   file, side and lines. Check the location at the top of the editor before sending.
-- In a review, `p` opens the same box for the code with **Push** checked. A new comment with
-  `c` starts unchecked. You can change the toggle in the box. In a custom comparison, push
-  lines that map back to the submitted review.
+- In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
+  `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
+  the selected text must map back to the submission. If it doesn't, the question stays in the editor.
 - Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
   selection, `c` resumes the only draft marked on that side of the line, including a reply or
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
@@ -159,10 +294,18 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
-  agent to listen for pushes on this review. If none is listening, the next listener can still
-  see the push.
+  agent to listen on the repository when exploring or on this review when reviewing.
+  With **Push** on, the box says whether an agent is listening: one whose wait would receive
+  this push, or whose last wait ended in the past 15 seconds. If none is, the next listener gets it.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
+- **Feedback** (`t`) lists the discussions in this review or repository, oldest first.
+  A push shows **Waiting** until an agent replies. The first published agent reply is the
+  **Answer**, even if the thread stays open. The list updates as replies arrive.
+- Click a row or choose with ↑ and ↓ (or `j` and `k`) and press Enter. Opening another
+  discussion keeps your draft in this tab. Esc returns focus.
+  **Moved** takes you to the new lines. **Outdated** shows the original quote when the
+  lines no longer match. **Open original** takes you back to the saved snapshot when available.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
   (under **Feedback**) keeps them private until **Publish** or until your answer is delivered.
 - You can ask a coding agent to send the author a question on selected code.
@@ -183,15 +326,125 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Settings
 
-- The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
-  open window. Choose colours for added and deleted lines and their changed words, and show or
-  hide the `+` and `−` signs. In a review, *Rubric and policy* shows the rules saved with the
+- The gear opens Settings. Choose a group from the list, or search all of them by name,
+  description or alias. **Modified** marks values that differ from their defaults. Reset one
+  setting, a whole group or all settings in the window. Search leaves the scope of each reset
+  unchanged.
+  Saved pane sizes, provider keys and repository overrides stay separate.
+- In a one-line text field, Enter saves and Shift+Enter adds a line. A change that was not saved
+  stays listed at the top of the window. Closing the window repeats it as a notice.
+- *Reading*, *Explorer*, *Search* and *Launcher* decide how things open. An open window follows a
+  change until you choose otherwise in it. Your choice lasts until you reload, and in the launcher
+  until you close it.
+- *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
+  each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
+  colours of the scheme, of the code and of the window around it. The sample at the top shows them
+  as you change them.
+- *Motion* there sets how much moves when things open and close. It follows the operating system's
+  setting for reduced motion until you choose otherwise.
+- *Interface size* scales everything except code and *Code size* only code. Zooming the window
+  scales both. In a code font whose letters differ in width, a file with long lines can scroll
+  past their end.
+- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Your
+  colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
+  start from another: search matches from *Warning*, added lines from *Success*, the current
+  line from *Accent*. Changing the first changes both until the second has its own.
+- Added and deleted lines, highlights and underlines can also name `Green`, `Red`, `Blue` or
+  `Amber`, which follow the scheme. Use lowercase for literal CSS names.
+- For added and deleted text, set *word highlight* to *Faint* and turn on *Keep syntax colors*
+  for a subtle highlight with the original syntax colours. Set *Underline* to *Off* to remove
+  the rule. Line tint and word highlight can each be turned off too. *Follow line* follows the
+  corresponding line colour.
+- In a review, *Rubric and policy* shows the rules saved with the
   revision. The gear turns amber for a policy change or a review warning.
-- Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
+- You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
-  edits apply at once. A repository can set review defaults in `.review-master/` on its default
-  branch.
+  edits apply at once. Review Master changes only the settings you ask it to change. If the file
+  is invalid or contains an unknown key, fix it before saving settings. If it changes during a
+  save, check your edits and retry. The directory and file can be symlinks. A file link must
+  point to an existing regular file. Review Master saves the target and keeps the link.
+- Give each setting its own line under a table header or use a dotted or quoted key at the
+  top level. Inline tables work on one line, with newlines in values escaped. For a nested
+  setting, the inner table must already exist inside the braces. Edit a table by hand if its
+  braces span several lines or it also has separate assignments, even through a quoted key
+  such as `'guidance.tools.submit_review'` alongside `guidance.tools={}`.
+- Undo restores the original text. If you changed the assignment, even just its comment, or
+  its original position is unclear, Undo leaves the file alone and tells you what to restore
+  by hand.
+- Under `[guidance]`, `instructions = { markdown = "team.md" }` reads the file beside
+  `config.toml`. Changing the instructions replaces the reference with your new text and leaves
+  `team.md` alone. Undo restores the reference and reads the file as it is now. Undo edits to
+  `team.md` in that file.
+- A repository can set review defaults in `.review-master/` on its default branch. Changes made
+  with `--repo` go in your own settings file.
+
+### Shortcuts
+
+*Shortcuts* in Settings lists every command with its keys. Click a command and press the new keys.
+**+** adds another, **×** removes one and *Reset* returns to the default. Open windows follow at
+once, and so do the hints. Find a command by its name or its key, such as `ctrl+j`.
+
+- Ctrl also means Cmd, and a Mac shows ⌘. So `Ctrl-k` answers to both keys on every system. A key
+  works only with exactly the modifiers written for it.
+- When two commands that can apply at once have the same key, both say so. **Swap** gives the other
+  command your old key. **Keep both** leaves it, and the first that can run does. An open search or
+  comment box counts together with the code. The tree and lists have keys of their own that win while
+  one of them has the focus.
+- Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
+  between controls. Typing in a field and its own editing keys stay as they are, so a letter
+  does nothing there.
+- A browser tab keeps the keys that open, close and change tabs for itself, such as `Ctrl-w` and
+  `Ctrl-PageDown`. Settings marks them. They work in the desktop window.
+- The command list has every command that acts on the code, the review or the window, with or
+  without a key, whenever it can run. Commands that act only inside something open or in progress,
+  such as picking an answer, moving in a list or cancelling a drag, are not in it: click, or drag
+  back. *Commands* at the bottom of the window opens the list, and the gear opens Settings.
+- Agents and `rvw config set 'shortcuts.next_item=["n", "Alt-ArrowDown"]'` change them too, and `[]`
+  removes every key. A repository cannot set them.
+
+### Your own CSS
+
+*Appearance → Your own CSS* holds one stylesheet for every window. It is the file `style.css`
+beside `config.toml`, so any editor works too, and a saved change shows at once. Agents change it as
+the setting `viewer.stylesheet`. A repository cannot set it.
+
+```css
+:root { --code-paper: #10141c; --interface-font: "Iosevka Aile"; }
+[data-area="side-panel"] { background: #0b0e14; font-size: 0.95em; }
+```
+
+Your rules win over the app's without `!important`. A mistake drops only the rule or declaration it
+is in. These names stay the same from one version to the next. Other class names can change.
+
+| Set on `:root` | Names |
+| --- | --- |
+| Window colours | `--paper` (page), `--panel`, `--raised`, `--bar`, `--status`, `--edge`, `--line`, `--hover`, `--highlight` |
+| Text colours | `--ink`, `--strong`, `--muted` |
+| Meaning | `--blue` (accent), `--green`, `--red`, `--amber` |
+| Code colours | `--code-paper`, `--selection`, `--current-line`, `--added`, `--deleted`, `--keyword`, `--string`, `--comment`, `--function`, `--type`, `--number` |
+| Fonts | `--interface-font`, `--code-font` |
+| Sizes, 1 is normal | `--interface-scale` (0.75 to 1.5), `--code-scale`, `--line-spacing` |
+
+| Area | Selector |
+| --- | --- |
+| Top bar | `[data-area="top-bar"]` |
+| Side panel, and its two lists | `[data-area="side-panel"]`, `[data-area="file-explorer"]`, `[data-area="reading-list"]` |
+| Code view | `[data-area="code-view"]` |
+| Comments | `[data-area="comments"]` |
+| Pop-ups: dialogs, lists and cards | `[data-area="pop-up"]` |
+| Settings | `[data-area="settings"]` |
+| Launcher | `[data-area="launcher"]` |
+
+- In the code view you can change colours, fonts, borders, backgrounds and decoration, and the sizes
+  through the names above. Where each line is stays fixed: rules that move, scale or resize a line,
+  or move the code inside its area, have no effect. Text too tall for its line is cut off.
+- Nothing loads from the network: `@import`, pictures and web fonts from other addresses, and
+  `data:` addresses do not work. Installed fonts do.
+- Diagrams are drawn apart from the page, so your rules do not reach inside them.
+- If a rule hides the window, run `rvw open --without-stylesheet`, or add `?stylesheet=off` to the
+  address in a browser. That window leaves your CSS out until you open or reload it without the
+  option. `rvw config set viewer.stylesheet_enabled=false` turns it off everywhere.
 
 ## Limits you can meet
 
@@ -205,6 +458,32 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 - Changed lines over 8 KiB or 512 tokens together lose their word marks.
 - A file over 1 MiB, or with a line over 16 KiB, shows as plain text with the reason.
 - A diagram that cannot be drawn, or is too large, stays as source.
-- An attached SCIP file is refused over 128 MiB, 100,000 documents, 500,000 symbols or two
-  million occurrences. A file of it that the snapshot lacks or that does not fit the saved text is
-  skipped, named in the result, and read by the parser.
+
+### Precise index limits
+
+Each language's index has its own allowance. `rvw config search index.max` finds the settings.
+They apply on the next import, including an automatic build. A failed import leaves the
+previous index in place.
+
+| Setting | Default | Maximum |
+| --- | ---: | ---: |
+| `index.max_bytes` (bytes) | 268435456 (256 MiB) | 402653184 (384 MiB) |
+| `index.max_documents` | 100,000 | 125,000 |
+| `index.max_symbols` | 500,000 | 750,000 |
+| `index.max_occurrences` | 3,000,000 | 4,000,000 |
+
+The result names the first limit exceeded and the value reached. Raise that setting up
+to its maximum or export a narrower project. Symbols count both descriptions (including
+external ones) and distinct identities, each against the same limit.
+
+The result counts skipped files and gives up to ten paths with reasons. Files missing
+from the snapshot or disagreeing with saved text lose precise navigation. Files over
+`git.diff_bytes` have no navigation inside them. The parser also skips files over 1 MiB.
+Definitions in oversized files open at the top with a size notice in the signature.
+They remain choices alongside other definitions. *Where used* shows *Index incomplete*
+for names with sites in those files. At least one usable name must remain.
+
+Fixed safeguards limit a record to 16 MiB and the direct entries in each document's
+symbol and occurrence vectors to 32 MiB. Path storage is limited to 16 MiB and cumulative
+symbol strings to 384 MiB. The temporary SQLite file can use up to 768 MiB, leaving
+128 MiB of the space free at import start.

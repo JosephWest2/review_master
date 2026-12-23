@@ -3,13 +3,16 @@
 mod api;
 mod desktop;
 mod dispatch;
+mod editors;
+mod indexing;
 pub mod operations;
 mod scip;
 pub mod settings;
 mod viewer;
 mod write_deadline;
 pub use api::Api;
-pub use desktop::{SYSTEM_OPENER, desktop_command, desktop_environment};
+pub use desktop::{SYSTEM_OPENER, WITHOUT_STYLESHEET, desktop_command, desktop_environment};
+pub use indexing::{ENVIRONMENT as INDEXER_ENVIRONMENT, navigation_requirements};
 use write_deadline::WriteDeadline;
 
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -37,6 +40,16 @@ use tokio::{
     sync::{mpsc, watch},
     task::JoinSet,
 };
+
+/// Leave the normal request budget for validation and unpacking in addition
+/// to the installer's download deadline. CLI and MCP share this budget.
+pub fn request_timeout(path: &str) -> Duration {
+    let normal = Duration::from_secs(90);
+    match path {
+        "/api/install_indexer" | "/owner/install_indexer" => normal + indexing::DOWNLOAD_TIMEOUT,
+        _ => normal,
+    }
+}
 
 pub fn address(port: u16) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
@@ -136,6 +149,7 @@ pub async fn serve(
     let settings = api.settings.clone();
     let (stop, drain) = watch::channel(());
     let polls = drain.clone();
+    let builds = api.builds.clone();
     let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
@@ -173,6 +187,7 @@ pub async fn serve(
                 "/owner/events" | "/owner/settings_events" | "/api/wait_for_feedback"
             );
             let mut closing = polls.clone();
+            let budget = request_timeout(request.uri().path());
             async move {
                 let mut response = match rejection {
                     Some(message) => {
@@ -186,7 +201,7 @@ pub async fn serve(
                             "stopped",
                             "The daemon is stopping",
                         ),
-                        _ = tokio::time::sleep(Duration::from_secs(90)) => api::failure(
+                        _ = tokio::time::sleep(budget) => api::failure(
                             StatusCode::REQUEST_TIMEOUT,
                             "timeout",
                             "Request timed out",
@@ -261,6 +276,7 @@ pub async fn serve(
             }
         }
     }
+    builds.stop();
     drop(listener);
     drop(stop);
     while connections.join_next().await.is_some() {}

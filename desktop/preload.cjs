@@ -1,6 +1,7 @@
+const { ipcRenderer, webFrame } = require("electron");
+
 // Runs only in the isolated world. No bridge is exported to the client.
 if (location.pathname === "/health") {
-  const { ipcRenderer } = require("electron");
   ipcRenderer.once("pair", async (_event, ticket) => {
     try {
       const post = (path, body, headers) =>
@@ -31,17 +32,99 @@ if (location.pathname === "/health") {
   });
 }
 
-// Keep browser tabs and fullscreen windows on the regular layout.
-const controls = navigator.windowControlsOverlay;
-if (controls) {
+// The page asks for zoom from its own shortcuts and commands.
+for (const way of ["in", "out", "reset"]) {
+  document.addEventListener(`rvw-zoom_${way}`, () => ipcRenderer.send("zoom", way));
+}
+document.addEventListener("rvw-zoom_keys", (event) => ipcRenderer.send("zoom-keys", event.detail));
+
+// Linux and Windows: draw the window buttons here, so that every page the window
+// shows has them. window.css gives them their look.
+const option = "--window-buttons=";
+const layout = process.argv.find((arg) => arg.startsWith(option))?.slice(option.length);
+const looks = {
+  minimize: ["Minimize", "M6 12h12"],
+  maximize: ["Maximize", "M6 6h12v12H6z"],
+  restore: ["Restore", "M9 9V6h9v9h-3M6 9h9v9H6z"],
+  close: ["Close window", "M6 6l12 12M6 18 18 6"],
+};
+
+function windowButton(action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = action;
+  const show = (look) => {
+    const [title, path] = looks[look];
+    button.title = title;
+    button.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="${path}"/></svg>`;
+  };
+  show(action);
+  if (action === "maximize") {
+    ipcRenderer.on("window-zoomed", (_event, zoomed) => show(zoomed ? "restore" : action));
+  }
+  // Leave the focus in the draft or the code, as a title bar does.
+  button.addEventListener("mousedown", (event) => event.preventDefault());
+  button.addEventListener("click", (event) => {
+    if (event.isTrusted) ipcRenderer.send("window-action", action);
+  });
+  return button;
+}
+
+function drawWindowButtons() {
+  const root = document.documentElement;
+  root.classList.add("window-controls");
+  const groups = layout.split(":", 2).map((side, index) => {
+    const names = side
+      .split(",")
+      .filter((name) => ["minimize", "maximize", "close"].includes(name));
+    const at = index ? "right" : "left";
+    root.style.setProperty(`--buttons-${at}`, names.length);
+    const group = document.createElement("div");
+    group.className = "windowButtons bar";
+    // Placed here for a page without the client's styles, such as a load error.
+    Object.assign(group.style, {
+      position: "fixed",
+      top: 0,
+      [at]: 0,
+      display: "flex",
+      zIndex: 9,
+    });
+    group.append(...names.map(windowButton));
+    return group;
+  });
+  root.append(...groups);
+  // Zoomed out, the bar keeps its height on the screen, clear of the resize edge.
+  const fit = () =>
+    root.style.setProperty("--buttons-height", `${40 / webFrame.getZoomFactor()}px`);
+  addEventListener("resize", fit);
+  fit();
+  // Everything outside an open modal dialog is inert, so move into it.
   document.addEventListener(
-    "DOMContentLoaded",
-    () => {
-      const update = () =>
-        document.documentElement.classList.toggle("window-controls", controls.visible);
-      controls.addEventListener("geometrychange", update);
-      update();
+    "beforetoggle",
+    ({ target, newState }) => {
+      if (target.localName !== "dialog") return;
+      const open = [...document.querySelectorAll("dialog:modal")].filter((el) => el !== target);
+      (newState === "open" ? target : (open.at(-1) ?? root)).append(...groups);
     },
-    { once: true },
+    true,
   );
 }
+
+// Keep browser tabs and macOS fullscreen windows on the regular layout.
+const controls = navigator.windowControlsOverlay;
+document.addEventListener(
+  "DOMContentLoaded",
+  () => {
+    if (layout !== undefined) {
+      drawWindowButtons();
+      return;
+    }
+    if (!controls) return;
+    const update = () =>
+      document.documentElement.classList.toggle("window-controls", controls.visible);
+    controls.addEventListener("geometrychange", update);
+    update();
+  },
+  { once: true },
+);

@@ -1,0 +1,133 @@
+//! Small resolution inputs outside the indexer's exported documents.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::{Error, Result};
+use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::OpenOptionsExt};
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Resolution {
+    pub files: BTreeMap<PathBuf, String>,
+    pub environment: String,
+    #[serde(default)]
+    pub settings: Value,
+}
+
+fn fingerprint(path: &Path) -> Result<String> {
+    read_input(path).map_err(|e| Error::other(format!("Invalid resolution input {path:?}. {e}")))
+}
+
+fn read_input(path: &Path) -> Result<String> {
+    if !path.try_exists()? {
+        return Ok(String::new());
+    }
+    let mut hash = Sha256::new();
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some("go" | "python" | "python3") => {
+            let m = path.metadata()?;
+            let real = path.canonicalize()?;
+            return Ok(format!("{real:?} {} {:?}", m.len(), m.modified()?));
+        }
+        Some("site-packages") => {
+            // Distribution directory names include the installed versions.
+            let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>>>()?;
+            entries.sort_by_cached_key(|e| e.file_name());
+            for entry in entries {
+                hash.update(entry.file_name().as_encoded_bytes());
+                hash.update([0]);
+                if entry.path().extension().is_some_and(|e| e == "pth") {
+                    hash.update(fingerprint(&entry.path())?);
+                }
+            }
+        }
+        _ => {
+            let file = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err(Error::other("Expected a file"));
+            }
+            let n = std::io::copy(&mut file.take((128 << 20) + 1), &mut hash)?;
+            if n > 128 << 20 {
+                return Err(Error::other("Index input too large"));
+            }
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+type Env = [(String, String)];
+pub(super) fn identity(language: &str, env: &Env) -> String {
+    let mut vars: Vec<_> = env
+        .iter()
+        .filter(|(k, _)| match language {
+            "go" => k.starts_with("GO") || k == "CGO_ENABLED",
+            "python" => k == "VIRTUAL_ENV",
+            _ => false,
+        })
+        .collect();
+    vars.sort();
+    let go = (language == "go").then(|| tool(env));
+    blake3::hash(format!("{vars:?}{go:?}").as_bytes()).to_string()
+}
+
+fn tool(env: &Env) -> Option<PathBuf> {
+    let (_, path) = env.iter().find(|(k, _)| k == "PATH")?;
+    build::find("go", &[], path.as_ref())
+}
+
+impl Resolution {
+    pub(super) fn record(&mut self, path: PathBuf) -> Result<()> {
+        self.files.insert(path.clone(), fingerprint(&path)?);
+        Ok(())
+    }
+
+    pub(crate) fn capture(&mut self, root: &Path, lang: &str, env: &Env) -> Result<()> {
+        self.environment = identity(lang, env);
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        let names = match lang {
+            "typescript" => "tsconfig.json jsconfig.json package.json package-lock.json npm-shrinkwrap.json
+                yarn.lock pnpm-lock.yaml node_modules/.package-lock.json node_modules/.yarn-integrity
+                node_modules/.yarn-state.yml node_modules/.modules.yaml .yarn/install-state.gz",
+            "python" => {
+                self.settings = json!({"VIRTUAL_ENV":get("VIRTUAL_ENV")});
+                if let Some(dir) = get("VIRTUAL_ENV").filter(|d| !d.is_empty()) {
+                    let dir = root.join(dir);
+                    for file in ["pyvenv.cfg", "bin/python", "bin/python3"] {
+                        self.record(dir.join(file))?;
+                    }
+                    for entry in fs::read_dir(dir.join("lib")).and_then(|entries| entries.collect::<Result<Vec<_>>>()).map_err(|e| {
+                        Error::other(format!("Cannot read the Python environment at {}. Activate or recreate the project's virtual environment. {e}", dir.display()))
+                    })? {
+                        if entry.file_name().to_string_lossy().starts_with("python") {
+                            self.record(entry.path().join("site-packages"))?;
+                        }
+                    }
+                }
+                "pyproject.toml pyrightconfig.json"
+            }
+            "go" => {
+                if let Some(dir) = tool(env) {
+                    self.record(dir.join("go"))?;
+                }
+                for file in root.ancestors().map(|dir|dir.join("go.work")) {
+                    self.record(file.clone())?;
+                    if file.exists() { break; }
+                }
+                "go.mod go.sum vendor/modules.txt"
+            }
+            _ => "",
+        };
+        for name in names.split_whitespace() {
+            self.record(root.join(name))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn changed(&self) -> Option<String> {
+        self.files
+            .iter()
+            .find(|(p, h)| fingerprint(p).as_ref().ok() != Some(*h))
+            .map(|(p, _)| format!("Index out of date. {} changed. Rebuild.", p.display()))
+    }
+}

@@ -15,6 +15,7 @@ milliseconds unless a row says otherwise.
 | --- | --- | --- | --- | --- | --- |
 | Open a link from a chat window, client not loaded | 500 ms to paint | 197.05 / 423.20 / 3556.80 | 217.85 / 343.60 / 349.20 | 1 / 0 | 2026-12-13, a77cdb08 |
 | Open a prefetched file from the reading list | 50 ms to paint | 19.30 / 44.80 / 51.20 | 19.50 / 39.60 / 76.20 | 1 / 1 | 2026-12-13, a77cdb08 |
+| Show the note of a reading list entry | With the selection, no request | prometheus · 15.80 / 32.00 / 32.30 | — | 0 / — | 2026-12-22, #698 |
 | Open a cold 5,000-line file | 150 ms to paint | 73.05 / 148.70 / 170.10 | 114.25 / 183.50 / 203.60 | 1 / 5 | 2026-12-13, a77cdb08 |
 | Open rendered Markdown, 2,000 lines | 150 ms to paint | 71.00 / 130.50 / 163.70 | 112.80 / 192.00 / 210.30 | 1 / 5 | 2026-12-13, a77cdb08 |
 | Mark matches in a 20,000-line file | 50 ms from the keystroke | 24.66 / 43.92 / 53.31 | 29.06 / 72.91 / 227.88 | 1 / 4 | 2026-12-13, a77cdb08 |
@@ -25,13 +26,41 @@ milliseconds unless a row says otherwise.
 | Show an agent's location list | 100 ms from the tool call to the list on screen | 18.20 / 33.39 / 47.21 | 13.88 / 21.25 / 47.47 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Build the index cold, seconds | 10 s (5,000 files) or 90 s (50,000 files), UI not blocked | 1.06 median | 5.54 median | not recorded | 2026-12-15, 51cb8579 |
 | Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 5.50 median | 3.78 median | not recorded | 2026-12-15, 51cb8579 |
-| Ready definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
+| Ready parser definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
+| Ready indexed definition jump, key to DOM | One request, 50 ms at p95 | TypeScript fixture · 27.55 / 57.20 / 102.40 | — | p95 missed in 3 of 3 runs | 2026-12-22, 0496c616 |
 | Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | 2026-12-13, a77cdb08 |
 | Submit 20 files and 5,000 changed lines | 1 s | 86.92 / 92.91 / 455.54 | 355.24 / 394.87 / 403.23 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | 2026-12-13, a77cdb08 |
 
+- The note was timed from the click to its paint on a review of two prometheus commits (665 to
+  3,315-line Go files), with software drawing and other jobs running: next, back and cold entries.
+  With two more busy processes it took 15.70 / 104.20 / 164.80 over 20 entries.
+- Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
+- With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
+  and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60
+  warm requests. MCP `list_indexers` took 12.82 / 36.05 / 44.42 ms over 30 calls.
+  Idle RSS after 75 seconds was 32.06 MB.
+- The two-index fixture had three TypeScript files and one Python file. Under the same
+  limits, with another heavy job running, each ready jump made one request. The three
+  runs measured 35.10 / 82.20 / 84.40, 21.60 / 75.50 / 84.60 and 24.20 / 51.50 / 107.00 ms
+  in headless Chrome, with 30 jumps after five warmups per run.
+- Kubernetes v1.34.0 (`f28b4c9e`, 2026-12-22, Review Master `46c0d8d3`) used the same
+  Linux release and headless Chrome setup, capped at three cores and 9 GB with no swap.
+  `rvw index build` with scip-go 0.2.10 attached the 241.61 MiB export in 289.25 s
+  including 6.21 s from SQLite creation through verification and publication (10 ms
+  sampling). The 255.98 MiB database held 4,747 documents and 2,480,544 occurrences.
+  One generated Go file exceeded the 2 MiB reader limit. Daemon RSS peaked at 496.61 MB
+  during import and 782.20 MB during navigation, then fell to 39.25 MB after 75 s idle.
+- On `ExpectNoError` (6,108 sites), three runs of 30 ready indexed jumps each after five
+  warmups took 38.90 / 71.60 / 84.20, 41.00 / 109.00 / 109.60 and 41.20 / 84.80 / 87.80 ms.
+  All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
+  took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
   or misses recorded.
+- With a SCIP index built by `rvw index build` on rust-analyzer `adef9486`, resolving and
+  encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
+  after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
+  case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
 - Resolve on large test files, repeated passes after a full index, median / p95: EF Core 9.0.0
   `PropertyEntryTest.cs` (4,890 lines) 11.1 / 11.5, kubernetes `scheduling_queue_test.go`
   (12,715) 15.2 / 16.3, django `admin_views/tests.py` (9,245) 17.6 / 17.9, rust-analyzer

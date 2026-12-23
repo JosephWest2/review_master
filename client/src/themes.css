@@ -157,6 +157,45 @@
   --subtle: color-mix(in srgb, var(--ink) 72%, var(--muted));
   --caution: color-mix(in srgb, var(--amber) 12%, var(--panel));
   --annotation: light-dark(#7545bb, #c5a2ff);
+
+  /* One use each. Every property with a colour setting names what it paints,
+     and starts from a scheme colour so that changing that one carries over. */
+  --bar: var(--panel);
+  --status: var(--panel);
+  --focus: var(--blue);
+  --primary: #2c6943;
+  --primary-ink: #f3fff6;
+  --scrim: #0007;
+  --note: var(--amber);
+  --code-paper: var(--paper);
+  --gutter: var(--code-paper);
+  --gutter-ink: var(--muted);
+  --current-line: color-mix(in srgb, var(--blue) 15%, transparent);
+  --current-mark: var(--blue);
+  --range: var(--amber);
+  --selection-ink: var(--strong);
+  --match: color-mix(in srgb, var(--amber) 20%, transparent);
+  --match-ink: var(--strong);
+  --match-current: var(--amber);
+  --match-current-ink: var(--paper);
+  --jump: var(--blue);
+  --use: color-mix(in srgb, var(--blue) 15%, transparent);
+  --strip: var(--panel);
+  --sign-ink: var(--subtle);
+  --constant: var(--number);
+  --constructor: var(--type);
+  --variable: currentcolor;
+  --punctuation: currentcolor;
+  --tag: currentcolor;
+  --attribute: currentcolor;
+  --escape: currentcolor;
+  --heading: currentcolor;
+  --added: var(--green);
+  --added-highlight: var(--added);
+  --added-underline: var(--added);
+  --deleted: var(--red);
+  --deleted-highlight: var(--deleted);
+  --deleted-underline: var(--deleted);
 }
 
 /* Commit Mono separates programming ligatures and arrows into two stylistic

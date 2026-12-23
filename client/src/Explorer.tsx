@@ -9,9 +9,15 @@ import {
   untrack,
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
+import { behaviour, starting } from "./behaviour";
+import { Count } from "./Count";
+import { closes, control } from "./commands";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
+import { rowsInView } from "./look";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
+import { lineHeight, mostRows } from "./viewer/paint";
 import type { FileInfo } from "./viewer/rows";
 
 interface File extends FileInfo {
@@ -84,7 +90,7 @@ for (const [icon, patterns] of Object.entries({
   go: ".go",
   c: ".c",
   h: ".h",
-  cplus: ".cpp .cc .cxx .hpp .hxx .hh",
+  cplus: ".cpp .cc .cxx .hpp .hxx .hh .ipp .tcc .inl .cppm",
   csharp: ".cs",
   php: ".php",
   ruby: ".rb",
@@ -138,13 +144,13 @@ export function Explorer(props: {
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
-  const [expanded, setExpanded] = createSignal(true);
+  const [expanded, setExpanded] = starting("explorer.open");
   const [panel, setPanel] = createSignal(false);
   const [include, setInclude] = createSignal("");
   const [contains, setContains] = createSignal("");
   const [lacks, setLacks] = createSignal("");
   const [exclude, setExclude] = createSignal("");
-  const [changed, setChanged] = createSignal(false);
+  const [changed, setChanged] = starting("explorer.changed_only");
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [failure, setFailure] = createSignal("");
   const [scanNotice, setScanNotice] = createSignal("");
@@ -164,11 +170,12 @@ export function Explorer(props: {
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
   const flat = createMemo(() => {
     const result: Branch[] = [];
+    const join = behaviour("explorer.join_folders");
     function visit(first: Branch, depth: number) {
       // Keep the repository root separate. A later page may add siblings,
       // so fold only the displayed rows, leaving the source tree intact.
       let node = first;
-      while (depth && node.children.size === 1) {
+      while (join && depth && node.children.size === 1) {
         const child = node.children.values().next().value;
         if (!child || child.file) break;
         node = child;
@@ -184,20 +191,25 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
+  const scrolled = rowsInView(() => tree, size, setStart);
   function scroll(i: number) {
     if (i < 0 || i >= flat().length) return;
     setCursor(i);
     const y = i * size();
     if (y < tree.scrollTop || y + size() > tree.scrollTop + tree.clientHeight)
       tree.scrollTop = Math.max(0, y - tree.clientHeight / 2);
-    setStart(Math.floor(tree.scrollTop / size()));
+    scrolled();
   }
+  // The folder being opened. Rows that scroll into view are simply there.
+  let unfolding: string | undefined;
   function toggle(node: Branch) {
     if (node.file) {
       props.open(node.path);
       return;
     }
+    unfolding = opened(node) ? undefined : node.path;
     setToggles(new Map(toggles()).set(node.path, !opened(node)));
+    unfolding = undefined;
   }
   let revealed: string | undefined;
   function reveal(path?: string) {
@@ -240,7 +252,7 @@ export function Explorer(props: {
   onMount(() => {
     const observer = new ResizeObserver(() => {
       setHeight(tree.clientHeight);
-      setSize(parseFloat(getComputedStyle(tree).lineHeight));
+      setSize(lineHeight(tree));
     });
     observer.observe(tree);
     onCleanup(() => observer.disconnect());
@@ -415,58 +427,43 @@ export function Explorer(props: {
     });
     void membership;
   });
-  function key(e: KeyboardEvent) {
-    const i = cursor(),
-      node = flat()[i];
-    if (!node || e.altKey) return;
-    switch (e.key) {
-      case "Enter":
-      case " ":
-        toggle(node);
-        break;
-      case "Home":
-        scroll(0);
-        break;
-      case "End":
-        scroll(flat().length - 1);
-        break;
-      case "ArrowUp":
-        scroll(i - 1);
-        break;
-      case "ArrowDown":
-        scroll(i + 1);
-        break;
-      case "ArrowRight":
-        if (!node.file && !opened(node)) toggle(node);
-        else scroll(i + 1);
-        break;
-      case "ArrowLeft":
-        if (!node.file && opened(node)) toggle(node);
-        else {
-          let j = i - 1;
-          while (j > 0 && flat()[j].depth >= node.depth) j--;
-          scroll(j);
-        }
-        break;
-      default:
-        return;
-    }
-    e.preventDefault();
-  }
+  const row = () => flat()[cursor()];
+  const key = control(
+    {
+      tree_open: () => toggle(row()),
+      tree_first: () => scroll(0),
+      tree_last: () => scroll(flat().length - 1),
+      tree_up: () => scroll(cursor() - 1),
+      tree_down: () => scroll(cursor() + 1),
+      tree_expand() {
+        if (!row().file && !opened(row())) toggle(row());
+        else scroll(cursor() + 1);
+      },
+      tree_collapse() {
+        const node = row();
+        if (!node.file && opened(node)) return toggle(node);
+        let j = cursor() - 1;
+        while (j > 0 && flat()[j].depth >= node.depth) j--;
+        scroll(j);
+      },
+    },
+    () => !!row(),
+  );
   const offset = () => Math.max(0, start() - 4);
   const windowed = createMemo(() =>
-    flat().slice(offset(), start() + Math.ceil(height() / size()) + 5),
+    flat().slice(
+      offset(),
+      start() + Math.min(mostRows, Math.ceil(height() / size()) + 5),
+    ),
   );
   return (
-    <section class="files">
-      <div class="cap">
-        <button
-          type="button"
-          aria-expanded={expanded()}
-          onClick={() => setExpanded(!expanded())}
-        >
-          Files
-        </button>
+    <section class="files" data-area="file-explorer">
+      <div class="cap bar">
+        <Heading
+          title="Files"
+          expanded={expanded()}
+          toggle={() => setExpanded(!expanded())}
+        />
         <button
           type="button"
           class="filter"
@@ -486,7 +483,7 @@ export function Explorer(props: {
         aria-label="File filters"
         hidden={!filtering()}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.isComposing) {
+          if (closes(e)) {
             e.preventDefault();
             showFilter(false);
           }
@@ -560,15 +557,15 @@ export function Explorer(props: {
         when={expanded() && (filtered() || more() || warning() || failure())}
       >
         <div class="hint">
-          {failure() ||
-            [
-              `${loaded()}${filtered() && total() ? ` of ${total()}` : ""} files`,
-              more() && "Loading…",
-              warning(),
-              scanNotice(),
-            ]
+          <Show when={!failure()} fallback={failure()}>
+            <Show when={filtered() && total()} fallback={`${loaded()} files`}>
+              <Count n={loaded()} total={total()} unit="files" />
+            </Show>
+            {[more() && "Loading…", warning(), scanNotice()]
               .filter(Boolean)
-              .join(" · ")}
+              .map((note) => ` · ${note}`)
+              .join("")}
+          </Show>
         </div>
       </Show>
       <div
@@ -580,7 +577,7 @@ export function Explorer(props: {
         hidden={!expanded()}
         onKeyDown={key}
         aria-activedescendant={`file-${cursor()}`}
-        onScroll={() => setStart(Math.floor(tree.scrollTop / size()))}
+        onScroll={scrolled}
       >
         <div
           style={{
@@ -594,6 +591,8 @@ export function Explorer(props: {
                 node.file &&
                 (node.path === props.path || node.file.previous === props.path);
               const status = node.file?.status;
+              const unfolded =
+                unfolding !== undefined && node.path.startsWith(unfolding);
               return (
                 <button
                   type="button"
@@ -603,7 +602,11 @@ export function Explorer(props: {
                   class="file"
                   data-path={node.path}
                   data-status={status}
-                  classList={{ current: !!here(), cursor: row() === cursor() }}
+                  classList={{
+                    current: !!here(),
+                    cursor: row() === cursor(),
+                    unfolded,
+                  }}
                   aria-level={node.depth + 1}
                   aria-expanded={node.file ? undefined : opened(node)}
                   aria-selected={!!here()}
@@ -618,7 +621,7 @@ export function Explorer(props: {
                   }}
                 >
                   <Show when={!node.file}>
-                    <Icon name={opened(node) ? "down" : "right"} />
+                    <Icon name="arrow" />
                   </Show>
                   <svg class="treeIcon" aria-hidden="true">
                     <use href={`#file-icon-${treeIcon(node)}`} />

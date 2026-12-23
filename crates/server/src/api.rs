@@ -54,6 +54,7 @@ pub struct Api {
     pub(super) directory: PathBuf,
     grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
+    pub(super) builds: Arc<indexing::Builds>,
 }
 
 impl Api {
@@ -88,6 +89,7 @@ impl Api {
             wait_limit: None,
             grants: Default::default(),
             desktop: Default::default(),
+            builds: Default::default(),
         })
     }
 
@@ -102,7 +104,10 @@ impl Api {
     }
 
     /// The private socket returns a filename. Only the browser reads the ticket.
-    pub fn grant(&self, review: &str) -> Result<String> {
+    pub fn grant(&self, target: &str) -> Result<String> {
+        let review = target
+            .strip_suffix(desktop::WITHOUT_STYLESHEET)
+            .unwrap_or(target);
         anyhow::ensure!(
             review.is_empty()
                 || review
@@ -123,7 +128,7 @@ impl Api {
             .tempfile_in(&self.directory)?;
         write!(
             file,
-            r#"<!doctype html><meta name="referrer" content="no-referrer"><script>location.replace("{}/pair#{ticket}/{review}")</script>"#,
+            r#"<!doctype html><meta name="referrer" content="no-referrer"><script>location.replace("{}/pair#{ticket}/{target}")</script>"#,
             self.origin
         )?;
         let file = file.into_temp_path();
@@ -579,7 +584,8 @@ async fn pair(State(api): State<Api>, headers: HeaderMap, body: Body) -> Respons
 async fn review(State(api): State<Api>, uri: Uri, headers: HeaderMap) -> Response {
     if api.desktop.connected()
         && desktop::review_link(uri.path())
-        && uri.query() != Some("browser")
+        // The window would drop the request for no stylesheet.
+        && !matches!(uri.query(), Some("browser" | "stylesheet=off"))
         && !headers.contains_key("x-rvw-window")
         // A programmatic same-origin redirect (including browser pairing)
         // stays in that tab. A direct navigation or a clicked link can move.
@@ -632,6 +638,11 @@ mod tests {
         let second = viewer_file(&api, 2);
         let manual = dir.path().join(api.grant("").unwrap());
         let third = viewer_file(&api, 3);
+        for target in ["", "rv_ab"].map(|t| format!("{t}?stylesheet=off")) {
+            let page = std::fs::read_to_string(dir.path().join(api.grant(&target).unwrap()));
+            assert!(page.unwrap().contains(&format!("/{target}\")")));
+        }
+        assert!(api.grant("rv_ab?stylesheet=on").is_err());
         let next = dir.path().join(api.grant("rv_ab").unwrap());
         assert!(!manual.exists());
         assert!(first.exists() && second.exists() && third.exists());

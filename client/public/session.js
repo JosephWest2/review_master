@@ -1,7 +1,8 @@
 const storageKey = "rvw.browser";
 
 export async function pair() {
-  const [ticket, review] = location.hash.slice(1).split("/");
+  const [ticket, target] = location.hash.slice(1).split("/");
+  const [, review, search] = /^(.*?)(\?stylesheet=off)?$/.exec(target);
   history.replaceState(null, "", "/pair");
   const response = await fetch("/pair", {
     method: "POST",
@@ -16,7 +17,8 @@ export async function pair() {
     location.replace(`/#${review}`);
     return;
   }
-  location.replace(/^rv_[0-9a-f]+$/.test(review) ? `/r/${review}` : "/");
+  const path = /^rv_[0-9a-f]+$/.test(review) ? `/r/${review}` : "/";
+  location.replace(path + (search ?? ""));
 }
 
 export async function owner(action, input, signal) {

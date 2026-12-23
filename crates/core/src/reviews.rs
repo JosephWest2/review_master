@@ -266,6 +266,7 @@ impl Store {
                 call,
                 addresses: input.addresses,
                 replacement,
+                ranges_changed: BTreeSet::new(),
             })
         })
         .await?;
@@ -426,6 +427,12 @@ impl Store {
             if let Some((items, changes)) = prepared {
                 let moved = section_moves(&revision.items, &items);
                 let mut removed = vec![];
+                for item in db.partial(id, n)?.keys() {
+                    if changes.changed.contains(item) || !same_target(&revision.items, &items, item)
+                    {
+                        db.save_partial(id, n, item, &BTreeSet::new())?;
+                    }
+                }
                 let checks = db.checks(id, n)?;
                 let current: BTreeSet<_> = items.iter().map(|i| &i.id).collect();
                 for old in &revision.items {
@@ -483,38 +490,6 @@ impl Store {
         .await
     }
 
-    /// Check by current id. For a previously displayed item use [Self::check_item].
-    pub async fn check(&self, id: Id, n: u32, item: String, read: bool) -> Result<()> {
-        self.set_review_check(id, n, item, None, read).await
-    }
-
-    pub(super) async fn set_review_check(
-        &self,
-        id: Id,
-        n: u32,
-        item: String,
-        expected: Option<Value>,
-        read: bool,
-    ) -> Result<()> {
-        self.run(move |db| {
-            db.changed.set(true);
-            lists::require_item(&db.revision(id, n)?.items, &item, expected.as_ref())?;
-            if read {
-                db.sql.execute(
-                    "INSERT OR IGNORE INTO checks VALUES(?,?,?,?,0)",
-                    params![id, n, item, db.now],
-                )?;
-            } else {
-                db.sql.execute(
-                    "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
-                    params![id, n, item],
-                )?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
     pub async fn respond(
         &self,
         id: Id,
@@ -523,8 +498,19 @@ impl Store {
         note: Option<String>,
         data: Value,
     ) -> Result<()> {
-        self.respond_from(None, id, n, (option, None), note, data)
-            .await
+        self.respond_from(
+            None,
+            id,
+            n,
+            ReaderAnswer {
+                option,
+                displayed: None,
+                note,
+                flag: None,
+            },
+            data,
+        )
+        .await
     }
 
     pub async fn respond_from(
@@ -532,8 +518,12 @@ impl Store {
         browser: Option<Browser>,
         id: Id,
         n: u32,
-        (option, displayed): (String, Option<Choice>),
-        note: Option<String>,
+        ReaderAnswer {
+            option,
+            displayed,
+            note,
+            flag,
+        }: ReaderAnswer,
         data: Value,
     ) -> Result<()> {
         self.change_hold(id, "hold replaced", move |db| {
@@ -554,8 +544,34 @@ impl Store {
                     db.now + i64::from(db.settings.undo_ms)
                 ],
             )?;
+            // Tie a new flag to this response so Undo or replacement discards
+            // it. A flag from an earlier delivery belongs to the whole review.
+            if flag == Some(true) {
+                db.sql.execute(
+                    "INSERT INTO review_flags(review,revision) VALUES(?,?) ON CONFLICT(review) DO NOTHING",
+                    params![id, n],
+                )?;
+            } else if flag == Some(false) {
+                db.sql.execute("DELETE FROM review_flags WHERE review=?", [id])?;
+            }
             if db.settings.undo_ms == 0 {
                 db.deliver(id)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn set_flag(&self, id: Id, flagged: bool) -> Result<()> {
+        self.run(move |db| {
+            let sql = if flagged {
+                "INSERT INTO review_flags(review) VALUES(?)
+                 ON CONFLICT(review) DO UPDATE SET revision=NULL WHERE revision IS NOT NULL"
+            } else {
+                "DELETE FROM review_flags WHERE review=?"
+            };
+            if db.sql.execute(sql, [id])? != 0 {
+                db.changed.set(true);
             }
             Ok(())
         })
@@ -754,6 +770,8 @@ impl Store {
                 pin_pending,
                 review,
                 revision,
+                checks: db.checks(id, n)?,
+                partial: db.partial(id, n)?,
                 response,
                 threads: db.review_threads(id, n, false)?,
             })
@@ -850,6 +868,7 @@ impl Store {
                 entry,
                 revision,
                 checks: db.checks(id, n)?,
+                partial: db.partial(id, n)?,
                 response: db.answer(id, n)?,
                 threads: db.review_threads(id, n, true)?,
             };
@@ -1065,6 +1084,14 @@ pub(super) fn validate_items(items: &[Item]) -> Result<()> {
     submitted_items(items)
 }
 
+/// A tick names a range by position, so it applies only while the item keeps
+/// its exact target.
+fn same_target(old: &[Item], new: &[Item], id: &str) -> bool {
+    let target = |items: &[Item]| items.iter().find(|i| i.id == id).map(|i| i.target.clone());
+    let kept = target(new);
+    kept.is_some() && target(old) == kept
+}
+
 pub(super) fn attribute(items: &mut [Item], previous: &[Item], author: &Author) {
     let known: BTreeMap<_, _> = previous.iter().map(|i| (&i.id, &i.added_by)).collect();
     for item in items {
@@ -1083,6 +1110,7 @@ struct RevisionPlan {
     call: Call,
     addresses: Vec<Id>,
     replacement: Option<Vec<Item>>,
+    ranges_changed: BTreeSet<String>,
 }
 
 enum RevisionCommit {
@@ -1135,6 +1163,7 @@ impl RevisionPlan {
         attribute(&mut items, &self.base.revision.items, &self.call.author());
         self.revision.items = items;
         self.revision.changed = changes.changed;
+        self.ranges_changed = changes.ranges_changed;
         self.revision.changed.extend(mapped_changes);
         Ok((self, changes.warnings))
     }
@@ -1160,6 +1189,7 @@ impl RevisionPlan {
             mode,
             addresses,
             mapped,
+            ranges_changed,
             ..
         } = self;
         let number = revision.number;
@@ -1184,6 +1214,14 @@ impl RevisionPlan {
                     params![id, number, item.id, check.at],
                 )?;
                 carried.push(item.id.clone());
+            }
+        }
+        for (item, ranges) in db.partial(id, review.latest_revision)? {
+            if !revision.changed.contains(&item)
+                && !ranges_changed.contains(&item)
+                && same_target(&self.base.revision.items, &revision.items, &item)
+            {
+                db.save_partial(id, number, &item, &ranges)?;
             }
         }
         db.sql.execute(
@@ -1289,7 +1327,7 @@ impl Db {
         Ok((from_value(doc)?, pending))
     }
 
-    fn checks(&self, id: Id, n: u32) -> Result<BTreeMap<String, CheckOff>> {
+    pub(super) fn checks(&self, id: Id, n: u32) -> Result<BTreeMap<String, CheckOff>> {
         let mut stmt = self
             .sql
             .prepare("SELECT item,at,carried FROM checks WHERE review=? AND revision=?")?;
@@ -1304,6 +1342,39 @@ impl Db {
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn partial(&self, id: Id, n: u32) -> Result<Partial> {
+        let mut stmt = self
+            .sql
+            .prepare("SELECT item,ranges FROM partial_checks WHERE review=? AND revision=?")?;
+        stmt.query_map(params![id, n], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .map(|row| {
+                let (item, ranges) = row?;
+                Ok((item, from_value(ranges)?))
+            })
+            .collect()
+    }
+
+    pub(super) fn save_partial(
+        &self,
+        id: Id,
+        n: u32,
+        item: &str,
+        ranges: &BTreeSet<RangeRef>,
+    ) -> Result<()> {
+        if ranges.is_empty() {
+            self.sql.execute(
+                "DELETE FROM partial_checks WHERE review=? AND revision=? AND item=?",
+                params![id, n, item],
+            )?;
+        } else {
+            self.sql.execute(
+                "INSERT OR REPLACE INTO partial_checks VALUES(?,?,?,?)",
+                params![id, n, item, json!(ranges)],
+            )?;
+        }
+        Ok(())
     }
 
     fn close_review(&self, id: Id, actor: &str) -> Result<()> {
@@ -1497,10 +1568,13 @@ impl Db {
 
     fn entry(&self, id: Id) -> Result<Entry> {
         let review = self.summary(id)?;
-        let (new_activity, hold_comments) = self.sql.query_row(
-            "SELECT new_activity,hold_comments FROM reviews WHERE id=?",
+        let (new_activity, hold_comments, flagged) = self.sql.query_row(
+            "SELECT new_activity,hold_comments,EXISTS(
+                SELECT 1 FROM review_flags LEFT JOIN responses USING(review,revision)
+                WHERE review=reviews.id AND (revision IS NULL OR state='delivered')
+             ) FROM reviews WHERE id=?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let held = self
             .sql
@@ -1514,6 +1588,7 @@ impl Db {
             .transpose()?;
         Ok(Entry {
             review,
+            flagged,
             new_activity,
             hold_comments,
             held,

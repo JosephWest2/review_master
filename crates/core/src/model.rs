@@ -176,6 +176,44 @@ pub struct Item {
     pub target: Value,
 }
 
+impl Item {
+    /// The ranges a reader can tick one by one, with their lines. A missing
+    /// target has none, because there is no code to show for them.
+    pub fn ranges(&self) -> Vec<(RangeRef, Value)> {
+        if self.target["missing"] == true {
+            return vec![];
+        }
+        [(Side::Head, "lines"), (Side::Base, "base_lines")]
+            .into_iter()
+            .flat_map(|(side, field)| {
+                let ranges = self.target[field].as_array().into_iter().flatten();
+                ranges
+                    .enumerate()
+                    .map(move |(index, lines)| (RangeRef { side, index }, lines.clone()))
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Head,
+    Base,
+}
+
+/// A range by its position in the target's `lines` or `base_lines`. It means
+/// something only together with that exact target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RangeRef {
+    pub side: Side,
+    pub index: usize,
+}
+
+/// Ticked ranges of the items that are only partly read. An item is never
+/// both here and among the check-offs.
+pub type Partial = BTreeMap<String, BTreeSet<RangeRef>>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadingList {
     pub scope: String,
@@ -188,6 +226,7 @@ pub struct ReadingList {
 pub struct ListView {
     pub list: ReadingList,
     pub checks: BTreeMap<String, CheckOff>,
+    pub partial: Partial,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,7 +384,7 @@ pub struct InboxSummary {
     pub updated: Time,
 }
 
-/// All agent-visible state in one snapshot. Individual check-offs, drafts
+/// All agent-visible state in one snapshot. Drafts, held comments
 /// and answers still within the undo window are private.
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentReview {
@@ -353,14 +392,26 @@ pub struct AgentReview {
     /// Current summary, including the latest revision's answer.
     pub review: Summary,
     pub revision: Revision,
+    pub checks: BTreeMap<String, CheckOff>,
+    pub partial: Partial,
     /// Delivered answer to the selected revision.
     pub response: Option<Response>,
     pub threads: Vec<Thread>,
 }
 
+#[derive(Deserialize)]
+pub struct ReaderAnswer {
+    pub option: String,
+    pub displayed: Option<Choice>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub flag: Option<bool>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub review: Summary,
+    pub flagged: bool,
     pub held: Option<Held>,
     pub new_activity: bool,
     pub hold_comments: bool,
@@ -380,6 +431,7 @@ pub struct View {
     pub entry: Entry,
     pub revision: Revision,
     pub checks: BTreeMap<String, CheckOff>,
+    pub partial: Partial,
     pub response: Option<Response>,
     pub threads: Vec<Thread>,
 }
@@ -398,6 +450,9 @@ pub struct Anchor {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// Saved source of a push, before mapping it onto the review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
     pub data: Value,
 }
 
