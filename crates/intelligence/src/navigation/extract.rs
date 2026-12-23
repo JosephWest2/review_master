@@ -378,6 +378,9 @@ impl Grammar {
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
             declared_imports: Vec::new(),
+            python_stars: Vec::new(),
+            python_all: None,
+            python_deleted: Vec::new(),
             python_defaults: Vec::new(),
         };
         if !self.navigable() {
@@ -387,6 +390,10 @@ impl Grammar {
             out.cpp.branches = cpp_branches(source);
         }
         let js_receivers = out.read_imports(source, tree, deadline)?;
+        if self == Grammar::Python {
+            out.python_all = python::read_all(tree.root_node(), source);
+            out.python_deleted = python::module_deletions(tree.root_node(), source);
+        }
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
@@ -502,8 +509,7 @@ impl Grammar {
                     }
                 }
             }
-            if self == Grammar::Python && kind == "wildcard_import"
-                || self == Grammar::Rust && kind == "use_wildcard"
+            if self == Grammar::Rust && kind == "use_wildcard"
                 || self == Grammar::Go && kind == "dot"
             {
                 out.uncertain_bindings = true;

@@ -139,6 +139,7 @@ impl Api {
     pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
         let set_base = input.get("compare").is_some();
         let mut open: Open = decode(input)?;
+        let report = open.path.is_some().then(|| self.clone());
         let permit = self
             .viewer
             .capacity
@@ -257,6 +258,7 @@ impl Api {
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
                 }
             }
+            let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
             let bytes = json(Exploration {
                 repo,
                 git,
@@ -271,7 +273,11 @@ impl Api {
                 file.write_all(&bytes)?;
                 file.persist(dest).map_err(|e| Error::Io(e.error))?;
             }
-            Ok(json!({"exploration_id":id,"changed":changed}))
+            let mut result = json!({"exploration_id":id,"changed":changed});
+            if let Some(status) = navigation {
+                result["navigation"] = status;
+            }
+            Ok(result)
         })
         .await
         .map_err(|_| Error::Panic)?
@@ -417,11 +423,18 @@ impl Api {
         };
         let code = self.code.clone();
         let data = v["anchor"].take();
+        let push = decode::<Option<bool>>(v["push"].take())?.unwrap_or(false);
         let anchor = tokio::task::spawn_blocking(move || {
             let mut anchor = code.anchor(&repo, Some(&rev), data)?;
             if let Some(submitted) = submitted {
-                if let Some(mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
+                if let Some(mut mapped) = relocate(&code, &repo, &rev, &submitted, &anchor)? {
+                    mapped.source = anchor.source;
                     return Ok(mapped);
+                }
+                if push {
+                    return Err(invalid(
+                        "Push lines from the submitted review. This selection is outside it.",
+                    ));
                 }
                 // An excursion may show text outside both submitted sides.
                 anchor.data["lines"] = Value::Null;
@@ -434,7 +447,7 @@ impl Api {
         .map_err(|_| Error::Panic)??;
         let thread = self
             .store
-            .comment_on_snapshot(target, anchor, decode(v["body"].take())?)
+            .comment_on_snapshot(target, anchor, decode(v["body"].take())?, push)
             .await?;
         Ok(json!({"thread_id":rvw_core::thread_id::format(thread)}))
     }

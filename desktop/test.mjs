@@ -11,13 +11,20 @@ import {
   desktopOverlap,
   initialFeedback,
   openingShow,
+  previousRevisionPush,
   publishedDiscussions,
   viewerActions,
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
-import { browserComments, desktopComment, fixture, zoomComments } from "./comments.mjs";
+import {
+  browserComments,
+  desktopComment,
+  feedbackList,
+  fixture,
+  zoomComments,
+} from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
@@ -27,11 +34,18 @@ import {
   followExploration,
   followNames,
   lateAnswers,
+  listsAtTheName,
+  mouseNames,
+  peekNames,
+  pinnedLists,
   point,
+  primaryPaste,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
 import { fileNotes, noteReview } from "./notes.mjs";
+import { resizePanes } from "./panes.mjs";
+import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
@@ -620,11 +634,33 @@ async function installed(t, phase) {
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
+  if (process.env.RVW_PLACEMENT_PROBE) {
+    // Opening the review navigates the window. Let it finish first.
+    await page.waitForTimeout(3000);
+    const runs = [await placementProbe(page, code.review, window, phase, "desktop")];
+    // With the window closed, links open in the browser.
+    await app.close();
+    app = null;
+    installMain(original);
+    runs.push(await placementProbe(tab, code.review, undefined, phase, "browser", [1, 4, 6]));
+    const failures = runs.flatMap((run) => run.failures);
+    t.diagnostic(`placements checked: ${runs.map((run) => run.count).join(" + ")}`);
+    for (const line of runs.flatMap((run) => run.setups)) t.diagnostic(`not run: ${line}`);
+    for (const line of failures) t.diagnostic(`failed: ${line}`);
+    assert.deepEqual(failures, []);
+    return;
+  }
+  if (process.env.RVW_TEST_XVFB === "1") await primaryPaste(page, app);
   await followNames(page);
   phase("desktop SCIP navigation");
   await attachedNavigation(page, code, cli, root);
-  phase("desktop destinations");
-  await visibleDestinations(page, code.review, window);
+  await visibleDestinations(page, code.review, phase, window);
+  phase("desktop lists at the name");
+  await listsAtTheName(page, code.review, window);
+  phase("desktop Peek names");
+  await peekNames(page, code.review);
+  phase("desktop pinned lists");
+  await pinnedLists(page, code.review, window);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
@@ -650,6 +686,40 @@ async function installed(t, phase) {
   await draft.locator("textarea").waitFor();
   assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 6\b/);
   await page.keyboard.press("Escape");
+
+  // Leaving the divider for a floating list must protect its source through
+  // zoom. Leaving it for the side panel should keep the same cursor line.
+  await window.evaluate((w) => w.setContentSize(1280, 800));
+  for (const heading of [true, false]) {
+    await page.goto(code.review.items[0].url);
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.locator(".code.split .row").first().waitFor();
+    if (await page.locator(".code.wrap").count()) {
+      await page.locator(".code").focus();
+      await page.keyboard.press("y");
+      await page.locator(".code:not(.wrap)").waitFor();
+    }
+    const [, pickY] = await point(page, "obj.pick", "pick");
+    if (heading) {
+      await page.keyboard.press("g");
+      await page.locator(".locations .candidateRow").first().waitFor();
+    }
+    const handle = await page.locator(".splitTrack .divider").boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, pickY);
+    const destination = page.locator(heading ? ".locations .candidateHeading" : "aside");
+    await destination.hover({ position: { x: 32, y: 8 } });
+    await zoom("=", 1.1);
+    await zoom("=", 1.25);
+    if (heading) {
+      await page.keyboard.press("Escape");
+      await closeLocations.waitFor({ state: "hidden" });
+    }
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(await draft.locator(".blurbTitle b").textContent(), /head line 7\b/);
+    await page.keyboard.press("Escape");
+    await zoom("0", 1);
+  }
 
   // A keyboard step opens a new file. It remains a destination, including
   // when Forward restores the item before it has a saved scroll position.
@@ -749,34 +819,52 @@ async function installed(t, phase) {
   if (!(await pane.evaluate((el) => el.classList.contains("split"))))
     await page.keyboard.press("s");
   await page.locator(".code.split .row").first().waitFor();
-  const [x, y] = await pane.evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    return [Math.ceil(box.left + el.clientWidth / 2) + 6, Math.floor(box.top + box.height / 2)];
-  });
-  await page.mouse.move(x, y);
+  const divider = page.getByRole("separator", { name: "Left diff width" });
+  const edge = await divider.boundingBox();
+  const number = await pane.locator('[data-side="head"] .number').first().boundingBox();
+  assert.ok(number.x >= edge.x + edge.width - 0.1, "the divider covered the head gutter");
+  const y = Math.floor(edge.y + edge.height / 2);
+  async function commentAfterZoom(x) {
+    await zoom("=", 1.1);
+    const expected = await page.evaluate(
+      async ([x, y, initial]) => {
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const at = document.elementFromPoint(
+          (x * initial) / devicePixelRatio,
+          (y * initial) / devicePixelRatio,
+        );
+        const cell = at.closest("[data-side]");
+        return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
+      },
+      [x, y, ratio],
+    );
+    assert.equal(expected.side, "base");
+    await page.keyboard.press("c");
+    await draft.locator("textarea").waitFor();
+    assert.match(
+      await draft.locator(".blurbTitle b").textContent(),
+      new RegExp(`base line ${expected.line}\\b`),
+      "wrong comment target after zoom",
+    );
+    await page.keyboard.press("Escape");
+  }
+  // Leave the pointer on the handle after a drag. Zoom exposes base code
+  // without another pointer move.
+  const grip = Math.round(edge.x + edge.width / 2);
+  const gutter = Math.ceil(edge.x + edge.width) + 3;
+  await page.mouse.move(gutter, y - 40);
   await pane.locator('.active[data-active="head"]').waitFor();
-  await zoom("=", 1.1);
-  const expected = await page.evaluate(
-    async ([x, y, initial]) => {
-      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-      const at = document.elementFromPoint(
-        (x * initial) / devicePixelRatio,
-        (y * initial) / devicePixelRatio,
-      );
-      const cell = at.closest("[data-side]");
-      return { side: cell.dataset.side, line: cell.querySelector(".number").textContent };
-    },
-    [x, y, ratio],
-  );
-  assert.equal(expected.side, "base");
-  await page.keyboard.press("c");
-  await draft.locator("textarea").waitFor();
-  assert.match(
-    await draft.locator(".blurbTitle b").textContent(),
-    new RegExp(`base line ${expected.line}\\b`),
-    "wrong comment target after zoom",
-  );
-  await page.keyboard.press("Escape");
+  await page.mouse.move(grip, y);
+  await page.mouse.down();
+  const moved = grip - Math.round((await pane.boundingBox()).width * 0.04);
+  await page.mouse.move(moved, y, { steps: 4 });
+  await page.mouse.up();
+  await commentAfterZoom(moved);
+  await zoom("0", 1);
+  await divider.dblclick();
+  await page.mouse.move(gutter, y);
+  await pane.locator('.active[data-active="head"]').waitFor();
+  await commentAfterZoom(gutter);
   // At 125% the sidebar covers the mouse. Returning to 150% may
   // send neither pointerenter nor pointermove. The comment must follow the cell.
   await zoom("=", 1.25);
@@ -913,7 +1001,7 @@ async function installed(t, phase) {
   assert.equal(shown.view, opening.view);
   assert.equal(shown.opening, false);
   cli("open", submission.review.review_id);
-  await page.locator(".top h1").filter({ hasText: "Read labels" }).waitFor();
+  await page.locator(".toolbar h1").filter({ hasText: "Read labels" }).waitFor();
   await reviewSettings(page);
   phase("desktop comment");
   await desktopComment(page);
@@ -926,6 +1014,7 @@ async function installed(t, phase) {
   await fileNotes(page, notes, window);
   phase("desktop feedback before file selection");
   await initialFeedback(page, root, submission);
+  await feedbackList(page, root, submission);
   await checkWindow();
   phase("installed diagrams");
   await diagrams(page, root, submission);
@@ -944,7 +1033,7 @@ async function installed(t, phase) {
   });
   await window.evaluate((w) => w.setContentSize(600, 520));
   await page.goto(queued.items[0].url);
-  await page.locator(".top h1").filter({ hasText: "Fix queue" }).waitFor();
+  await page.locator(".toolbar h1").filter({ hasText: "Fix queue" }).waitFor();
   submission.agent("revise", {
     review_id: queued.review_id,
     head: "HEAD",
@@ -1135,6 +1224,8 @@ async function installed(t, phase) {
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
   await tab.goto(code.review.items[0].url);
+  await mouseNames(tab);
+  await tab.reload();
   await followNames(tab);
   phase("browser SCIP navigation");
   await attachedNavigation(tab, code, cli, root);
@@ -1144,8 +1235,13 @@ async function installed(t, phase) {
   await bundledReferences(tab, code);
   phase("browser startup documentation");
   await startupDocumentation(tab, code.review);
-  phase("browser destinations");
-  await visibleDestinations(tab, code.review);
+  await visibleDestinations(tab, code.review, phase);
+  phase("browser lists at the name");
+  await listsAtTheName(tab, code.review);
+  phase("browser Peek names");
+  await peekNames(tab, code.review);
+  phase("browser pinned lists");
+  await pinnedLists(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
   phase("browser reading-list placement");
@@ -1154,9 +1250,12 @@ async function installed(t, phase) {
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
+  phase("resize reader panes");
+  await resizePanes(tab, submission.review);
   await browserSelections(tab, submission, phase);
   phase("browser comments");
   await browserComments(tab, submission);
+  await previousRevisionPush(tab, root, env, rvw, submission);
   phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();
@@ -1191,6 +1290,7 @@ async function installed(t, phase) {
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);
+  await feedbackList(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");

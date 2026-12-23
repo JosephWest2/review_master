@@ -1319,6 +1319,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             suite_end,
             exception_alias,
             closure: g == Grammar::Python,
+            conditional: g == Grammar::Python && outer.iter().any(|e| e.node.kind() == "block"),
             uncertain_from,
             class,
             owner,

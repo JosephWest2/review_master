@@ -5,11 +5,13 @@ mod exports;
 mod go;
 mod java;
 mod modules;
+mod reexports;
 mod scopes;
 use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
+pub(super) use reexports::PythonExports;
 pub(super) use scopes::Scopes;
 use std::cmp::Reverse;
 
@@ -611,8 +613,7 @@ impl Index {
         // module its path spells up to the name, or the name it takes.
         if g == Python
             && n.kind == OccurrenceKind::Other
-            && let Some(path) = (f.symbols.imports.iter())
-                .find(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
+            && let Some(path) = reexports::python_import_at(f, n)
         {
             let module = if path.imported.contains(&n.byte) {
                 self.python_imported(f, n, path)
@@ -694,7 +695,9 @@ impl Index {
                         .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
-                || !class.allows(d.class, &d.scope, byte)
+                // A class binding the same name sends lookups in its body past
+                // function scopes, but a declaration's own name is not a lookup.
+                || !own && !class.allows(d.class, &d.scope, byte)
                 || !accepts_definition(f, n, d)
             {
                 continue;
@@ -884,6 +887,12 @@ impl Index {
                     return Some(answer(members, Badge::Scoped));
                 }
             }
+        }
+        if g == Python
+            && n.kind != OccurrenceKind::Definition
+            && let Some(star) = self.python_star_answer(f, n, &scoped)
+        {
+            return Some(star);
         }
         if !scoped.is_empty()
             && (!shared
@@ -1112,7 +1121,9 @@ impl Index {
                     reference: Some(key),
                 };
             }
-            return if !self.incomplete
+            // A star import can supply the name instead.
+            return if !(self.incomplete
+                || g == Grammar::Python && self.python_star_may_supply(f, n))
                 && let Some(key) = builtin(f, n)
             {
                 Answer::Outside {
@@ -1279,10 +1290,14 @@ impl Index {
                 let site = &f.symbols.names[pos as usize];
                 if local.is_none()
                     && !namespace
-                    && target
-                        .as_ref()
-                        .and_then(|t| t.kind)
-                        .is_some_and(|kind| !accepts_use(f.symbols.grammar, site, kind))
+                    && target.as_ref().and_then(|t| t.kind).is_some_and(|kind| {
+                        // An assignment can declare a Python type alias. Resolving
+                        // its import must keep uses in annotations.
+                        !matches!(
+                            (f.symbols.grammar, site.role, kind),
+                            (Grammar::Python, Role::Type, Kind::Variable)
+                        ) && !accepts_use(f.symbols.grammar, site, kind)
+                    })
                 {
                     continue;
                 }
@@ -1332,8 +1347,8 @@ impl Index {
     }
 
     /// The uses of the declaration `t`, named `name`, through a renamed import
-    /// in the files whose `changed` matches. A use counts only where go to
-    /// definition jumps to `t`, so a shadowing or unrelated name stays out.
+    /// in the files whose `changed` matches. A Python import can list the
+    /// declaration alongside a competing submodule.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
         // A JavaScript default import names the default export, whatever its
         // local name, when its module exports this declaration as `default`.
@@ -1369,10 +1384,19 @@ impl Index {
         for alias in spellings {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
-                if bound.binary_search(&(alias, id)).is_ok()
-                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names),
-                        Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
-                {
+                if bound.binary_search(&(alias, id)).is_err() {
+                    continue;
+                }
+                let same = |u: &Location| u.path == t.path && u.span == t.span;
+                if match self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names) {
+                    Answer::Jump { target, .. } => same(&target),
+                    Answer::Matches { targets, .. } if f.symbols.grammar == Grammar::Python => {
+                        // A name another import takes is not a use of this alias.
+                        reexports::python_import_at(f, &f.symbols.names[pos as usize]).is_none()
+                            && targets.iter().any(same)
+                    }
+                    _ => false,
+                } {
                     sites.push((id, pos));
                 }
             }

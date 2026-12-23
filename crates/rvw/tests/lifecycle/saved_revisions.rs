@@ -323,18 +323,11 @@ fn inspection_keeps_held_answers_checks_and_drafts_private_and_claims_untouched(
         json!({"review_id":id,"revision":1,"body":"Published"}),
     );
     let tid = published["thread_id"].as_str().unwrap();
-    home.owner("hold_comments", json!({"review_id":id,"hold":true}));
-    home.owner(
-        "human_reply",
-        json!({"thread_id":tid,"body":"private reply"}),
-    );
-    home.owner(
-        "comment",
-        json!({"review_id":id,"revision":1,"body":"private thread"}),
-    );
+    hold_thread(&home, &receipt["review_id"]);
+    home.owner("human_reply", json!({"thread_id":tid,"body":PRIVATE_REPLY}));
     home.owner(
         "respond",
-        json!({"review_id":id,"revision":1,"option":"approve","note":"private choice"}),
+        json!({"review_id":id,"revision":1,"option":"approve","note":HELD_ANSWER}),
     );
     home.rvw(&["revise", id, "--head", "HEAD"]);
     home.rvw(&["reply", tid, "--claim"]);
@@ -343,12 +336,9 @@ fn inspection_keeps_held_answers_checks_and_drafts_private_and_claims_untouched(
     assert_eq!(reader["review"]["items"], json!({"read":1,"unread":0}));
     let owner = || home.owner("get_review", json!({"review_id":id,"revision":1}));
     let before = owner();
-    assert_eq!(before["held_comments"], 2);
+    assert_eq!(before["held_comments"], 3);
     assert!(before["checks"]["one"].is_object());
-    assert_eq!(
-        before["entry"]["held"]["response"]["note"],
-        "private choice"
-    );
+    assert_eq!(before["entry"]["held"]["response"]["note"], HELD_ANSWER);
     let sql = rusqlite::Connection::open(home.data().join("reviews.sqlite")).unwrap();
     let state = || -> (bool, i64, i64) {
         sql.query_row(
@@ -371,8 +361,9 @@ fn inspection_keeps_held_answers_checks_and_drafts_private_and_claims_untouched(
             result["threads"][0]["comments"].as_array().unwrap().len(),
             1
         );
+        assert_no_reader_text(&result);
         let text = result.to_string();
-        for field in ["private ", "\"checks\"", "\"carried\"", "\"held\""] {
+        for field in ["\"checks\":", "\"carried\":", "\"held\":"] {
             assert!(!text.contains(field), "{field}");
         }
     }
@@ -382,7 +373,7 @@ fn inspection_keeps_held_answers_checks_and_drafts_private_and_claims_untouched(
     home.rvw(&["withdraw", id]);
     let unsent = inspect(&mut agent, id, Some(1));
     assert!(unsent["revision"]["response"].is_null());
-    assert!(!unsent.to_string().contains("private "));
+    assert_no_reader_text(&unsent);
 }
 
 #[test]

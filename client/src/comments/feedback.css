@@ -26,11 +26,12 @@
   border-top-color: var(--amber);
 }
 .code .number:first-child {
-  width: calc((var(--digits) + 1.5) * 1ch + 1.2rem);
+  width: var(--first-gutter);
 }
 .threadMarks .marker {
-  width: 52%;
-  left: 2px;
+  /* Leave the amber range at pixels 5–9 clickable. Split the rest with notes. */
+  left: 11px;
+  width: calc(50% - 6px);
   height: 5px;
   transform: translateY(-50%);
 }
@@ -99,6 +100,16 @@
 .threadState {
   color: var(--muted);
 }
+.blurbActions {
+  flex-wrap: wrap;
+}
+.blurbActions label {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--ink);
+  cursor: pointer;
+}
 .blurbActions kbd {
   font-size: 0.84rem;
 }
@@ -160,8 +171,13 @@
   font-size: 1rem;
 }
 .feedbackMenu {
+  z-index: 5;
   bottom: 2.5rem;
-  left: min(16rem, 10vw);
+  width: min(38rem, 96vw);
+  left: min(15rem, max(2vw, 48vw - 19rem));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-height: calc(100dvh - 3rem);
+  overflow: auto;
   display: grid;
   gap: 0.25rem;
   padding: 0.55rem;
@@ -174,4 +190,55 @@
 }
 .app:has(> .blurb) .markPreview {
   display: none;
+}
+.feedbackHeading {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  padding: 0.3rem 0.65rem;
+  color: var(--strong);
+}
+.feedbackRows {
+  grid-column: 1 / -1;
+  max-height: min(434px, 52vh);
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 0.45rem;
+  &:focus-visible {
+    outline: none;
+  }
+}
+.feedbackRows > div {
+  position: relative;
+}
+.feedbackRows button {
+  position: absolute;
+  display: grid;
+  width: 100%;
+  text-align: left;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 0.7rem;
+  border-bottom: 1px solid var(--edge);
+  border-radius: 0;
+}
+.feedbackRows button div {
+  grid-column: 1 / -1;
+  color: var(--strong);
+}
+.feedbackRows strong {
+  font-size: 0.88rem;
+  color: var(--muted);
+  font-weight: 550;
+}
+.feedbackRows .waitingPush :is(b, strong) {
+  color: var(--amber);
+}
+.feedbackRows .answered strong {
+  color: var(--green);
+}
+.feedbackRows .waitingPush strong::before {
+  content: "● ";
+}
+.feedbackRows .answered strong::before {
+  content: "✓ ";
 }

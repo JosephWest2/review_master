@@ -11,7 +11,7 @@ enum CommentAnchor {
 }
 
 enum Writer {
-    Reader { assistant_drafted: bool },
+    Reader { assistant_drafted: bool, push: bool },
     Agent(Call),
 }
 
@@ -45,12 +45,16 @@ impl Store {
         anchor: Value,
         body: String,
         assistant_drafted: bool,
+        push: bool,
     ) -> Result<Id> {
         self.add_thread(
             target,
             CommentAnchor::Request(anchor),
             body,
-            Writer::Reader { assistant_drafted },
+            Writer::Reader {
+                assistant_drafted,
+                push,
+            },
         )
         .await
     }
@@ -110,6 +114,7 @@ impl Store {
         target: Target,
         anchor: Anchor,
         body: String,
+        push: bool,
     ) -> Result<Id> {
         self.add_thread(
             target,
@@ -117,6 +122,7 @@ impl Store {
             body,
             Writer::Reader {
                 assistant_drafted: false,
+                push,
             },
         )
         .await
@@ -128,7 +134,8 @@ impl Store {
         body: String,
         writer: Writer,
     ) -> Result<Id> {
-        if body.trim().is_empty() {
+        let push = matches!(writer, Writer::Reader { push: true, .. });
+        if !push && body.trim().is_empty() {
             return Err(Error::Invalid("A comment needs a body".into()));
         }
         let plan = self
@@ -165,13 +172,20 @@ impl Store {
             Continue(plan) => plan,
         };
         let (scope, name, original, n, mapped) = blocking(move || {
-            let original = match anchor {
+            let mut original = match anchor {
                 CommentAnchor::Request(data) => kind.anchor(&scope, revisions.first(), data)?,
                 CommentAnchor::Snapshot(data, revision) => {
                     kind.anchor(&scope, Some(&revision), data)?
                 }
                 CommentAnchor::Quoted(quoted) => quoted,
             };
+            if !push {
+                original.source = None;
+            } else if original.quote.is_none() {
+                return Err(Error::Invalid(
+                    "Point at a line or select code to push".into(),
+                ));
+            }
             let mut mapped = vec![];
             if let Some(from) = revisions.first() {
                 for to in revisions.iter().skip(1) {
@@ -210,17 +224,21 @@ impl Store {
                 db.map_anchor(thread, number, anchor)?;
             }
             match writer {
-                Writer::Reader { assistant_drafted } => {
+                Writer::Reader {
+                    assistant_drafted,
+                    push,
+                } => {
                     db.add_comment(
                         thread,
                         Author::Human { assistant_drafted },
                         body,
-                        db.holding(id)?,
+                        !push && db.holding(id)?,
+                        push,
                     )?;
                     Ok(thread)
                 }
                 Writer::Agent(call) => {
-                    db.add_comment(thread, call.author(), body, false)?;
+                    db.add_comment(thread, call.author(), body, false, false)?;
                     if let Some(id) = id {
                         db.mark_activity(id)?;
                     }
@@ -240,7 +258,13 @@ impl Store {
         self.run(move |db| {
             let t = db.thread(thread, None, true)?;
             let draft = db.holding(t.review)? || t.comments.iter().all(|c| c.draft);
-            db.add_comment(thread, Author::Human { assistant_drafted }, body, draft)
+            db.add_comment(
+                thread,
+                Author::Human { assistant_drafted },
+                body,
+                draft,
+                false,
+            )
         })
         .await
     }
@@ -281,6 +305,20 @@ impl Store {
                 db.active(review)?;
             }
             t.available(session)?;
+            if t.comments[0].push && input.body.is_some() && t.claimed_by.is_none() && !input.claim
+            {
+                return Err(Error::Invalid(
+                    "Claim the push before or with your reply so only one listener answers".into(),
+                ));
+            }
+            // A listener may have seen this push before another listener
+            // answered and released its claim. A new question can still follow.
+            if input.claim
+                && t.comments[0].push
+                && matches!(t.comments.last().unwrap().by, Author::Agent { .. })
+            {
+                return Err(Conflict::PushAnswered.into());
+            }
             if input.release && (input.claim || input.state.is_some()) {
                 return Err(Error::Invalid(
                     "Release a claim without claiming or changing the thread state".into(),
@@ -313,7 +351,7 @@ impl Store {
             }
             let response = input.body.is_some() || input.state.is_some();
             if let Some(body) = input.body {
-                db.add_comment(id, call.author(), body, false)?;
+                db.add_comment(id, call.author(), body, false, false)?;
             }
             if let Some(state) = input.state {
                 if matches!(state, State::Addressed | State::Declined) && t.state != State::Open {
@@ -361,7 +399,15 @@ impl Store {
 }
 
 impl Thread {
-    fn available(&self, session: &str) -> Result<()> {
+    // Called on the published discussion. A state change or a claim
+    // without a message does not answer the reader.
+    pub(super) fn answered(&self) -> bool {
+        self.comments
+            .iter()
+            .any(|c| matches!(c.by, Author::Agent { .. }))
+    }
+
+    pub(super) fn available(&self, session: &str) -> Result<()> {
         if let Some(owner) = &self.claimed_by
             && owner != session
         {
@@ -429,7 +475,7 @@ impl Db {
             .collect()
     }
 
-    fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
+    pub(super) fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
         let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session) = self
             .sql
             .query_row(
@@ -441,7 +487,7 @@ impl Db {
             )
             .optional()?
             .ok_or(Error::Missing(Missing::Thread))?;
-        let mut stmt = self.sql.prepare("SELECT author,body,at,draft FROM comments WHERE thread=? AND (? OR NOT draft) ORDER BY id")?;
+        let mut stmt = self.sql.prepare("SELECT author,body,at,draft,push FROM comments WHERE thread=? AND (? OR NOT draft) ORDER BY id")?;
         let mut rows = stmt.query(params![id, human])?;
         let mut comments = vec![];
         while let Some(r) = rows.next()? {
@@ -450,6 +496,7 @@ impl Db {
                 body: r.get(1)?,
                 at: r.get(2)?,
                 draft: r.get(3)?,
+                push: r.get(4)?,
             });
         }
         if comments.is_empty() {
@@ -618,13 +665,13 @@ impl Db {
         Ok(())
     }
 
-    fn add_comment(&self, id: Id, by: Author, body: String, draft: bool) -> Result<()> {
-        if body.trim().is_empty() {
+    fn add_comment(&self, id: Id, by: Author, body: String, draft: bool, push: bool) -> Result<()> {
+        if !push && body.trim().is_empty() {
             return Err(Error::Invalid("A comment needs a body".into()));
         }
         self.sql.execute(
-            "INSERT INTO comments(thread,author,body,at,draft) VALUES(?,?,?,?,?)",
-            params![id, json!(by), body, self.now, draft],
+            "INSERT INTO comments(thread,author,body,at,draft,push) VALUES(?,?,?,?,?,?)",
+            params![id, json!(by), body, self.now, draft, push],
         )?;
         if draft {
             self.changed.set(true);
@@ -651,16 +698,17 @@ impl Db {
     }
 
     fn announce(&self, id: Id, comment: Id) -> Result<()> {
-        let (author, body, at) = self.sql.query_row(
-            "SELECT author,body,at FROM comments WHERE id=?",
+        let (author, body, at, push) = self.sql.query_row(
+            "SELECT author,body,at,push FROM comments WHERE id=?",
             [comment],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let comment = Comment {
             by: from_value(author)?,
             body,
             at,
             draft: false,
+            push,
         };
         let by = match &comment.by {
             Author::Human { .. } => "human".to_string(),

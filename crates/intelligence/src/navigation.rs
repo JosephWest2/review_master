@@ -170,6 +170,8 @@ struct Definition {
     exception_alias: bool,
     // Only Python has the closure rule in hidden_at.
     closure: bool,
+    // A Python module suite can skip this declaration.
+    conditional: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
@@ -294,6 +296,11 @@ pub struct Symbols {
     js_exports_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
+    // Python `from M import *`, which binds the names M exports.
+    python_stars: Vec<Import>,
+    python_all: Option<Box<python::All>>,
+    // Names a module-level `del` statement removes.
+    python_deleted: Vec<Box<str>>,
     // Python parameter defaults of a function with type parameters, and the
     // function's start: they are evaluated outside its type parameters.
     python_defaults: Vec<(std::ops::Range<u32>, u32)>,
@@ -395,7 +402,17 @@ impl Symbols {
             + self
                 .imports
                 .iter()
+                .chain(&self.python_stars)
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self
+                .python_all
+                .as_ref()
+                .map_or(0, |all| all.estimated_bytes())
+            + self
+                .python_deleted
+                .iter()
+                .map(|d| 16 + d.len())
                 .sum::<usize>()
             + self
                 .js_exports
@@ -671,6 +688,8 @@ pub struct Index {
     rust_module_paths: bool,
     rust_unseen_root: bool,
     rust_packages: HashSet<String>,
+    // What Python modules bind through imports, filled in by lookups.
+    python_exports: std::sync::Mutex<resolve::PythonExports>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
     // The files by name, for an include path no directory above resolves.
@@ -838,6 +857,10 @@ impl Index {
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        *self
+            .python_exports
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.js_exports.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.

@@ -84,7 +84,10 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
     }
 }
 
-pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. Send fixes as revisions to keep the reader's threads and check-offs.";
+pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. When asked to listen for pushes, keep waiting with until=push on the review, or on the repository during exploration, including after timeouts and replies. Unanswered pushes are offered again when listening starts. The quote and original.source identify the code the reader saw, even if the checkout changed. Claim the thread and answer there so the reader sees one answer beside the code. With no question, explain the selection. Send fixes as revisions to keep the reader's threads and check-offs.";
+
+/// Opening a repository is when an agent can make its navigation exact.
+pub const INDEXING: &str = "Opening a project includes precise navigation where available. Without an index, definitions and uses are approximate. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background. A missing toolchain is useful information for the reader, along with what supplies it.";
 
 pub fn rubric() -> Value {
     json!({"guidance":"Choose the places and reading order that help the reader understand the work. Notes can explain why each place matters."})
@@ -138,9 +141,19 @@ macro_rules! operations {
 
 operations! {
     AttachIndex, "attach_index", "index attach", "Attach a prebuilt SCIP file to a Git snapshot for precise definitions, references and documentation. Supply the commit used to generate it and an absolute local file path.",
-        &["repo","commit","file"], &[], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
-    DetachIndex, "detach_index", "index detach", "Remove an attached SCIP index and return to parser navigation for this snapshot.",
-        &["repo","commit"], &[], &["commit","tree","removed"];
+        &["repo","commit","file"], &["language"], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
+    DetachIndex, "detach_index", "index detach", "Detach one language or, without a language, all indexes from this snapshot.",
+        &["repo","commit"], &["language"], &["commit","tree","removed"];
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Omit language to build every project recognized at the root in sequence. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+        &["repo"], &["language","environment"], &["build","builds"];
+    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. Set wait to hold until a running build finishes, for up to a minute.",
+        &[], &["repo","wait","environment"], &["indexers","builds","parser"];
+    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository. Processes that leave the group can continue. The parser's answers stay.",
+        &["repo"], &[], &["build"];
+    InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
+        &["language"], &["environment"], &["indexer"];
+    RemoveIndexer, "remove_indexer", "index remove", "Delete a fetched indexer. Indexes already attached stay.",
+        &["language"], &[], &["language","removed"];
     Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
         &[], &["query","keys","repo","modified"], &["settings"];
     Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
@@ -162,11 +175,11 @@ operations! {
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. Omit revision for the latest.",
         &["review_id"], &["revision"], &["review","revision","threads","thread_state","pin_pending","url"];
-    Wait, "wait_for_feedback", "wait", "Watch exactly one of reviews, session or repo. Reuse the cursor to pick up where you left off.",
+    Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
     StartThread, "start_thread", "thread start", "Publish one comment as your session. Give review_id and revision, or exploration_id and an anchor. For a viewer note use annotate.",
         &["body"], &["review_id","revision","exploration_id","anchor","key"], &["thread_id"];
-    Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
+    Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. A push needs a claim before or with the reply. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
         &["thread_id"], &["claim","release","body","state","key"], &["thread"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["key"], &["withdrawn"];
@@ -182,9 +195,9 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including its snapshot, filters, visible lines, selection and pointer target.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
-    Show, "show", "show", "Show a quoted place, a list with reasons or a narrated tour. Set either comparison picker or patch explorer filters. Give repo or review_id and optionally a view.",
+    Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
     Annotate, "annotate", "annotate", "Replace a named set of quoted notes or clear it. Give repo or review_id and optionally a view.",
         &["set"], &["repo","review_id","view","agent","notes","clear"], &["view","set","notes"];
@@ -201,6 +214,13 @@ fn field(name: &str) -> Value {
             json!({"type":"array","minItems":1,"items":{"type":"object","required":["key"],"additionalProperties":false,"properties":{"key":{"type":"string"},"value":{}}}})
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
+        "language" => {
+            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Indexer language. A build defaults to all recognized root projects, attach infers the producer and detach defaults to all."})
+        }
+        "wait" => json!({"type":"boolean"}),
+        "environment" => {
+            json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME and CARGO_HOME. The rvw command and MCP server send these themselves."})
+        }
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),
         "mode" => json!({"enum":["blocking","non_blocking"]}),
@@ -216,7 +236,7 @@ fn field(name: &str) -> Value {
         }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => {
-            json!({"enum":["any","actionable","response"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. response: only an answer, a close or a withdrawal. any: every event."})
+            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, a close or a withdrawal. any: every event."})
         }
         "state" => json!({"enum":["addressed","declined","resolved","open"]}),
         "release" => {
@@ -281,6 +301,8 @@ impl Operation {
             Action::Amend
                 | Action::AttachIndex
                 | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
                 | Action::Decide
                 | Action::Gate
                 | Action::Reply
@@ -370,7 +392,7 @@ impl Operation {
             }
         }
         schema["properties"]["caller"]["description"] =
-            json!("Caller session name when RVW_SESSION or --session is unavailable.");
+            json!("Session name for work that spans calls.");
         schema
     }
 
@@ -383,12 +405,13 @@ impl Operation {
                 ("compare", Action::Context) => json!(["string", "integer"]),
                 ("id" | "documents" | "occurrences" | "skipped", _) => json!("integer"),
                 ("settings" | "changes", _) => json!("array"),
-                ("tools" | "guidelines", _) => json!("object"),
+                ("tools" | "guidelines" | "build" | "indexer", _) => json!("object"),
+                ("indexers" | "builds" | "parser", _) => json!("array"),
                 ("base" | "stats", _) => json!(["object", "null"]),
                 ("cursor", _) => json!(["string", "null"]),
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),
                 ("revision" | "suggested_note_words", _) => json!("integer"),
-                ("removed", Action::RemoveList | Action::DetachIndex)
+                ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
                 | ("allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out", _) => {
                     json!("boolean")
                 }
@@ -403,6 +426,9 @@ impl Operation {
                 _ => json!("string"),
             };
             schema["properties"][key] = json!({"type":ty});
+        }
+        if self.viewer() {
+            schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
         }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =
@@ -535,6 +561,7 @@ mod tests {
         for meaning in [
             "actionable (default)",
             "leaving out the caller's own actions and what they caused",
+            "push: only unanswered pushed selections",
             "response: only an answer, a close or a withdrawal",
             "any: every event",
         ] {
