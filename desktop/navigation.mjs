@@ -4337,7 +4337,7 @@ export async function closingLetter(page, review, window) {
   await press("Escape");
   assert.equal(await palette.getByRole("searchbox").inputValue(), "");
   const close = palette.locator(".cap button");
-  await palette.getByRole("button", { name: /^Keep draft and close\s*Escape \/ q$/ }).waitFor();
+  await palette.getByRole("button", { name: /^Keep draft and close\s*Esc\s*q$/ }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");

@@ -53,6 +53,7 @@ import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
+import { shortcuts } from "./shortcuts.mjs";
 import { ownStylesheet } from "./stylesheet.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
@@ -397,7 +398,7 @@ async function installed(t, phase) {
   await page.locator(".launcher .queue h2").waitFor();
   phase("whole-window zoom");
   const ratio = await page.evaluate(() => devicePixelRatio);
-  // Send the keys through Electron. Page-level input bypasses before-input-event.
+  // Send the keys through Electron, as the keyboard does.
   const zoom = async (keyCode, factor, modifiers = [mac ? "meta" : "control"]) => {
     await app.evaluate(
       ({ BrowserWindow }, { keyCode, modifiers }) => {
@@ -1173,6 +1174,8 @@ async function installed(t, phase) {
   await ownStylesheet(page, join(root, "restyled"), env, rvw, (...review) =>
     cli("open", "--without-stylesheet", ...review),
   );
+  phase("desktop shortcuts");
+  await shortcuts(page, tab, join(root, "pears"), env, rvw, window);
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
     repo: join(root, "thread-test"),

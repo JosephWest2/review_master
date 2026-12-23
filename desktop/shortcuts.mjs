@@ -63,10 +63,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       ),
     );
     await change();
-    for (const [i, reply] of reads.entries()) {
-      await (await reply).finished();
-      await [page, other][i].evaluate(() => new Promise(requestAnimationFrame));
-    }
+    for (const reply of reads) await (await reply).finished();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
   };
   const press = (key) => page.keyboard.press(key);
   const button = (name, at = page) => at.getByRole("button", { name, exact: true });
@@ -78,7 +76,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const focused = (selector) =>
     page.waitForFunction((selector) => document.activeElement?.matches(selector), selector);
   for (const at of [page, other]) {
-    await at.goto(review.url);
+    // Without this the open window would take the browser tab's link.
+    await at.goto(`${review.url}?browser`);
     await current("code.js", at);
   }
   await shown("code.js");
@@ -258,7 +257,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await gone(draft);
   await press("t");
   const feedback = page.locator(".feedbackMenu");
-  assert.match(await feedback.locator("small").first().textContent(), /Ctrl-k Ctrl-j Choose/);
+  assert.match(await feedback.locator("small").first().textContent(), /(Ctrl|⌘)-k (Ctrl|⌘)-j Choose/);
   await feedback.getByRole("option").getByText("Weigh the pears").waitFor();
   await press("Control+o");
   await page.locator(".threadLog").getByText("Weigh the pears").waitFor();
@@ -348,6 +347,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await showKeys();
   await live(() => button("Reset shortcuts").click());
   assert.deepEqual(read("next_item"), ["j"]);
+  // No two default keys clash.
+  assert.equal(await settings.getByText(/ is also /).count(), 0);
   await press("Escape");
   await gone(settings);
   await press("j");
@@ -356,7 +357,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await live(() => config({ add_item: ["Ctrl-w"] }));
   await other.keyboard.press("Control+,");
   await other.getByLabel("Search settings").fill("add item");
-  await other.getByText("The browser keeps Ctrl-w for itself.").waitFor();
+  await other.getByText(/The browser keeps (Ctrl|⌘)-w for itself\./).waitFor();
   await live(() => config({ add_item: [] }));
   await other.keyboard.press("Escape");
 }

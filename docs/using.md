@@ -1,7 +1,7 @@
 # Using Review Master
 
 Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
-started. Work that is decided but not built is in [planned.md](planned.md).
+started, and you can [change any of them](#shortcuts). Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -378,6 +378,26 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `team.md` in that file.
 - A repository can set review defaults in `.review-master/` on its default branch. Changes made
   with `--repo` go in your own settings file.
+
+### Shortcuts
+
+*Shortcuts* in Settings lists every command with its keys. Click a command and press the new keys.
+**+** adds another, **×** removes one and *Reset* returns to the default. Open windows follow at
+once, and so do the hints. Find a command by its name or its key, such as `ctrl+j`.
+
+- Ctrl also means Cmd, and a Mac shows ⌘. So `Ctrl-k` answers to both keys on every system.
+- When two commands that work in the same place have the same key, both say so. **Swap** gives the
+  other command your old key. **Keep both** leaves it, and the first that can run does. The tree,
+  lists and the search field have keys of their own that win while one of them has the focus.
+- Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
+  between controls. Typing in a field and its own editing keys stay as they are, so a letter
+  does nothing there.
+- A browser tab keeps a few keys for itself, such as `Ctrl-w`. Settings marks them. They work
+  in the desktop window.
+- Every command also runs from the command list, with or without a key. *Commands* at the bottom
+  of the window opens it, and the gear opens Settings.
+- Agents and `rvw config set 'shortcuts.next_item=["n", "Alt-ArrowDown"]'` change them too, and `[]`
+  removes every key. A repository cannot set them.
 
 ### Your own CSS
 
