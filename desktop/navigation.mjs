@@ -51,9 +51,6 @@ export function codeFixture(root, env, rvw) {
   for (let i = 30; i < 47; i++) pins[i] = `invoice(order${i});`;
   pins[48] = `// ${"detail ".repeat(100)}`;
   file("invoice.ts", pins.join("\n"));
-  const scores = Array.from({ length: 50 }, (_, i) => `    score(${i + 1});`);
-  scores[14] = `${" ".repeat(47)}score(15); // ${"detail ".repeat(90)}`;
-  file("scores.ts", ["function score(x:number){return x;}", ...scores].join("\n"));
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   calls[24] = "            tally(25);";
   calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
@@ -128,6 +125,18 @@ fn main() { println!("{}", width("ab".into())); }
         "dropped3(0);",
         ...(n === 1 ? ["                dropped3(8);"] : []),
         ...Array(35).fill("dropped3(1);"),
+      ].join("\n"),
+    );
+    file(
+      "wide.ts",
+      [
+        `${"n".repeat(400)}();`,
+        `${" ".repeat(200)}function far() { return 1; }`,
+        `${" ".repeat(110)}far(${n});`,
+        `// ${"w".repeat(5000)}`,
+        ...Array(60).fill("//"),
+        ...Array(n === 1 ? 1000 : 0).fill("// deleted"),
+        `// ${"w".repeat(5000)}`,
       ].join("\n"),
     );
     if (n === 2)
@@ -450,7 +459,7 @@ async function readingPosition(page) {
     line.selectNodeContents(code.querySelector(".row.active [data-side=head] .source"));
     return {
       viewport: bounds(code),
-      offset: [code.scrollLeft, code.scrollTop],
+      top: code.scrollTop,
       line: bounds(line),
       selected: Array.from(CSS.highlights.get("selection") ?? [], String),
     };
@@ -1144,7 +1153,7 @@ export async function followNames(page) {
     await closeList.click();
     await point(page, "compute(1)", "compute", "head", page.locator(".code .row.active"));
     const end = await readingPosition(page);
-    assert.ok(end.offset[1] > 0);
+    assert.ok(end.top > 0);
     await press("w");
     await more.waitFor();
     const results = page.locator(".results");
@@ -1188,7 +1197,7 @@ export async function followNames(page) {
     await code.locator("#row-1 [data-side=head] .source").waitFor();
     const position = await point(page, "compute(1)", "compute");
     await docs.waitFor();
-    await pointBeforeScrollEvent(code, position, 0, 3);
+    await pointBeforeScrollEvent(code, position, 3);
     assert.equal(await docs.count(), 1);
     assert.equal(await docs.textContent(), "Adds 2 to <value> 🍐");
     await code.evaluate((el) => {
@@ -1285,26 +1294,36 @@ export async function followExploration(page, { repo, review }) {
   await peek("head", 3);
 }
 
+// Move the code sideways to x, as a trackpad does over the left pane, or
+// over the side that holds the given line.
+async function scrollAcross(target, x) {
+  await target.evaluate((el, x) => {
+    const at = -new DOMMatrix(getComputedStyle(el.querySelector(".ink")).transform).e;
+    const clientX = el.getBoundingClientRect().left + 1;
+    el.dispatchEvent(
+      new WheelEvent("wheel", { deltaX: x - at, clientX, bubbles: true, cancelable: true }),
+    );
+  }, x);
+  await frames(target.page());
+}
+
 // Point at the new position before the browser delivers the scroll event.
-async function pointBeforeScrollEvent(scroller, [x, y], dx, dy) {
+async function pointBeforeScrollEvent(scroller, [x, y], dy) {
   await scroller.evaluate(
-    async (el, [x, y, dx, dy]) => {
+    async (el, [x, y, dy]) => {
       const scrolled = new Promise((resolve) =>
         el.addEventListener("scroll", resolve, { once: true }),
       );
-      const left = el.scrollLeft;
       const top = el.scrollTop;
-      const moves = el.contains(document.elementFromPoint(x, y));
-      el.scrollBy(dx, dy);
-      if (el.scrollTop === top && el.scrollLeft === left) throw Error("Expected to scroll");
-      const clientX = moves ? x - (el.scrollLeft - left) : x;
-      const clientY = moves ? y - (el.scrollTop - top) : y;
+      el.scrollTop += dy;
+      if (el.scrollTop === top) throw Error("Expected to scroll");
+      const clientY = y - (el.scrollTop - top);
       document
-        .elementFromPoint(clientX, clientY)
-        .dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
+        .elementFromPoint(x, clientY)
+        .dispatchEvent(new PointerEvent("pointermove", { clientX: x, clientY, bubbles: true }));
       await scrolled;
     },
-    [x, y, dx, dy],
+    [x, y, dy],
   );
 }
 
@@ -1323,11 +1342,11 @@ async function scrollPlacement(page, review) {
     });
     const [x, y] = await point(page, "const due", "price");
     const card = await page.locator(".signature:not(.aboveSource)").elementHandle();
-    await pointBeforeScrollEvent(code, [x, y], 0, -offset);
+    await pointBeforeScrollEvent(code, [x, y], -offset);
     const compact = () =>
       card.evaluate((el) => (el.isConnected ? el.classList.contains("aboveSource") : null));
     assert.equal(await compact(), true, "the first line needs a compact card");
-    await pointBeforeScrollEvent(code, [x, y + offset], 0, offset);
+    await pointBeforeScrollEvent(code, [x, y + offset], offset);
     assert.equal(await compact(), false, "space beside the code is available again");
   } finally {
     await page.setViewportSize(original);
@@ -1423,7 +1442,6 @@ async function anchoredDocumentation(page, review) {
     assert.ok(after > before, "wrapped rows above the name were measured");
     assert.equal(await docs.count(), 1);
     assert.equal(await docs.textContent(), "Computes the fee.");
-    // A split view scrolls each long source line independently.
     await page.keyboard.press("y");
     await page.locator(".code:not(.wrap)").waitFor();
     const split = await page.locator(".code.split").count();
@@ -1433,13 +1451,6 @@ async function anchoredDocumentation(page, review) {
     const [taxX] = await point(page, "function fee", "tax");
     const position = await point(page, "function fee", "fee");
     await docs.waitFor();
-    await page.mouse.move(0, 0);
-    const other = page.locator(".code.split #row-198 [data-side=head] .source");
-    await pointBeforeScrollEvent(other, position, 29, 0);
-    assert.equal(await docs.count(), 1, "another line scrolled before pointing at fee");
-    await page.mouse.move(0, 0);
-    await pointBeforeScrollEvent(source, position, 24, 0);
-    assert.equal(await docs.count(), 1);
     // Pointer capture sends the last move to the viewer instead of the source.
     const [x, y] = await point(page, "function fee", "fee");
     await page.mouse.move(x - 2, y);
@@ -1447,8 +1458,8 @@ async function anchoredDocumentation(page, review) {
     await page.mouse.move(x - 1, y);
     await page.mouse.up();
     await docs.waitFor();
-    // Scrolling this line changes the name under the stationary pointer.
-    await source.evaluate((el, dx) => el.scrollBy(dx, 0), taxX - position[0]);
+    // Scrolling sideways changes the name under the stationary pointer.
+    await scrollAcross(source, taxX - position[0]);
     await page.locator(".signature").waitFor({ state: "hidden" });
     await page.keyboard.press("Escape"); // Clear fee so the pointer targets tax.
     await page.keyboard.press("v");
@@ -2201,6 +2212,10 @@ export async function visibleDestinations(page, review, phase, window) {
     await horizontalLists(page, false);
     await openFile(1280, 900, false, "locations.ts");
     await sideways(page, !window);
+    await openFile(1280, 400, false, "locations.ts");
+    await scrollBars(page);
+    await openFile(1280, 400, false, "wide.ts");
+    await wideLines(page);
     // Opened in a short pane, the list stays inside it.
     await open(520, 300, false);
     await placed("locations.ts", "tally(2)");
@@ -2837,19 +2852,15 @@ async function pinnedSplit(page) {
   await page.keyboard.press("Escape");
 }
 
-// The unwrapped file scrolls as one, or each split line independently.
 export async function horizontalLists(page, split) {
   const file = page.locator(".code");
   const panel = page.locator(".usagePanel");
   const line = split ? "tally(16)" : "tally(6)";
   for (const side of split ? ["head", "base"] : ["head"]) {
     const source = file.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
-    const scroller = split ? source : file;
     await source.evaluate((el) => el.scrollIntoView({ block: "center" }));
-    const start = await scroller.evaluate((el, split) => {
-      el.scrollLeft = split ? el.scrollWidth : 0;
-      return el.scrollLeft;
-    }, split);
+    const start = split ? 1000 : 0;
+    await scrollAcross(source, start);
     await page.mouse.move(10, 10);
     await frames(page);
     await point(page, line, "tally", side);
@@ -2873,14 +2884,9 @@ export async function horizontalLists(page, split) {
       else assert.ok(Math.abs(arrow.x - x) < 3, JSON.stringify({ arrow, x }));
     };
     await pointsAtName();
-    await scroller.evaluate((el, split) => {
-      el.scrollLeft = split ? 0 : 600;
-    }, split);
-    await frames(page);
+    await scrollAcross(source, split ? 0 : 600);
     assert.equal(await panel.getAttribute("data-arrow"), "", `off-screen in ${side}`);
-    await scroller.evaluate((el, x) => {
-      el.scrollLeft = x;
-    }, start);
+    await scrollAcross(source, start);
     await pointsAtName();
     await page.keyboard.press("Escape");
   }
@@ -2900,23 +2906,16 @@ async function sideways(page, measure) {
     await page.locator(split ? ".code.split" : ".code:not(.split)").waitFor();
     await file.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
-      el.scrollLeft = 0;
     });
     const source = file.locator(`[data-side=${column}] .source`).filter({ hasText: line }).first();
     await source.evaluate((el) => el.scrollIntoView({ block: "center" }));
-    const scroller = split ? source : file;
-    const scroll = async (x) => {
-      await scroller.evaluate((el, x) => {
-        el.scrollLeft = x;
-      }, x);
-      await frames(page);
-    };
+    const scroll = (x) => scrollAcross(source, x);
     const name = () => nameBox(file, line, "tally", column);
     await scroll(0);
-    const view = await scroller.boundingBox();
+    const view = await source.boundingBox();
     const original = await name();
     const start = split ? original.x - view.x - view.width + 60 : 0;
-    const end = split ? original.x - view.x - 60 : 885;
+    const end = original.x - view.x - 60;
     const aimed = async (card) => {
       const ink = await name();
       const arrow = await card.evaluate((el) => {
@@ -2947,14 +2946,14 @@ async function sideways(page, measure) {
     await scroll(start);
     await aimed(panel);
     if (measure && side === "head") {
-      const opposite = file.locator('[data-side="base"] .source').filter({ hasText: line });
-      await scrollLayouts(page, opposite, true, 4, true);
-      await scrollLayouts(page, scroller, true, 4);
+      await scrollLayouts(page, source, true, 4);
       await aimed(panel);
     }
     // A sliver at the outer edge is narrower than the arrow's corner inset.
-    await scroll(split ? original.left - view.x - view.width + 7 : original.right - view.x - 7);
-    assert.equal(await panel.getAttribute("data-arrow"), "");
+    if (split) {
+      await scroll(original.left - view.x - view.width + 7);
+      assert.equal(await panel.getAttribute("data-arrow"), "");
+    }
     await page.keyboard.press("Escape");
     const near = await name();
     if (side === "base") {
@@ -2969,22 +2968,214 @@ async function sideways(page, measure) {
         "the split divider covered the last pixel of source",
       );
     }
-    await page.mouse.move(view.x + (split ? view.width - 4 : 4), (near.top + near.bottom) / 2);
-    assert.equal(await hover.getAttribute("data-arrow"), "");
-    await page.mouse.move(10, 10);
     if (split) {
-      // At the inner edge the gutter leaves room to point at the visible letters.
-      await scroll(original.right - view.x - 10);
-      const ink = await name();
-      await page.mouse.move(view.x + 5, (ink.top + ink.bottom) / 2);
-      await aimed(hover);
+      await page.mouse.move(view.x + view.width - 4, (near.top + near.bottom) / 2);
+      assert.equal(await hover.getAttribute("data-arrow"), "");
       await page.mouse.move(10, 10);
     }
+    // At the inner edge the gutter leaves room to point at the visible letters.
+    await scroll(original.right - view.x - 10);
+    const ink = await name();
+    await page.mouse.move(view.x + 5, (ink.top + ink.bottom) / 2);
+    await aimed(hover);
+    await page.mouse.move(10, 10);
     await scroll(end);
     await point(page, line, "tally", column);
     await aimed(hover);
     await page.mouse.move(10, 10);
   }
+}
+
+// The widest line sets the range before its row is mounted. A bar moves its
+// own side alone, and a match off to the right is brought into view.
+async function scrollBars(page) {
+  const file = page.locator(".code");
+  const bars = page.locator(".panBars .panBar");
+  const thumb = () => bars.last().locator(".panThumb").boundingBox();
+  const scroll = (row) =>
+    file.evaluate((el, row) => {
+      el.scrollTop = row * parseFloat(getComputedStyle(el).lineHeight);
+    }, row);
+  const source = (text) =>
+    file.locator("[data-side=head] .source").filter({ hasText: text }).first();
+  for (const view of ["Split", "Unified", "New only"]) {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await page.locator(view === "Split" ? ".code.split" : ".code:not(.split)").waitFor();
+    await scroll(0);
+    await frames(page);
+    assert.equal(await bars.count(), view === "Split" ? 2 : 1);
+    assert.equal(await source("tally(36)").count(), 0);
+    const before = await thumb();
+    await scroll(30);
+    await source("tally(36)").waitFor();
+    await frames(page);
+    assert.deepEqual(await thumb(), before, `the bar jumped in ${view}`);
+    const y = before.y + before.height / 2;
+    await page.mouse.move(before.x + before.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(2000, y, { steps: 3 });
+    await page.mouse.up();
+    await frames(page);
+    const room = await source("tally(36)").evaluate((el) => {
+      const right = el.querySelector(".ink").getBoundingClientRect().right;
+      return el.getBoundingClientRect().right - right;
+    });
+    assert.ok(room >= 0 && room < 16, `the widest line ends ${room} px from the edge in ${view}`);
+    if (view === "Split")
+      assert.equal(await file.locator("[data-side=base] .ink[style*=transform]").count(), 0);
+    await page.keyboard.press("Control+f");
+    const find = page.getByLabel("Search in the file", { exact: true });
+    for (const text of ["tally(2)", "tally(16)"]) {
+      await find.fill(text);
+      await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+      await find.press("Enter");
+      await page.locator(".findBar").getByText("1 / 1", { exact: true }).waitFor();
+      await frames(page);
+      const name = await nameBox(file, text, "tally", "head");
+      const pane = await source(text).boundingBox();
+      assert.ok(
+        name.left >= pane.x && name.right <= pane.x + pane.width,
+        JSON.stringify({ view, text, name, pane }),
+      );
+    }
+    await find.press("Escape");
+  }
+}
+
+// The offset and range of a pane, for keys, comments, Peek and changing widths.
+export async function wideLines(page) {
+  const file = page.locator(".code");
+  const press = (key) => page.keyboard.press(key);
+  const bars = page.locator(".panBars").getByRole("scrollbar", { includeHidden: true });
+  const offset = async (bar = bars.last()) => Number(await bar.getAttribute("aria-valuenow"));
+  const source = (text, side = "head") =>
+    file.locator(`[data-side=${side}] .source`).filter({ hasText: text }).first();
+  const scroll = (x, side) => scrollAcross(source("nnn", side), x);
+  const inside = async (name, pane, what) => {
+    const box = await pane.boundingBox();
+    assert.ok(
+      name.left >= box.x && name.right <= box.x + box.width,
+      JSON.stringify({ what, name, box }),
+    );
+  };
+  // The widest line is at its end and the padding after it.
+  const ended = async (what) => {
+    const room = await source("www").evaluate((el) => {
+      const right = el.querySelector(".ink").getBoundingClientRect().right;
+      const padding = parseFloat(getComputedStyle(el).paddingRight);
+      return el.getBoundingClientRect().right - right - padding;
+    });
+    assert.ok(room > -1 && room < 16, `${what}: the widest line ends ${room} px from the edge`);
+  };
+
+  // Keys alone, from the long name at the start of the file.
+  await press("ArrowRight");
+  await frames(page);
+  assert.equal(await offset(), 40, "Right did not scroll the pane");
+  await press("ArrowLeft");
+  await frames(page);
+  assert.equal(await offset(), 0);
+
+  // A pane that is briefly wider returns to its place.
+  await scroll(1e6, "base");
+  const place = await offset(bars.first());
+  const handle = await page.getByRole("separator", { name: "Left diff width" }).boundingBox();
+  const x = handle.x + handle.width / 2;
+  await page.mouse.move(x, handle.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, handle.y + 100, { steps: 3 });
+  await frames(page);
+  assert.ok((await offset(bars.first())) < place, "the wider pane kept its offset");
+  await press("Escape");
+  await page.mouse.up();
+  await frames(page);
+  assert.equal(await offset(bars.first()), place, "cancelling the resize lost the offset");
+
+  // The marker of a comment shows the text the comment is about.
+  const far = () => nameBox(file, "far(2)", "far", "head");
+  await scroll(600);
+  const word = await far();
+  await page.mouse.dblclick(word.x, (word.top + word.bottom) / 2);
+  await press("c");
+  const field = page.locator(".blurb textarea");
+  await field.fill("About this call");
+  await field.press("Escape");
+  await scroll(0);
+  await page.locator(".threadMarks .marker.draft").click();
+  await field.waitFor();
+  await frames(page);
+  await inside(await far(), source("far(2)"), "comment");
+  await field.fill("");
+  await field.press("Escape");
+  await page.locator(".threadMarks .marker.draft").waitFor({ state: "detached" });
+
+  // Peek starts at the name, and its arrow keys stay in it.
+  await point(page, "far(2)", "far");
+  await press("v");
+  const excerpt = page.locator(".peek .excerpt");
+  await excerpt.waitFor();
+  const name = await excerpt
+    .locator("code")
+    .first()
+    .evaluate((el) => {
+      const range = document.createRange();
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (text.nextNode() && !text.currentNode.data.includes("far"));
+      const at = text.currentNode.data.indexOf("far");
+      range.setStart(text.currentNode, at);
+      range.setEnd(text.currentNode, at + 3);
+      const { left, right } = range.getBoundingClientRect();
+      return { left, right };
+    });
+  await inside(name, excerpt, "Peek");
+  const shown = await excerpt.evaluate((el) => {
+    el.tabIndex = -1;
+    el.focus();
+    return el.scrollLeft;
+  });
+  const reader = await offset();
+  await press("ArrowLeft");
+  await page.waitForFunction((x) => document.querySelector(".peek .excerpt").scrollLeft < x, shown);
+  assert.equal(await offset(), reader, "Left in Peek moved the reader");
+  await press("Escape");
+
+  // A count of removed lines further down does not change the range.
+  await page.getByRole("button", { name: "New only", exact: true }).click();
+  await page.locator(".code:not(.split) .source").first().waitFor();
+  await scroll(1e6);
+  await ended("the first line");
+  const range = () => bars.getAttribute("aria-valuemax");
+  const before = await range();
+  const count = file.locator(".removed");
+  assert.equal(await count.count(), 0);
+  await file.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await count.waitFor();
+  await frames(page);
+  assert.equal(await range(), before, "removed lines changed the range");
+  await ended("removed lines");
+  const room = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(room >= 0, `the count reaches ${-room} px over the code`);
+
+  // The bundled fonts are equally wide, but the system's need not be. A pane
+  // at its right end stays there.
+  await page.evaluate(async () => {
+    const face = [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .find((rule) => rule instanceof CSSFontFaceRule && /Commit Mono/.test(rule.cssText));
+    const sheet = new CSSStyleSheet();
+    const src = face.style.getPropertyValue("src");
+    sheet.insertRule(`@font-face { font-family: Wider; size-adjust: 110%; src: ${src}; }`);
+    document.adoptedStyleSheets.push(sheet);
+    await document.fonts.load("13px Wider");
+    document.documentElement.style.setProperty("--code-font", "Wider");
+    document.dispatchEvent(new Event("rvw-font"));
+  });
+  await frames(page);
+  await ended("a wider font");
 }
 
 async function pinSettings(page, limit, rows) {
@@ -3010,7 +3201,7 @@ async function pinSettings(page, limit, rows) {
 // Allow one layout for the resized list per frame and rounding at the ends.
 // Count layouts between consecutive scroll events. The first idle frame
 // may choose a fresh placement, so it isn't part of a scrolling frame.
-async function scrollLayouts(page, target, sideways, step, unrelated = false) {
+async function scrollLayouts(page, target, sideways, step) {
   await frames(page);
   const cdp = await page.context().newCDPSession(page);
   const events = [];
@@ -3018,33 +3209,28 @@ async function scrollLayouts(page, target, sideways, step, unrelated = false) {
   try {
     await cdp.send("Tracing.start", { categories: "devtools.timeline" });
     await target.evaluate(
-      async (el, { sideways, step, unrelated }) => {
-        const key = sideways ? "scrollLeft" : "scrollTop";
-        const start = el[key];
-        const panels = [...document.querySelectorAll(".usagePanel")];
-        let reads = 0;
-        if (unrelated) {
-          for (const panel of panels) {
-            panel.getBoundingClientRect = function () {
-              reads++;
-              return Element.prototype.getBoundingClientRect.call(this);
-            };
+      async (el, { sideways, step }) => {
+        const at = () =>
+          sideways
+            ? -new DOMMatrix(getComputedStyle(el.querySelector(".ink")).transform).e
+            : el.scrollTop;
+        const move = (by) => {
+          if (!sideways) el.scrollTop += by;
+          else {
+            const clientX = el.getBoundingClientRect().left + 1;
+            el.dispatchEvent(new WheelEvent("wheel", { deltaX: by, clientX, bubbles: true }));
           }
-        }
-        try {
-          for (let i = 1; i <= 40; i++) {
-            await new Promise(requestAnimationFrame);
-            const next = start + (20 - Math.abs(20 - i)) * step;
-            el[key] = next;
-            if (Math.abs(el[key] - next) > 1) throw Error(`Expected to scroll ${key}`);
-          }
+        };
+        const start = at();
+        for (let i = 1; i <= 40; i++) {
           await new Promise(requestAnimationFrame);
-          if (reads) throw Error(`Unrelated scroll measured ${reads} panels`);
-        } finally {
-          if (unrelated) for (const panel of panels) delete panel.getBoundingClientRect;
+          const next = start + (20 - Math.abs(20 - i)) * step;
+          move(next - at());
+          if (Math.abs(at() - next) > 1) throw Error("Expected to scroll");
         }
+        await new Promise(requestAnimationFrame);
       },
-      { sideways, step, unrelated },
+      { sideways, step },
     );
     const done = new Promise((resolve) => cdp.once("Tracing.tracingComplete", resolve));
     await cdp.send("Tracing.end");
@@ -3066,7 +3252,7 @@ async function scrollLayouts(page, target, sideways, step, unrelated = false) {
   ).length;
   // At most one layout per frame on top of the reader's own work.
   // Main with one pin measured up to 2.5 vertically and 3 horizontally.
-  const limit = unrelated ? 0 : Math.ceil((sideways ? 3 : 2.5) * 39);
+  const limit = Math.ceil((sideways ? 3 : 2.5) * 39);
   assert.ok(layouts <= limit, JSON.stringify({ sideways, step, layouts, limit }));
   await frames(page);
   return layouts;
@@ -3134,8 +3320,6 @@ async function freshLists(page, file) {
     await dragSplit(page, 155);
     await compare("narrower");
     if (rows === 30) {
-      const long = file.locator('[data-side="head"] .source').filter({ hasText: "tally(16)" });
-      await scrollLayouts(page, long, true, 4, true);
       // This time there really is a jump. Shorten the upper candidate
       // just enough to clear it instead of taking one row below the name.
       await press("Control+g");
@@ -3228,16 +3412,11 @@ async function followingLayouts(page) {
       three.vertical <= one.vertical + 3 && three.horizontal <= one.horizontal + 3,
       JSON.stringify({ one, three }),
     );
-    await file.evaluate((el) => {
-      el.scrollLeft = 420;
-    });
-    await frames(page);
+    await scrollAcross(file, 420);
     assert.ok(await panel.evaluateAll((nodes) => nodes.every((el) => !el.dataset.arrow)));
     await scroll();
     await scroll(true);
-    await file.evaluate((el) => {
-      el.scrollLeft = 0;
-    });
+    await scrollAcross(file, 0);
     // Narrowing the pane by either route leaves at least the middle
     // list docked. The outer two can point away from the other names.
     const docked = () =>
@@ -3263,8 +3442,6 @@ async function followingLayouts(page) {
     await frames(page);
     assert.ok(await docked());
     await scroll();
-    const long = file.locator('[data-side="head"] .source').filter({ hasText: "tally(16)" });
-    await scrollLayouts(page, long, true, 4, true);
     for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
     await page.keyboard.press("s");
     await page.locator(".code:not(.split)").waitFor();
@@ -3886,7 +4063,7 @@ export async function bundledReferences(page, { review, repo }, window) {
   }
 }
 
-export async function setupPins(page, review, window, path = "invoice.ts") {
+export async function setupPins(page, review, window) {
   const resize = async (width, height) => {
     if (window) await window.evaluate((w, size) => w.setContentSize(...size), [width, height]);
     else await page.setViewportSize({ width, height });
@@ -3898,9 +4075,9 @@ export async function setupPins(page, review, window, path = "invoice.ts") {
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill(path);
-  await page.locator(".finder .option").filter({ hasText: path }).first().click();
-  const file = page.locator(`.code[aria-label="${path}"]`);
+  await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
+  await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
+  const file = page.locator('.code[aria-label="invoice.ts"]');
   await file.locator(".source").first().waitFor();
   await file.focus();
   if (await page.locator(".code.split").count()) await press("s");
@@ -3916,91 +4093,6 @@ export async function setupPins(page, review, window, path = "invoice.ts") {
     await frames(page);
   }
   return { file, press, panels, pin, resize };
-}
-
-// In Split, the line that moves can hold the last jump or another pin,
-// while the list it would pass under stays on a different line.
-async function sidewaysTarget(page, review, window) {
-  const { file, press, pin, panels } = await setupPins(page, review, window, "scores.ts");
-  const line = file.locator('[data-side="head"] .source').filter({ hasText: "score(15)" });
-  const name = () => nameBox(file, "score(15)", "score", "head");
-  async function cross(jump, trace = false) {
-    await pin("score(12)", "score");
-    await page.mouse.move(8, 8);
-    await press("s");
-    await page.locator(".code.split").waitFor();
-    await page.getByRole("separator", { name: "Left diff width" }).dblclick();
-    await frames(page);
-    await line.evaluate((el) => {
-      el.scrollLeft = 340;
-    });
-    await frames(page);
-    if (jump) {
-      await panels.locator('button[aria-label*="line 16 ·"]').click();
-      await file.locator('.row.active[data-row="15"]').waitFor();
-    } else await pin("score(15)", "score");
-    await page.mouse.move(8, 8);
-    await frames(page);
-    const before = await name();
-    const box = await panels.first().boundingBox();
-    const y = (before.top + before.bottom) / 2;
-    assert.ok(
-      before.right < box.x && y > box.y && y < box.y + box.height,
-      JSON.stringify({ jump, before, box }),
-    );
-    // Small movements stay clear. A larger one crosses the list's old edge.
-    if (!window) {
-      await scrollLayouts(page, line, true, -2);
-      assert.deepEqual(await panels.first().boundingBox(), box);
-    }
-    if (trace) {
-      // Shortening the list reveals the selected row. Mounting its neighbors
-      // must not trigger a new placement during the crossing.
-      const layouts = await scrollLayouts(page, line, true, -7);
-      assert.ok(layouts <= 8, JSON.stringify({ layouts }));
-    } else {
-      await page.mouse.move(before.x, y);
-      await page.mouse.wheel(-140, 0);
-      await page.waitForFunction(
-        () =>
-          document.querySelector('.row[data-row="15"] [data-side="head"] .source').scrollLeft < 260,
-      );
-      await frames(page);
-      const after = await name();
-      assert.ok(
-        after.x > box.x && after.x < box.x + box.width,
-        JSON.stringify({ jump, after, box }),
-      );
-      assert.equal(await panels.count(), jump ? 1 : 2);
-      assert.ok(
-        await panels.evaluateAll(
-          (nodes, ink) =>
-            nodes.every((el) => {
-              const r = el.getBoundingClientRect();
-              return (
-                r.bottom <= ink.top ||
-                r.top >= ink.bottom ||
-                r.right <= ink.left ||
-                r.left >= ink.right
-              );
-            }),
-          after,
-        ),
-        JSON.stringify({ jump, after }),
-      );
-    }
-    await page.mouse.move(8, 8);
-    await press("Escape");
-    if (!jump) await press("Escape");
-    await press("s");
-    await page.locator(".code:not(.split)").waitFor();
-  }
-  await pinSettings(page, 3, 30);
-  await cross(false);
-  await cross(true);
-  if (!window) await cross(true, true);
-  await pinSettings(page, 3, 8);
-  await cross(true);
 }
 
 // All three lists can show their first use above the highest pinned name.
@@ -4045,10 +4137,6 @@ async function smallPins(page, review, window) {
         ),
       );
       await scrollLayouts(page, file, false, 2);
-      for (const side of ["head", "base"]) {
-        const other = file.locator(`.row[data-row="48"] [data-side="${side}"] .source`);
-        await scrollLayouts(page, other, true, 4, true);
-      }
     }
   }
   for (let i = 0; i < 3; i++) await press("Escape");
@@ -4222,11 +4310,11 @@ export async function pinnedLists(page, review, window) {
     await aimed();
     await file.evaluate((el) => {
       el.scrollTop = Math.max(50, el.scrollTop + 30);
-      el.scrollLeft = 75;
     });
+    await scrollAcross(file, 75);
     await aimed();
+    await scrollAcross(file, 0);
     await file.evaluate((el, top) => {
-      el.scrollLeft = 0;
       el.scrollTop = top;
     }, offset);
     await aimed();
@@ -4462,7 +4550,6 @@ export async function pinnedLists(page, review, window) {
     await press("Escape");
     await press("Escape");
     await smallPins(page, review, window);
-    await sidewaysTarget(page, review, window);
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }

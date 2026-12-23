@@ -167,7 +167,7 @@ export async function browserComments(page, { agent, review, path, common, remov
   const boundary = (line, offset) =>
     line.evaluate((node, offset) => {
       const range = document.createRange();
-      range.setStart(node.firstChild, offset);
+      range.setStart((node.querySelector(".ink") ?? node).firstChild, offset);
       range.collapse(true);
       const box = range.getBoundingClientRect();
       return [box.left + 0.5, box.top + box.height / 2];

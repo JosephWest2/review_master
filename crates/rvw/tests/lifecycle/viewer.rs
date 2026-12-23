@@ -330,6 +330,7 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     for (path, row) in [("first", 0), ("last", 1)] {
         let page = page(path, &[], json!({}));
         assert_eq!(page["marks"]["changes"], json!([[row, row]]));
+        assert_eq!(page["marks"]["sign"], 2);
     }
     // Other layouts have no runs to open.
     let unified = page("runs", &[20], json!({"layout":"unified"}));
@@ -340,6 +341,14 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     let middle = page("runs", &[20], json!({}));
     assert_eq!(middle["total"], 43);
     assert_eq!(middle["removed"], json!([[23, 25]]));
+    // Only open old lines count for the width of the file.
+    let widths = |page: &Value| page["marks"]["columns"].clone();
+    assert_eq!(widths(&folded), json!({"base":0,"head":7}));
+    assert_eq!(widths(&middle), json!({"base":8,"head":7}));
+    assert_eq!(
+        [&folded, &middle].map(|p| p["marks"]["sign"].clone()),
+        [2, 2]
+    );
     assert_eq!(
         removed(&middle),
         [
@@ -482,7 +491,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(first["total"], 20002);
     assert_eq!(
         first["marks"],
-        json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]]})
+        json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]],"columns":{"base":9,"head":9},"sign":0})
     );
     request.as_object_mut().unwrap().remove("offset");
     for (layout, head_offset, total) in [("unified", 17770, 9), ("split", 17769, 8)] {

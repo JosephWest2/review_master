@@ -22,9 +22,8 @@ function group() {
     }
   >();
   let frame = 0;
-  const batch = { pins, place, schedule, scrolling: false, jumpOnly: false };
+  const batch = { pins, place, schedule, scrolling: false };
   function place(rows?: MutationRecord[]) {
-    batch.jumpOnly = false;
     // Docking can reveal a different set of rows. Join its pending frame.
     if (!rows || !frame) flush();
   }
@@ -43,19 +42,6 @@ function group() {
     for (const apply of changes) apply();
   }
   function schedule(event?: Event) {
-    let jump = false;
-    const target = event?.target;
-    if (target instanceof HTMLElement && target !== event?.currentTarget) {
-      const cell = target.closest<HTMLElement>("[data-side]");
-      const line = Number(cell?.querySelector(".number")?.textContent);
-      const side = cell?.dataset.side;
-      const moves = (at?: Source) => at?.line === line && at.side === side;
-      const entries = [...pins.values()];
-      jump = !entries.some((p) => moves(p.source));
-      if (jump && !entries.some((p) => moves(p.destination()))) return;
-    }
-    // A simultaneous pane scroll or resize still needs the whole group.
-    batch.jumpOnly = jump && (!frame || batch.jumpOnly);
     if (event) batch.scrolling = true;
     if (!frame) frame = requestAnimationFrame(flush);
   }
@@ -430,11 +416,6 @@ export function placeNavigation(
     others = rest;
     if (!source || !panel.isConnected) return () => {};
     ink = code.clientHeight ? spot() : undefined;
-    if (
-      batch.jumpOnly &&
-      (!ink || !overlaps(panel.getBoundingClientRect(), ink))
-    )
-      return () => {};
     const pane = paneOf(code, source.side);
     if (excerpt?.isConnected) {
       // Peek spans both columns. Use the space above it for the list.
@@ -527,39 +508,12 @@ export function placeNavigation(
     }
   };
 
-  // In an unwrapped comparison each side scrolls horizontally on its own.
-  // Bring the destination into view there.
-  const inView = () => {
-    const v = viewer();
-    const target = v?.target();
-    let ink = v?.destinationRect();
-    if (!v || !target) return;
-    if (ink && !code.classList.contains("wrap")) {
-      const scroller = code.classList.contains("split")
-        ? code.querySelector<HTMLElement>(
-            `.row.active [data-side=${target.side}] .source`,
-          )
-        : code;
-      const view = scroller?.getBoundingClientRect();
-      if (
-        scroller &&
-        view &&
-        (ink.left < view.left || ink.right > view.right)
-      ) {
-        scroller.scrollLeft +=
-          ink.left - view.left - Math.max(0, (view.width - ink.width) / 3);
-        ink = v.destinationRect();
-      }
-    }
-    return ink;
-  };
   // A cursor move, Find match or opened result is a new destination. The
   // list moves off it.
   const moved = (jump: boolean) => {
     queueMicrotask(() => {
       if (closed) return;
-      if (jump) inView();
-      else kept = undefined;
+      if (!jump) kept = undefined;
       going ||= jump;
       place();
     });

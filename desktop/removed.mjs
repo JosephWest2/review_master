@@ -28,6 +28,8 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   put("long.js", [...some("keep", 1, 380), ...some("old", 1, 10), ...some("keep", 381, 600)]);
   put("tail.js", [...some("keep", 1, 200), ...some("cut", 1, 20)]);
   put("only.js", [...some("cut", 1, 2), "keep();", ...some("cut", 3, 3)]);
+  const wide = `const wide1 = "${"wide ".repeat(90)}";`;
+  put("wide.js", [...some("keep", 1, 3), wide, ...some("keep", 4, 60)]);
   git("-C", dir, "init", "-q", "-b", "main");
   git("-C", dir, "add", ".");
   git("-C", dir, "commit", "-qm", "Before");
@@ -36,6 +38,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   put("long.js", some("keep", 1, 600));
   put("tail.js", some("keep", 1, 200));
   put("only.js", ["keep();"]);
+  put("wide.js", some("keep", 1, 60));
   const review = agent("submit", {
     repo: dir,
     head: "WORKTREE",
@@ -430,6 +433,34 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await click();
   await gone("cut1");
   assert.equal(await row("cut3").count(), 0);
+
+  // The code moves sideways as far as an open line needs, and no further.
+  await page.locator('.file[data-path="wide.js"]').click();
+  await shown("keep1");
+  if (await code.evaluate((el) => el.classList.contains("wrap"))) await press("y");
+  const reach = (test) =>
+    page.waitForFunction(
+      `(() => { const max = Number(document.querySelector(".panBar").ariaValueMax); return ${test}; })()`,
+    );
+  await page.locator(".code:not(.wrap)").waitFor();
+  await reach("max === 0");
+  await mark(1).click();
+  await shown("wide1");
+  await reach("max > 0");
+  await row("wide1").hover();
+  await page.mouse.wheel(1e5, 0);
+  await page.waitForFunction(() => {
+    const source = [...document.querySelectorAll(".code .base .source")].find((el) =>
+      el.textContent.includes("wide1"),
+    );
+    const { right } = source.getBoundingClientRect();
+    const end = source.querySelector(".ink").getBoundingClientRect().right;
+    const room = right - end - parseFloat(getComputedStyle(source).paddingRight);
+    return room > -1 && room < 16;
+  });
+  await press("Shift+U");
+  await gone("wide1");
+  await reach("max === 0");
 
   // An old line of a deleted file is not carried to another old file.
   put("gone.js", some("cut", 1, 60));

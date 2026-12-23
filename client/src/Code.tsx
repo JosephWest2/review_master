@@ -452,6 +452,7 @@ export function Code(props: {
         </Show>
         <div class="canvas" hidden={!visible()}>
           <div
+            id="source"
             class="code"
             role="listbox"
             aria-label="Source"

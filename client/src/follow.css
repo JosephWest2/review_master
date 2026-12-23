@@ -270,10 +270,34 @@
   tab-size: 4;
   padding-block: 0.5rem;
 }
+/* Keep the bar in sight where the system would hide it. */
+@supports selector(::-webkit-scrollbar) {
+  .excerpt {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .excerpt::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+  .excerpt::-webkit-scrollbar-thumb {
+    background: var(--thumb);
+    border-radius: 5px;
+  }
+}
+/* Long lines move under their numbers. */
+.excerpt div {
+  width: max-content;
+  min-width: 100%;
+  background: var(--panel);
+}
 .excerpt div:first-child {
   background: var(--highlight);
 }
 .excerpt div > span {
+  position: sticky;
+  left: 0;
+  background: inherit;
   display: inline-block;
   text-align: right;
   min-width: 5rem;

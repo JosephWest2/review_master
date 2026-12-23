@@ -1,18 +1,49 @@
-/* Electron supplies the unobstructed rectangle, in CSS pixels at the current zoom. */
+/* On macOS Electron supplies the unobstructed rectangle, in CSS pixels at the
+   current zoom. Elsewhere the desktop shell draws the buttons, and sets their
+   number and least height. */
 .window-controls {
-  --controls-height: env(titlebar-area-height, 0px);
-  --controls-left: env(titlebar-area-x, 0px);
-  --controls-right: max(
-    0px,
-    100vw -
-    var(--controls-left) -
-    env(titlebar-area-width, 100vw)
+  --button-width: 3.1rem;
+  --controls-height: env(
+    titlebar-area-height,
+    max(var(--bar-height), var(--buttons-height, 0px))
+  );
+  --controls-left: calc(
+    env(titlebar-area-x, 0px) +
+    var(--buttons-left, 0) *
+    var(--button-width)
+  );
+  --controls-right: calc(
+    max(
+      0px,
+      100vw -
+      env(titlebar-area-x, 0px) -
+      env(titlebar-area-width, 100vw)
+    ) +
+    var(--buttons-right, 0) *
+    var(--button-width)
   );
   --header-height: max(var(--bar-height), var(--controls-height));
 }
 .window-controls .app {
   grid-template-rows: var(--header-height) minmax(0, 1fr) 2rem;
   background: linear-gradient(var(--panel) var(--header-height), transparent 0);
+}
+.windowButtons {
+  height: var(--controls-height);
+  color: var(--muted);
+  app-region: no-drag;
+}
+/* The dialog's backdrop dims the bar behind the buttons. */
+dialog .windowButtons {
+  color: var(--ink);
+}
+.windowButtons button {
+  width: var(--button-width);
+  padding: 0;
+}
+.windowButtons .close:hover {
+  background: var(--red);
+  color: var(--paper);
 }
 /* Keep even a horizontally scrolling header inside the safe area. */
 .window-controls .top {
@@ -90,6 +121,9 @@
   .window-controls .launcher {
     grid-template-rows: max(4.9rem, var(--controls-height)) minmax(0, 1fr);
   }
+  :root:has(> body > #root > .app > .launcher) .windowButtons {
+    height: max(4.9rem, var(--controls-height));
+  }
 }
 @media (max-width: 42rem) {
   .window-controls .launcher header {
@@ -123,6 +157,9 @@
   }
 }
 @media (max-width: 34rem) {
+  .window-controls {
+    --button-width: 2.5rem;
+  }
   .window-controls .top {
     --bar-inset: 0.35rem;
   }

@@ -118,8 +118,11 @@ export function paintRow(
       if (open) sign.title = "Click to fold the removed lines (Shift+U)";
       sign.append(mark);
     }
+    // The pane moves the ink sideways. The box around it stays and clips it.
     const source = element("code", "source");
-    highlight(source, c.text, c.tokens, c.words);
+    const ink = element("span", "ink");
+    highlight(ink, c.text, c.tokens, c.words);
+    source.append(ink);
     box.append(sign, source);
     labels.push(
       `${side} line ${c.line}${changed ? (side === "head" ? ", added" : ", removed") : ""}, ${c.text || "blank"}`,
@@ -175,6 +178,14 @@ export class Heights {
   }
 }
 
+export function wheelPixels(e: WheelEvent, host: HTMLElement) {
+  return e.deltaMode === WheelEvent.DOM_DELTA_LINE
+    ? parseFloat(getComputedStyle(host).lineHeight)
+    : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+      ? host.clientHeight
+      : 1;
+}
+
 export function strip(
   root: HTMLElement,
   host: HTMLElement,
@@ -223,7 +234,7 @@ export function strip(
     bars(marks.head, amberLeft, amberWidth, "head");
   }
   // Keep the marks at their file positions. The thumb follows the actual
-  // scroll range, including measured wraps and a horizontal scrollbar.
+  // scroll range, including measured wraps.
   function geometry() {
     const height = root.clientHeight;
     const visible = host.clientHeight;
@@ -250,7 +261,7 @@ export function strip(
   let moved = false;
   let bottom = false;
   function atEnd() {
-    // Loading the final rows can add wraps or a horizontal scrollbar.
+    // Loading the final rows can add wraps or a sideways scroll bar.
     // Follow that edge until the reader actually scrolls away from it.
     if (bottom && host.scrollTop + host.clientHeight < host.scrollHeight - 1)
       bottom = false;
@@ -343,13 +354,7 @@ export function strip(
     "wheel",
     (e) => {
       if (e.ctrlKey || !e.deltaY) return;
-      const unit =
-        e.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? parseFloat(getComputedStyle(host).lineHeight)
-          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? host.clientHeight
-            : 1;
-      host.scrollTop += e.deltaY * unit;
+      host.scrollTop += e.deltaY * wheelPixels(e, host);
       e.preventDefault();
     },
     { signal, passive: false },

@@ -28,6 +28,10 @@ export interface Marks {
   changes: Interval[];
   head: Interval[];
   base: Interval[];
+  // The widest line of each side, in columns.
+  columns: Record<Side, number>;
+  // The longest sign that counts removed lines, in characters.
+  sign: number;
 }
 // A run of removed lines in New only, named by the new line before it.
 // Its lines are, or would be, the rows from `row` on.
