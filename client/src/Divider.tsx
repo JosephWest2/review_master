@@ -2,8 +2,11 @@ import { createSignal, onCleanup } from "solid-js";
 import { request } from "./api";
 
 function size(key: string, initial: number, min: number, max: number) {
-  const [value, set] = createSignal(initial);
-  return { key, value, set, initial, min, max };
+  const [saved, set] = createSignal(initial);
+  // A notice for another pane can reload all saved sizes during a drag.
+  const [preview, show] = createSignal<number>();
+  const value = () => preview() ?? saved();
+  return { key, value, set, show, initial, min, max };
 }
 
 export const panelWidth = size("viewer.panel_width", 0, 200, 2000);
@@ -80,7 +83,7 @@ export function Divider(props: {
     window.removeEventListener("keydown", cancelOnEscape, true);
     if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
     if (commit && next !== undefined) save(next, original);
-    else pane.set(original);
+    pane.show();
     requestAnimationFrame(() => {
       if (!drag) delete handle.dataset.dragging;
     });
@@ -177,7 +180,7 @@ export function Divider(props: {
         drag.next = move(drag, coordinate(e) - drag.start);
         frame ||= requestAnimationFrame(() => {
           frame = 0;
-          if (drag) pane.set(drag.next ?? drag.original);
+          if (drag) pane.show(drag.next ?? drag.original);
         });
       }}
       onPointerUp={(e) => {
