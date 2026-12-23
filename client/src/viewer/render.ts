@@ -6,6 +6,7 @@ import { hover } from "./hover";
 import { type Marker, markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { visibleInk } from "./popover";
+import { removedMarks } from "./removed";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
@@ -62,6 +63,12 @@ interface Options {
   beginJump: () => () => void;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
+  // Open these runs of removed lines in New only, or fold them if all are
+  // open, at the place found in the new rows.
+  expand: (
+    runs: number[],
+    place: (next: Rows) => Promise<Position | undefined>,
+  ) => void;
 }
 export function renderCode(
   host: HTMLElement,
@@ -182,6 +189,7 @@ export function renderCode(
     options.fail,
     signal,
   );
+  const onMark = removedMarks(host, rows, toggleRemoved, signal);
   // The result supplies its full span. The file's links can arrive after
   // the first paint, so place the panel using the text already on screen.
   let destination = restored && {
@@ -587,6 +595,59 @@ export function renderCode(
     } else host.removeAttribute("aria-activedescendant");
     markName();
   }
+  // Show or fold the removed lines counted on this row. They open below
+  // the rule, so the rule and the code above it stay in place.
+  function toggleRemoved(row: number) {
+    const runs = rows.runs(row);
+    const [first] = runs;
+    if (!first) return;
+    const keys = runs.map((r) => r.after);
+    options.expand(keys, async (next) => {
+      // Earlier clicks can have moved the run in the new layout.
+      const { after } = first;
+      const above = after ? await next.locate("head", after) : -1;
+      if (above === undefined) return;
+      const at = Math.min(above + 1, (next.page?.total ?? 0) - 1);
+      const old = first.row + at - above - 1;
+      // Folding a run from inside it can remove every row on screen. The
+      // line after the run then replaces the one it was folded from.
+      const top = host.scrollTop;
+      const inside = first.row < heights.row(top);
+      let offset = top - heights.top(inside ? row : old);
+      // At the bottom of the screen the lines would open out of sight.
+      // Bring them up as far as a jump would.
+      const count = runs.reduce((sum, r) => sum + r.count, 0);
+      const room = host.clientHeight + offset;
+      if (
+        next.input.expanded?.includes(after) &&
+        room < Math.min(count, 3) * heights.line
+      )
+        offset = -host.clientHeight * 0.25;
+      // Load the new screen first, so the old one is replaced at once.
+      // The end of the file can keep the first line from going that high.
+      const screen = host.clientHeight / heights.line;
+      const start = Math.floor(
+        Math.min(at + offset / heights.line, (next.page?.total ?? 0) - screen),
+      );
+      await next.ensure(Math.min(at, start - 10), start + screen + 14);
+      const data = next.data.get(at);
+      const cell = data?.head ?? data?.base;
+      const here = position();
+      if (!data || !cell || !here) return;
+      const { line } = cell;
+      const side = data.head ? "head" : "base";
+      const headLine = data.head?.line ?? data.head_anchor;
+      return {
+        ...here,
+        side,
+        line,
+        offset,
+        headAnchor: headLine,
+        headOffset: offset,
+        active: { side, line, column: 1, offset, headLine },
+      };
+    });
+  }
   function load(first: number, end: number) {
     fetching = rows.ensure(first, end);
     fetching.then(
@@ -734,7 +795,8 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, total, rowLayout, options.range);
+        const open = rows.runs(i).every((r) => r.open);
+        node = paintRow(row, i, total, rowLayout, options.range, open);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -1195,6 +1257,8 @@ export function renderCode(
     (e) => {
       if (!inCode(e.target)) return;
       covered = false;
+      // The click toggles the lines, without selecting a name beside it.
+      if (onMark(e)) return;
       if (e.shiftKey && selection?.pendingSide) return;
       const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
       if (!beginCodePress(e)) return;
@@ -1437,6 +1501,12 @@ export function renderCode(
           selectLines({ row: 0, side, column: 1 }, total - 1);
           shade(rows, lines, selection);
         },
+      },
+      {
+        name: "Show or fold removed lines",
+        key: "Shift-u",
+        enabled: visible(active) && rows.runs(active).length > 0,
+        run: () => toggleRemoved(active),
       },
       {
         name: "Copy selection",

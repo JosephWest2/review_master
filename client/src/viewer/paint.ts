@@ -60,6 +60,7 @@ export function paintRow(
   total: number,
   layout: "unified" | "split" | "single",
   current?: Place["range"],
+  open = false,
 ) {
   const line = element("div", "row");
   line.id = `row-${index}`;
@@ -88,12 +89,14 @@ export function paintRow(
       element("span", "number", value ? String(value.line) : "");
     if (layout === "unified") box.append(number(row.base), number(row.head));
     else box.append(number(c));
+    const removed = row.removed_before || row.removed_after;
+    // On an open removed line the count carries the sign.
     const sign = element(
       "span",
       "sign",
-      changed ? (side === "head" ? "+" : "−") : "",
+      changed ? (side === "head" ? "+" : removed ? "" : "−") : "",
     );
-    if (row.removed_before || row.removed_after) {
+    if (removed) {
       const count = (row.removed_before ?? 0) + (row.removed_after ?? 0);
       const mark = element("span", "removed", "−" + count);
       if (row.removed_before) mark.classList.add("before");
@@ -104,13 +107,15 @@ export function paintRow(
           : row.removed_before
             ? "before"
             : "after";
-      mark.title =
+      const label =
         count +
         (count === 1 ? " line" : " lines") +
         " removed " +
-        where +
-        " this line";
-      labels.push(mark.title);
+        (side === "base"
+          ? "here, shown"
+          : `${where} this line${open ? ", shown" : ""}`);
+      labels.push(`${label}, Shift+U to ${open ? "fold" : "show"}`);
+      if (open) sign.title = "Click to fold the removed lines (Shift+U)";
       sign.append(mark);
     }
     // The pane moves the ink sideways. The box around it stays and clips it.

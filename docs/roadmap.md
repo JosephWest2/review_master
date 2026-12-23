@@ -26,7 +26,6 @@ Wanted, design not settled:
 - Suggested changes in comments: a comment carries a replacement for its lines, and the agent
   applies it.
 - Rebindable keys.
-- A searchable settings page.
 - Rules for notifications.
 - Starting the daemon from a service manager.
 - Signed installers and automatic updates.

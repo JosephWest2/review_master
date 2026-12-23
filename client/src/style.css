@@ -772,6 +772,9 @@ main {
   margin: 2rem;
   color: var(--muted);
 }
+.removedAll {
+  margin-left: 0.7rem;
+}
 .divider {
   margin: 0;
   border: 0;
@@ -939,6 +942,12 @@ main {
 .split .sign {
   max-width: 18%;
 }
+.sign:has(.removed) {
+  cursor: pointer;
+}
+.sign:has(.removed):hover {
+  background: color-mix(in srgb, var(--deleted, var(--red)) 25%, transparent);
+}
 .sign .removed {
   white-space: nowrap;
   color: var(--deleted, var(--red));
@@ -951,14 +960,26 @@ main {
   position: absolute;
   inset-inline: 0;
   height: 2px;
-  background: var(--deleted, var(--red));
-  pointer-events: none;
+  background: var(--deleted, var(--red)) padding-box;
+  border: 0 solid transparent;
 }
+/* The rule takes the pointer in the space between two lines of text. The
+   last row has nothing below it, where more height would add scrolling. */
 .removed.before::before {
-  top: 0;
+  top: -3px;
+  border-block-width: 3px 2px;
 }
 .removed.after::after {
   bottom: 0;
+  border-top-width: 4px;
+}
+.sign:hover .removed::before {
+  height: 4px;
+  border-block-width: 2px 1px;
+}
+.sign:hover .removed::after {
+  height: 4px;
+  border-top-width: 2px;
 }
 :root[data-diff-signs="off"] .sign {
   color: transparent;
@@ -1327,32 +1348,75 @@ dialog {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
-.appearance .flex {
-  flex-wrap: wrap;
-  gap: 0.5rem;
+.reviewSettings {
+  width: min(51rem, 95vw);
 }
-.appearance .flex h2 {
+.settings .flex {
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+.settings .flex h2 {
   margin: 0;
 }
-.appearance .btn {
+.settingsBar {
+  margin-bottom: 1rem;
+}
+:where(.settings) .flex input:where(:not([type="color"])) {
+  flex: 1 1 12rem;
+}
+.setting {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.4rem 1rem;
+  align-items: center;
+  padding-block: 0.85rem;
+  border-bottom: 1px solid var(--line);
+}
+.setting > .flex,
+.setting :where(textarea),
+.settingList {
+  grid-column: 1 / -1;
+}
+.settingList {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+}
+.setting .btn {
+  height: 2rem;
+  padding-inline: 0.6rem;
+}
+.setting > legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.setting > div[id] {
+  color: var(--subtle);
+  font-size: 0.98rem;
+}
+.setting .modified {
+  color: var(--blue);
   font-size: 0.92rem;
 }
-.appearanceFields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
-  gap: 0.85rem 1rem;
-  margin: 1rem 0;
+.setting input[type="number"] {
+  width: 11rem;
 }
-.appearanceFields label {
-  display: grid;
-  min-width: 0;
-  gap: 0.35rem;
+.settings :where(section) > .flex {
+  margin-block: 1rem;
 }
-.diffSettings {
-  display: grid;
-  min-width: 0;
-  gap: 0.7rem;
-  border: 1px solid var(--edge);
+@media (min-height: 32rem) {
+  .diffSettings {
+    position: sticky;
+    top: -1.3rem;
+    z-index: 1;
+  }
+  .reviewSettings .contents {
+    scroll-padding-top: 5rem;
+  }
 }
 .diffSettings code {
   display: block;
@@ -1361,6 +1425,7 @@ dialog {
   flex-wrap: nowrap;
 }
 .colorField {
+  width: min(19rem, 100%);
   min-width: 0;
   display: grid;
   gap: 0.35rem;
@@ -1371,10 +1436,10 @@ dialog {
   padding: 2px;
   cursor: pointer;
 }
-.colorField input:where(:not([type])),
-.appearanceFields select {
-  width: 100%;
-  max-width: none;
+@media (max-width: 38rem) {
+  .setting {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .appearancePreview {
   background: var(--paper);
@@ -1384,13 +1449,6 @@ dialog {
   margin: 0;
   font-size: 0.98rem;
   line-height: 1.56rem;
-}
-.appearance .appearanceToggle {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0 0 0.9rem;
-  cursor: pointer;
 }
 .reviewPolicy {
   margin-top: 1.6rem;

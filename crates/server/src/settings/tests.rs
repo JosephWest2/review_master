@@ -287,6 +287,36 @@ async fn write_only_replacement_undo_and_address_binding() {
     );
     vault.unavailable.store(false, Ordering::Relaxed);
     call(Action::Change, key("secret-three")).await.unwrap();
+    // Bulk resets are built from the public rows, including after a save.
+    call(
+        Action::Change,
+        json!({"changes":[
+            {"key":"assistant.provider","value":"local"},
+            {"key":"assistant.model","value":"small"}
+        ]}),
+    )
+    .await
+    .unwrap();
+    let rows = call(Action::Find, json!({"modified":true})).await.unwrap();
+    let batch = rows["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| !s["control"].is_null() && s["separate_reset"].is_null())
+        .map(|s| json!({"key":s["key"]}))
+        .collect::<Vec<_>>();
+    call(Action::Change, json!({"changes":batch}))
+        .await
+        .unwrap();
+    assert_eq!(manager.snapshot().text("assistant.provider"), "local");
+    call(Action::Undo, json!({})).await.unwrap();
+    assert!(vault.credential.lock().unwrap().is_some());
+    call(Action::Unset, json!({"setting":ADDRESS}))
+        .await
+        .unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert!(vault.credential.lock().unwrap().is_none());
+    call(Action::Change, key("secret-four")).await.unwrap();
     call(Action::Change, address("https://other.invalid"))
         .await
         .unwrap();
@@ -301,6 +331,12 @@ fn diff_colors_and_strengths() {
         let field = |suffix: &str| &REGISTRY[&format!("viewer.{side}_{suffix}")];
         for suffix in ["color", "highlight_color", "underline"] {
             let d = field(suffix);
+            assert_eq!(d.control, Some("color"));
+            if suffix == "color" {
+                assert!(d.accepted["follows"].is_null());
+            } else {
+                assert_eq!(d.accepted["follows"], field("color").key);
+            }
             for valid in [
                 "Red",
                 "Green",
@@ -362,6 +398,24 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
     let keys =
         json!({"keys": ["viewer.code_font", "viewer.color_scheme", "viewer.code_ligatures"]});
     let original = call(Action::Find, keys.clone()).await.unwrap();
+    let startup = call(Action::Find, json!({"query":"appearance"}))
+        .await
+        .unwrap();
+    for key in [
+        "viewer.panel_width",
+        "viewer.list_height",
+        "viewer.split_width",
+        "viewer.diff_signs",
+        "viewer.code_ligatures",
+    ] {
+        assert!(
+            startup["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["key"] == key)
+        );
+    }
     for (key, default) in [
         ("viewer.code_font", json!("Commit Mono")),
         ("viewer.color_scheme", json!("One Dark")),
@@ -399,7 +453,20 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
     call(Action::Undo, json!({"id":changed["id"]}))
         .await
         .unwrap();
-    assert_eq!(call(Action::Find, keys).await.unwrap(), original);
+    let restored = call(Action::Find, keys).await.unwrap();
+    for (i, row) in restored["settings"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["value"], original["settings"][i]["value"]);
+        assert_ne!(row["revision"], changed["id"]);
+    }
+    let stale = json!({"changes":[
+        {"key":"viewer.code_font","value":"Fira Code"},
+        {"key":"viewer.color_scheme","value":"Nord","if_revision":changed["id"]}
+    ]});
+    assert!(matches!(
+        call(Action::Change, stale).await,
+        Err(Error::SettingsConflict(_))
+    ));
+    assert_eq!(manager.snapshot().text("viewer.code_font"), "Commit Mono");
 }
 
 #[test]
@@ -1718,4 +1785,157 @@ async fn check_section_replacement(m: &Arc<Manager>, source: &str, prefix: &str,
         call(Action::Undo, json!({"id":redo["id"]})).await.unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
     }
+}
+
+#[tokio::test]
+async fn window_edits_and_file_rejections_share_the_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |a, input| m.execute(a, "browser:1".into(), None, input);
+    let cases = [
+        ("review.require_read", "switch", json!(true), json!(1)),
+        ("viewer.usage_rows", "number", json!(12), json!(31)),
+        (
+            "viewer.default_layout",
+            "choice",
+            json!("split"),
+            json!("other"),
+        ),
+        (BRANCH, "text", json!("dev"), json!("a..b")),
+        (
+            "viewer.added_highlight_color",
+            "color",
+            json!("coral"),
+            json!("var(--blue)"),
+        ),
+        (PATHS, "list", json!(["src"]), json!(["../src"])),
+        (RUBRIC, "json", json!({"tip":"Hello"}), json!({"tip":1})),
+        (
+            "future.shortcuts",
+            "json",
+            json!({"jump":"Ctrl+K"}),
+            json!(["Ctrl+K"]),
+        ),
+    ];
+    let schema = call(Action::Schema, json!({})).await.unwrap();
+    for key in [
+        SECRET,
+        "viewer.panel_width",
+        "viewer.list_height",
+        "viewer.split_width",
+    ] {
+        assert!(
+            schema["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["key"] == key && s["control"].is_null())
+        );
+    }
+    let changes = cases
+        .iter()
+        .map(|(key, _, value, _)| json!({"key":key,"value":value}))
+        .collect::<Vec<_>>();
+    call(Action::Change, json!({"changes":changes}))
+        .await
+        .unwrap();
+    let modified = call(Action::Find, json!({"modified":true})).await.unwrap();
+    for (key, control, value, invalid) in cases {
+        let row = modified["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap();
+        assert_eq!(row["control"], control);
+        assert_eq!(row["value"], value);
+        assert_eq!(row["modified"], true);
+        assert!(
+            call(
+                Action::Change,
+                json!({"changes":[{"key":key,"value":invalid}]})
+            )
+            .await
+            .is_err()
+        );
+        call(Action::Unset, json!({"setting":key})).await.unwrap();
+        let reset = call(Action::Find, json!({"keys":[key]})).await.unwrap();
+        assert_eq!(reset["settings"][0]["value"], row["default"]);
+        assert_eq!(reset["settings"][0]["modified"], false);
+    }
+    let file = dir.path().join("config.toml");
+    std::fs::write(
+        &file,
+        r#"
+        review.require_read = 1
+        options.default.blocking = "does-not-exist"
+        [viewer]
+        aaa = 1
+        usage_rows = 99
+        code_font = "not a font"
+        [repo."/example".review]
+        require_read = 2
+    "#,
+    )
+    .unwrap();
+    let rows = call(Action::Find, json!({"keys":["review.require_read"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows["settings"][0]["rejected"],
+        json!([{"scope":"","value":1},{"scope":"/example","value":2}])
+    );
+    let rows = call(
+        Action::Find,
+        json!({"query":"appearance TYPEFACE code font"}),
+    )
+    .await
+    .unwrap();
+    let font = &rows["settings"][0];
+    assert_eq!(font["rejected"][0]["value"], "not a font");
+    assert_eq!(font["value"], font["default"]);
+    assert!(
+        font["accepted"]
+            .as_array()
+            .unwrap()
+            .contains(&font["default"])
+    );
+    let rows = call(Action::Find, json!({"keys":["options.default.blocking"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows["settings"][0]["rejected"][0]["value"],
+        "does-not-exist"
+    );
+    let rows = call(Action::Find, json!({"keys":["viewer.usage_rows"]}))
+        .await
+        .unwrap();
+    assert_eq!(rows["settings"][0]["rejected"][0]["value"], 99);
+    assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
+    // An invalid user-defined set has no previous row in the registry.
+    std::fs::write(&file, "options.sets.trial = { bad = 42 }").unwrap();
+    let rows = call(Action::Find, json!({"query":"trial"})).await.unwrap();
+    let custom = &rows["settings"][0];
+    assert_eq!(custom["rejected"][0]["value"], json!({"bad":42}));
+    assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
+    assert!(rows["file_error"].is_string());
+    std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
+    let rows = call(Action::Find, json!({})).await.unwrap();
+    assert!(rows["file_error"].is_string());
+    assert!(!rows.to_string().contains("hidden-value"));
+    assert!(
+        rows["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("rejected").is_none())
+    );
+}
+
+#[test]
+fn a_new_list_does_not_inherit_path_restrictions() {
+    let mut list = REGISTRY[PATHS].clone();
+    list.key = "shortcuts.search".into();
+    list.check(&json!(["/", "Ctrl+K"])).unwrap();
+    assert!(list.check(&json!(["/", 1])).is_err());
 }

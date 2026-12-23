@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
+import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
@@ -66,6 +67,262 @@ async function diffViews(page) {
   await pressed("Split");
 }
 
+// A future daemon can add a setting without this client knowing its key.
+async function generatedSettings(page) {
+  const declarations = [
+    ["switch", false, true, [true, false]],
+    ["choice", "First", "Second", ["First", "Second"]],
+    ["number", 5, 7, { minimum: 3, maximum: 9 }],
+    ["text", "", "g?", "text"],
+    ["list", [], ["a b"], "strings"],
+    ["json", {}, { hello: "world" }, "object"],
+    [
+      "color",
+      "#101010",
+      "#abcdef",
+      { color: "CSS color", choices: [], palette: [], follows: null, transparent: null },
+    ],
+  ];
+  const settings = declarations.map(([control, value, , accepted], i) => ({
+    key: `future.${i}`,
+    group: i === 3 ? "Other" : "Examples",
+    control,
+    value,
+    accepted,
+    default: value,
+    layer: "default",
+    modified: false,
+    label: `Example ${i}`,
+    unit: "px",
+    description: "Special behaviour",
+    aliases: "unfamiliar",
+  }));
+  settings[6].color_hex = "#101010ff";
+  settings[2].rejected = [{ scope: "", value: 999 }];
+  settings[1].separate_reset = "Keeps the connection.";
+  const extra = Array.from({ length: 300 }, (_, i) => ({
+    ...settings[0],
+    key: `extra.${i}`,
+    label: `Extra ${i}`,
+    group: "More",
+    aliases: "",
+  }));
+  extra[0].control = null;
+  extra[0].layer = "user";
+  const find = "**/owner/find_settings";
+  const change = "**/owner/change_settings";
+  const read = (route) =>
+    Object.keys(route.request().postDataJSON()).length
+      ? route.continue()
+      : route.fulfill({ json: { settings: [...settings, ...extra] } });
+  let refuse = false;
+  const write = (route) => {
+    if (refuse) return route.fulfill({ status: 400, json: { error: { message: "Refused" } } });
+    for (const { key, value } of route.request().postDataJSON().changes) {
+      const row = settings.find((s) => s.key === key);
+      assert.ok(row, key);
+      row.layer = value === undefined ? "default" : "user";
+      row.value = value ?? row.default;
+      if (row.control === "color") row.color_hex = `${row.value}ff`;
+      row.modified = value !== undefined;
+    }
+    return route.fulfill({ json: { id: 1, changes: route.request().postDataJSON().changes } });
+  };
+  await page.route(find, read);
+  await page.route(change, write);
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox", { name: "Search settings" });
+  const button = (name) => dialog.getByRole("button", { name, exact: true });
+  try {
+    await page.locator(".top .settingsButton").click();
+    await dialog.locator("option").filter({ hasText: "Examples" }).waitFor({ state: "attached" });
+    assert.ok(await search.evaluate((el) => el === document.activeElement));
+    assert.equal(await dialog.locator(".setting").count(), 6);
+    await dialog.getByLabel("Settings group").selectOption("Other");
+    assert.equal(await dialog.locator(".setting").count(), 1);
+    await search.pressSequentially("g?");
+    assert.equal(await search.inputValue(), "g?");
+    await search.fill("extra.0");
+    assert.equal(await dialog.locator(".setting").count(), 0);
+    await search.fill("EXAMPLE special unfamiliar");
+    assert.equal(await dialog.locator(".setting").count(), declarations.length);
+    await dialog.getByText(/Rejected 999.*3–9 px/).waitFor();
+    async function reopen() {
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.locator(".top .settingsButton").click();
+      await search.fill("unfamiliar");
+    }
+    for (const [i, [kind]] of declarations.entries()) {
+      const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
+      const control = row.getByLabel(`Example ${i}`, { exact: true });
+      const input = kind === "list" ? row.getByLabel(`Example ${i} 1`) : control;
+      const refused = { list: "bad", text: "bad", json: '{"n":1}', number: "8", color: "invalid" }[
+        kind
+      ];
+      async function edit() {
+        const value = declarations[i][2];
+        if (kind === "choice") return control.selectOption(value);
+        if (kind === "switch") return control.press("Space");
+        if (kind === "list" && refuse) await row.getByRole("button", { name: "Add item" }).click();
+        if (kind === "color" && !refuse) return row.getByLabel(`Pick Example ${i}`).fill(value);
+        await input.fill(
+          refuse ? refused : kind === "json" ? JSON.stringify(value) : String(value),
+        );
+        await reopen();
+      }
+      if (kind === "number") {
+        await control.fill("10");
+        await reopen();
+        await row.getByRole("alert").waitFor();
+        await row.getByRole("button", { name: "Reset" }).click();
+      }
+      refuse = true;
+      await edit();
+      await row.getByText("Refused").waitFor();
+      if (refused) assert.equal(await input.inputValue(), refused);
+      refuse = false;
+      await edit();
+      await row.getByText("Modified").waitFor();
+      assert.deepEqual(settings[i].value, declarations[i][2]);
+    }
+    const first = dialog.getByRole("group", { name: "Example 0" });
+    await first.getByRole("button", { name: "Reset" }).click();
+    await first.getByText("Modified").waitFor({ state: "detached" });
+    assert.equal(settings[0].value, false);
+    await search.fill("future.2");
+    assert.equal(await dialog.getByText("Keeps the connection.").count(), 2);
+    await button("Reset examples").click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    assert.equal(settings[3].value, "g?");
+    await button("Reset all settings").click();
+    await dialog.locator("button:disabled").filter({ hasText: "Reset all settings" }).waitFor();
+    await search.fill("unfamiliar");
+    assert.equal(settings[1].value, "Second");
+    await dialog
+      .getByRole("group", { name: "Example 1" })
+      .getByRole("button", { name: "Reset" })
+      .click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    assert.deepEqual(
+      settings.map((s) => s.value),
+      declarations.map(([, value]) => value),
+    );
+    await search.fill("");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+  } finally {
+    await page.unroute(find, read);
+    await page.unroute(change, write);
+  }
+}
+
+async function outsideEdits(page, env, config) {
+  const dir =
+    process.platform === "darwin"
+      ? join(env.HOME, "Library/Application Support")
+      : env.XDG_CONFIG_HOME;
+  const file = join(dir, "review-master", "config.toml");
+  config("set", 'editor.command=["editor","old"]');
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox");
+  await page.locator(".top .settingsButton").click();
+  await search.fill("editor.command");
+  const argument = dialog.getByLabel("Command 2");
+  await argument.fill("draft");
+  config("set", 'editor.command=["different-editor","new","extra"]');
+  await argument.press("Tab");
+  await dialog.getByRole("alert").filter({ hasText: "different-editor" }).waitFor();
+  assert.equal(await argument.inputValue(), "draft");
+  await dialog.getByRole("button", { name: "Use current" }).click();
+  assert.equal(await argument.inputValue(), "new");
+  assert.equal(await dialog.getByLabel("Command 3").inputValue(), "extra");
+  await dialog.getByRole("button", { name: "Reset editor", exact: true }).click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+
+  await search.fill("assistant.model");
+  const model = dialog.getByLabel("Model", { exact: true });
+  await model.fill("x");
+  await model.fill("");
+  await model.press("Tab");
+  config("set", "assistant.model=outside");
+  await dialog.getByText("Modified").waitFor();
+  assert.equal(await model.inputValue(), "outside");
+  const revert = async () => {
+    await model.press("End");
+    await model.press("x");
+    await model.press("Backspace");
+    await model.press("Tab");
+  };
+  const submit = async (text) => {
+    await model.fill(text);
+    await model.press("Tab");
+  };
+  const reset = dialog.getByRole("button", {
+    name: "Reset assistant",
+    exact: true,
+  });
+  for (const outside of [false, true]) {
+    const saved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const sent = [];
+    const change = "**/owner/change_settings";
+    const delayFirst = async (route) => {
+      sent.push(route.request().postDataJSON().changes[0].value);
+      if (sent.length > 1) return route.continue();
+      const response = await route.fetch();
+      saved.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    };
+    await page.route(change, delayFirst);
+    try {
+      await submit("first");
+      await saved.promise;
+      await submit("second");
+      await submit("third");
+      await revert();
+      if (outside) config("set", "assistant.model=newer");
+    } finally {
+      release.resolve();
+    }
+    if (outside) {
+      await dialog.getByRole("alert").filter({ hasText: "newer" }).waitFor();
+      await revert();
+      assert.equal(await model.inputValue(), "third");
+      await dialog.getByRole("button", { name: "Use mine" }).click();
+      await dialog.getByRole("alert").waitFor({ state: "detached" });
+    }
+    await reset.click({ trial: true });
+    await page.unroute(change, delayFirst);
+    assert.deepEqual(sent, outside ? ["first", "third", "third"] : ["first", "third"]);
+    assert.equal(await model.inputValue(), "third");
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    await reset.click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+  }
+  await search.fill("viewer.usage_rows");
+  // The pinned-list phases already saved the default in this file.
+  config("set", "viewer.usage_rows=16");
+  await dialog.getByText("Modified").waitFor();
+  const original = readFileSync(file, "utf8");
+  const invalid = original.replace(/(usage_rows\s*=\s*)16/, (_, key) => `${key}99`);
+  assert.notEqual(invalid, original);
+  try {
+    const warning = dialog.getByText(/Rejected 99.*2–30/);
+    writeFileSync(file, invalid);
+    await warning.waitFor();
+    assert.equal(await dialog.getByLabel("Usage rows").inputValue(), "16");
+    writeFileSync(file, original);
+    await warning.waitFor({ state: "detached" });
+  } finally {
+    writeFileSync(file, original);
+    config("unset", "viewer.usage_rows");
+  }
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.getByRole("button", { name: /Close/ }).click();
+}
+
 async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   const added = dialog.getByLabel("Added lines", { exact: true });
@@ -91,6 +348,34 @@ async function diffAppearance(page) {
   assert.equal(await added.inputValue(), "Green");
   assert.equal(await deleted.inputValue(), "Red");
   assert.ok(await signs.isChecked());
+  const picker = dialog.getByLabel("Pick Added lines", { exact: true });
+  const line = dialog.getByRole("group", { name: "Added lines", exact: true });
+  const underline = dialog.getByRole("group", { name: "Added underline", exact: true });
+  const swatch = underline.getByLabel("Pick Added underline");
+  const originalColor = await picker.inputValue();
+  await added.focus();
+  await page.keyboard.press("Tab");
+  assert.ok(await picker.evaluate((e) => e === document.activeElement));
+  await page.keyboard.press("Tab");
+  assert.ok(
+    await line
+      .getByRole("button", { name: "Follow scheme" })
+      .evaluate((e) => e === document.activeElement),
+  );
+  await picker.fill("#aabbcc");
+  await line.getByText("Modified").waitFor();
+  assert.equal(await swatch.inputValue(), "#aabbcc");
+  await swatch.fill("#112233");
+  await underline.getByText("Modified").waitFor();
+  await dialog
+    .getByRole("button", { name: "Follow line for Added underline", exact: true })
+    .click();
+  await underline.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await swatch.inputValue(), "#aabbcc");
+  await dialog.getByRole("button", { name: "Follow scheme for Added lines", exact: true }).click();
+  await line.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await picker.inputValue(), originalColor);
+  assert.equal(await swatch.inputValue(), originalColor);
   await added.fill("Red");
   await deleted.fill("Green");
   await signs.uncheck();
@@ -103,6 +388,27 @@ async function diffAppearance(page) {
   await dialog.getByRole("button", { name: "Reset appearance" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
   assert.deepEqual(await read(), original);
+  const release = Promise.withResolvers();
+  await page.route(
+    "**/owner/change_settings",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await added.fill("#113355");
+    await added.press("Enter");
+    await added.fill("#cf");
+  } finally {
+    release.resolve();
+  }
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Pick Added lines"]').value === "#113355",
+  );
+  assert.equal(await added.inputValue(), "#cf");
+  assert.ok(await added.evaluate((el) => document.activeElement === el));
   await added.fill("rgb(100%, 0, 0)");
   await added.press("Enter");
   await page.waitForFunction(
@@ -123,9 +429,14 @@ async function diffAppearance(page) {
     red.map((side) => side[0]),
   );
   await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  // A pending reset shows the default in the input before the reader repaints.
   await page.waitForFunction(
-    () => document.querySelector('[aria-label="Added lines"]').value === "Green",
+    (bg) =>
+      getComputedStyle(document.querySelector(".code .head .word").closest(".cell"))
+        .backgroundColor === bg,
+    original[0][0],
   );
+  assert.deepEqual(await read(), original);
   await page.keyboard.press("Escape");
   const layout = (name) => page.getByRole("button", { name, exact: true }).click();
   const word = ".code .head .word";
@@ -165,7 +476,7 @@ async function diffAppearance(page) {
     if (mode === "Unified") {
       const base = ".code .base .word";
       const old = await readWord(base);
-      const highlight = dialog.getByLabel("deleted highlight color", { exact: true });
+      const highlight = dialog.getByLabel("Deleted highlight color", { exact: true });
       await highlight.fill("rgb(20 60 110)");
       await highlight.press("Enter");
       await page.waitForFunction(
@@ -173,9 +484,9 @@ async function diffAppearance(page) {
           getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
         [base, old.backgroundColor],
       );
-      await dialog.getByLabel("deleted word highlight").selectOption("Off");
+      await dialog.getByLabel("Deleted word highlight").selectOption("Off");
       await dialog
-        .getByRole("group", { name: "Deleted" })
+        .getByRole("group", { name: "Deleted underline" })
         .getByRole("button", { name: "Off" })
         .click();
       await page.waitForFunction((selector) => {
@@ -262,8 +573,25 @@ async function appearance(page, dialog) {
   const separate = await glyphs();
   for (const i of [0, 1]) assert.ok(!joined[i].equals(separate[i]), "operator did not change");
   assert.deepEqual(await widths(), columns);
-  await font.selectOption({ label: "JetBrains Mono" });
-  await scheme.selectOption({ label: "GitHub Light" });
+  const release = Promise.withResolvers();
+  await page.route(
+    "**/owner/change_settings",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await font.selectOption({ label: "JetBrains Mono" });
+    await scheme.selectOption({ label: "GitHub Light" });
+    await page.keyboard.press("Escape");
+    await gear.click();
+    assert.equal(await font.inputValue(), "JetBrains Mono");
+    assert.equal(await scheme.inputValue(), "GitHub Light");
+  } finally {
+    release.resolve();
+  }
   await custom();
   assert.equal(await dialog.getByLabel("Pick Added lines").inputValue(), "#116329");
   assert.equal(await dialog.getByLabel("Pick Deleted lines").inputValue(), "#cf222e");
@@ -337,21 +665,13 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await point(page, "answerForCurrentRequest = lookup", "lookup");
   await page.keyboard.press("Control+,");
   await dialog.waitFor();
-  const follow = dialog.getByRole("button", { name: "Follow scheme" });
-  const control = (label) => dialog.getByLabel(label, { exact: true });
-  for (const field of [
-    control("Color scheme"),
-    control("Added lines"),
-    control("Pick Added lines"),
-    follow.first(),
-    control("Deleted lines"),
-    control("Pick Deleted lines"),
-    follow.last(),
-    control("Ligatures and arrows"),
-  ]) {
+  const settingsSearch = dialog.getByRole("searchbox", { name: "Search settings" });
+  await settingsSearch.pressSequentially("ligatures");
+  const toggle = dialog.getByRole("checkbox", { name: "Ligatures and arrows" });
+  await toggle.waitFor();
+  for (let i = 0; i < 6 && !(await toggle.evaluate((el) => document.activeElement === el)); i++)
     await page.keyboard.press("Tab");
-    assert.ok(await field.evaluate((el) => document.activeElement === el));
-  }
+  assert.ok(await toggle.evaluate((el) => document.activeElement === el));
   await page.keyboard.press("Space");
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
   await page.keyboard.press("Escape");
@@ -602,6 +922,8 @@ Count all three.`,
   await find(".code:focus").waitFor();
   await reviewSettings(page);
   await diffAppearance(page);
+  await generatedSettings(page);
+  await outsideEdits(page, env, (...args) => run(rvw, ["config", ...args]));
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();
@@ -1546,6 +1868,8 @@ Count all three.`,
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await wrappedAppearance(page, { repo, put, agent });
+  const config = (...args) => run(rvw, ["config", ...args]);
+  await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied });
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
   phase("client responses");

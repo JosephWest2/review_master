@@ -44,6 +44,13 @@ impl Snapshot {
                 .insert(key.into(), id);
         }
     }
+    fn revision(&self, key: &str) -> i64 {
+        self.1
+            .get("")
+            .and_then(|m| m.get(key))
+            .copied()
+            .unwrap_or(0)
+    }
     fn view(&self) -> View<'_> {
         View::new(&self.0, "")
     }
@@ -100,6 +107,7 @@ pub struct Manager {
     code: Arc<Code>,
     // Retired settings the user file named at its last read.
     retired: std::sync::Mutex<BTreeSet<String>>,
+    diagnostics: std::sync::Mutex<(bool, layers::Rejected)>,
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -290,6 +298,7 @@ impl Manager {
             writer: tokio::sync::Mutex::new(pending),
             keyring,
             retired: Default::default(),
+            diagnostics: Default::default(),
         });
         let _ = manager.reload().await;
         // One reader handles file batches in order, even across a restart. The
@@ -351,13 +360,27 @@ impl Manager {
 
     async fn read_file(&self, old: &User, lock: &mut Pending) -> Result<User> {
         let dir = self.dir.clone();
-        let (source, (mut file, retired)) = tokio::task::spawn_blocking(move || {
-            let text = layers::source(&dir)?;
-            let parsed = User::parse(&dir, text.as_deref().unwrap_or_default())?;
-            Ok::<_, Error>((text, parsed))
+        let (read, rejected) = tokio::task::spawn_blocking(move || {
+            let mut rejected = layers::Rejected::new();
+            let read = layers::source(&dir).and_then(|text| {
+                let parsed =
+                    User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)?;
+                Ok((text, parsed))
+            });
+            (read, rejected)
         })
         .await
-        .map_err(|_| Error::Panic)??;
+        .map_err(|_| Error::Panic)?;
+        // The last good values can be unchanged on both failure and recovery.
+        // Signal only a transition. Keep rejected values out of durable events.
+        let diagnostics = (read.is_err(), rejected);
+        if *self.diagnostics.lock().unwrap() != diagnostics {
+            self.store
+                .settings_warning(json!({"file_diagnostics":true}))
+                .await?;
+            *self.diagnostics.lock().unwrap() = diagnostics;
+        }
+        let (source, (mut file, retired)) = read?;
         lock.source = source;
         *self.retired.lock().unwrap() = retired;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
@@ -869,6 +892,7 @@ impl Manager {
                     .as_array_mut()
                     .filter(|a| !a.is_empty())
                     .ok_or_else(|| invalid("Supply a nonempty changes array"))?;
+                let mut expected = BTreeMap::new();
                 let mut batch = BTreeMap::new();
                 let mut secret = None;
                 for c in changes {
@@ -876,11 +900,18 @@ impl Manager {
                         .as_object_mut()
                         .ok_or_else(|| invalid("Expected a change object"))?;
                     let value = fields.remove("value").unwrap_or_default();
+                    let revision = fields.remove("if_revision");
                     let key = fields
                         .get("key")
                         .and_then(Value::as_str)
                         .ok_or_else(|| invalid("Expected a setting key"))?;
                     let d = declaration(key)?;
+                    if let Some(revision) = revision {
+                        let Some(id) = revision.as_i64().filter(|_| scope.is_empty()) else {
+                            return Err(invalid("if_revision needs a global setting revision"));
+                        };
+                        expected.insert(key, id);
+                    }
                     if fields.len() != 1 || batch.contains_key(key) {
                         return Err(invalid("Use each key once with an optional value"));
                     }
@@ -923,6 +954,12 @@ impl Manager {
                     }
                 }
                 let lock = self.refresh(self.writer.lock().await).await?;
+                let current = self.snapshot();
+                for (key, id) in expected {
+                    if current.revision(key) != id {
+                        return Err(Error::SettingsConflict(format!("{key} changed meanwhile.")));
+                    }
+                }
                 // A detached key can still be in a previously unavailable vault.
                 // An explicit unset retries deletion even after a restart.
                 if batch.len() == 1
@@ -932,7 +969,7 @@ impl Manager {
                     self.cleanup_detached_key(lock).await?;
                     return Ok(json!({"id":0,"changes":[],"restart":false}));
                 }
-                let current = self.snapshot().0;
+                let current = current.0;
                 let previous = branch(&current);
                 let next = apply(current);
                 let projects = project
@@ -959,7 +996,10 @@ impl Manager {
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();
+                let diagnostics = self.diagnostics.lock().unwrap();
+                let rejected = &diagnostics.1;
                 let mut keys = view.searchable_keys();
+                keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
                     keys = BTreeSet::from([k]);
                 }
@@ -972,17 +1012,29 @@ impl Manager {
                 let mut values = vec![];
                 for key in keys {
                     let d = declaration(key)?;
-                    let text = format!("{} {} {}", key, d.description, d.aliases).to_lowercase();
+                    let text = format!(
+                        "{key} {} {} {} {}",
+                        d.group, d.label, d.description, d.aliases
+                    )
+                    .to_lowercase();
                     if !words.split_whitespace().all(|w| text.contains(w)) {
                         continue;
                     }
-                    if input["modified"] == true && view.value(key) == d.default {
+                    let modified = view.value(key) != d.default;
+                    if input["modified"] == true && !modified {
                         continue;
                     }
                     let (value, layer) = view.public_value(key);
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);
+                    }
+                    if scope.is_empty() {
+                        row["revision"] = json!(snapshot.revision(key));
+                    }
+                    row["modified"] = json!(modified);
+                    if let Some(problems) = rejected.get(key) {
+                        row["rejected"] = Value::Array(problems.clone());
                     }
                     row["value"] = value;
                     row["layer"] = json!(layer);
