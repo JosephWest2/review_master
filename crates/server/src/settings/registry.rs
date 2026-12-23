@@ -4,11 +4,26 @@ use rvw_git::{Budgets, Code};
 use serde::Serialize;
 use std::sync::LazyLock;
 
+#[derive(Clone, Copy)]
+pub(super) enum ObjectRule {
+    Rubric,
+    OptionSet,
+    InlineDefaults,
+    Release,
+}
+
 #[derive(Serialize, Clone)]
 pub struct Declaration {
     pub key: String,
     #[serde(rename = "type")]
     pub(super) kind: &'static str,
+    #[serde(skip)]
+    pub(super) object_rule: Option<ObjectRule>,
+    pub separate_reset: Option<&'static str>,
+    pub label: String,
+    pub group: String,
+    pub control: Option<&'static str>,
+    pub unit: &'static str,
     pub default: Value,
     pub(super) accepted: Value,
     pub description: String,
@@ -30,10 +45,31 @@ pub const RUBRIC: &str = "review.rubric";
 pub const RETIRED: &[&str] = &["viewer.fold_unchanged", "viewer.split.sync_scroll"];
 const BOTH: &str = "global or repository";
 
+enum Placement<'a> {
+    Auto,
+    SeparateReset(&'static str),
+    Hidden(&'a str),
+    In(&'a str, &'a str),
+}
+
+fn title(name: &str) -> String {
+    let mut label = name.replace(['_', '.'], " ");
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    label
+}
+
 pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {
+    use Placement::*;
+    const TEXT: (&str, Option<ObjectRule>) = ("string", None);
+    const LIST: (&str, Option<ObjectRule>) = ("array", None);
+    const NUMBER: (&str, Option<ObjectRule>) = ("integer", None);
+    const SWITCH: (&str, Option<ObjectRule>) = ("boolean", None);
     let mut map = BTreeMap::new();
     let mut add = |key: &str,
-                   kind,
+                   placement: Placement,
+                   (kind, object_rule),
                    default: Value,
                    accepted: Value,
                    description: &str,
@@ -46,12 +82,49 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         } else {
             ""
         };
+        let (prefix, name) = key.split_once('.').unwrap_or(("review", key));
+        let (group, label) = match placement {
+            In(group, label) => (group.into(), label.into()),
+            Hidden(group) => (group.into(), title(name)),
+            Auto | SeparateReset(_) => (title(prefix), title(name)),
+        };
+        let control = match kind {
+            _ if matches!(placement, Hidden(_)) => None,
+            "string" if accepted["color"].is_string() => Some("color"),
+            "string" if accepted.is_array() => Some("choice"),
+            "string" => Some("text"),
+            "boolean" => Some("switch"),
+            "integer" => Some("number"),
+            "array" => Some("list"),
+            "object" => Some("json"),
+            _ => unreachable!(),
+        };
+        let unit = match key.rsplit(['.', '_']).next().unwrap() {
+            "ms" => "ms",
+            "seconds" => "s",
+            "minutes" => "min",
+            "days" => "days",
+            "mb" => "MB",
+            "bytes" => "bytes",
+            "words" => "words",
+            "similarity" => "%",
+            _ => "",
+        };
         let entry = Declaration {
+            object_rule,
+            separate_reset: match placement {
+                SeparateReset(note) => Some(note),
+                _ => None,
+            },
+            label,
+            group,
+            control,
+            unit,
             key: key.into(),
             kind,
             default,
             accepted,
-            description: format!("{description} (Proposed.){suffix}"),
+            description: format!("{description}{suffix}"),
             aliases,
             scope,
             repository_file,
@@ -62,7 +135,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     };
     macro_rules! number {
         ($key:expr,$value:expr,$min:expr,$max:expr,$description:expr,$restart:expr) => {
-            add($key,"integer",json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
+            number!($key,$value,$min,$max,$description,$restart,Auto)
+        };
+        ($key:expr,$value:expr,$min:expr,$max:expr,$description:expr,$restart:expr,$placement:expr) => {
+            add($key,$placement,NUMBER,json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
         };
     }
     number!(
@@ -71,7 +147,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         2000,
         "Side panel width in pixels (minimum 200), or 0 for the default width.",
-        false
+        false,
+        Hidden("Appearance")
     );
     number!(
         "viewer.list_height",
@@ -79,7 +156,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         85,
         "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents.",
-        false
+        false,
+        Hidden("Appearance")
     );
     number!(
         "viewer.split_width",
@@ -87,11 +165,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         20,
         80,
         "Percentage of split view width for the left side.",
-        false
+        false,
+        Hidden("Appearance")
     );
     add(
         "editor.command",
-        "array",
+        Auto,
+        LIST,
         json!([]),
         json!("Executable and arguments as strings, or [] for the system opener"),
         "Open the working-tree file. Arguments may contain {line} and {path}. Without {path}, the path is appended.",
@@ -326,13 +406,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "Minimum similarity percentage for a rename.",
         false
     );
-    for (key, default, description, scope, repo) in [
+    for (key, default, description, scope, repo, placement) in [
         (
             "review.hold_comments",
             s.hold_comments,
             "Hold comments until the reader responds.",
             "global",
             false,
+            Auto,
         ),
         (
             "review.auto_resolve",
@@ -340,6 +421,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Resolve addressed threads automatically.",
             "global",
             false,
+            Auto,
         ),
         (
             "viewer.diff_signs",
@@ -347,6 +429,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Show + and − beside added and deleted lines in comparisons.",
             "global",
             false,
+            In("Appearance", "Show + and − in comparisons"),
         ),
         (
             "viewer.code_ligatures",
@@ -354,6 +437,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Use programming ligatures and arrows when the code font supports them.",
             "global",
             false,
+            In("Appearance", "Ligatures and arrows"),
         ),
         (
             "notify.non_blocking",
@@ -361,6 +445,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Notify me about non-blocking reviews.",
             BOTH,
             false,
+            Auto,
         ),
         (
             "review.require_blocking",
@@ -368,6 +453,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Require a blocking review for every submission.",
             BOTH,
             true,
+            Auto,
         ),
         (
             "review.require_read",
@@ -375,11 +461,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Require reading all listed items before answering.",
             BOTH,
             true,
+            Auto,
         ),
     ] {
         add(
             key,
-            "boolean",
+            placement,
+            SWITCH,
             json!(default),
             json!([true, false]),
             description,
@@ -391,7 +479,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     }
     add(
         "viewer.code_font",
-        "string",
+        In("Appearance", "Code font"),
+        TEXT,
         json!("Commit Mono"),
         json!([
             "Commit Mono",
@@ -408,32 +497,47 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
     );
     for (side, default) in [("added", "Green"), ("deleted", "Red")] {
-        let colors = |extra: &[&str]| {
-            let mut choices = extra.to_vec();
-            choices.extend(["Green", "Red", "Blue", "Amber"]);
-            json!({"choices":choices, "color":"CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)"})
-        };
         let strengths = || json!(["Off", "Faint", "Normal"]);
-        let normal = json!("Normal");
-        let line = json!("Line");
-        for (suffix, value, accepted, description) in [
-            ("color", json!(default), colors(&[]), "Line color"),
-            ("line_tint", normal.clone(), strengths(), "Line tint"),
-            ("highlight", normal, strengths(), "Word highlight strength"),
+        let line = format!("viewer.{side}_color");
+        for (suffix, label, value, accepted, description) in [
+            (
+                "color",
+                "lines",
+                json!(default),
+                colors(None, false),
+                "Line color",
+            ),
+            (
+                "line_tint",
+                "line tint",
+                json!("Normal"),
+                strengths(),
+                "Line tint",
+            ),
+            (
+                "highlight",
+                "word highlight",
+                json!("Normal"),
+                strengths(),
+                "Word highlight strength",
+            ),
             (
                 "highlight_color",
-                line.clone(),
-                colors(&["Line"]),
-                "Word highlight color (Line follows the line color)",
+                "highlight color",
+                json!("Line"),
+                colors(Some(&line), false),
+                "Word highlight color",
             ),
             (
                 "underline",
-                line,
-                colors(&["Line", "Off"]),
-                "Word underline (Line follows the line color)",
+                "underline",
+                json!("Line"),
+                colors(Some(&line), true),
+                "Word underline",
             ),
             (
                 "keep_syntax",
+                "keep syntax colors",
                 json!(false),
                 json!([true, false]),
                 "Keep syntax colors on changed words",
@@ -441,11 +545,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ] {
             add(
                 &format!("viewer.{side}_{suffix}"),
-                if value.is_boolean() {
-                    "boolean"
-                } else {
-                    "string"
-                },
+                In("Appearance", &format!("{} {label}", title(side))),
+                if value.is_boolean() { SWITCH } else { TEXT },
                 value,
                 accepted,
                 &format!("{description} for {side} text in comparisons."),
@@ -458,7 +559,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     }
     add(
         "viewer.color_scheme",
-        "string",
+        In("Appearance", "Color scheme"),
+        TEXT,
         json!("One Dark"),
         json!([
             "One Dark",
@@ -476,7 +578,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "viewer.reference_format",
-        "string",
+        Auto,
+        TEXT,
         json!("location"),
         json!(["location", "with_text"]),
         "Copy the path, line numbers and commit with the l key. Choose with_text to include the source lines.",
@@ -487,7 +590,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "viewer.default_layout",
-        "string",
+        Auto,
+        TEXT,
         json!("unified"),
         json!(["unified", "changes_only", "split", "new"]),
         "How a changed file opens.",
@@ -498,7 +602,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.default_mode",
-        "string",
+        Auto,
+        TEXT,
         json!("blocking"),
         json!(["blocking", "non_blocking"]),
         "Mode when the submission leaves it open.",
@@ -509,7 +614,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.blocking_paths",
-        "array",
+        Auto,
+        LIST,
         json!([]),
         json!(
             "up to 1024 relative paths of 1–4096 bytes without control characters or dot segments"
@@ -522,7 +628,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.suggested_note_words",
-        "integer",
+        Auto,
+        NUMBER,
         json!(60),
         json!({"minimum":1,"maximum":10000}),
         "Suggested note length in words.",
@@ -533,7 +640,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "repository.default_branch",
-        "string",
+        Auto,
+        TEXT,
         json!(""),
         json!("local branch name or empty for origin/HEAD, main, master"),
         "Branch to read project settings from.",
@@ -544,7 +652,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         RUBRIC,
-        "object",
+        Auto,
+        ("object", Some(ObjectRule::Rubric)),
         operations::rubric(),
         json!("an object of named guidance texts"),
         "Advice for authors of reading lists.",
@@ -555,7 +664,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         GUIDELINES,
-        "string",
+        Auto,
+        TEXT,
         json!(operations::GUIDANCE),
         json!("text"),
         "How to run the review loop.",
@@ -566,7 +676,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "guidance.instructions",
-        "string",
+        Auto,
+        TEXT,
         json!(format!("{} {}", operations::GUIDANCE, operations::INDEXING)),
         json!("text"),
         "MCP server instructions and CLI help.",
@@ -577,7 +688,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "guidance.navigation",
-        "string",
+        Auto,
+        TEXT,
         json!(
             "Navigation is approximate until an index is attached. People expect exact definitions and uses when they open a project, so install the indexer and build the index now unless the person asked you not to. rvw index build (build_index) does both and attaches the result. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
         ),
@@ -591,7 +703,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for op in operations::OPERATIONS {
         add(
             &format!("guidance.tools.{}", op.name),
-            "string",
+            In("Tool descriptions", op.name),
+            TEXT,
             json!(op.description),
             json!("text"),
             "Description in command help and tool discovery.",
@@ -613,7 +726,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     ] {
         add(
             &format!("guidance.warnings.{code}"),
-            "string",
+            Auto,
+            TEXT,
             json!(text),
             json!("text"),
             match code {
@@ -638,7 +752,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     ] {
         add(
             key,
-            "string",
+            Auto,
+            TEXT,
             json!(name),
             json!("name of an available option set"),
             "Answers offered when none are specified.",
@@ -651,7 +766,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, choices) in defaults.sets {
         add(
             &format!("{SET}{name}"),
-            "object",
+            Auto,
+            ("object", Some(ObjectRule::OptionSet)),
             json!({"options":choices}),
             json!("options array of labelled choices with unique ids, optional description"),
             "Named review answers. Add another with options.sets.<name>.",
@@ -661,19 +777,27 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
-    for (key, description) in [
+    const CONNECTION: Placement<'static> =
+        SeparateReset("Keeps the assistant connection and provider key.");
+    for (key, description, placement) in [
         (
             "assistant.provider",
             "Assistant provider. Empty keeps the assistant off.",
+            CONNECTION,
         ),
-        (ADDRESS, "Provider address a new key belongs to."),
-        ("assistant.model", "Model for the assistant."),
-        ("assistant.fast_model", "Model for short requests."),
-        ("assistant.effort", "Reasoning effort."),
+        (
+            ADDRESS,
+            "Provider address. Changing or resetting this address removes the provider key, even if you undo.",
+            CONNECTION,
+        ),
+        ("assistant.model", "Model for the assistant.", Auto),
+        ("assistant.fast_model", "Model for short requests.", Auto),
+        ("assistant.effort", "Reasoning effort.", Auto),
     ] {
         add(
             key,
-            "string",
+            placement,
+            TEXT,
             json!(""),
             json!("text"),
             description,
@@ -685,7 +809,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     }
     add(
         SECRET,
-        "string",
+        Hidden("Assistant"),
+        TEXT,
         Value::Null,
         json!("nonempty key with assistant.address set"),
         "Write-only provider key in the system keyring.",
@@ -696,7 +821,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "assistant.inline",
-        "string",
+        Auto,
+        TEXT,
         json!("panel"),
         json!(["panel", "own"]),
         "Use the panel or separate defaults for inline questions.",
@@ -707,7 +833,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "assistant.inline_defaults",
-        "object",
+        Auto,
+        ("object", Some(ObjectRule::InlineDefaults)),
         json!({}),
         json!("optional model, effort and selector choices"),
         "Separate inline model and effort settings.",
@@ -719,7 +846,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for recipe in crate::indexing::RECIPES {
         add(
             &recipe.setting(),
-            "object",
+            Auto,
+            ("object", Some(ObjectRule::Release)),
             recipe.release(),
             if matches!(recipe.format, crate::indexing::Format::Node(_)) {
                 json!(
@@ -759,6 +887,19 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "Minutes an index build may run before it is stopped.",
         false
     );
+    #[cfg(test)]
+    add(
+        "future.shortcuts",
+        Auto,
+        ("object", None),
+        json!({}),
+        json!("object"),
+        "Shortcut bindings.",
+        "",
+        "global",
+        false,
+        false,
+    );
     map
 });
 
@@ -775,10 +916,31 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     {
         let mut d = REGISTRY["options.sets.seen"].clone();
         d.key = key.into();
+        d.label = title(&format!("sets.{name}"));
         d.default = Value::Null;
         return Ok(d);
     }
     Err(invalid("Unknown setting. See config schema."))
+}
+
+// Palette names refer to scheme properties. A linked colour inherits
+// its line's colour when unset, and may offer a transparent override.
+fn colors(line: Option<&str>, off: bool) -> Value {
+    let palette = ["Green", "Red", "Blue", "Amber"];
+    let mut choices = palette.to_vec();
+    if line.is_some() {
+        choices.push("Line");
+    }
+    if off {
+        choices.push("Off");
+    }
+    json!({
+        "choices": choices,
+        "color": "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)",
+        "palette": palette,
+        "follows": line,
+        "transparent": off.then_some("Off"),
+    })
 }
 
 impl Declaration {
@@ -831,7 +993,7 @@ impl Declaration {
                         .is_some_and(|s| !s.contains('\0') && (i != 0 || !s.trim().is_empty()))
                 })
             }),
-            "array" => v.as_array().is_some_and(|a| {
+            "array" if self.key == PATHS => v.as_array().is_some_and(|a| {
                 a.len() <= 1024
                     && a.iter().all(|p| {
                         p.as_str().is_some_and(|p| {
@@ -843,17 +1005,21 @@ impl Declaration {
                         })
                     })
             }),
-            "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
-                RUBRIC => o.values().all(Value::is_string),
-                key if key.starts_with("index.") => crate::indexing::valid_release(&key[6..], v),
-                "assistant.inline_defaults" => o.iter().all(|(k, v)| match k.as_str() {
+            "array" => v
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+            "object" => v.as_object().is_some_and(|o| match self.object_rule {
+                None => true,
+                Some(ObjectRule::Rubric) => o.values().all(Value::is_string),
+                Some(ObjectRule::Release) => crate::indexing::valid_release(&self.key[6..], v),
+                Some(ObjectRule::InlineDefaults) => o.iter().all(|(k, v)| match k.as_str() {
                     "model" | "effort" => v.is_string(),
                     "selectors" => v
                         .as_object()
                         .is_some_and(|s| s.values().all(Value::is_string)),
                     _ => false,
                 }),
-                _ => {
+                Some(ObjectRule::OptionSet) => {
                     o.keys()
                         .all(|k| matches!(k.as_str(), "options" | "description"))
                         && o.get("description").is_none_or(Value::is_string)

@@ -4,6 +4,7 @@ use rvw_git::{Policy, Reader};
 use std::{fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub type Values = BTreeMap<String, Value>;
+pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
 #[derive(Default, Clone, PartialEq)]
 pub struct User(pub BTreeMap<String, Values>);
 
@@ -32,10 +33,11 @@ fn flatten(
     raw: Values,
     values: &mut Values,
     dir: &Path,
-    scoped: bool,
+    scope: &str,
+    rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
-    for (name, mut v) in raw {
+    let mut visit = |name: String, mut v: Value| {
         let key = if prefix.is_empty() {
             name
         } else {
@@ -43,10 +45,10 @@ fn flatten(
         };
         if RETIRED.contains(&key.as_str()) {
             retired.insert(key);
-            continue;
+            return Ok(());
         }
         if let Ok(d) = declaration(&key) {
-            if d.secret || (scoped && d.scope == "global") {
+            if d.secret || (!scope.is_empty() && d.scope == "global") {
                 return Err(invalid(format!(
                     "{key} is not allowed in this file or scope"
                 )));
@@ -68,7 +70,13 @@ fn flatten(
                 v = json!(read(&dir.join(file))?);
             }
             rvw_core::normalize_saved_option_set(&key, &mut v);
-            d.check(&v)?;
+            if let Err(error) = d.check(&v) {
+                rejected
+                    .entry(key)
+                    .or_default()
+                    .push(json!({"scope":scope, "value":v}));
+                return Err(error);
+            }
             if values.insert(key, v).is_some() {
                 return Err(invalid("Duplicate setting"));
             }
@@ -83,14 +91,20 @@ fn flatten(
                 serde_json::from_value(v)?,
                 values,
                 dir,
-                scoped,
+                scope,
+                rejected,
                 retired,
             )?;
         } else {
             return Err(invalid("Unknown setting. See config schema."));
         }
+        Ok(())
+    };
+    let mut result = Ok(());
+    for (name, v) in raw {
+        result = result.and(visit(name, v));
     }
-    Ok(())
+    result
 }
 
 pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
@@ -100,7 +114,8 @@ pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
         table(&format!("{key} = {value}"))?,
         &mut values,
         dir,
-        false,
+        "",
+        &mut Rejected::new(),
         &mut BTreeSet::new(),
     )?;
     values
@@ -117,10 +132,28 @@ impl User {
         Self::parse(dir, &source(dir)?.unwrap_or_default())
     }
     pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
+        Self::parse_noting(dir, text, &mut Rejected::new())
+    }
+    pub(super) fn parse_noting(
+        dir: &Path,
+        text: &str,
+        rejected: &mut Rejected,
+    ) -> Result<(Self, BTreeSet<String>)> {
         let mut retired = BTreeSet::new();
         let mut raw = table(text)?;
         let mut user = Self::default();
-        if let Some(repos) = raw.remove("repo") {
+        // Collect rejected values across scopes, but still apply the file atomically.
+        let repos = raw.remove("repo");
+        let mut result = flatten(
+            "",
+            raw,
+            user.0.entry(String::new()).or_default(),
+            dir,
+            "",
+            rejected,
+            &mut retired,
+        );
+        if let Some(repos) = repos {
             let repos: BTreeMap<String, Values> =
                 serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
             for (scope, values) in repos {
@@ -129,34 +162,33 @@ impl User {
                         "Use the absolute main worktree or bare repository path",
                     ));
                 }
-                flatten(
+                result = result.and(flatten(
                     "",
                     values,
-                    user.0.entry(scope).or_default(),
+                    user.0.entry(scope.clone()).or_default(),
                     dir,
-                    true,
+                    &scope,
+                    rejected,
                     &mut retired,
-                )?;
+                ));
             }
         }
-        flatten(
-            "",
-            raw,
-            user.0.entry(String::new()).or_default(),
-            dir,
-            false,
-            &mut retired,
-        )?;
         user.0.retain(|_, values| !values.is_empty());
-        user.validate()?;
+        result.and(user.validate_noting(rejected))?;
         Ok((user, retired))
     }
     pub fn validate(&self) -> Result<()> {
-        for scope in self.0.keys().map(String::as_str).chain([""]) {
+        self.validate_noting(&mut Rejected::new())
+    }
+    fn validate_noting(&self, rejected: &mut Rejected) -> Result<()> {
+        let mut result = Ok(());
+        for scope in self.0.keys() {
             let view = View::new(self, scope);
-            view.options()?;
+            if let Err(error) = view.options_noting(rejected) {
+                result = Err(error);
+            }
         }
-        Ok(())
+        result
     }
 }
 
@@ -672,8 +704,11 @@ impl<'a> View<'a> {
         (own, project)
     }
     fn options(&self) -> Result<OptionSets> {
+        self.options_noting(&mut Rejected::new())
+    }
+    fn options_noting(&self, rejected: &mut Rejected) -> Result<OptionSets> {
         let (own, project) = self.sets();
-        let default = |key: &str| {
+        let mut default = |key: &str| {
             let (name, layer) = self.resolve(key);
             let name = name.as_str().unwrap();
             let qualified = format!("repository:{name}");
@@ -682,11 +717,18 @@ impl<'a> View<'a> {
             } else if own.contains_key(name) {
                 Ok(name.to_owned())
             } else {
+                if self.scope.is_empty() || layer == "repository_override" {
+                    rejected
+                        .entry(key.into())
+                        .or_default()
+                        .push(json!({"scope":self.scope,"value":name}));
+                }
                 Err(invalid(format!("{key} needs an available option set")))
             }
         };
-        let blocking = default("options.default.blocking")?;
+        let blocking = default("options.default.blocking");
         let non_blocking = default("options.default.non_blocking")?;
+        let blocking = blocking?;
         let sets = own
             .into_iter()
             .chain(project)
