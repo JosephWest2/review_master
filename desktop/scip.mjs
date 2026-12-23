@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
+import { liveBody } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -122,7 +123,7 @@ async function changeDuringLookup(page, attach) {
           async (res) =>
             res.url().endsWith("/owner/navigation") &&
             res.request().postDataJSON().side === "head" &&
-            (await res.json()).links?.some((l) => l.answer.target?.path === next),
+            (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
         );
         attach("HEAD", next);
         await updated;
@@ -796,8 +797,9 @@ export async function repositoryIndexes(page, fixture) {
       if (!response.url().endsWith("/owner/navigation")) return false;
       const input = response.request().postDataJSON();
       if (input.action !== "links" || input.side !== "head") return false;
-      const batch = await response.json();
-      return !batch.pending && !batch.attachment && batch.next === null;
+      // A refresh replaces the lookup before it.
+      const batch = await liveBody(response);
+      return batch && !batch.pending && !batch.attachment && batch.next === null;
     });
     await focus();
     await show(rust, "Attached · out of date");
