@@ -520,8 +520,17 @@ async fn run() -> Result<ExitCode> {
                 .unwrap_or("Cannot open this path")
                 .to_owned(),
         )?;
-        if let Some(text) = value["standing_instructions"].as_str() {
-            println!("{text}\n");
+        // Agents have overlooked the person's instructions above other text, so
+        // they end the output. The browser starts after that, because its opener
+        // can fail or wait for the browser to close.
+        let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
+        match &page {
+            Ok(Some(path)) => println!(
+                "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
+                path.display()
+            ),
+            Ok(None) => println!("Opened in the Review Master window."),
+            Err(_) => {}
         }
         for entry in value["navigation"].as_array().into_iter().flatten() {
             let language = entry["language"].as_str().unwrap_or_default();
@@ -558,7 +567,12 @@ async fn run() -> Result<ExitCode> {
                 );
             }
         }
-        install::open(&format!("explore={id}"), matches.get_flag("browser")).await?;
+        if let Some(text) = value["standing_instructions"].as_str() {
+            println!("\n{text}");
+        }
+        if let Some(path) = page? {
+            install::browse(&path)?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     match matches.subcommand() {

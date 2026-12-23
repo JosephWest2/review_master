@@ -617,7 +617,29 @@ fn standing_instructions_reach_agents_on_both_interfaces() {
         mcp.call("get_context", json!({"repo":other}))["standing_instructions"],
         expected
     );
-    assert!(open().starts_with(text));
+    // They end the output, after everything a repository can put a name in,
+    // and an opener that fails cannot hide them.
+    fs::write(repo.join("Cargo.toml"), "").unwrap();
+    let opened = open();
+    let at = |part| opened.find(part).unwrap();
+    assert!(
+        at("nothing waits for it") < at("rust navigation"),
+        "{opened}"
+    );
+    assert!(opened.ends_with(&format!("\n\n{text}\n")), "{opened}");
+    let opener = h.root.path().join(rvw_server::SYSTEM_OPENER);
+    let working = fs::read(&opener).unwrap();
+    fs::write(&opener, "#!/bin/sh\nexit 4").unwrap();
+    let mut command = h.agent();
+    let failed = command
+        .env("PATH", h.root.path())
+        .arg(".")
+        .output()
+        .unwrap();
+    fs::write(&opener, working).unwrap();
+    assert!(!failed.status.success());
+    let shown = String::from_utf8(failed.stdout).unwrap();
+    assert!(shown.ends_with(&format!("\n\n{text}\n")), "{shown}");
     assert!(help().contains("Always use a SCIP indexer."));
     let mut m = Mcp::new(&h);
     m.send("server/discover", json!({}));
