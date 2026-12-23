@@ -56,8 +56,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
-  Reopen a review from the launcher to go to the first unchecked item, at its first unticked
-  range if you have read part of it. If all or none are checked, you start at the top. A link to
+  Reopen a review or a repository from the launcher to go to the first unchecked item, at its
+  first unticked range if you have read part of it. If all or none are checked, you start at the top. A link to
   a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
   Scroll inside it to read a long note, or use *Collapse* to give the code more room.

@@ -194,15 +194,15 @@ export function itemRanges(
   const { lines = [], base_lines = [], missing } = item.target;
   if (missing || lines.length + base_lines.length < 2) return [];
   const all = checked(checks, item);
+  // An id can be the name of something every object inherits.
+  const ticks = Object.hasOwn(partial, item.id) ? partial[item.id] : [];
   const rows = (side: Side, ranges: Interval[]) =>
     ranges.map(([first, last], index) => ({
       side,
       index,
       first,
       last,
-      read:
-        all ||
-        !!partial[item.id]?.some((r) => r.side === side && r.index === index),
+      read: all || ticks.some((r) => r.side === side && r.index === index),
     }));
   return [...rows("head", lines), ...rows("base", base_lines)];
 }

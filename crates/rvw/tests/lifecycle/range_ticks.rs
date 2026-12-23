@@ -223,3 +223,42 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
         }
     }
 }
+
+#[test]
+fn a_tick_goes_when_its_range_holds_other_text() {
+    let home = setup();
+    home.change("one\ntwo\nthree\nA\nB\nA\nB\nA\nold\n");
+    home.change("one\ntwo\nthree\nA\nB\nA\nB\nA\nnew\n");
+    let ranges = json!({"path":"f","lines":[[4,4],[5,5]],"base_lines":[[6,6]]});
+    let items = json!(["many", "read"].map(|id| {
+        let mut item = ranges.clone();
+        item["id"] = json!(id);
+        item
+    }));
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let submitted = agent.call(
+        "submit_review",
+        json!({"repo":home.root.path().join("repo"),"base":"HEAD~1","head":"HEAD","items":items}),
+    );
+    let id = &submitted["review_id"];
+    let at = |n: u32| List {
+        home: &home,
+        at: json!({"review_id":id,"revision":n}),
+    };
+    at(1).tick("head", 0, true);
+    let mut read = at(1).request("head", 0, true);
+    read["item"] = json!("read");
+    home.owner("check_item", read);
+    // Together the ranges still hold A, B, A, but the ticked one now holds B.
+    home.change("A\nB\nA\nB\nA\nnew\n");
+    agent.call(
+        "submit_revision",
+        json!({"review_id":id,"base":"HEAD~2","head":"HEAD","items":items}),
+    );
+    assert_eq!(at(2).state(), (false, Value::Null));
+    assert!(at(2).view()["checks"]["read"].is_object());
+}

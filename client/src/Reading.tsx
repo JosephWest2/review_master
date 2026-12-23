@@ -171,7 +171,7 @@ function Tick(props: {
   change: () => void;
 }) {
   let box!: HTMLInputElement;
-  // The box shows what is saved. A click changes it once the daemon agrees.
+  // The box shows what the list says. A click only asks for a change.
   const show = () => {
     box.checked = props.checked;
     box.indeterminate = !!props.mixed;
@@ -292,7 +292,7 @@ export function Reading(props: {
                 : [];
             });
             const ticked = () => parts().filter((r) => r.read).length;
-            const open = () => !!parts().length && !!unfolded()[id];
+            const open = () => !!parts().length && unfolded()[id] === true;
             const openThreads = createMemo(
               () =>
                 props.threads.filter((t) => {

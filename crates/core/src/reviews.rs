@@ -266,6 +266,7 @@ impl Store {
                 call,
                 addresses: input.addresses,
                 replacement,
+                ranges_changed: BTreeSet::new(),
             })
         })
         .await?;
@@ -1109,6 +1110,7 @@ struct RevisionPlan {
     call: Call,
     addresses: Vec<Id>,
     replacement: Option<Vec<Item>>,
+    ranges_changed: BTreeSet<String>,
 }
 
 enum RevisionCommit {
@@ -1161,6 +1163,7 @@ impl RevisionPlan {
         attribute(&mut items, &self.base.revision.items, &self.call.author());
         self.revision.items = items;
         self.revision.changed = changes.changed;
+        self.ranges_changed = changes.ranges_changed;
         self.revision.changed.extend(mapped_changes);
         Ok((self, changes.warnings))
     }
@@ -1186,6 +1189,7 @@ impl RevisionPlan {
             mode,
             addresses,
             mapped,
+            ranges_changed,
             ..
         } = self;
         let number = revision.number;
@@ -1214,6 +1218,7 @@ impl RevisionPlan {
         }
         for (item, ranges) in db.partial(id, review.latest_revision)? {
             if !revision.changed.contains(&item)
+                && !ranges_changed.contains(&item)
                 && same_target(&self.base.revision.items, &revision.items, &item)
             {
                 db.save_partial(id, number, &item, &ranges)?;

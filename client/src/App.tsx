@@ -817,16 +817,14 @@ export function App() {
       const revision = data.revision;
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
-        : route.review_id && !route.target
-          ? (revision.items.find((item) => !checked(data.checks, item)) ??
-            revision.items[0])
-          : revision.items[0];
+        : (revision.items.find((item) => !checked(data.checks, item)) ??
+          revision.items[0]);
       // Take up a partly read item at its first unticked range.
-      const resume =
-        target &&
-        !route.item &&
-        data.partial?.[target.id] &&
-        itemRanges(target, data.checks, data.partial).find((r) => !r.read);
+      const parts =
+        target && !route.item
+          ? itemRanges(target, data.checks, data.partial)
+          : [];
+      const resume = parts.some((r) => r.read) && parts.find((r) => !r.read);
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
       const next: Place =
@@ -1214,14 +1212,41 @@ export function App() {
     const item = nextItem(direction);
     if (item) go(item);
   }
+  // Check writes go out one after another, in click order. The list shows
+  // them at once, so the next click acts on what the reader sees.
+  let saving: Promise<unknown> = Promise.resolve();
+  const [writes, setWrites] = createSignal<
+    { entry: string; read: boolean; range?: ItemRange }[]
+  >([]);
+  const entryKey = (item: Item) =>
+    JSON.stringify([destination(), item.id, item.target]);
+  const ticks = createMemo(() => {
+    let { checks = {}, partial = {} } = view() ?? {};
+    for (const { entry, read, range } of writes()) {
+      const item = rev()?.items.find((i) => entryKey(i) === entry);
+      if (!item) continue;
+      const parts = itemRanges(item, checks, partial);
+      const left = parts.filter((r) =>
+        r.side === range?.side && r.index === range.index ? read : r.read,
+      );
+      const { [item.id]: _check, ...others } = checks;
+      const { [item.id]: _ticks, ...rest } = partial;
+      checks = others;
+      partial = rest;
+      if (range ? left.length === parts.length : read)
+        checks = { ...checks, [item.id]: { at: 0, carried: false } };
+      else if (range) partial = { ...partial, [item.id]: left };
+    }
+    return { checks, partial };
+  });
   async function check(
     item: Item,
     read: boolean,
     advance = false,
     range?: ItemRange,
   ) {
-    // Ranges are ticked in quick succession, and each write names its own.
-    if (checking && !range) return;
+    // Holding x waits for each item instead of racing through the list.
+    if (advance && checking) return;
     if (
       read &&
       (range ? range.side === "base" : item.target.base_lines?.length) &&
@@ -1233,14 +1258,21 @@ export function App() {
       return;
     }
     const here = place();
-    if (!range) checking = true;
-    try {
-      await checkItem(
-        destination(),
+    if (advance) checking = true;
+    const write = { entry: entryKey(item), read, range };
+    setWrites((all) => [...all, write]);
+    const to = destination();
+    const save = saving.then(() =>
+      checkItem(
+        to,
         item,
         read,
         range && { side: range.side, index: range.index },
-      );
+      ),
+    );
+    saving = save.catch(() => {});
+    try {
+      await save;
       await refresh();
       if (
         advance &&
@@ -1255,7 +1287,8 @@ export function App() {
       fail(e);
       await refresh().catch(fail);
     } finally {
-      if (!range) checking = false;
+      setWrites((all) => all.filter((w) => w !== write));
+      if (advance) checking = false;
     }
   }
   async function remove(item: Item) {
@@ -1844,8 +1877,8 @@ export function App() {
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
                     items={items()}
-                    checks={data().checks}
-                    partial={data().partial}
+                    checks={ticks().checks}
+                    partial={ticks().partial}
                     range={current() ? display()?.current : undefined}
                     changed={data().revision.changed}
                     threads={data().threads}

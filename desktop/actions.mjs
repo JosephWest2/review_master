@@ -2014,8 +2014,50 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     }
     await whole(second).click();
     await count(page, "0/3");
+    // Quick clicks act on what the list shows and are saved in their order.
+    for (const [slow, boxes, left] of [
+      ["check_item", [whole(page), box(page, "1")], "2/3"],
+      ["check_range", [box(page, "1"), whole(page)], "0/3"],
+    ]) {
+      const delay = async (route) => {
+        await new Promise((done) => setTimeout(done, 800));
+        await route.continue();
+      };
+      await page.route(`**/owner/${slow}`, delay, { times: 1 });
+      for (const click of boxes) await click.click();
+      for (const tab of [page, second]) await count(tab, left);
+    }
   } finally {
     await second.close();
   }
   agent("withdraw", { review_id });
+
+  // A repository's list resumes the same way, whatever its items are called.
+  const names = ["constructor", "__proto__"];
+  const lines = [...item.lines, [300, 300]];
+  const input = { repo, title: "Explore", items: names.map((id) => ({ id, path, lines })) };
+  const list = (command, value) =>
+    execFileSync(rvw, ["reading-list", command, "--input", "-", "--json"], {
+      env: { ...env, RVW_SESSION: "author" },
+      cwd: repo,
+      input: JSON.stringify(value),
+    });
+  const open = async () => {
+    await page.goto(new URL("/", url).href);
+    await page.locator(".launcher").getByText("thread-test", { exact: true }).click();
+    await page.getByRole("button", { name: "Explore thread-test" }).click();
+  };
+  list("set", input);
+  await open();
+  await row(page, "300").waitFor();
+  assert.equal(await page.locator(".items .rangeRow").count(), 3);
+  await page.locator('[data-item="constructor"]').getByRole("checkbox").click();
+  await page.locator('[data-item="constructor"].read').waitFor();
+  await page.locator('[data-item="__proto__"]').getByText("0/3").click();
+  await box(page, "1").last().click();
+  await count(page, "1/3");
+  await open();
+  await at(page, "Range 2 of 3");
+  await page.locator('[data-item="__proto__"].current').waitFor();
+  list("remove", { repo });
 }
