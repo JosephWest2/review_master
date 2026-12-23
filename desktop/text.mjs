@@ -27,6 +27,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     lines[60] = `\ttally(60);\t// été ${version}`;
     lines[61] = "iiiiii(tally(61));";
     lines[64] = `x${"\tx;".repeat(24)}`;
+    lines[292] = `z${"\tz;".repeat(24)}`;
     lines[62] = `\tconst long = "${"WIDE MMM ".repeat(60)}${version}"; // comment`;
     writeFileSync(join(dir, "sizes.ts"), `${lines.join("\n")}\n`);
   };
@@ -224,6 +225,21 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       const [row] = await rowAt(end);
       await wear(after);
       check((await rowAt(end))?.[0] === row, text, "end of a wrapped line", row, await rowAt(end));
+      await wear({});
+    }
+    // The last lines move away from the pointer's row when one of them grows,
+    // also after a drag of the overview to the end.
+    if (wrap) {
+      await wear({ tab_width: 1 });
+      const { x, y } = await page.locator(".viewport").boundingBox();
+      await page.mouse.move(x + 3, y + 3);
+      await page.mouse.down();
+      await page.mouse.move(x + 3, 890, { steps: 2 });
+      await page.mouse.up();
+      const [, over] = await point(page, "keep288 ", "tally");
+      const before = await rowAt(over);
+      await wear({ tab_width: 16 });
+      check((await rowAt(over))?.[0] === before[0], "end of the file", before, await rowAt(over));
       await wear({});
     }
   }

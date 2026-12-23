@@ -156,9 +156,9 @@ export function App() {
     // breakpoint before the viewer tests the pointer.
     const now = compactWindow();
     if (now === compact()) return;
-    // Keep a focused filter visible when zoom turns the sidebar into
-    // an overlay. Hiding it would send the next letter to the reader.
-    const keep = now && document.activeElement?.closest(".workspace > aside");
+    // Keep a focused filter visible when zoom turns the sidebar into an
+    // overlay or back. Hiding it would send the next letter to the reader.
+    const keep = document.activeElement?.closest(".workspace > aside");
     batch(() => {
       setCompact(now);
       setSidebar(keep ? true : undefined);

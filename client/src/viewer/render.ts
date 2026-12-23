@@ -1716,15 +1716,18 @@ export function renderCode(
           readingRow = heights.row(y);
           place = { into: y - heights.top(readingRow), y: 0 };
         } else {
+          const under = fontChanged && pointer && !pinned;
           readingRow =
-            y > 0 && y + height >= heights.top(total) - 1
+            !under && y > 0 && y + height >= heights.top(total) - 1
               ? total
               : pinned && visible(active)
                 ? active
                 : heights.row(y + delta);
           // It can end above the pointer when its text needs fewer lines.
-          if (fontChanged && pointer && !pinned && readingRow < total)
+          if (under) {
             place = { into: y + delta - heights.top(readingRow), y: delta };
+            rail.leaveEnd();
+          }
         }
       }
       // The scroll container may have the same dimensions even when

@@ -404,5 +404,8 @@ export function strip(
     },
     { signal },
   );
-  return { draw, move, atEnd };
+  const leaveEnd = () => {
+    bottom = false;
+  };
+  return { draw, move, atEnd, leaveEnd };
 }
