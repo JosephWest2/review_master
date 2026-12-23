@@ -2822,7 +2822,14 @@ async function pinnedSplit(page) {
   assert.ok(moved < start - 90);
   await edge.press("ArrowRight");
   assert.ok((await aligned()) > moved);
+  // A reload before the reset is saved would keep the narrow side.
+  const saved = page.waitForResponse((r) => {
+    if (!r.url().endsWith("/owner/change_settings")) return false;
+    const [change] = r.request().postDataJSON().changes;
+    return change.key === "viewer.split_width" && change.value === undefined;
+  });
   await edge.dblclick();
+  await saved;
   assert.ok(Math.abs((await aligned()) - start) < 1);
   await page.keyboard.press("Escape");
 }

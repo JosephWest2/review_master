@@ -880,7 +880,9 @@ impl Api {
                     .mapped_threads(&shot.repo, &to, view.threads, Some(&view.revision))
                     .await?;
             }
-            return Ok(json!(view));
+            let mut view = json!(view);
+            crate::viewer::note_events(&mut view["revision"]["items"]);
+            return Ok(view);
         }
         let revision = decode(v["revision"].take())?;
         match action {

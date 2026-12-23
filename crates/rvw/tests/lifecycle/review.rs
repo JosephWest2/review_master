@@ -2249,6 +2249,11 @@ fn an_open_viewer_does_not_prevent_a_clean_store_shutdown() {
     );
     let initial = home.post("owner/events", &headers, "{}");
     let cursor = parse(initial.split_once("\r\n\r\n").unwrap().1);
+    // A recent use is not recorded again. Age it so that the poll is.
+    rusqlite::Connection::open(home.data().join("reviews.sqlite"))
+        .unwrap()
+        .execute("UPDATE browsers SET last_used=0", [])
+        .unwrap();
     let used = || home.rvw(&["sessions"])[0]["last_used"].as_i64().unwrap();
     let previous = used();
     std::thread::scope(|scope| {
