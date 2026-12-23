@@ -236,7 +236,7 @@ export function placeNavigation(
   let fixed: number | undefined;
   // How far its pane was scrolled sideways then, the list's left edge and
   // where the pane's line numbers end.
-  let across = { from: 0, left: 0, gutter: 0 };
+  let panned = { from: 0, left: 0, gutter: 0 };
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
@@ -287,7 +287,7 @@ export function placeNavigation(
         ? `[data-side=${side}] .source`
         : ".source",
     );
-    across = {
+    panned = {
       from: viewer()?.across(side) ?? 0,
       left: box.left,
       gutter: numbers?.getBoundingClientRect().left ?? 0,
@@ -313,11 +313,11 @@ export function placeNavigation(
   // list that opened over the numbers uncovers them as it leaves.
   function pan() {
     if (fixed === undefined || excerpt) return;
-    const by = (viewer()?.across(side) ?? across.from) - across.from;
-    const edge = Math.min(across.gutter, across.left + by);
+    const by = (viewer()?.across(side) ?? panned.from) - panned.from;
+    const edge = Math.min(panned.gutter, panned.left + by);
     style.translate = by ? `${-by}px` : "";
     style.clipPath =
-      by > 0 ? `inset(-2rem -2rem -2rem ${edge - across.left + by}px)` : "";
+      by > 0 ? `inset(-2rem -2rem -2rem ${edge - panned.left + by}px)` : "";
   }
 
   // The pane's bottom right, or its top right if that covers the reader's
