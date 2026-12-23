@@ -1540,7 +1540,7 @@ export function App() {
                 <button
                   type="button"
                   class="link"
-                  title={`r${num()} · Open newer revision ${latest()}`}
+                  title={`Revision ${num()} · Open newer revision ${latest()}`}
                   onClick={() => switchTo(latest())}
                 >
                   <span class="cut">
@@ -1591,9 +1591,10 @@ export function App() {
                           <span
                             class="response cut"
                             classList={{ statusOnly: !data().response }}
+                            title={`${data().response?.option.label ?? review()?.status} · Revision ${num()}`}
                           >
                             {data().response?.option.label ?? review()?.status}{" "}
-                            · r{num()}
+                            · Revision {num()}
                           </span>
                         </Show>
                       }

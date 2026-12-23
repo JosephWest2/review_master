@@ -64,7 +64,7 @@ export function Hold(props: {
                 <span class="heldLabel" title={h().response.option.label}>
                   {h().response.option.label}
                 </span>
-                <span> · r{h().response.revision}</span>
+                <span> · Revision {h().response.revision}</span>
               </>
             )}
           </Show>

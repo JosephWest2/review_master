@@ -1126,7 +1126,7 @@ Count all three.`,
     0,
   );
   await button("Record response").press("Enter");
-  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
   await code.focus();
   await press("r");
   await find("dialog")
@@ -1170,7 +1170,7 @@ Count all three.`,
   await press("1");
   await note.fill("Ready.");
   await button("Record response").click();
-  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
   assert.equal(await find(".top .answerDivider").count(), 0);
   await find(".launcher").waitFor();
   await press("Escape");
@@ -1540,7 +1540,7 @@ Count all three.`,
     note: "Ready to ship.",
     close: true,
   });
-  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   await button("Summary").click();
   await find(".summary").getByText("Recorded by agent session reader-test").waitFor();
   await find(".summary").getByText("Ready to ship.").waitFor();
@@ -1551,7 +1551,7 @@ Count all three.`,
   await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
   assert.equal(await finished.locator(".resolve").count(), 0);
   await finished.getByRole("button").click();
-  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   // Revisions submitted before settings existed have no saved rules.
   const legacy = agent("submit", {
     repo,
@@ -1578,7 +1578,7 @@ Count all three.`,
     await button("Keep left").click();
     await page.getByLabel("Flag this review").check();
     await button("Record response").click();
-    await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
+    await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");

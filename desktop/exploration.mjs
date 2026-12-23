@@ -711,7 +711,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await latest.click();
   await latest.waitFor({ state: "hidden" });
   const held = header.locator(".hold .cut");
-  assert.equal(await held.textContent(), label + " · r2");
+  assert.equal(await held.textContent(), label + " · Revision 2");
   assert.ok(
     await held.evaluate((text) => {
       const range = document.createRange();
