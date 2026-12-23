@@ -67,6 +67,12 @@ async function diffViews(page) {
   await pressed("Split");
 }
 
+// Whether a field leaves a key to the input method that is composing.
+const composing = (el, key) =>
+  el.dispatchEvent(
+    new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true }),
+  );
+
 // A future daemon can add a setting without this client knowing its key.
 async function generatedSettings(page) {
   const declarations = [
@@ -253,7 +259,7 @@ async function generatedSettings(page) {
         else await reopen();
       }
       if (kind === "number") {
-        for (const text of ["10", "-7", "7e1", ""]) {
+        for (const text of ["10", "-7", "7e0", "3.0000000000000001", ""]) {
           await control.fill("");
           await control.pressSequentially(text);
           await control.press("Enter");
@@ -263,6 +269,7 @@ async function generatedSettings(page) {
           await row.getByRole("button", { name: "Use current" }).click();
           assert.equal(await control.inputValue(), "5");
         }
+        assert.ok(await control.evaluate(composing, "ArrowUp"));
         await control.press("ArrowUp");
         await row.getByText("Modified").waitFor();
         assert.equal(settings[i].value, 6);
@@ -272,6 +279,19 @@ async function generatedSettings(page) {
         await page.locator(".messages").getByText("Example 2 was not saved. Enter").waitFor();
         await row.getByRole("button", { name: "Use current" }).click();
         assert.equal(await control.inputValue(), "6");
+      }
+      if (kind === "json") {
+        await control.fill("secret");
+        await reopen();
+        await row.getByText("Enter a valid JSON object.").waitFor();
+        assert.equal(
+          await page
+            .locator(".messages")
+            .getByText(/secret/)
+            .count(),
+          0,
+        );
+        assert.equal(await row.getByText(/secret/).count(), 0);
       }
       refuse = 400;
       await edit();
@@ -449,11 +469,13 @@ async function outsideEdits(page, env, config) {
   await dialog.getByText("Modified").waitFor();
   assert.equal(await model.inputValue(), "alpha\nbeta");
   await model.press("Control+End");
+  await model.press("Shift+Enter");
   await model.press("x");
+  assert.ok(await model.evaluate(composing, "Enter"));
   await model.press("Enter");
   await reset.click({ trial: true });
   assert.ok(await model.evaluate((el) => el === document.activeElement));
-  assert.match(config("get", "assistant.model"), /alpha(\n|\\n)betax/);
+  assert.match(config("get", "assistant.model"), /alpha(\n|\\n)beta(\n|\\n)x/);
   await reset.click();
   await dialog.getByText("Modified").waitFor({ state: "detached" });
   // An option set removed elsewhere takes no unsaved text with it.

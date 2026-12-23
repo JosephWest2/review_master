@@ -324,9 +324,8 @@ export function settingsWindow(
           s.control === "number"
             ? number(field.value)
             : s.control === "json"
-              ? JSON.parse(field.value)
+              ? object(field.value)
               : field.value;
-        if (parsed === null) throw Error("Enter a JSON object.");
         change(parsed, field.value);
       } catch (e) {
         setEdits({
@@ -336,14 +335,20 @@ export function settingsWindow(
         submitted();
       }
     }
+    // The parser's own message quotes the input, which can hold a secret.
+    function object(text: string) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {}
+      if (parsed === null) throw Error("Enter a valid JSON object.");
+      return parsed;
+    }
+    const whole = (text: string) =>
+      /^[+-]?\d+$/.test(text.trim()) ? Number(text) : Number.NaN;
     function number(text: string) {
-      const n = Number(text);
-      if (
-        !text.trim() ||
-        !Number.isInteger(n) ||
-        n < range.minimum ||
-        n > range.maximum
-      )
+      const n = whole(text);
+      if (!(n >= range.minimum && n <= range.maximum))
         throw Error(
           `Enter a whole number from ${range.minimum} to ${range.maximum}.`,
         );
@@ -351,8 +356,8 @@ export function settingsWindow(
     }
     function step(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
       const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
-      const n = Number(e.currentTarget.value);
-      if (!by || !Number.isInteger(n)) return;
+      const n = whole(e.currentTarget.value);
+      if (!by || e.isComposing || Number.isNaN(n)) return;
       e.preventDefault();
       const next = Math.min(range.maximum, Math.max(range.minimum, n + by));
       change(next, String(next));
