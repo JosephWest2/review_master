@@ -2036,7 +2036,7 @@ export async function visibleDestinations(page, review, phase, window) {
       await press("Escape");
       await clear();
       await press("Control+f");
-      await find.fill("tally(8)");
+      await find.fill("tally(5)");
       await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
       await find.press("Enter");
       await page.locator(".findBar").getByText("1 / 1", { exact: true }).waitFor();
@@ -2669,16 +2669,17 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.mouse.move(x, y + 7);
     await press("w");
     await results.locator("button").first().waitFor();
+    await painted();
+    const whole = await nameBox(file, "tally(5)", "tally", "head");
     assert.ok(
-      await file.evaluate((code) => {
-        const box = CSS.highlights.get("follow")?.values().next().value?.getBoundingClientRect();
-        return (
-          box &&
-          document.elementFromPoint((box.left + box.right) / 2, box.top + 1)?.closest(".code") ===
-            code
-        );
-      }),
-      "the list clipped the top of the pointed name",
+      await page.evaluate(
+        ({ x, top, bottom }) =>
+          [top + 1, bottom - 1].every((y) =>
+            document.elementFromPoint(x, y)?.closest(".code .source"),
+          ),
+        whole,
+      ),
+      "the list clipped the pointed name",
     );
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
