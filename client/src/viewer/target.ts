@@ -54,7 +54,8 @@ export interface Viewer {
   takePreview(column: number): Preview | undefined;
   holdPreview(sources: Source[]): void;
   rect(row: number, columns?: Interval): DOMRect;
-  destinationRect(columns?: Interval): DOMRect | undefined;
+  // How far a side's code is drawn scrolled sideways.
+  across(side: Side): number;
   // The place the cursor last went to, to measure again with nameRect.
   destination(): Source | undefined;
   // Where that name is now, also above or below the visible rows.

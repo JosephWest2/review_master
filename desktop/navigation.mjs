@@ -51,9 +51,6 @@ export function codeFixture(root, env, rvw) {
   for (let i = 30; i < 47; i++) pins[i] = `invoice(order${i});`;
   pins[48] = `// ${"detail ".repeat(100)}`;
   file("invoice.ts", pins.join("\n"));
-  const scores = Array.from({ length: 50 }, (_, i) => `    score(${i + 1});`);
-  scores[14] = `${" ".repeat(47)}score(15); // ${"detail ".repeat(90)}`;
-  file("scores.ts", ["function score(x:number){return x;}", ...scores].join("\n"));
   calls[15] = `const args = { name: '${"q ".repeat(69)}', fn: tally(16) };`;
   calls[24] = "            tally(25);";
   calls[35] = `${" ".repeat(102)}tally(36); // ${"end ".repeat(80)}`;
@@ -128,6 +125,18 @@ fn main() { println!("{}", width("ab".into())); }
         "dropped3(0);",
         ...(n === 1 ? ["                dropped3(8);"] : []),
         ...Array(35).fill("dropped3(1);"),
+      ].join("\n"),
+    );
+    file(
+      "wide.ts",
+      [
+        `${"n".repeat(400)}();`,
+        `${" ".repeat(200)}function far() { return 1; }`,
+        `${" ".repeat(110)}far(${n});`,
+        `// ${"w".repeat(5000)}`,
+        ...Array(60).fill("//"),
+        ...Array(n === 1 ? 1000 : 0).fill("// deleted"),
+        `// ${"w".repeat(5000)}`,
       ].join("\n"),
     );
     if (n === 2)
@@ -450,7 +459,7 @@ async function readingPosition(page) {
     line.selectNodeContents(code.querySelector(".row.active [data-side=head] .source"));
     return {
       viewport: bounds(code),
-      offset: [code.scrollLeft, code.scrollTop],
+      top: code.scrollTop,
       line: bounds(line),
       selected: Array.from(CSS.highlights.get("selection") ?? [], String),
     };
@@ -1144,7 +1153,7 @@ export async function followNames(page) {
     await closeList.click();
     await point(page, "compute(1)", "compute", "head", page.locator(".code .row.active"));
     const end = await readingPosition(page);
-    assert.ok(end.offset[1] > 0);
+    assert.ok(end.top > 0);
     await press("w");
     await more.waitFor();
     const results = page.locator(".results");
@@ -1188,7 +1197,7 @@ export async function followNames(page) {
     await code.locator("#row-1 [data-side=head] .source").waitFor();
     const position = await point(page, "compute(1)", "compute");
     await docs.waitFor();
-    await pointBeforeScrollEvent(code, position, 0, 3);
+    await pointBeforeScrollEvent(code, position, 3);
     assert.equal(await docs.count(), 1);
     assert.equal(await docs.textContent(), "Adds 2 to <value> 🍐");
     await code.evaluate((el) => {
@@ -1285,26 +1294,36 @@ export async function followExploration(page, { repo, review }) {
   await peek("head", 3);
 }
 
+// Move the code sideways to x, as a trackpad does over the left pane, or
+// over the side that holds the given line.
+async function scrollAcross(target, x) {
+  await target.evaluate((el, x) => {
+    const at = -new DOMMatrix(getComputedStyle(el.querySelector(".ink")).transform).e;
+    const clientX = el.getBoundingClientRect().left + 1;
+    el.dispatchEvent(
+      new WheelEvent("wheel", { deltaX: x - at, clientX, bubbles: true, cancelable: true }),
+    );
+  }, x);
+  await frames(target.page());
+}
+
 // Point at the new position before the browser delivers the scroll event.
-async function pointBeforeScrollEvent(scroller, [x, y], dx, dy) {
+async function pointBeforeScrollEvent(scroller, [x, y], dy) {
   await scroller.evaluate(
-    async (el, [x, y, dx, dy]) => {
+    async (el, [x, y, dy]) => {
       const scrolled = new Promise((resolve) =>
         el.addEventListener("scroll", resolve, { once: true }),
       );
-      const left = el.scrollLeft;
       const top = el.scrollTop;
-      const moves = el.contains(document.elementFromPoint(x, y));
-      el.scrollBy(dx, dy);
-      if (el.scrollTop === top && el.scrollLeft === left) throw Error("Expected to scroll");
-      const clientX = moves ? x - (el.scrollLeft - left) : x;
-      const clientY = moves ? y - (el.scrollTop - top) : y;
+      el.scrollTop += dy;
+      if (el.scrollTop === top) throw Error("Expected to scroll");
+      const clientY = y - (el.scrollTop - top);
       document
-        .elementFromPoint(clientX, clientY)
-        .dispatchEvent(new PointerEvent("pointermove", { clientX, clientY, bubbles: true }));
+        .elementFromPoint(x, clientY)
+        .dispatchEvent(new PointerEvent("pointermove", { clientX: x, clientY, bubbles: true }));
       await scrolled;
     },
-    [x, y, dx, dy],
+    [x, y, dy],
   );
 }
 
@@ -1323,11 +1342,11 @@ async function scrollPlacement(page, review) {
     });
     const [x, y] = await point(page, "const due", "price");
     const card = await page.locator(".signature:not(.aboveSource)").elementHandle();
-    await pointBeforeScrollEvent(code, [x, y], 0, -offset);
+    await pointBeforeScrollEvent(code, [x, y], -offset);
     const compact = () =>
       card.evaluate((el) => (el.isConnected ? el.classList.contains("aboveSource") : null));
     assert.equal(await compact(), true, "the first line needs a compact card");
-    await pointBeforeScrollEvent(code, [x, y + offset], 0, offset);
+    await pointBeforeScrollEvent(code, [x, y + offset], offset);
     assert.equal(await compact(), false, "space beside the code is available again");
   } finally {
     await page.setViewportSize(original);
@@ -1423,7 +1442,6 @@ async function anchoredDocumentation(page, review) {
     assert.ok(after > before, "wrapped rows above the name were measured");
     assert.equal(await docs.count(), 1);
     assert.equal(await docs.textContent(), "Computes the fee.");
-    // A split view scrolls each long source line independently.
     await page.keyboard.press("y");
     await page.locator(".code:not(.wrap)").waitFor();
     const split = await page.locator(".code.split").count();
@@ -1433,13 +1451,6 @@ async function anchoredDocumentation(page, review) {
     const [taxX] = await point(page, "function fee", "tax");
     const position = await point(page, "function fee", "fee");
     await docs.waitFor();
-    await page.mouse.move(0, 0);
-    const other = page.locator(".code.split #row-198 [data-side=head] .source");
-    await pointBeforeScrollEvent(other, position, 29, 0);
-    assert.equal(await docs.count(), 1, "another line scrolled before pointing at fee");
-    await page.mouse.move(0, 0);
-    await pointBeforeScrollEvent(source, position, 24, 0);
-    assert.equal(await docs.count(), 1);
     // Pointer capture sends the last move to the viewer instead of the source.
     const [x, y] = await point(page, "function fee", "fee");
     await page.mouse.move(x - 2, y);
@@ -1447,8 +1458,8 @@ async function anchoredDocumentation(page, review) {
     await page.mouse.move(x - 1, y);
     await page.mouse.up();
     await docs.waitFor();
-    // Scrolling this line changes the name under the stationary pointer.
-    await source.evaluate((el, dx) => el.scrollBy(dx, 0), taxX - position[0]);
+    // Scrolling sideways changes the name under the stationary pointer.
+    await scrollAcross(source, taxX - position[0]);
     await page.locator(".signature").waitFor({ state: "hidden" });
     await page.keyboard.press("Escape"); // Clear fee so the pointer targets tax.
     await page.keyboard.press("v");
@@ -1696,7 +1707,8 @@ export async function visibleDestinations(page, review, phase, window) {
               3 * parseFloat(getComputedStyle(row).lineHeight),
             )
           : 0;
-        const need = el.offsetHeight - list.clientHeight + first;
+        // The 2 px are the client's allowance for rounding.
+        const need = el.offsetHeight - list.clientHeight + first + 2;
         el.style.maxHeight = max;
         const marks = ["follow", "current-match"].flatMap((h) =>
           [...(CSS.highlights.get(h)?.values() ?? [])].map((r) => r.getBoundingClientRect()),
@@ -2024,8 +2036,10 @@ export async function visibleDestinations(page, review, phase, window) {
       await press("Escape");
       await clear();
       await press("Control+f");
-      await find.fill("tally");
-      for (let i = 0; i < 7; i++) await find.press("Enter");
+      await find.fill("tally(8)");
+      await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+      await find.press("Enter");
+      await page.locator(".findBar").getByText("1 / 1", { exact: true }).waitFor();
       await clear();
       await press("Escape");
       await page.locator(".findBar").waitFor({ state: "hidden" });
@@ -2141,6 +2155,10 @@ export async function visibleDestinations(page, review, phase, window) {
     }
     await openFile(1280, 900, false, "locations.ts");
     await sideways(page);
+    await openFile(1280, 400, false, "locations.ts");
+    await scrollBars(page);
+    await openFile(1280, 400, false, "wide.ts");
+    await wideLines(page);
     // Opened in a short pane, the list stays inside it.
     await open(520, 300, false);
     await placed("locations.ts", "tally(2)");
@@ -2790,23 +2808,16 @@ async function sideways(page) {
     await page.locator(split ? ".code.split" : ".code:not(.split)").waitFor();
     await file.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
-      el.scrollLeft = 0;
     });
     const source = file.locator(`[data-side=${column}] .source`).filter({ hasText: line }).first();
     await source.evaluate((el) => el.scrollIntoView({ block: "center" }));
-    const scroller = split ? source : file;
-    const scroll = async (x) => {
-      await scroller.evaluate((el, x) => {
-        el.scrollLeft = x;
-      }, x);
-      await frames(page);
-    };
+    const scroll = (x) => scrollAcross(source, x);
     const name = () => nameBox(file, line, "tally", column);
     await scroll(0);
-    const view = await scroller.boundingBox();
+    const view = await source.boundingBox();
     const original = await name();
     const start = split ? original.x - view.x - view.width + 60 : 0;
-    const end = split ? original.x - view.x - 60 : 885;
+    const end = original.x - view.x - 60;
     const aimed = async (card) => {
       const ink = await name();
       const arrow = await card.evaluate((el) => {
@@ -2830,8 +2841,9 @@ async function sideways(page) {
     await point(page, line, "tally", column);
     await aimed(hover);
     await page.mouse.move(10, 10);
+    await fixedAcross(page, source, scroll, name, column, [start, end]);
     // A sliver at the outer edge is narrower than the arrow's corner inset.
-    await scroll(split ? original.left - view.x - view.width + 7 : original.right - view.x - 7);
+    if (split) await scroll(original.left - view.x - view.width + 7);
     const near = await name();
     if (side === "base") {
       assert.ok(
@@ -2845,22 +2857,267 @@ async function sideways(page) {
         "the split divider covered the last pixel of source",
       );
     }
-    await page.mouse.move(view.x + (split ? view.width - 4 : 4), (near.top + near.bottom) / 2);
-    assert.equal(await hover.getAttribute("data-arrow"), "");
-    await page.mouse.move(10, 10);
     if (split) {
-      // At the inner edge the gutter leaves room to point at the visible letters.
-      await scroll(original.right - view.x - 10);
-      const ink = await name();
-      await page.mouse.move(view.x + 5, (ink.top + ink.bottom) / 2);
-      await aimed(hover);
+      await page.mouse.move(view.x + view.width - 4, (near.top + near.bottom) / 2);
+      assert.equal(await hover.getAttribute("data-arrow"), "");
       await page.mouse.move(10, 10);
     }
+    // At the inner edge the gutter leaves room to point at the visible letters.
+    await scroll(original.right - view.x - 10);
+    const ink = await name();
+    await page.mouse.move(view.x + 5, (ink.top + ink.bottom) / 2);
+    await aimed(hover);
+    await page.mouse.move(10, 10);
     await scroll(end);
     await point(page, line, "tally", column);
     await aimed(hover);
     await page.mouse.move(10, 10);
   }
+}
+
+// The widest line sets the range before its row is mounted. A bar moves its
+// own side alone, and a match off to the right is brought into view.
+async function scrollBars(page) {
+  const file = page.locator(".code");
+  const bars = page.locator(".panBars .panBar");
+  const thumb = () => bars.last().locator(".panThumb").boundingBox();
+  const scroll = (row) =>
+    file.evaluate((el, row) => {
+      el.scrollTop = row * parseFloat(getComputedStyle(el).lineHeight);
+    }, row);
+  const source = (text) =>
+    file.locator("[data-side=head] .source").filter({ hasText: text }).first();
+  for (const view of ["Split", "Unified", "New only"]) {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await page.locator(view === "Split" ? ".code.split" : ".code:not(.split)").waitFor();
+    await scroll(0);
+    await frames(page);
+    assert.equal(await bars.count(), view === "Split" ? 2 : 1);
+    assert.equal(await source("tally(36)").count(), 0);
+    const before = await thumb();
+    await scroll(30);
+    await source("tally(36)").waitFor();
+    await frames(page);
+    assert.deepEqual(await thumb(), before, `the bar jumped in ${view}`);
+    const y = before.y + before.height / 2;
+    await page.mouse.move(before.x + before.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(2000, y, { steps: 3 });
+    await page.mouse.up();
+    await frames(page);
+    const room = await source("tally(36)").evaluate((el) => {
+      const right = el.querySelector(".ink").getBoundingClientRect().right;
+      return el.getBoundingClientRect().right - right;
+    });
+    assert.ok(room >= 0 && room < 16, `the widest line ends ${room} px from the edge in ${view}`);
+    if (view === "Split")
+      assert.equal(await file.locator("[data-side=base] .ink[style*=transform]").count(), 0);
+    await page.keyboard.press("Control+f");
+    const find = page.getByLabel("Search in the file", { exact: true });
+    for (const text of ["tally(2)", "tally(16)"]) {
+      await find.fill(text);
+      await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+      await find.press("Enter");
+      await page.locator(".findBar").getByText("1 / 1", { exact: true }).waitFor();
+      await frames(page);
+      const name = await nameBox(file, text, "tally", "head");
+      const pane = await source(text).boundingBox();
+      assert.ok(
+        name.left >= pane.x && name.right <= pane.x + pane.width,
+        JSON.stringify({ view, text, name, pane }),
+      );
+    }
+    await find.press("Escape");
+  }
+}
+
+// The offset and range of a pane, for keys, comments, Peek and changing widths.
+export async function wideLines(page) {
+  const file = page.locator(".code");
+  const press = (key) => page.keyboard.press(key);
+  const bars = page.locator(".panBars").getByRole("scrollbar", { includeHidden: true });
+  const offset = async (bar = bars.last()) => Number(await bar.getAttribute("aria-valuenow"));
+  const source = (text, side = "head") =>
+    file.locator(`[data-side=${side}] .source`).filter({ hasText: text }).first();
+  const scroll = (x, side) => scrollAcross(source("nnn", side), x);
+  const inside = async (name, pane, what) => {
+    const box = await pane.boundingBox();
+    assert.ok(
+      name.left >= box.x && name.right <= box.x + box.width,
+      JSON.stringify({ what, name, box }),
+    );
+  };
+  // The widest line is at its end and the padding after it.
+  const ended = async (what) => {
+    const room = await source("www").evaluate((el) => {
+      const right = el.querySelector(".ink").getBoundingClientRect().right;
+      const padding = parseFloat(getComputedStyle(el).paddingRight);
+      return el.getBoundingClientRect().right - right - padding;
+    });
+    assert.ok(room > -1 && room < 16, `${what}: the widest line ends ${room} px from the edge`);
+  };
+
+  // Keys alone, from the long name at the start of the file.
+  await press("ArrowRight");
+  await frames(page);
+  assert.equal(await offset(), 40, "Right did not scroll the pane");
+  await press("ArrowLeft");
+  await frames(page);
+  assert.equal(await offset(), 0);
+
+  // A pane that is briefly wider returns to its place.
+  await scroll(1e6, "base");
+  const place = await offset(bars.first());
+  const handle = await page.getByRole("separator", { name: "Left diff width" }).boundingBox();
+  const x = handle.x + handle.width / 2;
+  await page.mouse.move(x, handle.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, handle.y + 100, { steps: 3 });
+  await frames(page);
+  assert.ok((await offset(bars.first())) < place, "the wider pane kept its offset");
+  await press("Escape");
+  await page.mouse.up();
+  await frames(page);
+  assert.equal(await offset(bars.first()), place, "cancelling the resize lost the offset");
+
+  // The marker of a comment shows the text the comment is about.
+  const far = () => nameBox(file, "far(2)", "far", "head");
+  await scroll(600);
+  const word = await far();
+  await page.mouse.dblclick(word.x, (word.top + word.bottom) / 2);
+  await press("c");
+  const field = page.locator(".blurb textarea");
+  await field.fill("About this call");
+  await field.press("Escape");
+  await scroll(0);
+  await page.locator(".threadMarks .marker.draft").click();
+  await field.waitFor();
+  await frames(page);
+  await inside(await far(), source("far(2)"), "comment");
+  await field.fill("");
+  await field.press("Escape");
+  await page.locator(".threadMarks .marker.draft").waitFor({ state: "detached" });
+
+  // Peek starts at the name, and its arrow keys stay in it.
+  await point(page, "far(2)", "far");
+  await press("v");
+  const excerpt = page.locator(".peek .excerpt");
+  await excerpt.waitFor();
+  const name = await excerpt
+    .locator("code")
+    .first()
+    .evaluate((el) => {
+      const range = document.createRange();
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (text.nextNode() && !text.currentNode.data.includes("far"));
+      const at = text.currentNode.data.indexOf("far");
+      range.setStart(text.currentNode, at);
+      range.setEnd(text.currentNode, at + 3);
+      const { left, right } = range.getBoundingClientRect();
+      return { left, right };
+    });
+  await inside(name, excerpt, "Peek");
+  const shown = await excerpt.evaluate((el) => {
+    el.tabIndex = -1;
+    el.focus();
+    return el.scrollLeft;
+  });
+  const reader = await offset();
+  await press("ArrowLeft");
+  await page.waitForFunction((x) => document.querySelector(".peek .excerpt").scrollLeft < x, shown);
+  assert.equal(await offset(), reader, "Left in Peek moved the reader");
+  await press("Escape");
+
+  // A count of removed lines further down does not change the range.
+  await page.getByRole("button", { name: "New only", exact: true }).click();
+  await page.locator(".code:not(.split) .source").first().waitFor();
+  await scroll(1e6);
+  await ended("the first line");
+  const range = () => bars.getAttribute("aria-valuemax");
+  const before = await range();
+  const count = file.locator(".removed");
+  assert.equal(await count.count(), 0);
+  await file.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await count.waitFor();
+  await frames(page);
+  assert.equal(await range(), before, "removed lines changed the range");
+  await ended("removed lines");
+  const room = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(room >= 0, `the count reaches ${-room} px over the code`);
+
+  // The bundled fonts are equally wide, but the system's need not be. A pane
+  // at its right end stays there.
+  await page.evaluate(async () => {
+    const face = [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .find((rule) => rule instanceof CSSFontFaceRule && /Commit Mono/.test(rule.cssText));
+    const sheet = new CSSStyleSheet();
+    const src = face.style.getPropertyValue("src");
+    sheet.insertRule(`@font-face { font-family: Wider; size-adjust: 110%; src: ${src}; }`);
+    document.adoptedStyleSheets.push(sheet);
+    await document.fonts.load("13px Wider");
+    document.documentElement.style.setProperty("--code-font", "Wider");
+    document.dispatchEvent(new Event("rvw-font"));
+  });
+  await frames(page);
+  await ended("a wider font");
+}
+
+// An open list moves sideways with its own side of the code, in the same
+// frame, and leaves under the line numbers.
+async function fixedAcross(page, source, scroll, name, side, [start, end]) {
+  const panel = page.locator(".usagePanel");
+  await page.keyboard.press("w");
+  await panel.locator(".results button").first().waitFor();
+  await page.mouse.move(10, 10);
+  await frames(page);
+  const read = async () => {
+    const { x, y, width, height } = await panel.boundingBox();
+    const at = await name();
+    return { by: [x - at.left, y - at.top], size: [width, height] };
+  };
+  const from = await read();
+  const { x, width } = await source.boundingBox();
+  const steps = [end, end + 60 + width / 2, end, start, start - width / 2, start];
+  for (const to of steps) {
+    await scroll(to);
+    const now = await read();
+    assert.ok(
+      [...now.by, ...now.size].every((v, i) => Math.abs(v - [...from.by, ...from.size][i]) <= 1),
+      JSON.stringify({ side, to, from, now }),
+    );
+    const { y, height } = await panel.boundingBox();
+    const over = await panel.evaluate(
+      (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+      [x - 4, y + height / 2],
+    );
+    assert.ok(to <= start || !over, `the list covers the line numbers at ${to}`);
+  }
+  // Both have moved before the next frame is drawn.
+  const moved = await source.evaluate((el) => {
+    const ink = el.querySelector(".ink");
+    const list = document.querySelector(".usagePanel");
+    const left = () => [ink, list].map((at) => at.getBoundingClientRect().left);
+    const before = left();
+    const clientX = el.getBoundingClientRect().left + 1;
+    el.dispatchEvent(new WheelEvent("wheel", { deltaX: 30, clientX, bubbles: true }));
+    return left().map((x, i) => Math.round(before[i] - x));
+  });
+  assert.deepEqual(moved, [30, 30], side);
+  const other = page.locator(
+    `.code.split [data-side=${side === "head" ? "base" : "head"}] .source`,
+  );
+  if (await other.count()) {
+    const { x } = await panel.boundingBox();
+    await scrollAcross(other.first(), 200);
+    assert.equal((await panel.boundingBox()).x, x, `the other side moved the ${side} list`);
+    await scrollAcross(other.first(), 0);
+  }
+  await page.keyboard.press("Escape");
 }
 
 async function pinSettings(page, limit, rows) {
@@ -3515,10 +3772,12 @@ async function fixedLists(page, review) {
   // Bring a line to a height in the pane.
   const place = async (line, at) => {
     await rest();
-    await file.evaluate((code, y) => {
-      code.scrollLeft = 0;
-      code.scrollTop = y;
-    }, 0);
+    await file.evaluate((code, line) => {
+      const height = parseFloat(getComputedStyle(code).lineHeight);
+      code.scrollTop = line * height - code.clientHeight / 2;
+    }, line);
+    await frames(page);
+    await file.locator(`#row-${line}`).waitFor();
     const name = await nameBox(file, `countCalls(${line})`, "countCalls", "head");
     await file.evaluate(
       (code, { top, at }) => {
@@ -3560,12 +3819,6 @@ async function fixedLists(page, review) {
   }
   await press("y");
   await page.locator(".code:not(.split):not(.wrap) .source").first().waitFor();
-  await place(50, 0.5);
-  await pin("countCalls(50)", "countCalls");
-  await moveToName(page, "countCalls(50)", "countCalls", "head");
-  await travel("sideways", [50], wheel(40, 0), wheel(-40, 0), 6);
-  await rest();
-  await press("Escape");
   await place(36, 0.5);
   for (const line of [30, 36, 42]) await pin(`countCalls(${line})`, "countCalls");
   await rest();
@@ -3900,11 +4153,11 @@ export async function pinnedLists(page, review, window) {
     await aimed();
     await file.evaluate((el) => {
       el.scrollTop = Math.max(50, el.scrollTop + 30);
-      el.scrollLeft = 75;
     });
+    await scrollAcross(file, 75);
     await aimed();
+    await scrollAcross(file, 0);
     await file.evaluate((el, top) => {
-      el.scrollLeft = 0;
       el.scrollTop = top;
     }, offset);
     await aimed();

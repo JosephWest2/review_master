@@ -82,7 +82,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - Viewer paths are exact keys into saved snapshots, never paths read from disk. Symlinks are
   listed but never opened or followed, and a viewer read never captures a new snapshot.
 - The desktop window loads only the daemon's origin; other web links open in the system
-  browser. It gives the page no more than a browser tab: no Node integration or desktop APIs,
+  browser. The shell draws the window buttons itself, and page code cannot press them.
+  It gives the page no more than a browser tab: no Node integration or desktop APIs,
   and permission requests other than the page's own clipboard writes, clipboard reads, downloads
   and new windows are denied.
 

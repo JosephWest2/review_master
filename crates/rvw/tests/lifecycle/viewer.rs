@@ -327,7 +327,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(first["total"], 20002);
     assert_eq!(
         first["marks"],
-        json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]]})
+        json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]],"columns":{"base":9,"head":9},"sign":0})
     );
     request.as_object_mut().unwrap().remove("offset");
     for (layout, head_offset, total) in [("unified", 17770, 9), ("split", 17769, 8)] {

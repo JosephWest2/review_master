@@ -1,4 +1,12 @@
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import { type Command, closeKeys } from "./commands";
 import {
@@ -19,6 +27,8 @@ import {
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
+import { codeRange } from "./viewer/selection";
+import { uncovered } from "./viewer/sideways";
 import {
   type CommandTarget,
   type Source,
@@ -72,6 +82,21 @@ function location(
     lastColumn: target.columns[1],
     badge: badges[badge],
   };
+}
+
+// The definition can start or end beyond the card.
+function showName(excerpt: HTMLElement, cells: Cell[], location: Location) {
+  const code = excerpt.querySelector("code");
+  const number = code?.previousElementSibling;
+  const { column, lastColumn = column } = location;
+  if (!code || !number || !column || !lastColumn) return;
+  const { left } = number.getBoundingClientRect();
+  const name = codeRange(code, cells[0].text, column, lastColumn + 1);
+  excerpt.scrollLeft = uncovered(
+    excerpt.scrollLeft,
+    name.getBoundingClientRect(),
+    { left: left + number.clientWidth, right: left + excerpt.clientWidth },
+  );
 }
 
 interface Peek {
@@ -673,7 +698,10 @@ export function followCode(
                 Close
               </button>
             </div>
-            <div class="excerpt">
+            <div
+              class="excerpt"
+              ref={(el) => onMount(() => showName(el, cells, location))}
+            >
               <For each={cells}>
                 {(cell) => (
                   <div data-line={cell.line} data-head={cell.head}>

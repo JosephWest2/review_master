@@ -5,6 +5,8 @@ import type { Rows } from "./rows";
 export interface Marker {
   side: Side;
   line: number;
+  // The part of the line it is about. The end can be on a later line.
+  columns?: [number, number?];
   title: string;
   kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
@@ -19,7 +21,7 @@ export function markerLayer(
   rows: Rows,
   lines: Map<number, HTMLElement>,
   split: boolean,
-  jump: (row: number, side: Side) => void,
+  jump: (row: number, side: Side, columns?: Marker["columns"]) => void,
   fail: (error: unknown) => void,
   signal: AbortSignal,
 ) {
@@ -71,7 +73,7 @@ export function markerLayer(
       const stripLines: Partial<Record<Side, number>> = {};
       for (const { row, mark } of items)
         if (row === item.row) stripLines[mark.side] = mark.line;
-      jump(item.row, item.mark.side);
+      jump(item.row, item.mark.side, item.mark.columns);
       item.mark.open(item.row, stripLines);
     };
     return mark;

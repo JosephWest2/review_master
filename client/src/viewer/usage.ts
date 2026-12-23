@@ -234,6 +234,9 @@ export function placeNavigation(
 
   // The list's place in the scrolled content, from the top of its line.
   let fixed: number | undefined;
+  // How far its pane was scrolled sideways then, the list's left edge and
+  // where the pane's line numbers end.
+  let across = { from: 0, left: 0, gutter: 0 };
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
@@ -241,7 +244,12 @@ export function placeNavigation(
     fixed = undefined;
     stale = false;
     panel.classList.remove("attached");
-    Object.assign(style, { height: "", display: "" });
+    Object.assign(style, {
+      height: "",
+      display: "",
+      translate: "",
+      clipPath: "",
+    });
   }
   function attach(strict: boolean, show: boolean) {
     release();
@@ -274,6 +282,16 @@ export function placeNavigation(
     });
     panel.classList.add("attached");
     state.docked = false;
+    const numbers = host.querySelector(
+      host.classList.contains("split")
+        ? `[data-side=${side}] .source`
+        : ".source",
+    );
+    across = {
+      from: viewer()?.across(side) ?? 0,
+      left: box.left,
+      gutter: numbers?.getBoundingClientRect().left ?? 0,
+    };
     follow();
     // A list that just opened, or got its rows, shows whole if its name can
     // stay in view.
@@ -290,6 +308,16 @@ export function placeNavigation(
     if (fixed === undefined) return;
     const top = `${fixed + (line()?.top ?? 0)}px`;
     if (style.top !== top) style.top = top;
+  }
+  // The code moves sideways under its line numbers, and the list with it. A
+  // list that opened over the numbers uncovers them as it leaves.
+  function pan() {
+    if (fixed === undefined || excerpt) return;
+    const by = (viewer()?.across(side) ?? across.from) - across.from;
+    const edge = Math.min(across.gutter, across.left + by);
+    style.translate = by ? `${-by}px` : "";
+    style.clipPath =
+      by > 0 ? `inset(-2rem -2rem -2rem ${edge - across.left + by}px)` : "";
   }
 
   // The pane's bottom right, or its top right if that covers the reader's
@@ -399,22 +427,6 @@ export function placeNavigation(
   const refit = () => place(true);
   const refont = () => queueMicrotask(refit);
 
-  // An unwrapped jump can land on text its line has scrolled out of view.
-  const reveal = () => {
-    const v = viewer();
-    const ink = v?.destinationRect();
-    if (!v || !ink || code.classList.contains("wrap")) return;
-    const scroller = code.classList.contains("split")
-      ? code.querySelector<HTMLElement>(
-          `.row.active [data-side=${v.target()?.side}] .source`,
-        )
-      : code;
-    const view = scroller?.getBoundingClientRect();
-    if (scroller && view && (ink.left < view.left || ink.right > view.right))
-      scroller.scrollLeft +=
-        ink.left - view.left - Math.max(0, (view.width - ink.width) / 3);
-  };
-
   const track = surface.querySelector<HTMLElement>(".splitTrack");
   const measure = () =>
     [code, host, track]
@@ -441,6 +453,7 @@ export function placeNavigation(
   watch();
   host.addEventListener("scroll", returned);
   code.addEventListener("rvw-rows", painted);
+  code.addEventListener("rvw-across", pan);
   document.addEventListener("rvw-font", refont);
   return {
     open,
@@ -455,7 +468,6 @@ export function placeNavigation(
             watch();
           }
         }
-        if (jump && state.wants) reveal();
         going ||= jump;
         if (changed || state.wants || state.docked) place();
       });
@@ -466,6 +478,7 @@ export function placeNavigation(
       observer?.disconnect();
       host.removeEventListener("scroll", returned);
       code.removeEventListener("rvw-rows", painted);
+      code.removeEventListener("rvw-across", pan);
       document.removeEventListener("rvw-font", refont);
     },
   };

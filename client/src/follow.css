@@ -249,6 +249,21 @@
   tab-size: 4;
   padding-block: 0.5rem;
 }
+/* Keep the bar in sight where the system would hide it. */
+@supports selector(::-webkit-scrollbar) {
+  .excerpt {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .excerpt::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+  .excerpt::-webkit-scrollbar-thumb {
+    background: var(--thumb);
+    border-radius: 5px;
+  }
+}
 /* A short excerpt makes room for a list open at one of its names. */
 .peek:has(.locations) {
   max-height: max(34vh, 16rem);
@@ -256,10 +271,19 @@
 .excerpt:has(.locations) {
   min-height: 13rem;
 }
+/* Long lines move under their numbers. */
+.excerpt > [data-line] {
+  width: max-content;
+  min-width: 100%;
+  background: var(--panel);
+}
 .excerpt > [data-line]:first-child {
   background: var(--highlight);
 }
 .excerpt > [data-line] > span {
+  position: sticky;
+  left: 0;
+  background: inherit;
   display: inline-block;
   text-align: right;
   min-width: 5rem;
