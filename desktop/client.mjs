@@ -1067,7 +1067,8 @@ export async function reviewSettings(page) {
     await search.fill(name);
     const result = page.locator("dialog .option").filter({ hasText: name });
     assert.equal(await result.count(), 1);
-    if (name === "Settings") assert.match(await result.locator("kbd").textContent(), /^(Ctrl|⌘)-,$/);
+    if (name === "Settings")
+      assert.match(await result.locator("kbd").textContent(), /^(Ctrl|⌘)-,$/);
     await search.press("Enter");
     await check();
   }

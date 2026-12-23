@@ -79,11 +79,7 @@ fn key(text: &str) -> std::result::Result<String, String> {
     }
     let word = rest.to_lowercase();
     let is = |name: &&str| name.to_lowercase() == word;
-    if word.is_empty()
-        || MODIFIERS
-            .iter()
-            .any(|(_, names)| names.iter().any(is))
-    {
+    if word.is_empty() || MODIFIERS.iter().any(|(_, names)| names.iter().any(is)) {
         return Err("has no key to press with it".into());
     }
     let mut chars = word.chars();

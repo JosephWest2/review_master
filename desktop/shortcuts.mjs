@@ -87,7 +87,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const row = (name) => settings.getByRole("group", { name, exact: true });
   const keys = (name) => row(name).locator(".shortcutKey > .btn");
   const showKeys = async () => {
-    await page.locator("footer").getByRole("button", { name: /Commands/ }).click();
+    await page
+      .locator("footer")
+      .getByRole("button", { name: /Commands/ })
+      .click();
     await button("Change shortcuts").click();
     await row("Next item").waitFor();
   };
@@ -257,7 +260,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await gone(draft);
   await press("t");
   const feedback = page.locator(".feedbackMenu");
-  assert.match(await feedback.locator("small").first().textContent(), /(Ctrl|⌘)-k (Ctrl|⌘)-j Choose/);
+  assert.match(
+    await feedback.locator("small").first().textContent(),
+    /(Ctrl|⌘)-k (Ctrl|⌘)-j Choose/,
+  );
   await feedback.getByRole("option").getByText("Weigh the pears").waitFor();
   await press("Control+o");
   await page.locator(".threadLog").getByText("Weigh the pears").waitFor();
@@ -340,7 +346,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   for (const key of ["j", "Shift+?", "Control+p", "Escape"]) await press(key);
   assert.equal(await page.locator("dialog").count(), 0);
   await current("sales.py");
-  await page.locator("footer").getByRole("button", { name: /Commands/ }).click();
+  await page
+    .locator("footer")
+    .getByRole("button", { name: /Commands/ })
+    .click();
   await page.getByLabel("Find a command").fill("previous item");
   await page.locator("dialog .option").first().click();
   await current("code.js");
