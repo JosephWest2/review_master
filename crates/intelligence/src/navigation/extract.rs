@@ -1766,6 +1766,10 @@ fn javascript_write_targets<'t>(
                     && let Some(object) = node.child_by_field_name("object")
                 {
                     pending.push((object, true));
+                } else {
+                    // No binding to blame, but `module.exports` or `a.b` can
+                    // be an exported object, so its keys count as written.
+                    targets.push((node, false));
                 }
             }
             _ => {

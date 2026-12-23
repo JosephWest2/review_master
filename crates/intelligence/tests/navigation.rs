@@ -647,6 +647,24 @@ fn python_where_used_includes_aliases_with_a_competing_submodule() {
     );
 }
 
+// Outside JavaScript, an alias counts only in the file that binds it.
+#[test]
+fn python_where_used_keeps_an_alias_to_its_own_file() {
+    let mut index = Index::default();
+    add(&mut index, "jobs.py", "def work(): pass", false);
+    add(
+        &mut index,
+        "one.py",
+        "from jobs import work as run\nrun()",
+        false,
+    );
+    add(&mut index, "two.py", "from one import run\nrun()", false);
+    assert_eq!(
+        uses(&index, "jobs.py", "def work(): pass", "work"),
+        ["one.py:1:18", "one.py:1:26", "one.py:2:1"]
+    );
+}
+
 // A use through a package's re-export, even under another name, is a use
 // of the declaration, as go to definition says.
 #[test]

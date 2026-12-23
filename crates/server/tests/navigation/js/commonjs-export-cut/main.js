@@ -43,6 +43,10 @@ const { eighteen: first } = require("./package");
 //                ^ def first
 const { extra } = require("./more");
 //      ^ def extra
+// Another file replaces the first two through calls, not the third.
+const { nineteen, twenty, intact } = require("./overwritten");
+//      ^ def nineteen
+//                ^ def twenty
 
 use(one, two, three, four, five, six);
 //  ^ jump one
@@ -68,3 +72,7 @@ use(thirteen, fourteen, fifteen, sixteen, seventeen, first, extra);
 //                                        ^ jump seventeen
 //                                                   ^ jump first
 //                                                          ^ jump extra
+use(nineteen, twenty, intact);
+//  ^ jump nineteen
+//            ^ jump twenty
+//                    ^ jump intact
