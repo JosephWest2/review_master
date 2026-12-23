@@ -100,6 +100,8 @@ export interface Inbox {
   repositories: string[];
 }
 interface Snapshot {
+  compare?: "direct" | "merge_base";
+  requested_commit?: string;
   live?: boolean;
   requested: string;
   requested_ref?: string;

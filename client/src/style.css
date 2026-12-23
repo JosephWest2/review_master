@@ -52,10 +52,14 @@ button {
   white-space: nowrap;
 }
 button:where(:hover:not(:disabled)),
+.toolbar :is(.selector, select):hover,
 button[aria-pressed="true"],
 .btn[aria-expanded="true"] {
   background: var(--hover);
   color: var(--strong);
+}
+.toolbar :is(.selector, select):is(:active, :open, [aria-expanded="true"]) {
+  background: var(--highlight);
 }
 button:disabled {
   opacity: 0.6;
