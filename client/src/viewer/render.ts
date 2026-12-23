@@ -95,7 +95,8 @@ export function renderCode(
   const lines = new Map<number, HTMLElement>();
   const hits = new Map<number, ReturnType<typeof rowHit>>();
   const block = element("div", "block");
-  host.replaceChildren(block);
+  // Lists open at a name share the scroller and outlive a file or layout.
+  host.prepend(block);
   host.classList.toggle("wrap", wrap);
   host.classList.toggle("split", split);
   host.parentElement?.style.setProperty(
@@ -154,6 +155,9 @@ export function renderCode(
   let origin: typeof pointer;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
+  // A list open at a name is inside the scroller, but is not code.
+  const inCode = (at: EventTarget | null) =>
+    at instanceof Element && host.contains(at) && !at.closest(".popover");
   let dismissed: false | "card" | "all" = false;
   let held: Source[] = [];
   let hintSide: Side = side;
@@ -534,6 +538,10 @@ export function renderCode(
     // that choice when selecting text and when the row is repainted.
     return !split && (!pinned || !rows.data.get(active)?.[side]);
   }
+  function rowOf({ path, side: which, line }: Source) {
+    const open = which === "base" ? (page.previous ?? page.path) : page.path;
+    return open === path ? rows.loaded(which, line) : undefined;
+  }
   function announce() {
     const data = rows.data.get(active);
     // A shared line can represent either side. Apply the same rule on
@@ -843,6 +851,7 @@ export function renderCode(
       if (selection) shade(rows, lines, selection);
       find.paint();
       hint.layoutChanged();
+      host.dispatchEvent(new Event("rvw-rows"));
     }
     rail.move();
     noteReading();
@@ -948,7 +957,7 @@ export function renderCode(
     (e) => {
       if (
         e.target instanceof Element &&
-        e.target.closest(".peek .excerpt code")
+        e.target.closest(".peek .excerpt > [data-line] > code")
       )
         beginCodePress(e);
     },
@@ -1169,8 +1178,7 @@ export function renderCode(
     // Keep a validated pointer even when a keyboard jump has priority.
     // Scrolling the jump out of view should resume tracking the mouse.
     // A covered position stays inactive when a panel later closes.
-    if (!mouse || !host.contains(document.elementFromPoint(mouse.x, mouse.y)))
-      return;
+    if (!mouse || !inCode(document.elementFromPoint(mouse.x, mouse.y))) return;
     pointer = mouse;
     if (followsMouse()) {
       pinned = false;
@@ -1179,31 +1187,31 @@ export function renderCode(
   }
   // A pointer can leave the code for a list via the split handle. Track
   // both exits, including a leave caused by releasing pointer capture.
-  function noteCover(e: PointerEvent) {
-    const next = e.relatedTarget;
+  function noteCover(e: PointerEvent, next = e.relatedTarget) {
     const box = host.getBoundingClientRect();
     covered =
-      !(
-        next instanceof Node &&
-        (track.contains(next) || host.contains(next))
-      ) &&
+      !(next instanceof Node && (track.contains(next) || inCode(next))) &&
       e.clientX >= box.left &&
       e.clientX < box.right &&
       e.clientY >= box.top &&
       e.clientY < box.bottom;
   }
-  track.addEventListener("pointerleave", noteCover, { signal });
+  track.addEventListener("pointerleave", (e) => noteCover(e), { signal });
+  function leave(e: PointerEvent, next = e.relatedTarget) {
+    if (!drag && !document.querySelector("dialog[open]")) {
+      pointer = undefined;
+      noteCover(e, next);
+      // A floating panel can move under a stationary pointer during F8.
+      // The keyboard destination is still the active name.
+      dismiss(!!pinned);
+      options.moved();
+    }
+  }
+  host.addEventListener("pointerleave", (e) => leave(e), { signal });
   host.addEventListener(
-    "pointerleave",
+    "pointerover",
     (e) => {
-      if (!drag && !document.querySelector("dialog[open]")) {
-        pointer = undefined;
-        noteCover(e);
-        // A floating panel can move under a stationary pointer during F8.
-        // The keyboard destination is still the active name.
-        dismiss(!!pinned);
-        options.moved();
-      }
+      if (!inCode(e.target) && !covered) leave(e, e.target);
     },
     { signal },
   );
@@ -1247,6 +1255,7 @@ export function renderCode(
   host.addEventListener(
     "pointerdown",
     (e) => {
+      if (!inCode(e.target)) return;
       covered = false;
       // The click toggles the lines, without selecting a name beside it.
       if (onMark(e)) return;
@@ -1295,6 +1304,7 @@ export function renderCode(
   host.addEventListener(
     "dblclick",
     (e) => {
+      if (!inCode(e.target)) return;
       const p = at(e.clientX, e.clientY);
       if (p) {
         selection = word(p, rows.data.get(p.row)?.[p.side]?.text ?? "");
@@ -1307,6 +1317,7 @@ export function renderCode(
   host.addEventListener(
     "pointermove",
     (e) => {
+      if (!inCode(e.target)) return;
       covered = false;
       pointer = e.pointerType === "mouse" && mouse ? mouse : pointerAt(e);
       if (
@@ -1529,7 +1540,7 @@ export function renderCode(
     "copy",
     (e) => {
       const { selection } = commandTarget();
-      if (selection) {
+      if (selection && inCode(e.target)) {
         e.preventDefault();
         copy(rows, selection, options.fail);
       }
@@ -1598,7 +1609,7 @@ export function renderCode(
         pointer &&
         !pinned &&
         !drag &&
-        host.contains(document.elementFromPoint(pointer.x, pointer.y))
+        inCode(document.elementFromPoint(pointer.x, pointer.y))
       )
         point(pointer.x, pointer.y, true);
     },
@@ -1725,7 +1736,7 @@ export function renderCode(
       pointer &&
       !pinned &&
       !drag &&
-      host.contains(document.elementFromPoint(pointer.x, pointer.y))
+      inCode(document.elementFromPoint(pointer.x, pointer.y))
     ) {
       point(pointer.x, pointer.y);
     }
@@ -1781,13 +1792,16 @@ export function renderCode(
       if (pinned) goneTo();
       return went;
     },
-    nameRect({ path, side: which, line, columns }) {
-      if (
-        (which === "base" ? (page.previous ?? page.path) : page.path) !== path
-      )
-        return;
-      const row = rows.loaded(which, line);
+    across: (side) => Math.round(across.left(side)),
+    lineAt(source) {
+      const row = rowOf(source);
       if (row === undefined) return;
+      return { top: heights.top(row), bottom: heights.top(row + 1) };
+    },
+    nameRect(source) {
+      const row = rowOf(source);
+      if (row === undefined) return;
+      const { side: which, columns } = source;
       const node = lines.get(row);
       const cell = rows.data.get(row)?.[which];
       const range =
@@ -1848,7 +1862,7 @@ export function renderCode(
       cancelAnimationFrame(frame);
       CSS.highlights.delete("selection");
       host.removeAttribute("aria-activedescendant");
-      host.replaceChildren();
+      block.remove();
       marks.replaceChildren();
     },
   };

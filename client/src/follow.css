@@ -165,13 +165,11 @@
   grid-row: 2;
   line-height: 1.45;
   border-top: 1px solid var(--edge);
-  padding-top: 0.45rem;
+  padding-top: 0.1rem;
 }
+/* No `* + *`: it would restyle the whole file on each new row beside an open list. */
 .documentation > * {
-  margin: 0;
-}
-.documentation > * + * {
-  margin-top: 0.35rem;
+  margin: 0.35rem 0 0;
 }
 .documentation > .docTag + .docTag {
   margin-top: 0.18rem;
@@ -265,6 +263,7 @@
   flex-direction: column;
 }
 .excerpt {
+  position: relative;
   overflow: auto;
   white-space: pre;
   tab-size: 4;
@@ -285,16 +284,23 @@
     border-radius: 5px;
   }
 }
+/* A short excerpt makes room for a list open at one of its names. */
+.peek:has(.locations) {
+  max-height: max(34vh, 16rem);
+}
+.excerpt:has(.locations) {
+  min-height: 13rem;
+}
 /* Long lines move under their numbers. */
-.excerpt div {
+.excerpt > [data-line] {
   width: max-content;
   min-width: 100%;
   background: var(--panel);
 }
-.excerpt div:first-child {
+.excerpt > [data-line]:first-child {
   background: var(--highlight);
 }
-.excerpt div > span {
+.excerpt > [data-line] > span {
   position: sticky;
   left: 0;
   background: inherit;

@@ -81,6 +81,8 @@ export function sideways(
     for (const node of lines.values())
       for (const ink of inks(node, pane)) shift(ink, x);
     draw(pane);
+    // An open list moves in the same frame as the code.
+    host.dispatchEvent(new Event("rvw-across"));
     // Like a native scroll, once before the next paint.
     frame ||= requestAnimationFrame(() => {
       frame = 0;

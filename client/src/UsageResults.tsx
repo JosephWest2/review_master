@@ -76,8 +76,7 @@ export function UsageResults(props: { locations: Locations }) {
   const [first, setFirst] = createSignal(0);
   const [room, setRoom] = createSignal(0);
   const sticky = () => room() >= 2 * height;
-  // A list following its name changes height on every scroll step.
-  // Keep the rows for one viewport mounted while the list grows and shrinks.
+  // Keep the rows for one viewport mounted while the list changes height.
   const depth = createMemo(() =>
     Math.ceil(Math.max(room(), innerHeight) / height),
   );

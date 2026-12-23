@@ -1,9 +1,6 @@
 :root {
-  font:
-    81.25% / 1.45 Inter,
-    "Segoe UI",
-    system-ui,
-    sans-serif;
+  --sans: Inter, "Segoe UI", system-ui, sans-serif;
+  font: 81.25% / 1.45 var(--sans);
   color: var(--ink);
   background: var(--paper);
   accent-color: var(--blue);

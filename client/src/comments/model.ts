@@ -52,7 +52,7 @@ export function peekAnchor(range?: Range): Anchor {
   const { path, side } = peek.dataset;
   function edge(node: Node, offset: number) {
     const element = node instanceof Element ? node : node.parentElement;
-    const code = element?.closest(".excerpt code");
+    const code = element?.closest(".excerpt > [data-line] > code");
     if (!code || !peek?.contains(code)) return;
     const prefix = document.createRange();
     prefix.setStart(code, 0);

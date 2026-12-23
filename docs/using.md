@@ -157,8 +157,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   selection. Esc closes open panels first. So does `q`, except while you type in a text field.
   Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
-  or `f` to search the open file. In Peek you can select a name the same way. The list follows
-  the name as you scroll the excerpt. A right click keeps its browser action.
+  or `f` to search the open file. In Peek you can select a name the same way, and its list opens
+  in the excerpt. A right click keeps its browser action.
 - Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.
@@ -166,25 +166,22 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
 - Choices and *Where used* open beside the name, in place of its card, with an
-  arrow at the name. Parser and index answers look the same. The pop-up scrolls with the code,
-  and opens above or below the name when the lines leave no room beside it. When you open a
-  list, resize the pane or change the layout, the list looks for room to show more rows.
-  As you scroll, it keeps its side of the name while its controls and first result fit there
-  and it leaves the name and your destination clear. With its name out of
-  view, or no place by the name clear of where the reader just went, it docks in the corner of
-  the pane. It stays inside the code pane wherever some place there shows its controls and first
-  result without covering the name or that place. Only where none does, in very short windows,
-  it extends above the pane, over the toolbar, by no more than those need, counting at most three
-  lines of the first result. The other rows scroll.
+  arrow at the name. Parser and index answers look the same. The pop-up opens above or below
+  the name when the lines leave no room beside it. It is fixed there: it scrolls with the code
+  and leaves the view with its name. It takes a new place only when its rows arrive, when the
+  pane or the layout changes, or when a Find match, line or change you go to is under it.
+  Follow one of its rows out of view of the name, and it waits in the corner of the pane until
+  the name is back.
 - Pin a list of definitions with `g` or `v`, or a list of uses with `w`. Point at another name
   to see its card and pin that list too. You can keep three lists open. A fourth closes the
   oldest. Set `viewer.pin_limit` to keep fewer. Switching between definitions and uses at the
   same name reuses its pop-up.
-- Each pop-up follows its own name. It leaves the other pinned names clear where space allows.
+- Each pop-up leaves the other pinned names clear where space allows.
   In a crowded pane the lists can overlap. The newest is on top. Use the × at the top right to
   close one. *Where used* shows up to eight uses before it scrolls (`viewer.usage_rows`),
   fewer if the space runs out. File headings don’t count as uses.
-- `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere.
+- `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere,
+  even one out of view.
   `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
   step through it. Over a row, `g` opens that row and `v` shows it in Peek, even with a name
   selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.

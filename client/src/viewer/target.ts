@@ -54,10 +54,14 @@ export interface Viewer {
   takePreview(column: number): Preview | undefined;
   holdPreview(sources: Source[]): void;
   rect(row: number, columns?: Interval): DOMRect;
+  // How far a side's code is drawn scrolled sideways.
+  across(side: Side): number;
   // The place the cursor last went to, to measure again with nameRect.
   destination(): Source | undefined;
   // Where that name is now, also above or below the visible rows.
   nameRect(source: Source): DOMRect | undefined;
+  // Where its line is in the scrolled content, and its text while painted.
+  lineAt(source: Source): { top: number; bottom: number } | undefined;
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;

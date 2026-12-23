@@ -3,6 +3,7 @@ import type { Comparison, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
 import type { Preview, Source } from "./viewer/target";
+import type { Pinned } from "./viewer/usage";
 
 export interface Location {
   skipped?: boolean;
@@ -45,6 +46,7 @@ function single(
   const [list, update] = createSignal<LocationList>();
   const [cursor, setCursor] = createSignal(-1);
   let preview: Preview | undefined;
+  const pinned: Pinned = {};
   function takePreview() {
     const current = preview;
     preview = undefined;
@@ -65,6 +67,7 @@ function single(
     if (current.confirm && !(await current.confirm())) return;
     current.pending?.abort();
     setCursor(i);
+    pinned.wants = "row";
     visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
@@ -77,6 +80,7 @@ function single(
   }
   return {
     panel: undefined as HTMLElement | undefined,
+    pinned,
     list,
     update,
     index,
@@ -85,6 +89,7 @@ function single(
     select,
     load(next?: LocationList, card?: Preview) {
       preview = card;
+      pinned.wants = "list";
       setCursor(-1);
       update(next);
     },
@@ -103,10 +108,15 @@ export function locationLists(
   // Invalidate older Find requests as soon as a jump starts. Wait until
   // its row has been painted before measuring the space for the list.
   let sequence = 0;
+  let opened = 0;
   const [landed, setLanded] = createSignal(0);
   function beginJump() {
     const id = ++sequence;
     return () => setLanded(id);
+  }
+  // Find, a line number and a change are places to read, even under a list.
+  function seek() {
+    for (const { pinned } of pins()) pinned.wants ??= "place";
   }
   // Jump completion and history belong to the reader, including jumps from older pins.
   const slot = () => ({
@@ -169,6 +179,7 @@ export function locationLists(
           );
         }) ?? slot();
       retire(pin, next);
+      pin.pinned.order = ++opened;
       pin.load(next, card);
       setPins((all) => [...all.filter((p) => p !== pin), pin]);
       trim();
@@ -201,6 +212,7 @@ export function locationLists(
     list: () => newest().list(),
     step: (delta: number) => active().step(delta),
     beginJump,
+    seek,
     jumped: () => sequence,
   };
 }

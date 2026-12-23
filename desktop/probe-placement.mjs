@@ -4,10 +4,10 @@
 // with every placement that breaks the rule in docs/using.md:
 // - the list covers neither its name nor where the reader last went;
 // - at 700 × 500 and larger it stays inside the code pane;
-// - it leaves the pane only upward, only where no band of the pane clear of
-//   the name and the destination holds its controls and first result (at
-//   most three lines of it), and by no more than those need.
-import { horizontalLists, point } from "./navigation.mjs";
+// - it leaves the pane only where no band of the pane clear of the name and
+//   the destination holds its controls and first result (at most three lines
+//   of it), and docked only upward, by no more than those need.
+import { point } from "./navigation.mjs";
 
 const sizes = [
   [360, 300],
@@ -96,12 +96,8 @@ function inspect({ name, destination, strict }) {
       box.left >= view.left - 1 &&
       box.right <= Math.min(view.left + code.clientWidth, innerWidth) + 1 &&
       box.bottom <= bottom + 1;
-    if (!sides) return { failure: "outside the pane's sides or bottom" };
-    if (box.top >= top - 1) return {};
-    if (strict)
-      return {
-        failure: `above the pane by ${Math.round(top - box.top)} px`,
-      };
+    if (sides && box.top >= top - 1) return {};
+    if (strict) return { failure: "outside the pane" };
     const list = panel.querySelector(".results");
     const max = panel.style.maxHeight;
     panel.style.maxHeight = "none";
@@ -123,11 +119,12 @@ function inspect({ name, destination, strict }) {
       band = Math.max(band, Math.min(r.top - 4, bottom) - from);
       from = Math.max(from, r.bottom + 4);
     }
-    if (box.top < 0) return { failure: "past the window's top" };
     if (band >= need + 2)
-      return {
-        failure: `above the pane with a ${Math.round(band)} px band free`,
-      };
+      return { failure: `outside the pane with a ${Math.round(band)} px band free` };
+    // The pane cuts off a list at its name.
+    if (panel.dataset.arrow) return {};
+    if (!sides) return { failure: "outside the pane's sides or bottom" };
+    if (box.top < 0) return { failure: "past the window's top" };
     // Positions snap to device pixels.
     if (box.top < top - need - 6.5)
       return {
@@ -231,12 +228,6 @@ export async function placementProbe(page, review, window, phase, label, rates =
               await press("s");
             await page.locator(split ? ".code.split" : ".code:not(.split)").waitFor();
             if (await file.evaluate((e) => e.classList.contains("wrap"))) await press("y");
-            if (width === 900 && height === 600 && path === "locations.ts") {
-              await page.locator(".code:not(.wrap) .source").first().waitFor();
-              await horizontalLists(page, split).catch((error) => {
-                failures.push(`${context} horizontal scroll: ${error.message}`);
-              });
-            }
             await file
               .locator("[data-side=head] .source")
               .filter({ hasText: line })
@@ -256,22 +247,6 @@ export async function placementProbe(page, review, window, phase, label, rates =
               await settled();
               await went(word);
               await check(`F8 ${i + 1}`, strict);
-            }
-            // The pointer rests three lines from the destination, then the code scrolls.
-            if (destination) {
-              const rest = await file
-                .locator(`.row[data-row="${Number(destination.row) + 3}"] [data-side=head] .source`)
-                .boundingBox()
-                .catch(() => null);
-              if (rest) {
-                await page.mouse.move(rest.x + 30, rest.y + rest.height / 2);
-                for (const dy of [40, 40, -40]) {
-                  await page.mouse.wheel(0, dy);
-                  await frames();
-                  await check(`pointer rests, wheel ${dy}`, strict);
-                }
-              }
-              await page.mouse.move(10, 10);
             }
             await file.focus();
             await press("Control+f");
@@ -310,20 +285,6 @@ export async function placementProbe(page, review, window, phase, label, rates =
               await press("[");
               await settled();
               await check(step, strict);
-            }
-            await page.mouse.move(width / 2, height / 2);
-            for (const dy of [120, -120]) {
-              await page.mouse.wheel(0, dy);
-              await frames();
-              await check(`wheel ${dy}`, strict);
-            }
-            await file.focus();
-            // A cursor move goes to no word in particular.
-            for (const keys of ["PageDown", "PageUp"]) {
-              await press(keys);
-              await settled();
-              await went(undefined);
-              await check(keys, strict);
             }
             if (window) {
               const ratio = await page.evaluate(() => devicePixelRatio);

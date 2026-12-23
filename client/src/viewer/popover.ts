@@ -27,8 +27,6 @@ export interface Kept {
   left: number;
   dy: number;
   width: number;
-  // A card pinned from over the toolbar may keep using that space.
-  outside?: boolean;
   // The same choices keep their box; a longer list grows from the name.
   fixed?: number;
 }
@@ -83,7 +81,7 @@ export function visibleInk(host: HTMLElement, range: Range) {
 export function inkEdge(code: HTMLElement, side: string) {
   const selector = code.classList.contains("split")
     ? `.row [data-side=${side}] .source`
-    : ".row .source";
+    : ".row .source, [data-line] > code";
   let rows: [number, number, number][] | undefined;
   const measure = () => {
     const range = document.createRange();
@@ -149,9 +147,10 @@ export function placeCard(
     const up = keep.arrow === "down";
     style.width = `${keep.width}px`;
     style.left = `${keep.left}px`;
-    const low = keep.outside && shown ? margin : pane.top;
-    const high = keep.outside && shown ? innerHeight - margin : pane.bottom;
-    room(keep.fixed ?? (up ? name.top - 8 - low : high - name.bottom - 8));
+    room(
+      keep.fixed ??
+        (up ? name.top - 8 - pane.top : pane.bottom - name.bottom - 8),
+    );
     const height = card.offsetHeight;
     let top = up ? name.top - 8 - height : name.bottom + 8;
     if (keep.fixed) top = name.top + keep.dy;

@@ -1370,6 +1370,10 @@ export function App() {
       if (i >= 0) watching.splice(i, 1);
     }
   }
+  function change(direction: number) {
+    locations.seek();
+    viewer()?.change(direction);
+  }
   function commands(): Command[] {
     const compareOn = compared();
     return [
@@ -1507,13 +1511,13 @@ export function App() {
       {
         name: "Next change",
         key: "Alt-ArrowDown",
-        run: () => viewer()?.change(1),
+        run: () => change(1),
         enabled: compareOn,
       },
       {
         name: "Previous change",
         key: "Alt-ArrowUp",
-        run: () => viewer()?.change(-1),
+        run: () => change(-1),
         enabled: compareOn,
       },
       { name: "Wrap lines", key: "y", run: toggleWrap },
@@ -2269,7 +2273,10 @@ export function App() {
                           closePanel();
                           if (i === undefined)
                             notify("Line hidden by Changes only.");
-                          else v.jump(i, side);
+                          else {
+                            locations.seek();
+                            v.jump(i, side);
+                          }
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {

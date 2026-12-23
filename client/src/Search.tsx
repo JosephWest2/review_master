@@ -211,18 +211,28 @@ function NavigationPanel(
         if (card !== panel) card?.remove();
       }
       first = false;
-      const position = placeNavigation(panel, viewer, source, !!here, pinned);
+      const position = placeNavigation(
+        panel,
+        viewer,
+        source,
+        !!here,
+        l.pinned,
+        pinned,
+      );
       pinned = undefined;
       if (!position) return;
       createEffect(
-        on([props.viewer, l.landed], ([, id], previous) => {
-          if (previous) position.moved(id !== previous[1]);
+        on([props.viewer, l.landed], ([v, id], previous) => {
+          if (previous) position.moved(v !== previous[0], id !== previous[1]);
         }),
       );
+      createEffect(on(l.list, () => position.open(), { defer: true }));
       onCleanup(position.destroy);
     }),
   );
-  return panel;
+  // The list moves between the code and the area over it.
+  onCleanup(() => panel.remove());
+  return null;
 }
 
 function LocationPanel(props: PanelProps) {
@@ -423,12 +433,12 @@ export function searchTools(
     if (target?.row || target?.selection?.clicked) return;
     const picked =
       target?.peek?.startContainer.parentElement?.closest(
-        ".peek .excerpt code",
+        ".peek .excerpt > [data-line] > code",
       ) && target.peek;
     const caret = picked
       ? { offsetNode: picked.startContainer, offset: picked.startOffset }
       : pointer &&
-        document.querySelector(".peek .excerpt code:hover") &&
+        document.querySelector(".peek .excerpt > [data-line] > code:hover") &&
         document.caretPositionFromPoint(...pointer);
     const code = caret?.offsetNode.parentElement?.closest("code");
     if (!caret || !code) return;
@@ -486,7 +496,7 @@ export function searchTools(
       e.metaKey ||
       e.altKey ||
       !(e.target instanceof Element) ||
-      !e.target.closest(".peek .excerpt code")
+      !e.target.closest(".peek .excerpt > [data-line] > code")
     )
       return;
     const text = getSelection();
@@ -623,6 +633,7 @@ export function searchTools(
     if (locations.jumped() !== before) return;
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
+    locations.seek();
     v.jump(row, hit.side, hit.start + 1, hit.end);
     if (keep) field?.focus();
   }
@@ -779,7 +790,7 @@ export function searchTools(
       (e.target === field ||
         (mode() === "file" &&
           e.target instanceof HTMLElement &&
-          e.target.closest(".code")))
+          e.target.matches(".code")))
     ) {
       e.preventDefault();
       step(e.shiftKey ? -1 : 1).catch(fail);

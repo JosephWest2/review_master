@@ -707,7 +707,10 @@ async function installed(t, phase) {
 
   // A browser has its own session. Cross-site GETs never raise a window.
   phase("browser pairing and handoff");
-  browser = await chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args: flags });
+  // Draw the code in its own layer, as macOS does. It changes what the wheel
+  // hits at an edge. The app above keeps the Linux default.
+  const args = [...flags, "--enable-prefer-compositing-to-lcd-text"];
+  browser = await chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args });
   const tab = await browser.newPage();
   tab.setDefaultTimeout(5000);
   const pairBrowser = async () => {
