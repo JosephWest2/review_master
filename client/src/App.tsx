@@ -2140,7 +2140,9 @@ export function App() {
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
-          unflag={(review_id) => act("unflag", { review_id })}
+          setFlag={(review_id, flagged) =>
+            act("set_flag", { review_id, flagged })
+          }
           undo={undo}
         />
       </Show>

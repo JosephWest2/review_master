@@ -40,7 +40,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   You can also reopen a review or close one yourself.
 - Select *Flag this review* when answering to mark it for later. The flag appears on delivery
   and stays through new revisions. Choose *Flagged* in the launcher to see only marked reviews.
-  Click a review’s flag to remove it. Agents cannot see your flags.
+  In the launcher, click the flag beside any open or resolved review to mark or unmark it
+  immediately. You can also clear a flag when recording a response. Agents cannot see your flags.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
@@ -248,7 +249,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   files or one directory. Both ignore case by default and offer whole word and regular expressions.
 - `f` on a name (or a one-line selection) searches the open file for it, whole word and with its
   case, starting from that occurrence, without moving the code.
-- Find a file by fuzzy name, changed files first, or go to a line.
+- Find a file with Ctrl+P by typing words in any order, skipping letters as needed.
+  A capital makes that word case-sensitive, `'word` matches consecutive letters,
+  `^word` and `word$` anchor the path and `!word` excludes it.
+- Go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
 - A chain of single directories such as `main/java/org/messaging` opens and closes as one row.

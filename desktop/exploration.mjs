@@ -311,8 +311,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     .getByLabel("Find a file", { exact: true })
     .filter({ visible: true })
     .last()
-    .fill("ntck");
-  await page.locator(".finder .option").first().click();
+    .fill("untr nested");
+  await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
+  await press("Enter");
   await source("Changed on disk").waitFor();
   await page.locator(".filter").click();
   await page.getByLabel("Include", { exact: true }).fill("^nested/");

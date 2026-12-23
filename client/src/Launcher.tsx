@@ -1,5 +1,5 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { Hold } from "./Answers";
+import { createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import { Flag, Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
 import { Count } from "./Count";
 import { Icon } from "./Icon";
@@ -13,20 +13,24 @@ export function Launcher(props: {
   open: (id: string) => void;
   resolve: (id: string) => void;
   undo: (id: string) => void;
-  unflag: (id: string) => void;
+  setFlag: (id: string, flagged: boolean) => void;
 }) {
   const [search, setSearch] = createSignal("");
   const [sort, setSort] = createSignal("Newest");
   const [repo, setRepo] = createSignal("");
   const [mode, setMode] = createSignal("");
   const [flaggedOnly, setFlaggedOnly] = createSignal(false);
+  // Keep a second click on the same review until the filter changes.
+  const cleared = createMemo(
+    on([flaggedOnly, search, mode, repo], () => new Set<string>()),
+  );
   const [resolved, setResolved] = createSignal(false);
   const matches = (s: string) =>
     s.toLowerCase().includes(search().toLowerCase().trim());
   function entries(items: Entry[]) {
     const selected = items.filter(
       ({ review: r, flagged }) =>
-        (!flaggedOnly() || flagged) &&
+        (!flaggedOnly() || flagged || cleared().has(r.id)) &&
         (!repo() || r.scope === repo()) &&
         (!mode() || r.mode === mode()) &&
         matches(
@@ -102,17 +106,15 @@ export function Launcher(props: {
                   })}
                 </small>
               </button>
-              <Show when={entry()?.flagged}>
-                <button
-                  type="button"
-                  class="reviewFlag"
-                  aria-label={`Remove flag from ${r()?.title}`}
-                  title="Remove flag"
-                  onClick={() => props.unflag(id)}
-                >
-                  <Icon name="flag" />
-                </button>
-              </Show>
+              <Flag
+                compact
+                label={`Flag ${r()?.title}`}
+                pressed={!!entry()?.flagged}
+                toggle={() => {
+                  if (flaggedOnly() && entry()?.flagged) cleared().add(id);
+                  props.setFlag(id, !entry()?.flagged);
+                }}
+              />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
                   <Hold entry={value()} undo={() => props.undo(id)} />
@@ -182,16 +184,14 @@ export function Launcher(props: {
               <option value="blocking">Blocking</option>
               <option value="non_blocking">Non-blocking</option>
             </select>
-            <button
-              type="button"
-              aria-pressed={flaggedOnly()}
-              onClick={() => {
+            <Flag
+              label="Flagged"
+              pressed={flaggedOnly()}
+              toggle={() => {
                 if (!flaggedOnly()) setResolved(true);
                 setFlaggedOnly(!flaggedOnly());
               }}
-            >
-              <Icon name="flag" /> Flagged
-            </button>
+            />
             <Show when={repo()}>
               <button type="button" class="link" onClick={() => setRepo("")}>
                 {basename(repo())} ×
