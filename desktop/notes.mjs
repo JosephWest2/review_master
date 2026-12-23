@@ -23,6 +23,8 @@ export function noteReview({ agent }, repo) {
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
       { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
+      // Longer than a list carries parsed.
+      { id: "huge", path: "extra.ts", note: `**Long** ${"note ".repeat(8000)}` },
     ],
   });
 }
@@ -138,25 +140,32 @@ export async function fileNotes(page, review, window) {
     await toggle.click();
     await expanded();
     // A note comes with its list. Hold every request back, the file's included.
-    const release = Promise.withResolvers();
-    const hold = async (route) => {
-      await release.promise;
-      await route.continue().catch(() => {});
+    const held = async (id) => {
+      const release = Promise.withResolvers();
+      const hold = async (route) => {
+        await release.promise;
+        await route.continue().catch(() => {});
+      };
+      await page.route("**/owner/**", hold);
+      try {
+        await open(id);
+        return await page.evaluate(place);
+      } finally {
+        release.resolve();
+        await page.unroute("**/owner/**", hold);
+      }
     };
-    await page.route("**/owner/**", hold);
     const place = () => {
       const note = document.querySelector(".note");
       const { x, y, width, height } = note.getBoundingClientRect();
-      return { text: note.querySelector("pre")?.textContent.trim(), x, y, width, height };
+      const text = note.querySelector(".markdown")?.textContent.trim().slice(0, 14);
+      return { text, x, y, width, height };
     };
-    let shown;
-    try {
-      await open("fence");
-      shown = await page.evaluate(place);
-    } finally {
-      release.resolve();
-      await page.unroute("**/owner/**", hold);
-    }
+    const source = await held("huge");
+    assert.equal(source.text, "**Long** note ", "a note past the allowance shows its text");
+    await bar.locator("strong").waitFor();
+    assert.deepEqual({ ...(await page.evaluate(place)), text: source.text }, source);
+    const shown = await held("fence");
     assert.equal(shown.text, "const foo = 1;", "the note is there before any reply");
     await page.locator('.code[aria-label="more.ts"] .source').first().waitFor();
     const coloured = bar.locator("pre span[class]").first();
@@ -247,9 +256,15 @@ export async function fileNotes(page, review, window) {
     assert.equal(await toggle.count(), 0, "a single line with inline code still fits");
     // Leave room for wider UI fonts before measuring the unwrapped text.
     await resize(1440);
-    await open("wrap");
+    // Load again, so that only this entry can have read the next one's note.
+    const ahead = page.waitForResponse("**/owner/markdown");
+    await page.goto(review.items.at(-2).url);
     await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
     await fits();
+    await (await ahead).finished();
+    assert.equal((await held("huge")).text, "Long note note", "a nearby note is parsed ahead");
+    await open("wrap");
+    await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
 
     // Choose a width where the note fits only if it gets the button's space.
     const width = await bar.evaluate((el) => {

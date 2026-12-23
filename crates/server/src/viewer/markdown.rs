@@ -48,12 +48,16 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
     parse(text, 64 * 1024)
 }
 
-/// Give each reading list note its document, so that a window paints the note
-/// from the list it already holds. Colours for fenced code need a syntax parse
-/// on every read of the list, and huge notes would swell it. The window asks
-/// for those by themselves.
+/// Source bytes of notes parsed with their list. The document of a formatted
+/// note is about ten times its source.
+const NOTES: usize = 32 * 1024;
+
+/// Give reading list notes their documents, so that a window paints them from
+/// the list it already holds. Colours for fenced code need a syntax parse on
+/// every read of the list, and long notes would swell it. The window asks for
+/// those by themselves, and shows a note's source until then.
 pub(crate) fn note_events(items: &mut Value) {
-    let mut remaining = 256 * 1024;
+    let mut remaining = NOTES;
     for item in items.as_array_mut().into_iter().flatten() {
         let Some(note) = item["note"].as_str().filter(|note| note.len() <= remaining) else {
             continue;
@@ -208,7 +212,7 @@ mod tests {
     fn notes_carry_their_structure_within_a_budget() {
         let mut items = json!([
             {"note":"Read **this**.\n\n```rust\nfn pear() {}\n```"},
-            {"note":"x".repeat(256 * 1024)},
+            {"note":"x".repeat(NOTES)},
             {"note":"Next"},
         ]);
         note_events(&mut items);
@@ -218,6 +222,16 @@ mod tests {
         assert!(fence.get("tokens").is_none());
         assert!(items[1].get("note_events").is_none());
         assert_eq!(items[2]["note_events"][1]["text"], "Next");
+    }
+
+    #[tokio::test]
+    async fn text_does_not_wait_for_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let _files = api.viewer.capacity.acquire_many(2).await.unwrap();
+        let text = api.viewer_request("markdown", json!({"text":"Hi"}));
+        let reply = tokio::time::timeout(Duration::from_secs(5), text).await;
+        assert!(reply.expect("text waits for a file").is_ok());
     }
 
     #[test]

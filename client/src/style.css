@@ -1651,6 +1651,9 @@ button.reviewFlag[aria-pressed="true"] svg {
   max-height: var(--note-line, 1lh);
   overflow: clip;
 }
+.note .md-source {
+  white-space: pre-wrap;
+}
 .note.measuring button {
   position: absolute;
 }

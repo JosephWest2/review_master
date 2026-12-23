@@ -21,7 +21,7 @@ import { Count } from "./Count";
 import type { Thread } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
-import { Markdown, type MarkdownEvent } from "./Markdown";
+import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
 import { nameTip } from "./nameTip";
 import { Overlay } from "./Overlay";
 
@@ -48,7 +48,7 @@ export function Note(props: {
   let bar!: HTMLDivElement;
   // A refresh sends the same document again. Rebuilding it would drop a
   // selection in the note. A changed text mounts a new Note.
-  const events = untrack(() => props.events);
+  const events = untrack(() => props.events ?? noteEvents(props.text));
   const [more, setMore] = createSignal(false);
   let pending: number | undefined;
   const cancel = () => window.clearTimeout(pending);
@@ -107,7 +107,7 @@ export function Note(props: {
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.
     if (bar.parentElement) resize.observe(bar.parentElement);
-    // Code colours, and a very long note, arrive later without a size change.
+    // Code colours, and a long list's formatting, arrive later without a size change.
     const content = new MutationObserver(() => {
       cancel();
       measure();

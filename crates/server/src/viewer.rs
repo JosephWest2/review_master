@@ -33,6 +33,8 @@ pub(super) struct Viewer {
     actions: actions::Windows,
     searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
+    /// Text needs no snapshot, so it never holds up a file.
+    text: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
     pub(crate) importing: Arc<tokio::sync::Semaphore>,
@@ -55,6 +57,7 @@ impl Default for Viewer {
             actions: Default::default(),
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
+            text: Arc::new(tokio::sync::Semaphore::new(1)),
             cache: Default::default(),
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -239,18 +242,21 @@ impl Api {
     }
 
     pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
-        // Keep the permit in the blocking task even on disconnect.
-        let permit = self
-            .viewer
-            .capacity
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("viewer remains open");
         let fields = input
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
         let document = name == "markdown";
+        // Keep the permit in the blocking task even on disconnect.
+        let permit = if document && fields.contains_key("text") {
+            &self.viewer.text
+        } else {
+            &self.viewer.capacity
+        };
+        let permit = permit
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("viewer remains open");
         if document && let Some(text) = fields.remove("text") {
             if !fields.is_empty() {
                 return Err(invalid("Send Markdown text or a saved file"));

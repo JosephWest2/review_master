@@ -3,6 +3,7 @@ use super::*;
 
 // Every request authenticates, and a renewal waits for the disk with the whole
 // store behind it. Sessions last days, so record their use this often instead.
+// A use in the future was recorded before the clock was set back.
 const RENEW_MS: Time = 10 * 60_000;
 
 pub struct Browser(i64);
@@ -62,7 +63,7 @@ impl Store {
             else {
                 return Ok(None);
             };
-            if renew && db.now - last_used >= RENEW_MS {
+            if renew && !(0..RENEW_MS).contains(&(db.now - last_used)) {
                 db.sql.execute(
                     "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
                     params![db.now, db.now + db.settings.browser_idle_ms, id],
@@ -174,6 +175,30 @@ mod tests {
             let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
             assert!(found.is_some());
             assert_eq!(changes().await.unwrap() - paired, writes, "at {at}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clock_set_back_does_not_extend_a_session() {
+        const DAY: Time = 86_400_000;
+        let now = Arc::new(AtomicI64::new(10 * DAY));
+        let clock = now.clone();
+        let store = Store::open(
+            ":memory:",
+            vec![],
+            Settings {
+                clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+                browser_idle_ms: DAY,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let id = store.pair_browser([1; 32]).await.unwrap();
+        for (at, valid) in [(8 * DAY, true), (9 * DAY + 1, false)] {
+            now.store(at, Ordering::SeqCst);
+            let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
+            assert_eq!(found.is_some(), valid, "at {at}");
         }
     }
 

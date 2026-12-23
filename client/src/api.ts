@@ -62,7 +62,7 @@ export interface Item {
   section?: string;
   added_by?: { by: "agent" | "human"; session?: string };
   note: string;
-  // The note's document without code colours. Absent for a very long note.
+  // The note's document without code colours. Absent past the list's allowance.
   note_events?: MarkdownEvent[];
   target: Target;
 }
