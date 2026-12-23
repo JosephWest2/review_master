@@ -309,7 +309,9 @@ export function Code(props: {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.
         // Lines of an open run are still in New only.
+        const { baseId } = pos;
         const shown = async (line: number) =>
+          baseId === page.before?.id &&
           (await file.locate("base", line)) !== undefined;
         const active = pos.active;
         if (active?.side === "base" && !(await shown(active.line)))
