@@ -1537,7 +1537,14 @@ export function renderCode(
     const movedSplit = split && wrap && leftWidth !== track.clientWidth;
     leftWidth = track.clientWidth;
     const resized = width !== host.clientWidth || line !== heights.line;
-    if (resized) {
+    // Divider drags only change widths. Reuse mounted rows and remeasure
+    // them as for a split move, keeping the top row even in keyboard mode.
+    const dragging =
+      !fontChanged &&
+      line === heights.line &&
+      document.querySelector(".divider[data-dragging]");
+    if (dragging) width = host.clientWidth;
+    if (resized && !dragging) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;
       const looking =
@@ -1583,7 +1590,7 @@ export function renderCode(
         heights.top(index) +
         (place ? place.into - place.y : offset) -
         pinnedOffset;
-    } else if (fontChanged || movedSplit) {
+    } else if (fontChanged || movedSplit || (dragging && wrap)) {
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
       // before we could restore the reading position near the end.
@@ -1592,12 +1599,16 @@ export function renderCode(
         const delta = pointer
           ? pointer.y - host.getBoundingClientRect().top
           : heights.line / 2;
-        readingRow =
-          y > 0 && y + height >= heights.top(total) - 1
-            ? total
-            : pinned && visible(active)
-              ? active
-              : heights.row(y + delta);
+        if (dragging) {
+          readingRow = heights.row(y);
+          place = { into: y - heights.top(readingRow), y: 0 };
+        } else
+          readingRow =
+            y > 0 && y + height >= heights.top(total) - 1
+              ? total
+              : pinned && visible(active)
+                ? active
+                : heights.row(y + delta);
       }
       // The scroll container may have the same dimensions even when
       // glyph advances change. Rebuild hit geometry without moving rows.

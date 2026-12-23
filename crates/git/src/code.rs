@@ -479,8 +479,34 @@ impl Reader {
         let mut side = op.save(&snapshot, name, reference).map_err(invalid)?;
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
+            side["checkout"] = json!(snapshot.checkout());
         }
         Ok(side)
+    }
+
+    pub fn comparison_details(&self, payload: &Value) -> Value {
+        let mut op = self.operation();
+        let mut details = json!({});
+        if self.root.join(".git").exists() {
+            details["checkout"] = json!(op.text(&["rev-parse", "--verify", "HEAD"]).ok());
+        }
+        for side in ["head", "base"] {
+            let shot = &payload[side];
+            let id = shot["commit"].as_str().or(shot["checkout"].as_str());
+            let summary = id.and_then(|id| {
+                op.text(&[
+                    "show",
+                    "-s",
+                    "--format=%cs · %s",
+                    "--end-of-options",
+                    id,
+                    "--",
+                ])
+                .ok()
+            });
+            details[side] = json!({"id":id,"summary":summary,"requested":shot["requested"]});
+        }
+        details
     }
 
     pub fn refs(&self) -> core::Result<Vec<String>> {
