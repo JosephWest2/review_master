@@ -183,6 +183,9 @@ root and below, and runs each in its own directory. Directories are passed over 
 vendored tree looks like any other. Whether an outer project covers an inner one is read from
 the finished outer index, since manifests do not say it reliably: Cargo, npm, pnpm and Python
 workspaces each have their own rules, and the indexers do not all follow them.
+For TypeScript the index also records which nested configurations the compiler used, because the
+same import can name another file under another one, and a wrong jump is worse than the parser's
+answer.
 Builds do not run side by side: one indexer can take several gigabytes.
 
 The path command and viewer tools report navigation for the displayed snapshot when a

@@ -220,6 +220,11 @@ impl Database {
             if built.language != "rust" && built.resolution.environment.is_empty() {
                 return Some("Index out of date. Rebuild to check dependencies.".into());
             }
+            if self.outdated {
+                return Some(
+                    "Index out of date. Rebuild to check nested TypeScript projects.".into(),
+                );
+            }
             if let Some(reason) = built.resolution.changed(seen) {
                 return Some(reason);
             }

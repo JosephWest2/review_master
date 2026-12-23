@@ -7,7 +7,7 @@ mod install;
 mod languages;
 mod projects;
 mod resolution;
-pub(crate) use projects::{inside, parent};
+pub(crate) use projects::{Configs, inside, parent};
 pub(crate) use resolution::{Resolution, Seen};
 #[cfg(test)]
 mod tests;
@@ -354,18 +354,18 @@ fn index_of<'a>(
 }
 
 /// Whether an enclosing project answers for this one: its index holds most
-/// of the files here, or it has yet to be built. Settled projects failed.
+/// of the files here, or it has yet to be tried.
 fn covered(
     project: &Project,
     found: &[Project],
     current: &[Option<&crate::scip::Database>],
-    settled: &HashSet<Key>,
+    failed: &HashSet<Key>,
 ) -> bool {
     found.iter().zip(current).any(|(outer, db)| {
         outer.covers(project)
             && match db {
                 Some(db) => db.holds(&project.directory) * 2 >= project.sources,
-                None => !settled.contains(&outer.key()),
+                None => !failed.contains(&outer.key()),
             }
     })
 }
@@ -637,7 +637,7 @@ impl crate::Api {
         let mut defer = false;
         for (p, db) in found.iter().zip(&current) {
             if settled.is_some_and(|s| db.is_some() || s.contains(&p.key()))
-                || covered(p, &found, &current, settled.unwrap_or(&HashSet::new()))
+                || covered(p, &found, &current, &failed)
             {
                 continue;
             }
@@ -659,6 +659,7 @@ impl crate::Api {
                     continue;
                 }
                 budget -= 1;
+                b.counted = true;
                 defer |= p.recipe.language == "rust";
             }
             builds.push(b);
@@ -714,8 +715,10 @@ impl crate::Api {
             let mut settled = HashSet::new();
             while let Some((b, cancel)) = jobs.pop_front() {
                 let recipe = recipe(b.language).unwrap();
+                let (counted, recheck) = (b.counted, b.state == "queued");
                 let plan = build::Plan {
-                    recheck: b.state == "queued",
+                    recheck,
+                    allowed: counted || budget > 0,
                     project: b.project.clone(),
                     reader: reader.clone(),
                     recipe,
@@ -734,6 +737,10 @@ impl crate::Api {
                 let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
                     return;
                 };
+                // An index to reuse was out of date after an earlier build.
+                if !counted && done.state != "reused" {
+                    budget = budget.saturating_sub(1);
+                }
                 if done.state == "failed" {
                     settled.insert(b.key());
                 }

@@ -9,7 +9,7 @@ pub(crate) use packages::navigation;
 #[cfg(test)]
 mod tests;
 mod wire;
-use crate::indexing::inside;
+use crate::indexing::{Configs, inside, parent};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use rvw_git::{Reader, Snapshot};
@@ -252,6 +252,8 @@ pub(crate) struct Database {
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
     paths: Vec<(String, bool, bool)>,
+    /// It does not say which configurations it used, and that matters here.
+    outdated: bool,
 }
 
 // An open file can be read repeatedly as the parser catches up or a
@@ -321,7 +323,7 @@ impl Database {
         other: Option<&Snapshot>,
     ) -> Vec<Self> {
         let base = path(root, scope, snapshot);
-        std::iter::once(base.clone())
+        let mut all: Vec<_> = std::iter::once(base.clone())
             .chain(
                 crate::indexing::RECIPES
                     .iter()
@@ -331,7 +333,51 @@ impl Database {
             )
             .chain(project_files(&base.with_extension("projects")))
             .filter_map(|p| Self::read(p, snapshot, other))
-            .collect()
+            .collect();
+        let typescript = |db: &Self| {
+            db.built
+                .as_ref()
+                .is_some_and(|b| b.language == "typescript")
+        };
+        if all.iter().any(typescript) {
+            let configs = Configs::new(snapshot);
+            all.iter_mut()
+                .for_each(|db| db.yield_files(scope, &configs));
+        }
+        all
+    }
+
+    /// Leave files to the parser, or to another index, when this one was
+    /// built without the configuration closest to them. Other options can
+    /// resolve their names to other files.
+    fn yield_files(&mut self, scope: &str, configs: &Configs) {
+        let mine = configs.nearest(self.project());
+        let Some(built) = self.built.as_ref().filter(|b| b.language == "typescript") else {
+            return;
+        };
+        let used = &built.resolution;
+        let scope = Path::new(scope);
+        let other = |directory: &str| {
+            let closest = configs.nearest(directory);
+            closest != mine
+                && closest.is_some_and(|c| {
+                    let configured = used.configured.as_ref();
+                    !configured.is_some_and(|dirs| dirs.contains(&scope.join(c)))
+                })
+        };
+        let mut last: Option<(String, bool)> = None;
+        for (path, _, skipped) in &mut self.paths {
+            let directory = parent(path).unwrap_or(".");
+            if last.as_ref().is_none_or(|(d, _)| d != directory) {
+                last = Some((directory.into(), other(directory)));
+            }
+            if last.as_ref().is_some_and(|(_, other)| *other) {
+                *skipped = true;
+                self.outdated |= used.configured.is_none();
+            } else if !used.elsewhere.is_empty() && used.elsewhere.contains(&scope.join(&*path)) {
+                *skipped = true;
+            }
+        }
     }
 
     /// The directory it was built in, "." for the root and prebuilt files.
@@ -343,10 +389,12 @@ impl Database {
             .unwrap_or(".")
     }
 
-    /// How many files at or below this directory it holds.
+    /// How many files at or below this directory it answers for.
     pub(crate) fn holds(&self, directory: &str) -> usize {
         let paths = self.paths.iter();
-        paths.filter(|(p, ..)| inside(p, directory)).count()
+        paths
+            .filter(|(p, _, skipped)| !skipped && inside(p, directory))
+            .count()
     }
 
     fn read(path: PathBuf, snapshot: &Snapshot, other: Option<&Snapshot>) -> Option<Self> {
@@ -419,6 +467,7 @@ impl Database {
                 last: None,
             }),
             paths,
+            outdated: false,
         };
         db.language = if let Some(b) = &db.built {
             b.language.clone()
@@ -795,7 +844,7 @@ impl<'db> File<'db> {
             {
                 let file: usize = row.get(3).ok()?;
                 let path = &db.paths[file].0;
-                if self.indexes.len() > 1
+                if !self.indexes.is_empty()
                     && !owner(self.indexes, path).is_some_and(|o| std::ptr::eq(o, db))
                 {
                     continue;

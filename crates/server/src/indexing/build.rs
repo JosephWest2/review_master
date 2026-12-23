@@ -43,6 +43,9 @@ pub(crate) struct Build {
     pub(super) resolution: super::Resolution,
     #[serde(skip)]
     started: Option<Instant>,
+    /// It has a place within index.max_projects.
+    #[serde(skip)]
+    pub counted: bool,
 }
 
 fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
@@ -68,6 +71,7 @@ impl Build {
             attached: None,
             resolution: Default::default(),
             started: Some(Instant::now()),
+            counted: false,
         }
     }
     pub(super) fn key(&self) -> super::Key {
@@ -154,6 +158,8 @@ impl Default for Builds {
 /// Everything a build needs, chosen before it starts.
 pub(crate) struct Plan {
     pub recheck: bool,
+    /// Whether the request may still build this when it cannot be reused.
+    pub allowed: bool,
     pub project: String,
     pub recipe: &'static Recipe,
     pub release: Value,
@@ -164,6 +170,16 @@ pub(crate) struct Plan {
     pub environment: Vec<(String, String)>,
     pub memory: u64,
     pub time: Duration,
+}
+
+/// Where an indexer runs.
+struct Place {
+    directory: PathBuf,
+    /// The directory without links, as it was when the build began.
+    expected: PathBuf,
+    repo: PathBuf,
+    /// TypeScript projects below it that its index leaves out.
+    separate: Vec<PathBuf>,
 }
 
 impl Builds {
@@ -375,6 +391,7 @@ impl Builds {
         });
         let Plan {
             recheck,
+            allowed,
             project,
             reader,
             recipe,
@@ -390,9 +407,13 @@ impl Builds {
             project => root.join(project),
         };
         let directory = within(&root);
+        let mut place = Place {
+            expected: within(&root.canonicalize().unwrap_or_default()),
+            repo: root.clone(),
+            directory: directory.clone(),
+            separate: vec![],
+        };
         let installing = tokio::task::spawn_blocking({
-            let directory = directory.clone();
-            let expected = within(&root.canonicalize().unwrap_or_default());
             let data = data.clone();
             let transfer = cancel.clone();
             let env = environment.clone();
@@ -407,14 +428,12 @@ impl Builds {
                             && db.project() == project
                             && super::reusable(db, scope, &snapshot, &env).is_some()
                     }) {
-                        return Ok(None);
+                        return Ok(Err("reused"));
                     }
                 }
-                // A link could have replaced a directory since it was saved.
-                anyhow::ensure!(
-                    directory.canonicalize().ok() == Some(expected),
-                    "{project:?} is no longer a directory in this repository. Build again."
-                );
+                if !allowed {
+                    return Ok(Err("cancelled"));
+                }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let snapshot = reader.snapshot("WORKTREE")?;
                 let mut separate = vec![];
@@ -431,19 +450,25 @@ impl Builds {
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                anyhow::Ok(Some((program, inputs, separate)))
+                anyhow::Ok(Ok((program, inputs, separate)))
             }
         });
         let (program, mut inputs, separate) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
-                Ok(Ok(Some(program))) => program,
-                Ok(Ok(None)) => return self.end(id, |b| b.state = "reused"),
+                Ok(Ok(Ok(program))) => program,
+                Ok(Ok(Err(state))) => return self.end(id, |b| {
+                    b.state = state;
+                    if state == "cancelled" {
+                        b.error = Some("An earlier build changed the working tree, and this request reached index.max_projects. Build again to continue.".into());
+                    }
+                }),
                 Ok(Err(e)) => return self.end(id, |b| b.fail(format!("{e:#}"))),
                 Err(_) => return self.end(id, |b| b.fail("The install stopped")),
             },
         };
+        place.separate = separate;
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
             .map(Into::into)
@@ -474,8 +499,7 @@ impl Builds {
                 &program,
                 &mut inputs.built.resolution,
                 recipe,
-                &directory,
-                &separate,
+                &place,
                 &output,
                 &environment,
                 memory,
@@ -539,13 +563,13 @@ impl Builds {
         program: &Path,
         resolution: &mut super::Resolution,
         recipe: &'static Recipe,
-        root: &Path,
-        separate: &[PathBuf],
+        place: &Place,
         output: &Path,
         environment: &[(String, String)],
         memory: u64,
         time: Duration,
     ) -> Result<Vec<String>, Outcome> {
+        let root = &place.directory;
         let start = Instant::now();
         let mut command = tokio::process::Command::new(program);
         let mut warnings = vec![];
@@ -591,7 +615,7 @@ impl Builds {
                     offline(&mut cmd);
                     cmd.args(args).stdout(out.reopen()?);
                     let (ok, log) = self
-                        .run_command(id, cancel, recipe, cmd, memory, remaining())
+                        .run_command(id, cancel, recipe, place, cmd, memory, remaining())
                         .await?;
                     if !ok {
                         return Err(Outcome::Failed(format!("Go setup failed. {}", log.tail())));
@@ -658,7 +682,7 @@ impl Builds {
                     .args(["list", "-deps", "-test", "./..."])
                     .stdout(Stdio::null());
                 let (ok, log) = self
-                    .run_command(id, cancel, recipe, check, memory, remaining())
+                    .run_command(id, cancel, recipe, place, check, memory, remaining())
                     .await?;
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
@@ -676,7 +700,17 @@ impl Builds {
             }
             "typescript" => {
                 let report = config(Value::Null)?;
-                command.env("RVW_CONFIGS", &report);
+                // Without a configuration of its own, a project has the one
+                // above it, as in an editor.
+                let own = root
+                    .ancestors()
+                    .take_while(|d| d.starts_with(&place.repo))
+                    .flat_map(|d| [d.join("tsconfig.json"), d.join("jsconfig.json")])
+                    .find(|f| f.is_file());
+                let fallback = root.join("jsconfig.json");
+                command
+                    .env("RVW_CONFIGS", &report)
+                    .env("RVW_CONFIG", own.as_ref().unwrap_or(&fallback));
                 trace = Some(report);
                 // A workspace can install at its root, above this project.
                 if !root.ancestors().any(|d| d.join("node_modules").is_dir())
@@ -687,20 +721,27 @@ impl Builds {
                 if !root.join("tsconfig.json").is_file() {
                     // --infer-tsconfig writes into the repository. The indexer
                     // also treats jsconfig as tsconfig without implicit allowJs.
-                    let mut exclude = separate.to_vec();
+                    let mut exclude = place.separate.clone();
                     exclude.push(root.join("**/node_modules"));
+                    let include = [root.join("**/*")];
                     let defaults = config(serde_json::json!({
                         "compilerOptions":{"allowJs":true,"noEmit":true},
-                        "include":[root.join("**/*")],
+                        "include":include,
                         "exclude":exclude
                     }))?;
-                    let js = root.join("jsconfig.json");
-                    command.arg(if js.is_file() {
-                        // Let TypeScript merge the project's own paths and
-                        // options over the defaults, including JSON comments.
-                        config(serde_json::json!({"extends":[defaults,js]}))?
-                    } else {
-                        defaults
+                    // Let TypeScript merge the project's own paths and
+                    // options over the defaults, including JSON comments.
+                    command.arg(match own {
+                        Some(own) if own.parent() == Some(root.as_path()) => {
+                            config(serde_json::json!({"extends":[defaults,own]}))?
+                        }
+                        Some(own) => config(serde_json::json!({
+                            "extends":[defaults,own],
+                            "files":[],
+                            "include":include,
+                            "exclude":exclude
+                        }))?,
+                        None => defaults,
                     });
                 }
             }
@@ -718,18 +759,17 @@ impl Builds {
                 id,
                 cancel,
                 recipe,
+                place,
                 command,
                 memory,
                 time.saturating_sub(start.elapsed()),
             )
             .await?;
         if success && let Some(report) = trace {
-            let paths: std::collections::BTreeMap<PathBuf, String> =
+            resolution.include(
                 serde_json::from_reader(std::fs::File::open(report)?)
-                    .map_err(std::io::Error::other)?;
-            for (path, hash) in paths {
-                resolution.files.entry(path).or_insert(hash);
-            }
+                    .map_err(std::io::Error::other)?,
+            );
         }
         drop(configs);
         warnings.extend(
@@ -761,11 +801,13 @@ impl Builds {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_command(
         &self,
         id: u64,
         cancel: &Notify,
         recipe: &'static Recipe,
+        place: &Place,
         mut command: tokio::process::Command,
         memory: u64,
         time: Duration,
@@ -777,6 +819,14 @@ impl Builds {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
+        // A link could have replaced a directory since it was saved, or
+        // while the indexer was downloaded.
+        if place.directory.canonicalize().ok().as_ref() != Some(&place.expected) {
+            return Err(Outcome::Failed(format!(
+                "{} is no longer a directory in this repository. Build again.",
+                place.directory.display()
+            )));
+        }
         let mut child = command
             .spawn()
             .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;

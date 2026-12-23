@@ -1541,6 +1541,128 @@ fn changed_ignored_inputs_invalidate_script_and_go_exports() {
     }
 }
 
+fn typescript_inputs(f: &Fixture, root: &Path, project: &str, report: &Path) -> Result<Inputs> {
+    let mut inputs = Inputs::capture(root, f.snapshot.clone(), Default::default(), "typescript")?;
+    let resolution = &mut inputs.built.resolution;
+    resolution.capture(root, &root.join(project), "typescript", &[])?;
+    let script = f.dir.path().join("script.cjs");
+    fs::write(&script, "")?;
+    // Use the same TypeScript API from make client, without downloading an indexer.
+    let server = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = std::process::Command::new("node")
+        .current_dir(root.join(project))
+        .env("NODE_PATH", server.join("../../client/node_modules"))
+        .env("RVW_CONFIGS", report)
+        .env("RVW_CONFIG", root.join("tsconfig.json"))
+        .arg("--require")
+        .arg(server.join("src/indexing/configs.cjs"))
+        .arg(&script)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    resolution.include(serde_json::from_slice(&fs::read(report)?)?);
+    Ok(inputs)
+}
+
+#[tokio::test]
+async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_with_it()
+-> Result<()> {
+    let config = r#"{"compilerOptions":{"composite":true}}"#;
+    let f = Fixture::new(&[
+        (
+            "tsconfig.json",
+            r#"{"include":["*","*/*"],"references":[{"path":"linked"},{"path":"both"},{"path":"broken"},{"path":"nested/tsconfig.build.json"}]}"#,
+        ),
+        ("main.ts", "find()\n"),
+        ("nested/tsconfig.json", config),
+        ("nested/tsconfig.build.json", config),
+        ("nested/a.ts", "export function find() {}\nfind()\n"),
+        // The indexer takes this one first, with a file of the next.
+        (
+            "linked/tsconfig.json",
+            r#"{"include":[".","../both/a.ts"]}"#,
+        ),
+        ("linked/a.ts", "find()\n"),
+        ("both/tsconfig.json", config),
+        ("both/a.ts", "find()\n"),
+        ("both/b.ts", "find()\n"),
+        (
+            "broken/tsconfig.json",
+            r#"{"compilerOptions":{"module":"none such"}}"#,
+        ),
+        ("broken/a.ts", "find()\n"),
+        ("plain/a.ts", "find()\n"),
+    ]);
+    let dir = f.dir.path().canonicalize()?;
+    let root = dir.join("source");
+    let scope = root.to_str().unwrap();
+    let key = "scip-typescript npm example 1.0 nested/`a.ts`/find().";
+    let used = |path: &str| doc(path, vec![record(key, false, &[0, 0, 4])]);
+    let docs = [
+        used("main.ts"),
+        used("linked/a.ts"),
+        used("both/a.ts"),
+        used("both/b.ts"),
+        used("broken/a.ts"),
+        doc(
+            "nested/a.ts",
+            vec![
+                record(key, true, &[0, 16, 20]),
+                record(key, false, &[1, 0, 4]),
+            ],
+        ),
+    ];
+    let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
+    let inputs = typescript_inputs(&f, &root, "", &dir.join("inputs"))?;
+    let api = crate::Api::open(&dir, 0, "a".repeat(64)).await?;
+    api.attach_built(scope.into(), file, inputs).await?;
+    let all = Database::all(&dir, scope, &f.snapshot, None);
+    let answers = ["main.ts", "linked/a.ts", "both/b.ts"].map(|p| all[0].covers(p));
+    assert_eq!(answers, [true; 3]);
+    let left = ["both/a.ts", "nested/a.ts", "broken/a.ts"].map(|p| all[0].covers(p));
+    assert_eq!(left, [false; 3]);
+    // So the nested project is due.
+    assert_eq!(["nested", "both"].map(|d| all[0].holds(d)), [0, 1]);
+    let shot = api.explore(json!({"repo":root})).await?;
+    let mut nav = Navigation {
+        api,
+        exploration: shot["exploration_id"].clone(),
+        path: "main.ts".into(),
+    };
+    // The jump into the nested project was resolved with main.ts's options.
+    nav.refreshed("head").await?;
+    let call = nav.point("head", "definition", 1, 1).await?;
+    assert_eq!(call["answer"]["badge"], "scip", "{call}");
+    assert_eq!(call["answer"]["target"]["path"], "nested/a.ts");
+    let uses = nav.point("head", "references", 1, 1).await?;
+    let targets = uses["answer"]["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 3, "{uses}");
+    assert!(targets.iter().all(|t| t["path"] != "nested/a.ts"));
+    nav.path = "nested/a.ts".into();
+    assert_eq!(nav.refreshed("head").await?["scip"], false);
+    // Built in plain, with the configuration above but not its references.
+    let below = typescript_inputs(&f, &root, "plain", &dir.join("inputs"))?;
+    let configs = Configs::new(&f.snapshot);
+    let plain = &mut Database::all(&dir, scope, &f.snapshot, None)[0];
+    let built = plain.built.as_mut().unwrap();
+    built.project = "plain".into();
+    built.resolution = below.built.resolution;
+    plain.yield_files(scope, &configs);
+    let answers = ["main.ts", "linked/a.ts"].map(|p| plain.covers(p));
+    assert_eq!(answers, [true, false]);
+    // An index from before this was recorded cannot tell.
+    let old = &mut Database::all(&dir, scope, &f.snapshot, None)[0];
+    old.built.as_mut().unwrap().resolution.configured = None;
+    old.yield_files(scope, &configs);
+    let reason = old.changed(scope, &mut Default::default()).unwrap();
+    assert!(reason.contains("nested TypeScript"), "{reason}");
+    nav.api.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()> {
     let f = Fixture::new(&[
@@ -1567,34 +1689,8 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
     fs::write(&base, mapping("left"))?;
     fs::write(&reference, r#"{"extends":"../base.json"}"#)?;
     fs::write(&external, "{}")?;
-    let script = dir.join("script.cjs");
-    fs::write(&script, "")?;
     let report = dir.join("inputs");
-    // Use the same TypeScript API from make client, without downloading an indexer.
-    let server = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let capture = || -> Result<Inputs> {
-        let mut inputs =
-            Inputs::capture(&root, f.snapshot.clone(), Default::default(), "typescript")?;
-        inputs
-            .built
-            .resolution
-            .capture(&root, &root, "typescript", &[])?;
-        let result = std::process::Command::new("node")
-            .current_dir(&root)
-            .env("NODE_PATH", server.join("../../client/node_modules"))
-            .env("RVW_CONFIGS", &report)
-            .arg("--require")
-            .arg(server.join("src/indexing/configs.cjs"))
-            .arg(&script)
-            .output()?;
-        ensure!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        inputs.built.resolution.files = serde_json::from_slice(&fs::read(&report)?)?;
-        Ok(inputs)
-    };
+    let capture = || typescript_inputs(&f, &root, "", &report);
     fs::create_dir(&report)?;
     let blocked = capture().err().unwrap().to_string();
     assert!(

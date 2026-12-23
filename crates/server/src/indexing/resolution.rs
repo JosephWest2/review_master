@@ -2,7 +2,12 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::io::{Error, Result};
-use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::OpenOptionsExt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+};
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Resolution {
@@ -10,6 +15,22 @@ pub(crate) struct Resolution {
     pub environment: String,
     #[serde(default)]
     pub settings: Value,
+    /// Directories whose own TypeScript configuration was used. Missing in
+    /// indexes from before this was recorded.
+    #[serde(default)]
+    pub configured: Option<BTreeSet<PathBuf>>,
+    /// Files in those directories that another configuration was used for.
+    #[serde(default)]
+    pub elsewhere: BTreeSet<PathBuf>,
+}
+
+/// What configs.cjs reports.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Configured {
+    pub files: BTreeMap<PathBuf, String>,
+    pub configured: BTreeSet<PathBuf>,
+    pub elsewhere: BTreeSet<PathBuf>,
 }
 
 fn fingerprint(path: &Path) -> Result<String> {
@@ -141,6 +162,14 @@ impl Resolution {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn include(&mut self, report: Configured) {
+        for (path, hash) in report.files {
+            self.files.entry(path).or_insert(hash);
+        }
+        self.configured = Some(report.configured);
+        self.elsewhere = report.elsewhere;
     }
 
     pub(crate) fn changed(&self, seen: &mut Seen) -> Option<String> {

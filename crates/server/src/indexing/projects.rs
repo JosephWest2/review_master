@@ -46,6 +46,23 @@ pub(crate) fn parent(path: &str) -> Option<&str> {
     (path != ".").then(|| path.rsplit_once('/').map_or(".", |(dir, _)| dir))
 }
 
+/// Directories with a TypeScript configuration of their own.
+pub(crate) struct Configs<'a>(HashSet<&'a str>);
+
+impl<'a> Configs<'a> {
+    pub(crate) fn new(snapshot: &'a Snapshot) -> Self {
+        let configs = snapshot.files().keys().filter_map(|path| {
+            let (dir, name) = path.rsplit_once('/').unwrap_or((".", path));
+            matches!(name, "tsconfig.json" | "jsconfig.json").then_some(dir)
+        });
+        Self(configs.collect())
+    }
+    /// The one that applies to this directory.
+    pub(crate) fn nearest(&self, directory: &str) -> Option<&'a str> {
+        std::iter::successors(Some(directory), |d| parent(d)).find_map(|d| self.0.get(d).copied())
+    }
+}
+
 impl Project {
     pub(crate) fn new(recipe: &'static Recipe, directory: &str) -> Self {
         Self {
@@ -128,20 +145,15 @@ pub(crate) fn projects(snapshot: &Snapshot, selected: Option<&str>) -> Vec<Proje
         ) {
             continue;
         }
-        let index = *at.entry((i, directory)).or_insert_with(|| {
+        at.entry((i, directory)).or_insert_with(|| {
             found.push(Project::new(&RECIPES[i], directory));
             found.len() - 1
         });
-        if matches!(name, "tsconfig.json" | "jsconfig.json") {
-            found[index].config = Some(directory.into());
-        }
     }
-    let configs: HashSet<_> = found.iter().filter_map(|p| p.config.clone()).collect();
+    let configs = Configs::new(snapshot);
     for p in &mut found {
         if p.recipe.language == "typescript" {
-            p.config = std::iter::successors(Some(p.directory.as_str()), |d| parent(d))
-                .find(|d| configs.contains(*d))
-                .map(str::to_owned);
+            p.config = configs.nearest(&p.directory).map(str::to_owned);
         }
     }
     for (path, _) in files() {

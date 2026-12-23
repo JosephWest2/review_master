@@ -446,10 +446,17 @@ builds the directories that also hold source of that language.
   over. Name one with `--project` to build it.
 - Ignored files, submodules and links are not in the saved tree as files, so they never count.
 - A project inside another of its language is built with the outer one. It gets its own index
-  when that build fails or leaves most of its files out. Go modules, and TypeScript projects with
-  their own config below a directory without one, are always separate.
+  when that build fails or does not answer for most of its files. Go modules, and TypeScript
+  projects with their own config below a directory without one, are always separate.
+- A `tsconfig.json` or `jsconfig.json` decides what names mean in the files below it. An index
+  built with another config leaves those files to the parser until their project is built. Projects
+  the outer config lists in `references` are compiled with their own, so its index answers for
+  them too, except for files their config leaves out, such as tests. A directory
+  without a config uses the closest one above it.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
-  towards it, so building again continues with the rest, then with those that failed.
+  towards it, so building again continues with the rest, then with those that failed. When a
+  Rust build writes `Cargo.lock`, an index that was current needs a new build. Beyond the limit
+  it is listed as cancelled, with the reason.
 
 ### Precise index limits
 

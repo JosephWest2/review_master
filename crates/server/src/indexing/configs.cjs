@@ -20,6 +20,19 @@ const host = {
   },
 };
 const seen = new Set();
+// Directories whose own configuration is compiled, and the configuration
+// directory each file is compiled with.
+const own = new Set();
+const claimed = new Map();
+const nearest = new Map();
+function configured(dir) {
+  if (!nearest.has(dir)) {
+    const found = ["tsconfig.json", "jsconfig.json"].some((f) => fs.existsSync(path.join(dir, f)));
+    const up = path.dirname(dir);
+    nearest.set(dir, found ? dir : up === dir ? undefined : configured(up));
+  }
+  return nearest.get(dir);
+}
 function visit(name) {
   if (seen.has(name)) return;
   seen.add(name);
@@ -30,7 +43,24 @@ function visit(name) {
     console.error(`${name} extends an unavailable configuration. Error TS${missing.code}: ${message}`);
     process.exit(1);
   }
-  for (const ref of config?.projectReferences ?? []) visit(ts.resolveProjectReferencePath(ref));
+  // The indexer passes over a configuration with errors other than having
+  // no files. It takes references first, and each file once.
+  if (!config || config.errors.some((e) => e.code !== 18003)) return;
+  for (const ref of config.projectReferences ?? []) visit(ts.resolveProjectReferencePath(ref));
+  const dir = path.dirname(name);
+  if (["tsconfig.json", "jsconfig.json"].includes(path.basename(name))) own.add(dir);
+  for (const file of config.fileNames) if (!claimed.has(file)) claimed.set(file, dir);
 }
-visit(path.resolve(fs.existsSync("tsconfig.json") ? "tsconfig.json" : "jsconfig.json"));
-configIO(process.env.RVW_CONFIGS, (file) => fs.writeFileSync(file, JSON.stringify(inputs)));
+visit(process.env.RVW_CONFIG);
+// With options from above, the indexer does not follow the references there.
+const followed = path.dirname(process.env.RVW_CONFIG) === process.cwd();
+const report = { files: inputs, configured: [], elsewhere: [] };
+if (followed) {
+  report.configured = [...own];
+  // Such as tests that a package leaves out and the root takes in.
+  for (const [file, dir] of claimed) {
+    const at = configured(path.dirname(path.resolve(file)));
+    if (at !== dir && own.has(at)) report.elsewhere.push(path.resolve(file));
+  }
+}
+configIO(process.env.RVW_CONFIGS, (file) => fs.writeFileSync(file, JSON.stringify(report)));
