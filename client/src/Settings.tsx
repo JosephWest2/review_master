@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { request } from "./api";
+import { ColorField, type Colors } from "./ColorField";
 
 export interface Setting {
   key: string;
@@ -28,8 +29,9 @@ export interface Setting {
   description: string;
   aliases: string;
   unit: string;
-  accepted: string[] | string | { minimum: number; maximum: number };
+  accepted: string[] | string | Colors | { minimum: number; maximum: number };
   value: unknown;
+  color_hex?: string;
   default: unknown;
   layer: string;
   modified: boolean;
@@ -46,6 +48,7 @@ function hint(s: Setting) {
   const a = s.accepted;
   if (Array.isArray(a)) return a.join(", ");
   if (typeof a === "string") return a;
+  if ("color" in a) return `${a.choices.join(", ")} or a ${a.color}`;
   return `${a.minimum}–${a.maximum} ${s.unit}`;
 }
 
@@ -133,9 +136,15 @@ export function settingsWindow(Preview: Component) {
     );
   }
 
+  const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  function displayed(s?: Setting) {
+    if (!s) return undefined;
+    return pending()[s.key] ? (pending()[s.key]?.value ?? s.default) : s.value;
+  }
+
   function Field(s: Setting) {
-    const value = () =>
-      pending()[s.key] ? (pending()[s.key]?.value ?? s.default) : s.value;
+    const value = createMemo(() => displayed(s));
+    const colors = s.accepted as Colors;
     const change = (value: unknown) => save([{ key: s.key, value }]);
     const draft = () => drafts[s.key];
     const setDraft = (text: string) => setDrafts(s.key, text);
@@ -171,7 +180,9 @@ export function settingsWindow(Preview: Component) {
             <span class="modified">Modified</span>
           </Show>
           <div class="spacer" />
-          <Reset rows={[s]} label="Reset" />
+          <Show when={s.control !== "color"}>
+            <Reset rows={[s]} label="Reset" />
+          </Show>
         </div>
         <div id={description}>
           {s.description}
@@ -276,23 +287,15 @@ export function settingsWindow(Preview: Component) {
             </div>
           </Match>
           <Match when={s.control === "color"}>
-            <div class="flex">
-              <input
-                type="color"
-                aria-label={`Pick ${s.label}`}
-                aria-describedby={description}
-                value={String(value())}
-                onChange={(e) => change(e.currentTarget.value)}
-              />
-              <input
-                {...attributes}
-                type="text"
-                aria-invalid={!!errors[s.key]}
-                value={draft() ?? String(value())}
-                onInput={(e) => setDraft(e.currentTarget.value)}
-                onChange={(e) => commit(e.currentTarget)}
-              />
-            </div>
+            <ColorField
+              setting={s}
+              description={description}
+              invalid={!!errors[s.key]}
+              value={draft() ?? String(value())}
+              edit={setDraft}
+              line={colors.follows ? byKey().get(colors.follows) : undefined}
+              save={change}
+            />
           </Match>
           <Match when={s.control === "text" || s.control === "json"}>
             <textarea

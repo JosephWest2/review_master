@@ -36,7 +36,7 @@ const BOTH: &str = "global or repository";
 
 enum Placement<'a> {
     Auto,
-    Hidden,
+    Hidden(&'a str),
     In(&'a str, &'a str),
 }
 
@@ -69,10 +69,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         let (prefix, name) = key.split_once('.').unwrap_or(("review", key));
         let (group, label) = match placement {
             In(group, label) => (group.into(), label.into()),
-            _ => (title(prefix), title(name)),
+            Hidden(group) => (group.into(), title(name)),
+            Auto => (title(prefix), title(name)),
         };
         let control = match kind {
-            _ if matches!(placement, Hidden) => None,
+            _ if matches!(placement, Hidden(_)) => None,
+            "string" if accepted["color"].is_string() => Some("color"),
             "string" if accepted.is_array() => Some("choice"),
             "string" => Some("text"),
             "boolean" => Some("switch"),
@@ -125,7 +127,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         2000,
         "Side panel width in pixels (minimum 200), or 0 for the default width.",
         false,
-        Hidden
+        Hidden("Appearance")
     );
     number!(
         "viewer.list_height",
@@ -134,7 +136,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         85,
         "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents.",
         false,
-        Hidden
+        Hidden("Appearance")
     );
     number!(
         "viewer.split_width",
@@ -143,7 +145,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         80,
         "Percentage of split view width for the left side.",
         false,
-        Hidden
+        Hidden("Appearance")
     );
     add(
         "editor.command",
@@ -474,32 +476,47 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
     );
     for (side, default) in [("added", "Green"), ("deleted", "Red")] {
-        let colors = |extra: &[&str]| {
-            let mut choices = extra.to_vec();
-            choices.extend(["Green", "Red", "Blue", "Amber"]);
-            json!({"choices":choices, "color":"CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)"})
-        };
         let strengths = || json!(["Off", "Faint", "Normal"]);
-        let normal = json!("Normal");
-        let line = json!("Line");
-        for (suffix, value, accepted, description) in [
-            ("color", json!(default), colors(&[]), "Line color"),
-            ("line_tint", normal.clone(), strengths(), "Line tint"),
-            ("highlight", normal, strengths(), "Word highlight strength"),
+        let line = format!("viewer.{side}_color");
+        for (suffix, label, value, accepted, description) in [
+            (
+                "color",
+                "lines",
+                json!(default),
+                colors(None, false),
+                "Line color",
+            ),
+            (
+                "line_tint",
+                "line tint",
+                json!("Normal"),
+                strengths(),
+                "Line tint",
+            ),
+            (
+                "highlight",
+                "word highlight",
+                json!("Normal"),
+                strengths(),
+                "Word highlight strength",
+            ),
             (
                 "highlight_color",
-                line.clone(),
-                colors(&["Line"]),
-                "Word highlight color (Line follows the line color)",
+                "highlight color",
+                json!("Line"),
+                colors(Some(&line), false),
+                "Word highlight color",
             ),
             (
                 "underline",
-                line,
-                colors(&["Line", "Off"]),
-                "Word underline (Line follows the line color)",
+                "underline",
+                json!("Line"),
+                colors(Some(&line), true),
+                "Word underline",
             ),
             (
                 "keep_syntax",
+                "keep syntax colors",
                 json!(false),
                 json!([true, false]),
                 "Keep syntax colors on changed words",
@@ -507,7 +524,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ] {
             add(
                 &format!("viewer.{side}_{suffix}"),
-                Auto,
+                In("Appearance", &format!("{} {label}", title(side))),
                 if value.is_boolean() {
                     "boolean"
                 } else {
@@ -768,7 +785,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     }
     add(
         SECRET,
-        Hidden,
+        Hidden("Assistant"),
         "string",
         Value::Null,
         json!("nonempty key with assistant.address set"),
@@ -867,6 +884,26 @@ pub fn declaration(key: &str) -> Result<Declaration> {
         return Ok(d);
     }
     Err(invalid("Unknown setting. See config schema."))
+}
+
+// Palette names refer to scheme properties. A linked colour inherits
+// its line's colour when unset, and may offer a transparent override.
+fn colors(line: Option<&str>, off: bool) -> Value {
+    let palette = ["Green", "Red", "Blue", "Amber"];
+    let mut choices = palette.to_vec();
+    if line.is_some() {
+        choices.push("Line");
+    }
+    if off {
+        choices.push("Off");
+    }
+    json!({
+        "choices": choices,
+        "color": "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)",
+        "palette": palette,
+        "follows": line,
+        "transparent": off.then_some("Off"),
+    })
 }
 
 impl Declaration {

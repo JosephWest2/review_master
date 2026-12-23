@@ -304,18 +304,22 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Settings
 
-- The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
-  open window. Choose colours for added and deleted lines and their changed words, and show or
+- The gear opens Settings. Choose a group or search across groups by name, description or
+  alias. **Modified** marks values that differ from their defaults. Reset one setting, a whole
+  group or all settings in the window. Search leaves the scope of each reset unchanged.
+  Saved pane sizes, provider keys and repository overrides stay separate.
+- *Appearance* sets the code font, ligatures and colour scheme in every open window.
+  Choose colours for added and deleted lines and their changed words, and show or
   hide the `+` and `−` signs. Use the picker or type a CSS colour such as `#329acb`, `coral`
   or `rgb(10 80 90)`. *Follow scheme* restores the default. The saved names `Green`, `Red`,
   `Blue` and `Amber` follow the scheme. Use lowercase for literal CSS names.
-- Under *Added* and *Deleted*, set *Word highlight* to *Faint* and tick *Keep syntax colors*
+- For added and deleted text, set *Word highlight* to *Faint* and tick *Keep syntax colors*
   for a subtle highlight with the original syntax colours. Set *Underline* to *Off* to remove
   the rule. Line tint and word highlight can each be turned off too. *Follow line* follows the
   corresponding line colour. The samples show changes as you make them.
 - In a review, *Rubric and policy* shows the rules saved with the
   revision. The gear turns amber for a policy change or a review warning.
-- Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
+- You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. Review Master changes only the settings you ask it to change. If the file

@@ -301,6 +301,12 @@ fn diff_colors_and_strengths() {
         let field = |suffix: &str| &REGISTRY[&format!("viewer.{side}_{suffix}")];
         for suffix in ["color", "highlight_color", "underline"] {
             let d = field(suffix);
+            assert_eq!(d.control, Some("color"));
+            if suffix == "color" {
+                assert!(d.accepted["follows"].is_null());
+            } else {
+                assert_eq!(d.accepted["follows"], field("color").key);
+            }
             for valid in [
                 "Red",
                 "Green",
@@ -362,6 +368,24 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
     let keys =
         json!({"keys": ["viewer.code_font", "viewer.color_scheme", "viewer.code_ligatures"]});
     let original = call(Action::Find, keys.clone()).await.unwrap();
+    let startup = call(Action::Find, json!({"query":"appearance"}))
+        .await
+        .unwrap();
+    for key in [
+        "viewer.panel_width",
+        "viewer.list_height",
+        "viewer.split_width",
+        "viewer.diff_signs",
+        "viewer.code_ligatures",
+    ] {
+        assert!(
+            startup["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["key"] == key)
+        );
+    }
     for (key, default) in [
         ("viewer.code_font", json!("Commit Mono")),
         ("viewer.color_scheme", json!("One Dark")),
@@ -1735,6 +1759,12 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             json!("other"),
         ),
         (BRANCH, "text", json!("dev"), json!("a..b")),
+        (
+            "viewer.added_highlight_color",
+            "color",
+            json!("coral"),
+            json!("var(--blue)"),
+        ),
         (PATHS, "list", json!(["src"]), json!(["../src"])),
         (RUBRIC, "json", json!({"tip":"Hello"}), json!({"tip":1})),
     ];

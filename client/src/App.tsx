@@ -306,6 +306,7 @@ export function App() {
     )
       return;
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
+    if (event.changes?.length) void look.refresh();
     if (event.changes?.some((c) => follow.keys.includes(c.key)))
       follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
