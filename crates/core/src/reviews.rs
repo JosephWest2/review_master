@@ -531,7 +531,7 @@ impl Store {
                 option,
                 displayed: None,
                 note,
-                flag: false,
+                flag: None,
             },
             data,
         )
@@ -571,11 +571,13 @@ impl Store {
             )?;
             // Tie a new flag to this response so Undo or replacement discards
             // it. A flag from an earlier delivery belongs to the whole review.
-            if flag {
+            if flag == Some(true) {
                 db.sql.execute(
                     "INSERT INTO review_flags(review,revision) VALUES(?,?) ON CONFLICT(review) DO NOTHING",
                     params![id, n],
                 )?;
+            } else if flag == Some(false) {
+                db.sql.execute("DELETE FROM review_flags WHERE review=?", [id])?;
             }
             if db.settings.undo_ms == 0 {
                 db.deliver(id)?;
@@ -585,13 +587,15 @@ impl Store {
         .await
     }
 
-    pub async fn unflag(&self, id: Id) -> Result<()> {
+    pub async fn set_flag(&self, id: Id, flagged: bool) -> Result<()> {
         self.run(move |db| {
-            if db
-                .sql
-                .execute("DELETE FROM review_flags WHERE review=?", [id])?
-                != 0
-            {
+            let sql = if flagged {
+                "INSERT INTO review_flags(review) VALUES(?)
+                 ON CONFLICT(review) DO UPDATE SET revision=NULL WHERE revision IS NOT NULL"
+            } else {
+                "DELETE FROM review_flags WHERE review=?"
+            };
+            if db.sql.execute(sql, [id])? != 0 {
                 db.changed.set(true);
             }
             Ok(())
@@ -1536,8 +1540,8 @@ impl Db {
         let review = self.summary(id)?;
         let (new_activity, hold_comments, flagged) = self.sql.query_row(
             "SELECT new_activity,hold_comments,EXISTS(
-                SELECT 1 FROM review_flags JOIN responses USING(review,revision)
-                WHERE review=reviews.id AND state='delivered'
+                SELECT 1 FROM review_flags LEFT JOIN responses USING(review,revision)
+                WHERE review=reviews.id AND (revision IS NULL OR state='delivered')
              ) FROM reviews WHERE id=?",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

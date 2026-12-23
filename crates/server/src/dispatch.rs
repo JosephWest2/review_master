@@ -845,11 +845,15 @@ impl Api {
         let id = review(&v["review_id"])?;
         if matches!(
             action,
-            "opened" | "unflag" | "close_review" | "undo_response" | "hold_comments" | "publish"
+            "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
                 "opened" => self.store.opened(id).await?,
-                "unflag" => self.store.unflag(id).await?,
+                "set_flag" => {
+                    self.store
+                        .set_flag(id, decode(v["flagged"].take())?)
+                        .await?
+                }
                 "close_review" => self.store.close(id).await?,
                 "hold_comments" => {
                     self.store

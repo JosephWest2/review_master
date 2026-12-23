@@ -364,7 +364,7 @@ pub struct ReaderAnswer {
     pub displayed: Option<Choice>,
     pub note: Option<String>,
     #[serde(default)]
-    pub flag: bool,
+    pub flag: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
