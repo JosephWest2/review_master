@@ -79,7 +79,7 @@ type Panel =
   | "line";
 interface Message {
   text: string;
-  toast?: "brief" | "failed";
+  toast?: "brief" | "failed" | "kept";
   appearance?: string[];
   action?: string;
   run?: () => void;
@@ -298,8 +298,9 @@ export function App() {
   }
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const fail = (e: unknown) => notify(reason(e));
-  // A new toast replaces the one on screen. Failures stay until dismissed.
-  // It comes first, because a stack of notices hides the rest behind a scroll bar.
+  // A new toast replaces the one on screen. A kept one stays until dismissed.
+  // It comes first and in view, because the stack of notices can scroll.
+  let notices!: HTMLElement;
   let toastTimer: number | undefined;
   onCleanup(() => clearTimeout(toastTimer));
   function toast(
@@ -307,10 +308,16 @@ export function App() {
     kind: Message["toast"] = "brief",
     next?: Pick<Message, "action" | "run">,
   ) {
-    const clear = () => setMessages((items) => items.filter((m) => !m.toast));
+    const clear = () =>
+      setMessages((items) =>
+        items.filter(
+          (m) => !m.toast || (m.toast === "kept" && m.text !== text),
+        ),
+      );
     clearTimeout(toastTimer);
     clear();
     setMessages((items) => [{ text, toast: kind, ...next }, ...items]);
+    notices.scrollTop = 0;
     if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
   }
   const look = appearance((text, key) => {
@@ -1313,7 +1320,7 @@ export function App() {
       window.removeEventListener("focus", check);
     });
   });
-  let watching: AbortController | undefined;
+  const watching: AbortController[] = [];
   async function openEditor() {
     const v = viewer();
     const position = v?.position();
@@ -1337,15 +1344,14 @@ export function App() {
         { ...snapshot(), path, line },
         control.signal,
       );
-      // Each reply stays open while its editor may still fail. Watch only
-      // the newest, because a browser limits its connections.
-      watching?.abort();
-      watching = control;
+      // Each reply stays open while its editor may still fail. Watch the
+      // newest three, because a browser limits its connections.
+      if (watching.push(control) > 3) watching.shift()?.abort();
       if (!body) return;
       for await (const { name, error } of records(body)) {
         if (control.signal.aborted) return;
         if (error)
-          toast(error, "failed", {
+          toast(error, "kept", {
             action: "Choose an editor",
             run: () => {
               look.find("editor.command");
@@ -1357,7 +1363,11 @@ export function App() {
       }
     } catch (e) {
       // Losing the connection later says nothing about the editor.
-      if (!started) toast(reason(e), "failed");
+      if (!started && !control.signal.aborted)
+        toast(`Could not open ${file} · ${reason(e)}`, "kept");
+    } finally {
+      const i = watching.indexOf(control);
+      if (i >= 0) watching.splice(i, 1);
     }
   }
   function commands(): Command[] {
@@ -2328,7 +2338,7 @@ export function App() {
           </look.Controls>
         </Overlay>
       </Show>
-      <section class="messages" aria-live="polite">
+      <section class="messages" aria-live="polite" ref={notices}>
         <Show when={offline()}>
           <div>{offline()}</div>
         </Show>

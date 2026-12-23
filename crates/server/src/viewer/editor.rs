@@ -66,6 +66,7 @@ fn launch(
     if !supplied {
         command.arg(file);
     }
+    let base = file.rsplit('/').next().unwrap_or(file).to_owned();
     let (name, hint) = if args.is_empty() {
         (
             program.to_owned(),
@@ -77,7 +78,7 @@ fn launch(
     let mut child = match tokio::process::Command::from(command).spawn() {
         Ok(child) => child,
         Err(e) => {
-            let error = format!("Could not start {program}: {e}");
+            let error = format!("Could not start {program} to open {base}: {e}");
             return stream::iter([record(serde_json::json!({"error":error}))]).left_stream();
         }
     };
@@ -95,7 +96,7 @@ fn launch(
     let failure = async move {
         match tokio::time::timeout(watch, exit).await {
             Ok(Ok(Ok(status))) if !status.success() => {
-                let error = format!("{name} did not open the file ({status}).{hint}");
+                let error = format!("{name} did not open {base} ({status}).{hint}");
                 record(serde_json::json!({"error":error}))
             }
             _ => Ok(vec![]),
@@ -120,10 +121,8 @@ async fn reports_a_start_and_an_early_failure() {
         }
     };
     let error = run(&["sh", "-c", "exit 3"], 60000).await;
-    assert_eq!(
-        error,
-        "{\"name\":\"sh\"}\n{\"error\":\"sh did not open the file (exit status: 3).\"}\n"
-    );
+    let failure = r#"{"error":"sh did not open -o $(x) '{line}\n.rs (exit status: 3)."}"#;
+    assert_eq!(error, format!("{{\"name\":\"sh\"}}\n{failure}\n"));
     let script = format!("printf '%s|' \"$@\" > '{}'", out.display());
     let args = ["sh", "-c", &script, "sh", "--line", "{line}", "{path}"];
     assert_eq!(run(&args, 60000).await, "{\"name\":\"sh\"}\n");
@@ -135,7 +134,7 @@ async fn reports_a_start_and_an_early_failure() {
     let running = run(&["sh", "-c", "sleep 1; exit 1"], 20).await;
     assert_eq!(running, "{\"name\":\"sh\"}\n");
     let missing = run(&["/nowhere/edit"], 0).await;
-    assert!(missing.starts_with("{\"error\":\"Could not start /nowhere/edit: No such file"));
+    assert!(missing.starts_with("{\"error\":\"Could not start /nowhere/edit to open -o "));
 }
 
 #[test]
