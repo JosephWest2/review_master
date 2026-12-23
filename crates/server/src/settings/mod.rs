@@ -1013,8 +1013,8 @@ impl Manager {
                 for key in keys {
                     let d = declaration(key)?;
                     let text = format!(
-                        "{key} {} {} {} {}",
-                        d.group, d.label, d.description, d.aliases
+                        "{key} {} {} {} {} {}",
+                        d.group, d.section, d.label, d.description, d.aliases
                     )
                     .to_lowercase();
                     if !words.split_whitespace().all(|w| text.contains(w)) {
@@ -1031,6 +1031,9 @@ impl Manager {
                     }
                     if scope.is_empty() {
                         row["revision"] = json!(snapshot.revision(key));
+                        let overrides = user.0.iter().filter(|(s, _)| !s.is_empty());
+                        row["overrides"] =
+                            json!(overrides.filter(|(_, v)| v.contains_key(key)).count());
                     }
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {

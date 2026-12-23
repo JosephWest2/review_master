@@ -1881,9 +1881,11 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let rows = call(Action::Find, json!({"keys":["review.require_read"]}))
         .await
         .unwrap();
+    let reason = "review.require_read accepts true, false";
     assert_eq!(
         rows["settings"][0]["rejected"],
-        json!([{"scope":"","value":1},{"scope":"/example","value":2}])
+        json!([{"scope":"","value":1,"reason":reason},
+            {"scope":"/example","value":2,"reason":reason}])
     );
     let rows = call(
         Action::Find,
@@ -1930,6 +1932,74 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             .iter()
             .all(|s| s.get("rejected").is_none())
     );
+}
+
+// Each of these used to be hidden by the next problem in the file, or told only
+// by the general file error.
+#[tokio::test]
+async fn every_rejected_file_value_names_its_setting_and_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+        options.default.blocking = "missing"
+        guidance.guidelines = { markdown = "absent.md" }
+        [repo."relative".review]
+        require_read = true
+        [repo."/example".viewer]
+        usage_rows = 12
+    "#,
+    )
+    .unwrap();
+    for (key, scope, value, reason) in [
+        (
+            "options.default.blocking",
+            "",
+            json!("missing"),
+            "available option set",
+        ),
+        (
+            GUIDELINES,
+            "",
+            json!({"markdown":"absent.md"}),
+            "Cannot read absent.md",
+        ),
+        ("viewer.usage_rows", "/example", json!(12), "one repository"),
+    ] {
+        let rows = m
+            .execute(
+                Action::Find,
+                "browser:1".into(),
+                None,
+                json!({"keys":[key]}),
+            )
+            .await
+            .unwrap();
+        let rejected = &rows["settings"][0]["rejected"];
+        assert_eq!(rejected.as_array().unwrap().len(), 1, "{key}");
+        assert_eq!(rejected[0]["scope"], scope);
+        assert_eq!(rejected[0]["value"], value);
+        assert!(rejected[0]["reason"].as_str().unwrap().contains(reason));
+    }
+}
+
+#[tokio::test]
+async fn a_global_row_counts_the_repositories_that_override_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "review.require_read = false\n[repo.\"/one\".review]\nrequire_read = true\n",
+    )
+    .unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let keys = json!({"keys":["review.require_blocking", "review.require_read"]});
+    let rows = m
+        .execute(Action::Find, "browser:1".into(), None, keys)
+        .await
+        .unwrap();
+    assert_eq!(rows["settings"][0]["overrides"], 0);
+    assert_eq!(rows["settings"][1]["overrides"], 1);
 }
 
 #[test]

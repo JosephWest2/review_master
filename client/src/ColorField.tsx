@@ -27,10 +27,9 @@ export function ColorField(props: {
   value: string;
   line?: Setting;
   edit: (text: string) => void;
-  save: (value?: string, draft?: string) => void;
+  save: (value: string, draft?: string) => void;
 }) {
   const colors = props.setting.accepted as Colors;
-  const follow = colors.follows ? "Follow line" : "Follow scheme";
   const [scheme, setScheme] = createSignal(
     document.documentElement.dataset.theme,
   );
@@ -51,54 +50,40 @@ export function ColorField(props: {
   });
   return (
     <div class="colorField">
-      <div class="flex">
-        <input
-          aria-label={props.setting.label}
-          aria-describedby={props.description}
-          aria-invalid={props.invalid}
-          value={props.value}
-          onInput={(e) => props.edit(e.currentTarget.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.isComposing) e.currentTarget.blur();
-          }}
-          onChange={(e) =>
-            props.save(e.currentTarget.value.trim(), e.currentTarget.value)
-          }
-        />
-        <input
-          type="color"
-          aria-label={`Pick ${props.setting.label}`}
-          aria-describedby={props.description}
-          value={resolved()}
-          onChange={(e) => {
-            const value = e.currentTarget.value;
-            e.currentTarget.value = resolved();
-            props.save(value, value);
-          }}
-        />
-      </div>
-      <div class="flex">
-        <button
-          type="button"
-          class="link"
-          aria-label={`${follow} for ${props.setting.label}`}
-          onClick={() => props.save()}
-        >
-          {follow}
-        </button>
-        <Show when={colors.transparent}>
-          {(off) => (
-            <button
-              type="button"
-              class="link"
-              aria-pressed={props.value === off()}
-              onClick={() => props.save(off())}
-            >
-              {off()}
-            </button>
-          )}
-        </Show>
-      </div>
+      <input
+        aria-label={props.setting.label}
+        aria-describedby={props.description}
+        aria-invalid={props.invalid}
+        value={props.value}
+        onInput={(e) => props.edit(e.currentTarget.value)}
+        onChange={(e) =>
+          props.save(e.currentTarget.value.trim(), e.currentTarget.value)
+        }
+      />
+      <input
+        type="color"
+        aria-label={`Pick ${props.setting.label}`}
+        aria-describedby={props.description}
+        value={resolved()}
+        onChange={(e) => {
+          const value = e.currentTarget.value;
+          e.currentTarget.value = resolved();
+          props.save(value, value);
+        }}
+      />
+      <Show when={colors.transparent}>
+        {(off) => (
+          <button
+            type="button"
+            class="btn"
+            aria-label={`${off()} for ${props.setting.label}`}
+            aria-pressed={props.value === off()}
+            onClick={() => props.save(off())}
+          >
+            {off()}
+          </button>
+        )}
+      </Show>
     </div>
   );
 }

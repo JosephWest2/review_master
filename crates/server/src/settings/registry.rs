@@ -22,6 +22,7 @@ pub struct Declaration {
     pub separate_reset: Option<&'static str>,
     pub label: String,
     pub group: String,
+    pub section: String,
     pub control: Option<&'static str>,
     pub unit: &'static str,
     pub default: Value,
@@ -49,7 +50,26 @@ enum Placement<'a> {
     Auto,
     SeparateReset(&'static str),
     Hidden(&'a str),
+    Named(&'a str),
+    // A slash after the group starts a section: "Appearance / Added text".
     In(&'a str, &'a str),
+}
+
+// The group of a setting that names none. A new prefix gets its own.
+fn place(prefix: &str) -> String {
+    match prefix {
+        "editor" | "viewer" => "Reading".into(),
+        "notify" | "repository" => "Review".into(),
+        "options" => "Review / Answers".into(),
+        "browser" => "Server / Browser sessions".into(),
+        "guidance" => "Agent guidance".into(),
+        "index" => "Indexes".into(),
+        _ => title(prefix),
+    }
+}
+
+fn set_label(name: &str) -> String {
+    format!("Option set: {}", title(name))
 }
 
 fn title(name: &str) -> String {
@@ -82,16 +102,19 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         } else {
             ""
         };
-        let (prefix, name) = key.split_once('.').unwrap_or(("review", key));
-        let (group, label) = match placement {
-            In(group, label) => (group.into(), label.into()),
-            Hidden(group) => (group.into(), title(name)),
-            Auto | SeparateReset(_) => (title(prefix), title(name)),
+        let (prefix, name) = key.split_once('.').unwrap_or(("server", key));
+        let (place, label) = match placement {
+            In(place, label) => (place.into(), label.into()),
+            Hidden(place) => (place.into(), title(name)),
+            Named(label) => (place(prefix), label.into()),
+            Auto | SeparateReset(_) => (place(prefix), title(name)),
         };
+        let (group, section) = place.split_once(" / ").unwrap_or((&place, ""));
         let control = match kind {
             _ if matches!(placement, Hidden(_)) => None,
             "string" if accepted["color"].is_string() => Some("color"),
             "string" if accepted.is_array() => Some("choice"),
+            "string" if prefix == "guidance" => Some("prose"),
             "string" => Some("text"),
             "boolean" => Some("switch"),
             "integer" => Some("number"),
@@ -117,7 +140,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 _ => None,
             },
             label,
-            group,
+            group: group.into(),
+            section: section.into(),
             control,
             unit,
             key: key.into(),
@@ -170,10 +194,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "editor.command",
-        Auto,
+        Named("Editor command"),
         LIST,
         json!([]),
-        json!("Executable and arguments as strings, or [] for the system opener"),
+        json!("an executable and its arguments, or nothing for the system opener"),
         "Open the working-tree file. Arguments may contain {line} and {path}. Without {path}, the path is appended.",
         "editor",
         "global",
@@ -187,7 +211,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         3,
         "How many definition and usage lists to keep open at once.",
-        false
+        false,
+        Named("Lists kept open")
     );
     number!(
         "viewer.usage_rows",
@@ -203,7 +228,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         10000,
         "Delay before showing the definition signature and documentation under the pointer, in milliseconds.",
-        false
+        false,
+        Named("Signature delay")
     );
     number!(
         "review.undo_ms",
@@ -211,7 +237,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         3600000,
         "Undo window for a response in milliseconds.",
-        false
+        false,
+        Named("Undo window")
     );
     number!(
         "review.claim_ms",
@@ -219,7 +246,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         86400000,
         "How long a thread claim lasts without activity, in milliseconds.",
-        false
+        false,
+        Named("Claim length")
     );
     number!(
         "effect_timeout_ms",
@@ -227,7 +255,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         60000,
         "Milliseconds to wait for a pin or cleanup callback.",
-        false
+        false,
+        Named("Callback timeout")
     );
     number!(
         "server.wait_ms",
@@ -235,7 +264,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         60000,
         "Maximum held feedback wait in milliseconds.",
-        false
+        false,
+        Named("Feedback wait")
     );
     number!(
         "server.retry_ms",
@@ -243,7 +273,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         100,
         3000,
         "Back-off in milliseconds when all held waits are busy.",
-        false
+        false,
+        Named("Retry delay")
     );
     number!(
         "server.private_read_ms",
@@ -251,7 +282,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         100,
         2000,
         "Milliseconds to receive private HTTP headers or a request body.",
-        false
+        false,
+        Named("Request read timeout")
     );
     number!(
         "server.port",
@@ -275,7 +307,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         4096,
         "Held private wait slots, subject to the open file limit.",
-        true
+        true,
+        Named("Held waits")
     );
     number!(
         "server.short_commands",
@@ -291,7 +324,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         365,
         "Idle days before a browser session expires.",
-        false
+        false,
+        Named("Idle session lifetime")
     );
     number!(
         "browser.ticket_seconds",
@@ -299,7 +333,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         300,
         "Lifetime of a new pairing ticket in seconds.",
-        false
+        false,
+        Named("Pairing ticket lifetime")
     );
     let b = Budgets::default();
     number!(
@@ -316,7 +351,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         365,
         "Days to retain unused worktree verification caches.",
-        false
+        false,
+        Named("Cache lifetime")
     );
     number!(
         "git.file_bytes",
@@ -324,7 +360,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.file_bytes,
         "Bytes to freeze for one tracked working file.",
-        false
+        false,
+        Named("Working file size")
     );
     number!(
         "git.timeout_ms",
@@ -332,7 +369,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         100,
         60000,
         "Time budget for each Git operation in milliseconds.",
-        false
+        false,
+        Named("Operation timeout")
     );
     number!(
         "git.bytes",
@@ -340,7 +378,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1048576,
         b.bytes,
         "Total byte budget per repository read.",
-        false
+        false,
+        Named("Repository read size")
     );
     number!(
         "git.files",
@@ -348,7 +387,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.files,
         "Maximum entries in a snapshot.",
-        false
+        false,
+        Named("Files in a snapshot")
     );
     number!(
         "git.diff_bytes",
@@ -356,7 +396,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.diff_bytes,
         "Maximum bytes per file for a text diff.",
-        false
+        false,
+        Named("Diff file size")
     );
     number!(
         "git.untracked",
@@ -364,7 +405,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.untracked,
         "Maximum extra untracked files to freeze.",
-        false
+        false,
+        Named("Untracked files")
     );
     number!(
         "git.extra_bytes",
@@ -372,7 +414,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.extra_bytes,
         "Maximum bytes per extra untracked file.",
-        false
+        false,
+        Named("Untracked file size")
     );
     number!(
         "git.stats_files",
@@ -380,7 +423,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.stats_files,
         "Maximum changed files for line statistics.",
-        false
+        false,
+        Named("Files with line counts")
     );
     number!(
         "git.batch_bytes",
@@ -388,7 +432,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.batch_bytes,
         "Byte budget for line counts or rename matching.",
-        false
+        false,
+        Named("Batch size")
     );
     number!(
         "git.rename_pairs",
@@ -396,7 +441,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.rename_pairs,
         "Maximum candidate pairs for similarity matching.",
-        false
+        false,
+        Named("Rename candidates")
     );
     number!(
         "git.similarity",
@@ -404,7 +450,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         100,
         "Minimum similarity percentage for a rename.",
-        false
+        false,
+        Named("Rename similarity")
     );
     for (key, default, description, scope, repo, placement) in [
         (
@@ -421,7 +468,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Resolve addressed threads automatically.",
             "global",
             false,
-            Auto,
+            Named("Resolve addressed threads"),
         ),
         (
             "viewer.diff_signs",
@@ -445,7 +492,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Notify me about non-blocking reviews.",
             BOTH,
             false,
-            Auto,
+            Named("Notify about non-blocking reviews"),
         ),
         (
             "review.require_blocking",
@@ -453,7 +500,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Require a blocking review for every submission.",
             BOTH,
             true,
-            Auto,
+            Named("Require blocking reviews"),
         ),
         (
             "review.require_read",
@@ -461,7 +508,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Require reading all listed items before answering.",
             BOTH,
             true,
-            Auto,
+            Named("Require reading"),
         ),
     ] {
         add(
@@ -523,7 +570,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             ),
             (
                 "highlight_color",
-                "highlight color",
+                "word highlight color",
                 json!("Line"),
                 colors(Some(&line), false),
                 "Word highlight color",
@@ -537,7 +584,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             ),
             (
                 "keep_syntax",
-                "keep syntax colors",
+                "",
                 json!(false),
                 json!([true, false]),
                 "Keep syntax colors on changed words",
@@ -545,7 +592,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ] {
             add(
                 &format!("viewer.{side}_{suffix}"),
-                In("Appearance", &format!("{} {label}", title(side))),
+                In(
+                    &format!("Appearance / {} text", title(side)),
+                    &if suffix == "keep_syntax" {
+                        format!("Keep syntax colors on {side} words")
+                    } else {
+                        format!("{} {label}", title(side))
+                    },
+                ),
                 if value.is_boolean() { SWITCH } else { TEXT },
                 value,
                 accepted,
@@ -628,7 +682,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.suggested_note_words",
-        Auto,
+        Named("Suggested note length"),
         NUMBER,
         json!(60),
         json!({"minimum":1,"maximum":10000}),
@@ -643,7 +697,9 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(""),
-        json!("local branch name or empty for origin/HEAD, main, master"),
+        json!(
+            "a local branch name of letters, digits and - _ . / without two dots in a row, or nothing for origin/HEAD, main or master"
+        ),
         "Branch to read project settings from.",
         "",
         BOTH,
@@ -703,7 +759,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for op in operations::OPERATIONS {
         add(
             &format!("guidance.tools.{}", op.name),
-            In("Tool descriptions", op.name),
+            In("Agent guidance / Tool descriptions", op.name),
             TEXT,
             json!(op.description),
             json!("text"),
@@ -726,7 +782,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     ] {
         add(
             &format!("guidance.warnings.{code}"),
-            Auto,
+            In("Agent guidance / Warnings", &title(code)),
             TEXT,
             json!(text),
             json!("text"),
@@ -746,13 +802,21 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         );
     }
     let defaults = Code::default_options();
-    for (key, name) in [
-        ("options.default.blocking", defaults.blocking),
-        ("options.default.non_blocking", defaults.non_blocking),
+    for (key, label, name) in [
+        (
+            "options.default.blocking",
+            "Answers for blocking reviews",
+            defaults.blocking,
+        ),
+        (
+            "options.default.non_blocking",
+            "Answers for non-blocking reviews",
+            defaults.non_blocking,
+        ),
     ] {
         add(
             key,
-            Auto,
+            Named(label),
             TEXT,
             json!(name),
             json!("name of an available option set"),
@@ -766,7 +830,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, choices) in defaults.sets {
         add(
             &format!("{SET}{name}"),
-            Auto,
+            Named(&set_label(&name)),
             ("object", Some(ObjectRule::OptionSet)),
             json!({"options":choices}),
             json!("options array of labelled choices with unique ids, optional description"),
@@ -846,7 +910,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for recipe in crate::indexing::RECIPES {
         add(
             &recipe.setting(),
-            Auto,
+            In(
+                "Indexes / Indexer releases",
+                &format!("{} release", recipe.indexer),
+            ),
             ("object", Some(ObjectRule::Release)),
             recipe.release(),
             if matches!(recipe.format, crate::indexing::Format::Node(_)) {
@@ -877,7 +944,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         256,
         1048576,
         "Memory an index build may use, in megabytes, before it is stopped.",
-        false
+        false,
+        Named("Build memory")
     );
     number!(
         "index.timeout_minutes",
@@ -885,7 +953,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         1440,
         "Minutes an index build may run before it is stopped.",
-        false
+        false,
+        Named("Build timeout")
     );
     #[cfg(test)]
     add(
@@ -916,7 +985,7 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     {
         let mut d = REGISTRY["options.sets.seen"].clone();
         d.key = key.into();
-        d.label = title(&format!("sets.{name}"));
+        d.label = set_label(name);
         d.default = Value::Null;
         return Ok(d);
     }
@@ -959,25 +1028,39 @@ impl Declaration {
         Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
     }
 
-    pub fn check(&self, v: &Value) -> Result<()> {
-        if let Some(example) = self.accepted["color"].as_str() {
-            let choices = &self.accepted["choices"];
-            if choices.as_array().is_some_and(|values| values.contains(v))
-                || self.color_hex(v).is_some()
-            {
-                return Ok(());
+    fn accepts(&self) -> String {
+        let list = |values: &Value| {
+            let words = values.as_array().unwrap().iter();
+            words
+                .map(|v| v.as_str().map_or(v.to_string(), str::to_owned))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match &self.accepted {
+            Value::String(text) => text.clone(),
+            Value::Array(_) => list(&self.accepted),
+            range if range["color"].is_null() => {
+                format!("{}–{}", range["minimum"], range["maximum"])
             }
-            return Err(invalid(format!(
-                "{} accepts {choices} or a {example}",
-                self.key
-            )));
+            color => format!(
+                "{} or a {}",
+                list(&color["choices"]),
+                color["color"].as_str().unwrap()
+            ),
         }
+    }
+
+    pub fn check(&self, v: &Value) -> Result<()> {
         let ok = match self.kind {
             "integer" => v.as_u64().is_some_and(|n| {
                 n >= self.accepted["minimum"].as_u64().unwrap()
                     && n <= self.accepted["maximum"].as_u64().unwrap()
             }),
             "boolean" => v.is_boolean(),
+            _ if self.accepted["color"].is_string() => {
+                self.accepted["choices"].as_array().unwrap().contains(v)
+                    || self.color_hex(v).is_some()
+            }
             "string" => v.as_str().is_some_and(|s| match self.key.as_str() {
                 SECRET => !s.trim().is_empty(),
                 "repository.default_branch" => {
@@ -1043,7 +1126,7 @@ impl Declaration {
         if ok && self.accepted.as_array().is_none_or(|a| a.contains(v)) {
             Ok(())
         } else {
-            Err(invalid(format!("{} accepts {}", self.key, self.accepted)))
+            Err(invalid(format!("{} accepts {}", self.key, self.accepts())))
         }
     }
 }
