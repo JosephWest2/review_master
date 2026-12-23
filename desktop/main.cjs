@@ -109,14 +109,15 @@ function zoomShortcuts(contents) {
 }
 
 // Which window buttons this desktop shows, as GTK writes it: "left:right".
-// Follow GTK's sources, so that they match the person's other windows.
+// Desktops that keep this in their own settings are asked. Others, such as KDE,
+// may write it to GTK's settings file. Without either, show all three.
 function buttonLayout() {
-  const { WAYLAND_DISPLAY, XDG_CURRENT_DESKTOP = "", XDG_CONFIG_HOME } = process.env;
+  const { XDG_CURRENT_DESKTOP = "", XDG_CONFIG_HOME } = process.env;
   const schema = /cinnamon/i.test(XDG_CURRENT_DESKTOP)
     ? "org.cinnamon.desktop.wm.preferences"
     : /mate/i.test(XDG_CURRENT_DESKTOP)
       ? "org.mate.Marco.general"
-      : WAYLAND_DISPLAY || /gnome|unity|budgie|pantheon/i.test(XDG_CURRENT_DESKTOP)
+      : /gnome|unity|budgie|pantheon/i.test(XDG_CURRENT_DESKTOP)
         ? "org.gnome.desktop.wm.preferences"
         : null;
   try {
@@ -178,12 +179,15 @@ function offerClose(window) {
     if (response === 1) window.destroy();
     else resume?.();
   };
-  window.webContents.on("render-process-gone", (_event, { reason }) => {
-    if (reason !== "clean-exit") {
-      ask("The page stopped working.", "Reload", () => window.webContents.reload());
-    }
+  const contents = window.webContents;
+  const crashed = () => ask("The page stopped working.", "Reload", () => contents.reload());
+  contents.on("render-process-gone", (_event, { reason }) => {
+    if (reason !== "clean-exit") crashed();
   });
-  window.on("unresponsive", () => ask("The page is not responding.", "Wait"));
+  // The page can crash while the person decides to wait for it.
+  window.on("unresponsive", () =>
+    ask("The page is not responding.", "Wait", () => contents.isCrashed() && crashed()),
+  );
 }
 
 function raise(window) {

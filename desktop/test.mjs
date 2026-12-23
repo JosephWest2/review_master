@@ -179,14 +179,24 @@ async function windowButtons(app, page, window) {
     await app.evaluate(
       ({ BrowserWindow, dialog }) =>
         new Promise((resolve) => {
+          const [window] = BrowserWindow.getAllWindows();
+          const contents = window.webContents;
+          const asked = [];
+          contents.reload = () => asked.push("reloaded");
+          // The page crashes while the first question is open.
           dialog.showMessageBox = async (_window, { buttons }) => {
-            resolve(buttons);
+            asked.push(buttons);
+            if (asked.length === 1) {
+              contents.isCrashed = () => true;
+              contents.emit("render-process-gone", {}, { reason: "crashed" });
+            }
             return { response: 0 };
           };
-          BrowserWindow.getAllWindows()[0].emit("unresponsive");
+          window.emit("unresponsive");
+          setTimeout(resolve, 100, asked);
         }),
     ),
-    ["Wait", "Close window"],
+    [["Wait", "Close window"], ["Reload", "Close window"], "reloaded"],
   );
   const closed = app.waitForEvent("close");
   await app
@@ -268,9 +278,14 @@ async function installed(t, phase) {
     assert.equal(app.windows().length, 1);
     return page;
   };
+  // GNOME's settings are often installed on other desktops, with their default of
+  // Close alone. "window buttons" checks that KDE still gets all three.
+  const gsettings = (layout) =>
+    writeFileSync(join(root, "gsettings"), `#!/bin/sh\necho "'${layout}'"\n`, { mode: 0o700 });
+  gsettings("appmenu:close");
   phase("desktop launch and pairing");
   const start = performance.now();
-  let page = await launch();
+  let page = await launch(false, { XDG_CURRENT_DESKTOP: "KDE", WAYLAND_DISPLAY: "wayland-0" });
   const cold = performance.now() - start;
   const origin = new URL(page.url()).origin;
   const data = JSON.parse(cli("desktop"));
@@ -468,9 +483,7 @@ async function installed(t, phase) {
     ),
   );
   // A stand-in for a GNOME desktop with Close on the left.
-  writeFileSync(join(root, "gsettings"), "#!/bin/sh\necho \"'close:minimize,maximize'\"\n", {
-    mode: 0o700,
-  });
+  gsettings("close:minimize,maximize");
   page = await launch(true, { XDG_CURRENT_DESKTOP: "GNOME" });
   const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
   const window = await app.browserWindow(page);
