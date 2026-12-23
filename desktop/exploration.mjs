@@ -149,6 +149,59 @@ export async function testEditor(page, root, env, run, repo, path) {
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
     await opened(`${join(repo, path)}:3`);
+    await page.getByText(/^Opening .* in open$/).waitFor();
+    // A command that fails leads to Settings, where a found editor is one choice.
+    writeFileSync(join(root, "code"), '#!/bin/sh\nprintf "%s" "$*" > "$HOME/launch"\n', {
+      mode: 0o700,
+    });
+    run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", "exit 3"])}`);
+    await page.keyboard.press("o");
+    const failed = (status) =>
+      page
+        .locator(".messages > div")
+        .filter({ hasText: `sh did not open ${path.split("/").at(-1)} (${status}).` });
+    await failed("exit status: 3").waitFor();
+    await page.getByRole("button", { name: "Choose an editor" }).click();
+    const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+    const field = dialog.getByRole("group", { name: "Editor command", exact: true });
+    const choice = field.getByRole("combobox");
+    assert.equal(await choice.inputValue(), "Typed command");
+    assert.equal(await field.getByRole("textbox").count(), 3);
+    await choice.selectOption("VS Code");
+    await field.getByRole("textbox").first().waitFor({ state: "detached" });
+    await field.getByText("Modified").waitFor();
+    await dialog.getByRole("button", { name: /Close/ }).click();
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
+    await page.keyboard.press("o");
+    await page.getByText(/^Opening .* in VS Code$/).waitFor();
+    await opened(`--goto ${join(repo, path)}:3`);
+    // Opening again does not hide an earlier failure.
+    const shell = (script) =>
+      run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", script])}`);
+    shell("sleep 0.7; exit 13");
+    await page.keyboard.press("o");
+    await page.getByText(/^Opening .* in sh$/).waitFor();
+    shell("exit 0");
+    await page.keyboard.press("o");
+    await failed("exit status: 13").waitFor();
+    // A new message shows even when the notices are scrolled away from it.
+    shell("exit 4");
+    await page.locator(".messages").evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      if (!el.scrollTop) throw Error("The notices do not scroll");
+    });
+    await page.keyboard.press("o");
+    await failed("exit status: 4").waitFor();
+    assert.ok(
+      await failed("exit status: 4").evaluate((el) => {
+        const box = el.parentElement.getBoundingClientRect();
+        const row = el.getBoundingClientRect();
+        return row.top >= box.top && row.bottom <= box.bottom;
+      }),
+    );
+    for (const status of ["exit status: 13", "exit status: 4"])
+      await failed(status).getByRole("button", { name: "Dismiss" }).click();
   } finally {
     run("config", "unset", "editor.command");
   }
