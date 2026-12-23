@@ -21,11 +21,14 @@ interface Update {
   version: number;
   after: number;
   events: Notice[];
-  listening: [watch: "review" | "session" | "repo", name: string][];
+  /** Missing from a daemon older than this page. */
+  listening?: [watch: "review" | "session" | "repo", name: string][];
 }
 
 /** What agents wait on now. */
-export const [listening, setListening] = createSignal<Update["listening"]>([]);
+export const [listening, setListening] = createSignal<
+  NonNullable<Update["listening"]>
+>([]);
 
 // No outstanding second poll, including while restoring state after a
 // disconnect. Advance both positions only after applying the update.
@@ -59,7 +62,7 @@ export async function stream(
         signal,
       );
       if (signal.aborted) return;
-      setListening(data.listening);
+      setListening(data.listening ?? []);
       if (view !== session.view) continue;
       await session.receive(
         data.show,

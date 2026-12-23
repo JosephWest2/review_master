@@ -412,43 +412,55 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_agent_starting_to_listen_ends_a_held_poll() {
         let dir = tempfile::tempdir().unwrap();
         let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
         let first = api.viewer_events(1, json!({"view":"vw_1"})).await.unwrap();
         assert_eq!(first["listening"], json!([]));
-        let poll = |heard: Value| {
+        let poll = async |heard: Option<&Value>| {
             let mut input = json!({"view":"vw_1","version":first["version"],"after":first["after"],
-                "annotations":first["annotations"],"indexes":first["indexes"],"listening":heard});
-            if input["listening"].is_null() {
-                input.as_object_mut().unwrap().remove("listening");
+                "annotations":first["annotations"],"indexes":first["indexes"]});
+            if let Some(heard) = heard {
+                input["listening"] = heard.clone();
             }
-            // An unchanged poll is held for two seconds.
-            tokio::time::timeout(Duration::from_secs(1), api.viewer_events(1, input))
+            let start = tokio::time::Instant::now();
+            let data = api.viewer_events(1, input).await.unwrap();
+            (data["listening"].clone(), start.elapsed())
         };
+        let none = json!([]);
+        let heard = json!([["repo", "/repo"]]);
         let wait = async {
             tokio::task::yield_now().await;
             let watch = rvw_core::Watch::Scope("/repo".into());
-            let hold = Duration::from_secs(30);
+            let until = rvw_core::Until::Push;
             api.store
-                .wait("s".into(), watch, None, rvw_core::Until::Push, hold)
+                .wait("s".into(), watch, None, until, Duration::ZERO)
                 .await
         };
-        tokio::pin!(wait);
-        let heard = json!([["repo", "/repo"]]);
-        let held = tokio::select! {
-            biased;
-            data = poll(json!([])) => data.expect("woken").unwrap(),
-            _ = &mut wait => panic!("wait ended"),
+        // The paused clock moves only when every task is idle. This one never is, so
+        // a poll cannot reach its own end. The limit guards against a hang.
+        let busy = async || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(30) {
+                tokio::task::yield_now().await;
+            }
         };
-        assert_eq!(held["listening"], heard);
+        let (held, _) = tokio::select! {
+            both = async { tokio::join!(poll(Some(&none)), wait) } => both,
+            _ = busy() => panic!("not woken"),
+        };
+        assert_eq!(held.0, heard);
         // A change between two polls answers the next one at once.
-        let next = poll(json!([])).await.expect("stale").unwrap();
-        assert_eq!(next["listening"], heard);
-        // So is a page from before an update, which does not send the field.
-        let (same, old) = tokio::join!(poll(heard), poll(Value::Null));
-        assert!(same.is_err() && old.is_err(), "nothing changed");
+        let next = tokio::select! {
+            next = poll(Some(&none)) => next,
+            _ = busy() => panic!("held"),
+        };
+        assert_eq!(next.0, heard);
+        let hold = Duration::from_secs(2);
+        // Nothing changed. A page from before an update does not send the field.
+        assert!(poll(Some(&heard)).await.1 >= hold);
+        assert!(poll(None).await.1 >= hold);
     }
 
     #[tokio::test(start_paused = true)]

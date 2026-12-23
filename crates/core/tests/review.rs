@@ -5410,67 +5410,35 @@ impl DbFile {
     }
 }
 
-#[tokio::test]
-async fn only_waits_that_would_return_a_push_are_listening() {
-    let db = Store::open(
+async fn listening_store() -> Store {
+    Store::open(
         ":memory:",
         vec![Arc::new(Sample::default())],
         Settings::default(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn only_waits_that_would_return_a_push_are_listening() {
+    let db = listening_store().await;
     let id = submit(&db, "first").await;
+    // A finished wait would still count, so this also shows that none was registered.
+    let answer = poll(&db, id, Until::Response).await;
+    assert!(answer.timed_out);
+    assert_eq!(db.listening(), Listening::new());
     // Read past the opening event so each wait below is held.
     let cursor = poll(&db, id, Until::Any).await.cursor;
     tokio::time::pause();
     tokio::time::advance(LISTENING_GAP).await;
     tokio::time::resume();
-    let begin = |watch: Watch, until| {
-        let (db, cursor) = (db.clone(), cursor.clone());
-        async move {
-            let before = db.listening();
-            let mut changes = db.listening_changes();
-            let wait = tokio::spawn({
-                let db = db.clone();
-                async move {
-                    db.wait("s".into(), watch, cursor, until, Duration::from_secs(60))
-                        .await
-                }
-            });
-            while !db.waiting("s".into()).await.unwrap() {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(changes.has_changed().unwrap(), db.listening() != before);
-            changes.mark_unchanged();
-            (wait, changes)
-        }
-    };
-    let stop = |(wait, changes): (tokio::task::JoinHandle<_>, tokio::sync::watch::Receiver<()>)| {
-        let db = db.clone();
-        async move {
-            wait.abort();
-            assert!(wait.await.is_err());
-            assert!(
-                changes.has_changed().unwrap(),
-                "a stopped wait wakes windows"
-            );
-            while db.waiting("s".into()).await.unwrap() {}
-        }
-    };
-    let review = || Watch::Reviews(vec![id]);
     let one = |watch, name: String| Listening::from([(watch, name)]);
     let here = one("review", review_id::format(id));
-
-    let (answer, _) = begin(review(), Until::Response).await;
-    assert_eq!(db.listening(), Listening::new());
-    answer.abort();
-    assert!(answer.await.is_err());
-    while db.waiting("s".into()).await.unwrap() {}
-
     for (watch, until, expected) in [
-        (review(), Until::Push, here.clone()),
-        (review(), Until::Actionable, here.clone()),
-        (review(), Until::Any, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Push, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Actionable, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Any, here),
         (
             Watch::Session("s".into()),
             Until::Push,
@@ -5482,22 +5450,69 @@ async fn only_waits_that_would_return_a_push_are_listening() {
             one("repo", "example".into()),
         ),
     ] {
-        let wait = begin(watch, until).await;
+        assert_eq!(db.listening(), Listening::new());
+        let mut changes = db.listening_changes();
+        let wait = tokio::spawn({
+            let (db, cursor) = (db.clone(), cursor.clone());
+            async move {
+                db.wait("s".into(), watch, cursor, until, Duration::from_secs(600))
+                    .await
+            }
+        });
+        // Only guards against a hang.
+        tokio::time::timeout(Duration::from_secs(30), changes.changed())
+            .await
+            .expect("a wait that starts wakes windows")
+            .unwrap();
         assert_eq!(db.listening(), expected);
-        stop(wait).await;
+        wait.abort();
+        assert!(wait.await.is_err());
+        assert!(
+            changes.has_changed().unwrap(),
+            "a stopped wait wakes windows"
+        );
         assert_eq!(db.listening(), Listening::new());
     }
+}
 
-    // A finished wait counts through the gap. The next takes over from it.
-    assert!(poll(&db, id, Until::Push).await.timed_out);
-    assert_eq!(db.listening(), here);
-    let next = begin(review(), Until::Push).await;
-    stop(next).await;
+// Nothing here is held, so the paused clock moves only when told to.
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_ended_well_is_listening_for_a_while() {
+    let db = listening_store().await;
+    let id = submit(&db, "first").await;
+    let here = Listening::from([("review", review_id::format(id))]);
+    let fail = async |session: &str, ids, cursor: Option<&str>| {
+        let watch = Watch::Reviews(ids);
+        let cursor = cursor.map(str::to_owned);
+        db.wait(session.into(), watch, cursor, Until::Push, Duration::ZERO)
+            .await
+            .unwrap_err()
+    };
+    fail("s", vec![id], Some("bad")).await;
     assert_eq!(db.listening(), Listening::new());
+    fail("s", vec![id, id + 1], None).await;
+    assert_eq!(db.listening(), Listening::new());
+
+    let mut changes = db.listening_changes();
     assert!(poll(&db, id, Until::Push).await.timed_out);
-    tokio::time::pause();
-    tokio::time::advance(LISTENING_GAP - Duration::from_millis(500)).await;
     assert_eq!(db.listening(), here);
-    tokio::time::advance(Duration::from_millis(500)).await;
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert!(
+        !changes.has_changed().unwrap(),
+        "waiting again changes nothing"
+    );
+    // The session's next wait takes over from the ended ones, and another's does not.
+    fail("other", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), here);
+    fail("s", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), Listening::new());
+
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    let instant = Duration::from_millis(1);
+    tokio::time::advance(LISTENING_GAP - instant).await;
+    assert_eq!(db.listening(), here);
+    tokio::time::advance(instant).await;
     assert_eq!(db.listening(), Listening::new());
 }

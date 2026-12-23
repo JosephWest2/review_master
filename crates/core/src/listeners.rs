@@ -51,7 +51,8 @@ impl Listeners {
     }
 }
 
-/// Dropped with its wait. An unfinished one was cancelled, so its agent has gone.
+/// Dropped with its wait. An unfinished one was cancelled or failed, and would not
+/// have returned a push.
 pub(super) struct Registration {
     listeners: Arc<Listeners>,
     id: u64,

@@ -146,7 +146,7 @@ impl Store {
         let mut listener = self.listen(&caller, &watch, until);
         let result = self.next(caller, watch, cursor, until, timeout).await;
         if let Some(listener) = &mut listener {
-            listener.finished = true;
+            listener.finished = result.is_ok();
         }
         result
     }

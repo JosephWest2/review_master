@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
 import { selectionFiles } from "./selections.mjs";
 
@@ -62,6 +62,9 @@ export function fixture(root, env, rvw) {
         input: JSON.stringify(body),
       }),
     );
+  // A push wait on a session returns at once when one of its reviews was withdrawn,
+  // and then counts as listening for a while. So no two fixtures share one.
+  const session = basename(root);
   const review = agent(
     "submit",
     {
@@ -73,11 +76,11 @@ export function fixture(root, env, rvw) {
       mode: "non_blocking",
       items: [path, ...paths].map((path) => ({ path })),
     },
-    "labels",
+    session,
   );
   const wait = { ...cwd, env: { ...env, RVW_SESSION: "listener" } };
   const listens = (page, ...watches) => listeningLine(page, rvw, wait, ...watches);
-  return { agent, review, path, common, removed, listens };
+  return { agent, review, session, path, common, removed, listens };
 }
 
 export async function desktopComment(page) {
@@ -171,7 +174,10 @@ export async function listeningLine(page, rvw, options, deaf, ...watches) {
   await box.getByRole("checkbox", { name: "Push" }).check();
 }
 
-export async function browserComments(page, { agent, review, path, common, removed, listens }) {
+export async function browserComments(
+  page,
+  { agent, review, session, path, common, removed, listens },
+) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(review.items[0].url);
@@ -434,9 +440,21 @@ export async function browserComments(page, { agent, review, path, common, remov
   await push.uncheck();
   await page.getByRole("button", { name: /^Hold / }).waitFor();
   await push.check();
+  // An older daemon behind an open window does not say who listens.
+  const polls = "**/owner/events";
+  let answered = false;
+  const next = page.waitForRequest((r) => answered && r.url().endsWith("/owner/events"));
+  const answer = async (route) => {
+    const response = await route.fetch();
+    const { listening, ...json } = await response.json();
+    answered = true;
+    await route.fulfill({ response, json });
+  };
+  await page.route(polls, answer, { times: 1 });
+  assert.deepEqual((await next).postDataJSON().listening, []);
   const other = agent("submit", { repo: ".", head: "HEAD", mode: "non_blocking" });
   const deaf = [[other.review_id], ["--watch-session", "nobody"], ["--repo", "."]];
-  await listens(page, deaf, [review.review_id], ["--watch-session", "labels"]);
+  await listens(page, deaf, [review.review_id], ["--watch-session", session]);
   agent("withdraw", { review_id: other.review_id });
   await field.press("Control+Enter");
   await page.getByText("You · Push").waitFor();
