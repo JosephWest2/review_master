@@ -3,7 +3,7 @@ import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
-import { markerLayer } from "./markers";
+import { type Marker, markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
@@ -159,8 +159,9 @@ export function renderCode(
     signal,
   );
   let previous: Point | undefined;
-  function stripJump(row: number, side?: Side) {
-    jump(row, side, 1, side ? "marker" : undefined);
+  function stripJump(row: number, side?: Side, columns?: Marker["columns"]) {
+    const [first, last] = columns ?? [1];
+    jump(row, side, first, side ? "marker" : undefined, last);
   }
   const rail = strip(marks, host, page, stripJump, signal);
   const find = findLayer(marks, rows, lines);
@@ -973,8 +974,7 @@ export function renderCode(
     if (wrap) return;
     const at = destinationSpan();
     const line = at && lines.get(active);
-    const last =
-      destination?.whole || pinned === "marker" ? undefined : at?.end;
+    const last = destination?.whole ? undefined : at?.end;
     const ink =
       line &&
       sourceRange(line, side, at.cell.text, at.first, last ?? at.first + 1);
@@ -1293,8 +1293,21 @@ export function renderCode(
     }
     const cell = rows.data.get(active)?.[side];
     const toward = direction > 0 ? "head" : "base";
+    // Whether text of the active line is out of view in this direction.
+    const cut = (first?: number, end?: number) => {
+      const line = lines.get(active);
+      const ink =
+        line &&
+        cell &&
+        sourceRange(line, side, cell.text, first, end)?.getBoundingClientRect();
+      const edge = ink?.[direction > 0 ? "right" : "left"];
+      return (
+        !wrap && !!edge && across.beyond(side, Math.round(edge)) * direction > 0
+      );
+    };
+    const pan = () => across.by(side, direction * 40);
     if (split && (!cell || (side !== toward && column === 1))) {
-      jump(active, toward);
+      if (!cut() || !pan()) jump(active, toward);
       return;
     }
     if (!cell) return;
@@ -1314,6 +1327,8 @@ export function renderCode(
       }
     if (direction < 0) cols.reverse();
     const found = cols.find((n) => (n - column) * direction > 0);
+    // Scroll until the next name is in view, and on past the last one.
+    if ((!found || cut(found, found + 1)) && pan()) return;
     if (found !== undefined) {
       openingScroll = undefined;
       afterJump = options.beginJump();
@@ -1618,7 +1633,7 @@ export function renderCode(
       }
       hint.layoutChanged();
     }
-    if (resized || fontChanged) across.reset();
+    if ((resized && !dragging) || fontChanged) across.reset();
     // A divider move changes wrapping but not the overview's dimensions.
     if (!movedSplit || resized || height !== host.clientHeight) rail.draw();
     draw(readingRow, pinnedOffset, place);

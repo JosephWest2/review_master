@@ -38,6 +38,11 @@ interface Draft {
 interface Open extends Draft {
   rect?: DOMRect;
 }
+// The end of a longer selection is on another line.
+function columnsOf({ lines, columns }: NonNullable<Anchor>): Marker["columns"] {
+  if (!columns || lines?.[0] === lines?.[1]) return columns;
+  return [columns[0]];
+}
 function key(d: Draft) {
   return JSON.stringify([
     d.destination.review_id,
@@ -368,6 +373,7 @@ export function feedback(
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
+        columns: columnsOf(a),
         kind:
           draft || last?.draft
             ? "draft"
@@ -402,6 +408,7 @@ export function feedback(
       result.push({
         side: left ? "base" : a.side,
         line: a.lines[0],
+        columns: columnsOf(a),
         kind: "draft",
         localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,

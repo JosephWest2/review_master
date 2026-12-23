@@ -1,6 +1,19 @@
 import type { Side } from "../api";
 import { element, wheelPixels } from "./paint";
 
+// The offset that shows a name that is cut off. Return to the start of the
+// lines if it fits there, otherwise leave a third of the free room before it.
+export function uncovered(
+  x: number,
+  ink: DOMRect,
+  { left, right }: { left: number; right: number },
+) {
+  if (ink.left >= left && ink.right <= right) return x;
+  const at = x + ink.left - left;
+  const room = right - left - ink.width;
+  return at <= room ? 0 : at - Math.max(0, room / 3);
+}
+
 // The lines of a pane move sideways together. The rows of a split
 // comparison hold both sides, so no element can scroll one of them.
 // Each pane has an offset, applied to its mounted lines, and a scroll bar.
@@ -18,11 +31,17 @@ export function sideways(
   const panes = sides.map((sides) => {
     const bar = element("div", "panBar");
     const thumb = element("div", "panThumb");
+    bar.setAttribute("aria-controls", host.id);
+    bar.ariaOrientation = "horizontal";
+    bar.ariaLabel = `Scroll ${sides.length > 1 ? "the code" : sides[0]} sideways`;
     bar.append(thumb);
     root.append(bar);
     // Text the server can only estimate, such as Hebrew, widens the range
     // when it is mounted and measured.
-    return { sides, bar, thumb, x: start[sides[0]] ?? 0, grown: 0, limit: 0 };
+    const x = start[sides[0]] ?? 0;
+    // A pane that is wider or narrower for a while can clip the offset.
+    // Remember the one the reader chose and return to it.
+    return { sides, bar, thumb, x, chosen: x, grown: 0, limit: 0 };
   });
   type Pane = (typeof panes)[number];
   const pane = (side: Side) =>
@@ -33,8 +52,10 @@ export function sideways(
         node.querySelectorAll<HTMLElement>(`[data-side=${side}] .ink`),
       ),
     );
-  // The line numbers and signs beside the code, once a row shows them.
+  // The line numbers and signs beside the code, once a row shows them. A
+  // large count of removed lines makes them wider in its row.
   let gutter = 0;
+  let counted: Element[] = [];
   let unmeasured: [Pane, HTMLElement][] = [];
   let frame = 0;
 
@@ -45,12 +66,18 @@ export function sideways(
     const track = bar.clientWidth;
     const size = Math.max(24, (track * track) / (track + limit));
     thumb.hidden = !limit;
+    bar.role = limit ? "scrollbar" : null;
+    bar.ariaValueMin = "0";
+    bar.ariaValueMax = String(limit);
+    bar.ariaValueNow = String(Math.round(x));
     thumb.style.width = `${size}px`;
     thumb.style.left = `${limit && ((track - size) * x) / limit}px`;
   }
-  function move(pane: Pane, to: number) {
+  // Whether the pane had room to move.
+  function move(pane: Pane, to: number, chosen = true) {
     const x = Math.max(0, Math.min(to, pane.limit));
-    if (x === pane.x) return;
+    if (chosen) pane.chosen = x;
+    if (x === pane.x) return false;
     pane.x = x;
     for (const node of lines.values())
       for (const ink of inks(node, pane)) shift(ink, x);
@@ -60,12 +87,33 @@ export function sideways(
       frame = 0;
       host.dispatchEvent(new Event("scroll"));
     });
+    return true;
+  }
+  const beside = (source: Element) =>
+    (source.parentElement?.clientWidth ?? 0) - source.clientWidth;
+  // Measure what the server could not know. Whether that needs more room.
+  function measure() {
+    let more = false;
+    for (const source of counted) {
+      const width = beside(source);
+      if (width > gutter) more = true;
+      gutter = Math.max(gutter, width);
+    }
+    counted = [];
+    for (const [pane, ink] of unmeasured) {
+      const width = ink.offsetWidth;
+      if (width > pane.grown) more = true;
+      pane.grown = Math.max(pane.grown, width);
+    }
+    unmeasured = [];
+    return more;
   }
   function fit() {
     const source = host.querySelector<HTMLElement>(".source");
     const ink = source?.firstElementChild;
-    if (wrap || !source?.parentElement || !(ink instanceof HTMLElement)) return;
-    gutter = source.parentElement.clientWidth - source.clientWidth;
+    if (wrap || !source || !(ink instanceof HTMLElement)) return;
+    gutter = Math.max(gutter, beside(source));
+    measure();
     const padding = 2 * (ink.offsetLeft - source.offsetLeft);
     const pen = document.createElement("canvas").getContext("2d");
     if (!pen) return;
@@ -73,9 +121,6 @@ export function sideways(
     const { fontSize, fontFamily } = getComputedStyle(host);
     pen.font = `${fontSize} ${fontFamily}`;
     const advance = pen.measureText("0".repeat(100)).width / 100;
-    for (const [pane, ink] of unmeasured)
-      pane.grown = Math.max(pane.grown, ink.offsetWidth);
-    unmeasured = [];
     for (const pane of panes) {
       const text = Math.max(
         pane.grown,
@@ -91,12 +136,15 @@ export function sideways(
       panes.some((p) => p.limit),
     );
     for (const pane of panes) {
-      move(pane, pane.x);
+      move(pane, pane.chosen, false);
       draw(pane);
     }
   }
   function add(node: HTMLElement) {
     if (wrap) return;
+    const count = node.querySelector(".removed");
+    const source = count?.closest(".cell")?.querySelector(".source");
+    if (source) counted.push(source);
     for (const pane of panes)
       for (const ink of inks(node, pane)) {
         if (pane.x) shift(ink, pane.x);
@@ -158,37 +206,32 @@ export function sideways(
   });
   return {
     add,
-    // Measure once the first rows are mounted, and any text that can be
-    // wider than the server's estimate.
+    // Once the first rows are mounted, and when one needs more room.
     settle() {
-      if (!gutter || unmeasured.length) fit();
+      if (measure() || !gutter) fit();
     },
     // A new font or size changes every width.
     reset() {
       gutter = 0;
       unmeasured = [];
+      counted = [];
       for (const pane of panes) pane.grown = 0;
       for (const node of lines.values()) add(node);
+      fit();
     },
     left: (side: Side) => pane(side).x,
     by(side: Side, delta: number) {
       const p = pane(side);
-      move(p, p.x + delta);
+      return move(p, p.x + delta);
     },
     // How far a point is outside the code of a pane.
     beyond(side: Side, x: number) {
       const { left, right } = view(pane(side));
       return x - Math.max(left, Math.min(x, right));
     },
-    // Show a name that is cut off. Return to the start of the lines if it
-    // fits there, otherwise leave a third of the free room before it.
     reveal(side: Side, ink: DOMRect) {
       const p = pane(side);
-      const { left, right } = view(p);
-      if (!p.limit || (ink.left >= left && ink.right <= right)) return;
-      const at = p.x + ink.left - left;
-      const room = right - left - ink.width;
-      move(p, at <= room ? 0 : at - Math.max(0, room / 3));
+      move(p, uncovered(p.x, ink, view(p)));
     },
   };
 }

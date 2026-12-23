@@ -127,6 +127,17 @@ fn main() { println!("{}", width("ab".into())); }
         ...Array(35).fill("dropped3(1);"),
       ].join("\n"),
     );
+    file(
+      "wide.ts",
+      [
+        `${"n".repeat(400)}();`,
+        `${" ".repeat(200)}function far() { return 1; }`,
+        `${" ".repeat(110)}far(${n});`,
+        ...Array(n === 1 ? 1000 : 0).fill("// deleted"),
+        `// ${"w".repeat(5000)}`,
+        ...Array(40).fill("//"),
+      ].join("\n"),
+    );
     if (n === 2)
       file(
         "tall.ts",
@@ -2199,6 +2210,8 @@ export async function visibleDestinations(page, review, phase, window) {
     await sideways(page, !window);
     await openFile(1280, 400, false, "locations.ts");
     await scrollBars(page);
+    await openFile(1280, 400, false, "wide.ts");
+    await wideLines(page);
     // Opened in a short pane, the list stays inside it.
     await open(520, 300, false);
     await placed("locations.ts", "tally(2)");
@@ -3016,6 +3029,125 @@ async function scrollBars(page) {
     }
     await find.press("Escape");
   }
+}
+
+// The offset and range of a pane, for keys, comments, Peek and changing widths.
+export async function wideLines(page) {
+  const file = page.locator(".code");
+  const press = (key) => page.keyboard.press(key);
+  const bars = page.locator(".panBars").getByRole("scrollbar", { includeHidden: true });
+  const offset = async (bar = bars.last()) => Number(await bar.getAttribute("aria-valuenow"));
+  const source = (text, side = "head") =>
+    file.locator(`[data-side=${side}] .source`).filter({ hasText: text }).first();
+  const scroll = (x, side) => scrollAcross(source("nnn", side), x);
+  const inside = async (name, pane, what) => {
+    const box = await pane.boundingBox();
+    assert.ok(
+      name.left >= box.x && name.right <= box.x + box.width,
+      JSON.stringify({ what, name, box }),
+    );
+  };
+  // The widest line can be scrolled to its end and the padding after it.
+  const reach = async (what) => {
+    await scroll(1e6);
+    const room = await source("www").evaluate((el) => {
+      const right = el.querySelector(".ink").getBoundingClientRect().right;
+      const padding = parseFloat(getComputedStyle(el).paddingRight);
+      return el.getBoundingClientRect().right - right - padding;
+    });
+    assert.ok(room > -1 && room < 16, `${what}: the widest line ends ${room} px from the edge`);
+  };
+
+  // Keys alone, from the long name at the start of the file.
+  await press("ArrowRight");
+  await frames(page);
+  assert.equal(await offset(), 40, "Right did not scroll the pane");
+  await press("ArrowLeft");
+  await frames(page);
+  assert.equal(await offset(), 0);
+
+  // A pane that is briefly wider returns to its place.
+  await scroll(1e6, "base");
+  const place = await offset(bars.first());
+  const handle = await page.getByRole("separator", { name: "Left diff width" }).boundingBox();
+  const x = handle.x + handle.width / 2;
+  await page.mouse.move(x, handle.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, handle.y + 100, { steps: 3 });
+  await frames(page);
+  assert.ok((await offset(bars.first())) < place, "the wider pane kept its offset");
+  await press("Escape");
+  await page.mouse.up();
+  await frames(page);
+  assert.equal(await offset(bars.first()), place, "cancelling the resize lost the offset");
+
+  // The marker of a comment shows the text the comment is about.
+  const far = () => nameBox(file, "far(2)", "far", "head");
+  await scroll(600);
+  const word = await far();
+  await page.mouse.dblclick(word.x, (word.top + word.bottom) / 2);
+  await press("c");
+  const field = page.locator(".blurb textarea");
+  await field.fill("About this call");
+  await field.press("Escape");
+  await scroll(0);
+  await page.locator(".threadMarks .marker.draft").click();
+  await field.waitFor();
+  await frames(page);
+  await inside(await far(), source("far(2)"), "comment");
+  await field.fill("");
+  await field.press("Escape");
+  await page.locator(".threadMarks .marker.draft").waitFor({ state: "detached" });
+
+  // Peek starts at the name, and its arrow keys stay in it.
+  await point(page, "far(2)", "far");
+  await press("v");
+  const excerpt = page.locator(".peek .excerpt");
+  await excerpt.waitFor();
+  const name = await excerpt
+    .locator("code")
+    .first()
+    .evaluate((el) => {
+      const range = document.createRange();
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (text.nextNode() && !text.currentNode.data.includes("far"));
+      const at = text.currentNode.data.indexOf("far");
+      range.setStart(text.currentNode, at);
+      range.setEnd(text.currentNode, at + 3);
+      const { left, right } = range.getBoundingClientRect();
+      return { left, right };
+    });
+  await inside(name, excerpt, "Peek");
+  const shown = await excerpt.evaluate((el) => {
+    el.tabIndex = -1;
+    el.focus();
+    return el.scrollLeft;
+  });
+  const reader = await offset();
+  await press("ArrowLeft");
+  await page.waitForFunction((x) => document.querySelector(".peek .excerpt").scrollLeft < x, shown);
+  assert.equal(await offset(), reader, "Left in Peek moved the reader");
+  await press("Escape");
+
+  // The count of removed lines widens the gutter of the widest line.
+  await page.getByRole("button", { name: "New only", exact: true }).click();
+  await source("www").locator("xpath=..").locator(".removed").waitFor();
+  await reach("removed lines");
+  // The bundled fonts are equally wide, but the system's need not be.
+  await page.evaluate(async () => {
+    const face = [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .find((rule) => rule instanceof CSSFontFaceRule && /Commit Mono/.test(rule.cssText));
+    const sheet = new CSSStyleSheet();
+    const src = face.style.getPropertyValue("src");
+    sheet.insertRule(`@font-face { font-family: Wider; size-adjust: 110%; src: ${src}; }`);
+    document.adoptedStyleSheets.push(sheet);
+    await document.fonts.load("13px Wider");
+    document.documentElement.style.setProperty("--code-font", "Wider");
+    document.dispatchEvent(new Event("rvw-font"));
+  });
+  await frames(page);
+  await reach("a wider font");
 }
 
 async function pinSettings(page, limit, rows) {

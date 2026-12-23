@@ -1,4 +1,12 @@
-import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
 import {
@@ -18,6 +26,8 @@ import {
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
+import { codeRange } from "./viewer/selection";
+import { uncovered } from "./viewer/sideways";
 import {
   type CommandTarget,
   type Source,
@@ -624,64 +634,88 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ snapshot: at, location, origin, side, cells, large, confirm }) => (
-          <section
-            class="peek"
-            aria-label="Peek definition"
-            data-path={location.target.path}
-            data-side={side}
-          >
-            <div class="locationHeader">
-              <span class="provenance">{location.badge}</span>
-              <strong class="cut" title={location.target.path}>
-                {location.target.path}
-              </strong>
-              <small>
-                {side} ·{" "}
-                {location.skipped
-                  ? "too large to index"
-                  : large
-                    ? "too large to display"
-                    : cells.length
-                      ? `line ${cells[0].line}`
-                      : "empty file"}
-              </small>
-              <div class="spacer" />
-              <button
-                type="button"
-                class="link"
-                onClick={async () => {
-                  if (confirm && !(await confirm())) return;
-                  close();
-                  visit(at, location, origin());
-                }}
-              >
-                Open definition
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  close();
-                  viewer()?.focus();
-                }}
-              >
-                <kbd>Esc</kbd> Close
-              </button>
-            </div>
-            <div class="excerpt">
-              <For each={cells}>
-                {(cell) => (
-                  <div data-line={cell.line} data-head={cell.head}>
-                    <span>{cell.line}</span>
-                    <code
-                      ref={(node) => highlight(node, cell.text, cell.tokens)}
-                    />
-                  </div>
-                )}
-              </For>
-            </div>
-          </section>
-        )}
+        {({ snapshot: at, location, origin, side, cells, large, confirm }) => {
+          let excerpt!: HTMLDivElement;
+          // The definition can start or end beyond the card.
+          onMount(() => {
+            const code = excerpt.querySelector("code");
+            const number = code?.previousElementSibling;
+            const { column, lastColumn = column } = location;
+            if (!code || !number || !column || !lastColumn) return;
+            const { left } = number.getBoundingClientRect();
+            excerpt.scrollLeft = uncovered(
+              excerpt.scrollLeft,
+              codeRange(
+                code,
+                cells[0].text,
+                column,
+                lastColumn + 1,
+              ).getBoundingClientRect(),
+              {
+                left: left + number.clientWidth,
+                right: left + excerpt.clientWidth,
+              },
+            );
+          });
+          return (
+            <section
+              class="peek"
+              aria-label="Peek definition"
+              data-path={location.target.path}
+              data-side={side}
+            >
+              <div class="locationHeader">
+                <span class="provenance">{location.badge}</span>
+                <strong class="cut" title={location.target.path}>
+                  {location.target.path}
+                </strong>
+                <small>
+                  {side} ·{" "}
+                  {location.skipped
+                    ? "too large to index"
+                    : large
+                      ? "too large to display"
+                      : cells.length
+                        ? `line ${cells[0].line}`
+                        : "empty file"}
+                </small>
+                <div class="spacer" />
+                <button
+                  type="button"
+                  class="link"
+                  onClick={async () => {
+                    if (confirm && !(await confirm())) return;
+                    close();
+                    visit(at, location, origin());
+                  }}
+                >
+                  Open definition
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    viewer()?.focus();
+                  }}
+                >
+                  <kbd>Esc</kbd> Close
+                </button>
+              </div>
+              <div class="excerpt" ref={excerpt}>
+                <For each={cells}>
+                  {(cell) => (
+                    <div data-line={cell.line} data-head={cell.head}>
+                      <span>{cell.line}</span>
+                      <code
+                        ref={(node) => highlight(node, cell.text, cell.tokens)}
+                      />
+                    </div>
+                  )}
+                </For>
+              </div>
+            </section>
+          );
+        }}
       </Show>
     </>
   );
