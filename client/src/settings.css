@@ -274,7 +274,7 @@
   padding: 3px;
   cursor: pointer;
 }
-@media (max-width: 48rem) {
+@container window (max-width: 59.08rem) {
   .reviewSettings .contents {
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   }
@@ -294,7 +294,7 @@
     display: none;
   }
 }
-@media (max-width: 38rem) {
+@container window (max-width: 46.77rem) {
   .setting {
     grid-template-columns: minmax(0, 1fr);
   }

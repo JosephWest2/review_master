@@ -44,7 +44,11 @@ pub const GUIDELINES: &str = "guidance.guidelines";
 pub const RUBRIC: &str = "review.rubric";
 // Settings an earlier build declared. Its `rvw config set` wrote them to the user
 // file, so a saved one is skipped with a warning. A key never declared is refused.
-pub const RETIRED: &[&str] = &["viewer.fold_unchanged", "viewer.split.sync_scroll"];
+pub const RETIRED: &[&str] = &[
+    "viewer.diff_signs",
+    "viewer.fold_unchanged",
+    "viewer.split.sync_scroll",
+];
 const BOTH: &str = "global or repository";
 
 enum Placement<'a> {
@@ -155,6 +159,23 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
     ]),
 ];
 
+// One line for each part of the code view that can be hidden: name, label,
+// description and search words. parts.css hides it under [data-hide~=name].
+#[rustfmt::skip]
+const CODE_PARTS: &[[&str; 4]] = &[
+    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus diff signs"],
+    ["current_line", "Current line fill", "Fill of the line the keyboard is on.", "active cursor row highlight"],
+    ["current_line_mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
+    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus diff signs"],
+    ["italic_comments", "Italic comments", "Slant comments in code.", "italics slanted font style"],
+    ["line_number_tint", "Tint behind changed line numbers", "Fill behind the numbers of added and deleted lines.", "gutter margin background"],
+    ["line_numbers", "Line numbers", "Numbers beside the code. Lines can be selected and commented on without them.", "gutter margin"],
+    ["listed_lines", "Listed lines", "Bar beside the lines the reading list points at.", "review range amber"],
+    ["name_underline", "Underline names under the pointer", "Underline of a name that can be followed.", "link definition jump hover"],
+    ["overview_changes", "Changes in the overview", "Marks for changed lines in the strip beside the code.", "minimap ruler scroll bar"],
+    ["overview_listed_lines", "Listed lines in the overview", "Marks for the reading list's lines in the strip beside the code.", "minimap ruler scroll bar range"],
+];
+
 pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {
     use Placement::*;
     const TEXT: (&str, Option<ObjectRule>) = ("string", None);
@@ -188,6 +209,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         let control = match kind {
             _ if matches!(placement, Hidden(_)) => None,
             "string" if accepted["color"].is_string() => Some("color"),
+            "string" if accepted["font"].is_string() => Some("font"),
             "string" if accepted.is_array() => Some("choice"),
             "string" if prefix == "guidance" => Some("prose"),
             "string" => Some("text"),
@@ -205,7 +227,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "mb" => "MB",
             "bytes" => "bytes",
             "words" => "words",
-            "similarity" => "%",
+            "similarity" | "scale" | "spacing" => "%",
             _ => "",
         };
         let entry = Declaration {
@@ -546,12 +568,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             Named("Resolve addressed threads"),
         ),
         (
-            "viewer.diff_signs",
-            true,
-            "Show + and − beside added and deleted lines in comparisons.",
+            "viewer.wrap_lines",
+            false,
+            "Wrap long lines when a window opens. The y key switches it for that browser.",
             "global",
             false,
-            In("Appearance", "Show + and − in comparisons"),
+            In("Appearance / Code view", "Wrap long lines"),
         ),
         (
             "viewer.code_ligatures",
@@ -692,25 +714,109 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
-    add(
-        "viewer.code_font",
-        In("Appearance", "Code font"),
-        TEXT,
-        json!("Commit Mono"),
-        json!([
+    for (key, label, default, choices, description, words) in [
+        (
+            "viewer.code_font",
+            "Code font",
             "Commit Mono",
-            "JetBrains Mono",
-            "Fira Code",
-            "Source Code Pro",
-            "IBM Plex Mono",
-            "System monospace"
-        ]),
-        "Font for source code, shortcuts and code examples in all windows.",
-        "monospace typeface font family appearance",
-        "global",
-        false,
-        false,
-    );
+            vec![
+                "Commit Mono",
+                "JetBrains Mono",
+                "Fira Code",
+                "Source Code Pro",
+                "IBM Plex Mono",
+                "System monospace",
+            ],
+            "Font for source code, shortcuts and code examples in all windows.",
+            "monospace typeface",
+        ),
+        (
+            "viewer.interface_font",
+            "Interface font",
+            "Inter",
+            vec!["Inter", "System"],
+            "Font for everything except code.",
+            "typeface ui",
+        ),
+    ] {
+        add(
+            key,
+            In("Appearance", label),
+            TEXT,
+            json!(default),
+            json!({"font": "the name of an installed font", "choices": choices}),
+            &format!("{description} A font that is not installed falls back to a system one."),
+            &format!("{words} font family appearance"),
+            "global",
+            false,
+            false,
+        );
+    }
+    for (key, label, default, [minimum, maximum], description, words, scope) in [
+        (
+            "viewer.interface_scale",
+            "Interface size",
+            100,
+            [75, 150],
+            "Size of text and controls around the code. Zooming the window scales the code as well.",
+            "ui scale zoom text font size",
+            "global",
+        ),
+        (
+            "viewer.code_scale",
+            "Code size",
+            100,
+            [50, 300],
+            "Size of source code in the reader, its cards and Peek. It does not follow the interface size.",
+            "scale zoom text font size",
+            "global",
+        ),
+        (
+            "viewer.line_spacing",
+            "Line spacing",
+            100,
+            [75, 200],
+            "Height of each line of code, relative to its size.",
+            "line height leading density",
+            "global",
+        ),
+        (
+            "viewer.tab_width",
+            "Tab width",
+            4,
+            [1, 16],
+            "Columns between tab stops in code.",
+            "tabs indentation size",
+            BOTH,
+        ),
+    ] {
+        add(
+            key,
+            In("Appearance", label),
+            NUMBER,
+            json!(default),
+            json!({"minimum": minimum, "maximum": maximum}),
+            description,
+            &format!("{words} appearance"),
+            scope,
+            scope == BOTH,
+            false,
+        );
+    }
+    for [name, label, description, words] in CODE_PARTS {
+        add(
+            &format!("viewer.show.{name}"),
+            In("Appearance / Code view", label),
+            SWITCH,
+            json!(true),
+            json!([true, false]),
+            description,
+            &format!("show hide {words} appearance"),
+            "global",
+            false,
+            false,
+        );
+    }
     for (side, default) in [("added", "Green"), ("deleted", "Red")] {
         let strengths = || json!(["Off", "Faint", "Normal"]);
         let line = format!("viewer.{side}_color");
@@ -1239,6 +1345,11 @@ impl Declaration {
         match &self.accepted {
             Value::String(text) => text.clone(),
             Value::Array(_) => list(&self.accepted),
+            font if font["font"].is_string() => format!(
+                "{} or {}",
+                list(&font["choices"]),
+                font["font"].as_str().unwrap()
+            ),
             range if range["color"].is_null() => {
                 format!("{}–{}", range["minimum"], range["maximum"])
             }
@@ -1261,6 +1372,9 @@ impl Declaration {
                 self.accepted["choices"].as_array().unwrap().contains(v)
                     || self.color_hex(v).is_some()
             }
+            _ if self.accepted["font"].is_string() => v.as_str().is_some_and(|s| {
+                !s.trim().is_empty() && s.len() <= 200 && !s.chars().any(char::is_control)
+            }),
             "string" => v.as_str().is_some_and(|s| match self.key.as_str() {
                 SECRET => !s.trim().is_empty(),
                 "repository.default_branch" => {

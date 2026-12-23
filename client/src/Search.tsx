@@ -23,6 +23,7 @@ import {
   type Locations,
   sameSource,
 } from "./locations";
+import { interfaceScale, rowsInView } from "./look";
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
@@ -267,7 +268,9 @@ function LocationPanel(props: PanelProps) {
       queueMicrotask(() => place(opening));
     }),
   );
+  const size = () => 28 * interfaceScale();
   const [offset, setOffset] = createSignal(0);
+  const scroll = rowsInView(() => scroller, size, setOffset);
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
   const visible = createMemo(() => rows().slice(first(), first() + 48));
@@ -277,21 +280,21 @@ function LocationPanel(props: PanelProps) {
       scroller.scrollTop = 0;
       return;
     }
-    const top = index * 28;
+    const top = index * size();
     const height = scroller.clientHeight;
-    if (top < scroller.scrollTop || top + 28 > scroller.scrollTop + height)
-      scroller.scrollTop = top - (height - 28) / 2;
+    if (top < scroller.scrollTop || top + size() > scroller.scrollTop + height)
+      scroller.scrollTop = top - (height - size()) / 2;
     // With a tall header and only one row of space, the outer panel can
     // also scroll. Keep the choice visible without scrolling the reader.
     if (panel.scrollHeight > panel.clientHeight) {
       const box = panel.getBoundingClientRect();
       const y = scroller.getBoundingClientRect().top + top - scroller.scrollTop;
-      if (y + 28 > box.bottom)
-        panel.scrollTop += Math.ceil(y + 28 - box.bottom);
+      if (y + size() > box.bottom)
+        panel.scrollTop += Math.ceil(y + size() - box.bottom);
       else if (y < box.top) panel.scrollTop -= Math.ceil(box.top - y);
     }
   }
-  createEffect(() => reveal(l.index()));
+  createEffect(on(l.index, reveal));
   return (
     <section ref={panel} class="locations" aria-label="Location list">
       <LocationHeader locations={l} close={props.close} />
@@ -309,12 +312,8 @@ function LocationPanel(props: PanelProps) {
           </div>
         )}
       </Show>
-      <div
-        class="results"
-        ref={scroller}
-        onScroll={() => setOffset(Math.floor(scroller.scrollTop / 28))}
-      >
-        <div style={{ height: `${rows().length * 28}px` }}>
+      <div class="results" ref={scroller} onScroll={scroll}>
+        <div style={{ height: `${rows().length * size()}px` }}>
           <For each={visible()}>
             {(hit, i) => {
               const index = () => first() + i();
@@ -336,7 +335,7 @@ function LocationPanel(props: PanelProps) {
                     chosen: index() === l.index(),
                     agentPlace: !!hit.status,
                   }}
-                  style={{ top: `${index() * 28}px` }}
+                  style={{ top: `${index() * size()}px` }}
                   onClick={() => l.select(index())}
                 >
                   <span class="cut">

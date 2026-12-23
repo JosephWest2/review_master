@@ -312,7 +312,7 @@ foreign = "1"
   return { repo, review, withdraw };
 }
 
-async function nameBox(scope, line, name, side) {
+export async function nameBox(scope, line, name, side) {
   const source = scope.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
   const box = await source.evaluate((node, name) => {
     // The row can be redrawn after the locator found it.

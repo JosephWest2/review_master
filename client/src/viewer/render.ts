@@ -4,7 +4,7 @@ import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { type Marker, markerLayer } from "./markers";
-import { element, Heights, paintRow, strip } from "./paint";
+import { element, Heights, column as letter, paintRow, strip } from "./paint";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
 import { type Page, Rows } from "./rows";
@@ -115,6 +115,7 @@ export function renderCode(
     parseFloat(getComputedStyle(host).lineHeight),
     wrap,
   );
+  let counted = !wrap && letter(host).fixed;
   const restored =
     options.active !== undefined ? options.position?.active : undefined;
   let active = options.active ?? options.start,
@@ -168,7 +169,7 @@ export function renderCode(
     host,
     lines,
     split ? [["base"], ["head"]] : [["head", "base"]],
-    page.marks?.columns ?? { head: 0, base: 0 },
+    page.marks?.columns ?? { head: [], base: [] },
     options.position?.left ?? {},
     wrap,
     signal,
@@ -699,6 +700,8 @@ export function renderCode(
   let height = host.clientHeight;
   let width = host.clientWidth;
   let leftWidth = track.clientWidth;
+  // Where the pane was on the screen. The interface's size moves it.
+  let edge = host.getBoundingClientRect().top;
   // The scale of the current layout.
   let laidOut = scale;
   // The wrapped row under the mouse and how far into it, noted while the
@@ -799,7 +802,7 @@ export function renderCode(
         node = paintRow(row, i, total, rowLayout, options.range, open);
         block.insertBefore(node, next);
         lines.set(i, node);
-        hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+        hits.set(i, rowHit(node, row, i, split, counted, heights.line));
         across.add(node);
         markers.decorate(node, i);
         dirty = true;
@@ -1632,6 +1635,9 @@ export function renderCode(
     let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = parseFloat(getComputedStyle(host).lineHeight);
+    if (fontChanged) counted = !wrap && letter(host).fixed;
+    const was = edge;
+    edge = host.getBoundingClientRect().top;
     let pinnedOffset = 0;
     let place: { into: number; y: number } | undefined;
     const movedSplit = split && wrap && leftWidth !== track.clientWidth;
@@ -1658,17 +1664,22 @@ export function renderCode(
       // Ignore the sliver of the previous row left by fractional scroll
       // rounding. Reuse the same row when measuring the new wrapped heights.
       const delta = pointer
-        ? pointer.y - host.getBoundingClientRect().top
+        ? pointer.y - (fontChanged ? was : edge)
         : fontChanged
           ? heights.line / 2
           : 0;
+      const staying =
+        !followsMouse() || (fontChanged && pinned && visible(active));
       const index =
         looking !== undefined && reading
           ? reading.row
-          : !followsMouse() || (fontChanged && pinned && visible(active))
+          : staying
             ? active
             : heights.row(host.scrollTop + delta);
-      const offset = host.scrollTop - heights.top(index);
+      let offset = host.scrollTop - heights.top(index);
+      // Keep the pointer as far down the same row, in its new height.
+      const under = fontChanged && pointer && !staying ? pointer.y - edge : 0;
+      if (under) offset = ((offset + delta) * line) / heights.line - under;
       // The new heights are estimates until draw measures the wrapped rows,
       // so a row found from them is not the one the reader was looking at.
       // Keep this row where it was, or under the mouse.
@@ -1677,7 +1688,7 @@ export function renderCode(
         place =
           looking !== undefined && reading
             ? { into: reading.into, y: looking }
-            : { into: offset, y: 0 };
+            : { into: offset + under, y: under };
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
@@ -1691,6 +1702,8 @@ export function renderCode(
         (place ? place.into - place.y : offset) -
         pinnedOffset;
     } else if (fontChanged || movedSplit || (dragging && wrap)) {
+      // A row of buttons above may have wrapped.
+      if (fontChanged && pointer) host.scrollTop += edge - was;
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
       // before we could restore the reading position near the end.
@@ -1702,19 +1715,27 @@ export function renderCode(
         if (dragging) {
           readingRow = heights.row(y);
           place = { into: y - heights.top(readingRow), y: 0 };
-        } else
+        } else {
+          const under = fontChanged && pointer && !pinned;
           readingRow =
-            y > 0 && y + height >= heights.top(total) - 1
+            !under && y > 0 && y + height >= heights.top(total) - 1
               ? total
               : pinned && visible(active)
                 ? active
                 : heights.row(y + delta);
+          // It can end above the pointer when its text needs fewer lines.
+          if (under) {
+            place = { into: y + delta - heights.top(readingRow), y: delta };
+            rail.leaveEnd();
+          }
+        }
       }
       // The scroll container may have the same dimensions even when
       // glyph advances change. Rebuild hit geometry without moving rows.
       for (const [i, node] of lines) {
         const row = rows.data.get(i);
-        if (row) hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+        if (row)
+          hits.set(i, rowHit(node, row, i, split, counted, heights.line));
       }
       hint.layoutChanged();
     }

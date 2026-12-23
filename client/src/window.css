@@ -1,7 +1,8 @@
 /* On macOS Electron supplies the unobstructed rectangle, in CSS pixels at the
    current zoom. Elsewhere the desktop shell draws the buttons, and sets their
-   number and least height. */
-.window-controls {
+   number and least height. Not on the root, because a breakpoint changes them and
+   the root is the container it measures. */
+.window-controls > * {
   --button-width: 3.1rem;
   --controls-height: env(
     titlebar-area-height,
@@ -117,7 +118,7 @@ dialog .windowButtons {
   inset-block-start: var(--controls-height);
   max-height: min(90vh, 100dvh - var(--controls-height) - 1rem);
 }
-@media (width > 57rem) {
+@container window (width > 70.16rem) {
   .window-controls .launcher {
     grid-template-rows: max(4.9rem, var(--controls-height)) minmax(0, 1fr);
   }
@@ -125,7 +126,7 @@ dialog .windowButtons {
     height: max(4.9rem, var(--controls-height));
   }
 }
-@media (max-width: 42rem) {
+@container window (max-width: 51.7rem) {
   .window-controls .launcher header {
     gap: 0.5rem;
     --inset: 0.5rem;
@@ -138,7 +139,7 @@ dialog .windowButtons {
     display: none;
   }
 }
-@media (max-width: 57rem) {
+@container window (max-width: 70.16rem) {
   .window-controls .launcher {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
@@ -151,13 +152,13 @@ dialog .windowButtons {
     overflow: auto;
   }
 }
-@media (42rem < width <= 57rem) {
+@container window (51.7rem < width <= 70.16rem) {
   .window-controls .launcher header {
     --inset: 1rem;
   }
 }
-@media (max-width: 34rem) {
-  .window-controls {
+@container window (max-width: 41.85rem) {
+  .window-controls > * {
     --button-width: 2.5rem;
   }
   .window-controls .top {
@@ -167,7 +168,7 @@ dialog .windowButtons {
     display: none;
   }
 }
-@media (max-width: 25rem) {
+@container window (max-width: 30.77rem) {
   /* Let search and Back use the full width below the window controls. */
   .window-controls .launcher header {
     display: grid;

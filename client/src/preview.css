@@ -57,8 +57,10 @@
   overflow: hidden;
   white-space: pre;
   background: var(--code-paper);
-  font-size: 0.98rem;
-  line-height: 1.56rem;
+  max-height: 14rem;
+  font-size: var(--code-size);
+  line-height: var(--code-line);
+  tab-size: var(--tab-width, 4);
 }
 .appearancePreview .range .number {
   box-shadow: inset 4px 0 var(--range);

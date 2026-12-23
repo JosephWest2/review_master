@@ -57,6 +57,7 @@ import { capture, type Exploration, loadView, type Workspace } from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
+import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
 import "./explore.css";
@@ -146,26 +147,25 @@ export function App() {
     setArrivals(0);
   }
   createEffect(seenLauncher);
-  const narrow = window.matchMedia("(max-width: 57rem)");
-  const [compact, setCompact] = createSignal(narrow.matches);
+  const [compact, setCompact] = createSignal(compactWindow());
   const [panelChoice, setSidebar] = createSignal<boolean>();
   const sidebar = () =>
     panelChoice() ?? (!compact() && behaviour("viewer.side_panel"));
   const resize = () => {
-    // A key can arrive at the new zoom before the media query change
-    // event. Apply the breakpoint before the viewer tests the pointer.
-    if (narrow.matches === compact()) return;
-    // Keep a focused filter visible when zoom turns the sidebar into
-    // an overlay. Hiding it would send the next letter to the reader.
-    const keep =
-      narrow.matches && document.activeElement?.closest(".workspace > aside");
+    // A key can arrive at the new zoom before the resize event. Apply the
+    // breakpoint before the viewer tests the pointer.
+    const now = compactWindow();
+    if (now === compact()) return;
+    // Keep a focused filter visible when zoom turns the sidebar into an
+    // overlay or back. Hiding it would send the next letter to the reader.
+    const keep = document.activeElement?.closest(".workspace > aside");
     batch(() => {
-      setCompact(narrow.matches);
+      setCompact(now);
       setSidebar(keep ? true : undefined);
     });
   };
   const dismissSidebar = () => {
-    if (narrow.matches) setSidebar(false);
+    if (compactWindow()) setSidebar(false);
   };
   const [hidden, setHidden] = starting("viewer.hide_read");
   const [summary, setSummary] = createSignal(false);
@@ -342,13 +342,26 @@ export function App() {
     if (kind === "brief")
       toastTimer = window.setTimeout(clear, behaviour("notify.brief_ms"));
   }
-  const look = appearance((text, key) => {
-    setMessages((messages) => messages.filter((m) => m.text !== text));
-    notify(text, "Show", () => {
-      look.find(key);
-      modal("settings");
-    });
-  });
+  // The key and the button choose for this browser, until the setting changes.
+  let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
+  const look = appearance(
+    (text, key) => {
+      setMessages((messages) => messages.filter((m) => m.text !== text));
+      notify(text, "Show", () => {
+        look.find(key);
+        modal("settings");
+      });
+    },
+    scope,
+    (on) => {
+      if (String(on) === wrapSetting) return;
+      wrapSetting = String(on);
+      localStorage.setItem("rvw.wrap.setting", wrapSetting);
+      if (wrap() !== on) toggleWrap();
+    },
+  );
+  createEffect(on(scope, () => void look.load(), { defer: true }));
+  createEffect(on(interfaceScale, resize, { defer: true }));
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
@@ -1415,7 +1428,9 @@ export function App() {
     else explorer()?.reveal();
   }
   function toggleWrap() {
-    preserve(() => setWrap(!wrap()));
+    const change = () => setWrap(!wrap());
+    if (place()) preserve(change);
+    else change();
     localStorage.setItem("rvw.wrap", String(wrap()));
   }
   function toggleDocument() {
@@ -1748,7 +1763,7 @@ export function App() {
         close();
         return;
       }
-      const covered = narrow.matches && sidebar();
+      const covered = compactWindow() && sidebar();
       dismissSidebar();
       // Only Escape leaves a field when nothing is open.
       if (
@@ -1769,7 +1784,6 @@ export function App() {
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
-    narrow.addEventListener("change", resize);
     void look.load();
     follow.limits().catch(fail);
     window.addEventListener("resize", resize);
@@ -1801,7 +1815,6 @@ export function App() {
     onCleanup(() => {
       navigation++;
       controller.abort();
-      narrow.removeEventListener("change", resize);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", resize, true);
       window.removeEventListener("keydown", closeOnce, true);

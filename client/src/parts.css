@@ -1,0 +1,42 @@
+/* The parts of the code view that a person has hidden. The preview in the
+   settings has the same parts. */
+:root[data-hide~="added_sign"] .head .sign,
+:root[data-hide~="deleted_sign"] .base .sign {
+  color: transparent;
+}
+/* The first column keeps room for comment marks. */
+:root[data-hide~="line_numbers"] {
+  & .canvas {
+    --first-gutter: 1.7rem;
+  }
+  & .number {
+    font-size: 0;
+  }
+  & .number:not(:first-child) {
+    display: none;
+  }
+}
+:root[data-hide~="line_number_tint"] :is(.head, .base) .number {
+  background: var(--gutter);
+}
+:root[data-hide~="current_line"] :is(.canvas, .appearancePreview) {
+  --current-line: transparent;
+}
+:root[data-hide~="current_line_mark"] :is(.canvas, .appearancePreview) {
+  --current-mark: transparent;
+}
+:root[data-hide~="listed_lines"] {
+  & .number:first-child,
+  & .currentRange .sign {
+    box-shadow: none;
+  }
+  & .currentRange .sign {
+    background: none;
+  }
+}
+:root[data-hide~="name_underline"] :is(.canvas, .peek, .appearancePreview) {
+  --jump: transparent;
+}
+:root[data-hide~="italic_comments"] .t-comment {
+  font-style: normal;
+}

@@ -9,10 +9,11 @@ import {
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
+import { interfaceScale, rowsInView } from "./look";
 import "./usage-results.css";
 
 // The same as --usage-height in usage-results.css.
-const height = 28;
+const height = () => 28 * interfaceScale();
 const overscan = 8;
 
 interface FileGroup {
@@ -75,10 +76,10 @@ export function UsageResults(props: { locations: Locations }) {
   const rows = createMemo(() => layout(hits() ?? []));
   const [first, setFirst] = createSignal(0);
   const [room, setRoom] = createSignal(0);
-  const sticky = () => room() >= 2 * height;
+  const sticky = () => room() >= 2 * height();
   // Keep the rows for one viewport mounted while the list changes height.
   const depth = createMemo(() =>
-    Math.ceil(Math.max(room(), innerHeight) / height),
+    Math.ceil(Math.max(room(), innerHeight) / height()),
   );
   const end = () => first() + depth() + 2 * overscan;
   // A file can start thousands of results above this window. Include its
@@ -86,25 +87,27 @@ export function UsageResults(props: { locations: Locations }) {
   const visible = createMemo(() =>
     Array.from(new Set(rows().slots.slice(first(), end()))),
   );
-  function scroll() {
-    setFirst(Math.max(0, Math.floor(scroller.scrollTop / height) - overscan));
-  }
+  const scroll = rowsInView(
+    () => scroller,
+    height,
+    (row) => setFirst(Math.max(0, row - overscan)),
+  );
   function reveal() {
     const index = locations.index();
     if (!room()) return;
     if (index < 0) {
       // In the shortest panes, leave a full first hit available to click.
-      if (scroller.scrollTop <= height)
-        scroller.scrollTop = Math.max(0, 2 * height - room());
+      if (scroller.scrollTop <= height())
+        scroller.scrollTop = Math.max(0, 2 * height() - room());
       return;
     }
-    const top = rows().offsets[index] * height;
-    const header = sticky() ? height : 0;
+    const top = rows().offsets[index] * height();
+    const header = sticky() ? height() : 0;
     if (
       top < scroller.scrollTop + header ||
-      top + height > scroller.scrollTop + room()
+      top + height() > scroller.scrollTop + room()
     ) {
-      scroller.scrollTop = top - (room() + header - height) / 2;
+      scroller.scrollTop = top - (room() + header - height()) / 2;
       scroll();
     }
   }
@@ -130,19 +133,19 @@ export function UsageResults(props: { locations: Locations }) {
       ref={scroller}
       classList={{ stickyPaths: sticky() }}
       style={{
-        "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height}px`,
+        "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
         "--usage-line": `${rows().digits}ch`,
       }}
       onScroll={scroll}
     >
-      <div style={{ height: `${rows().slots.length * height}px` }}>
+      <div style={{ height: `${rows().slots.length * height()}px` }}>
         <For each={visible()}>
           {(file) => (
             <div
               class="usageGroup"
               style={{
-                top: `${file.top * height}px`,
-                height: `${(file.hits.length + 1) * height}px`,
+                top: `${file.top * height()}px`,
+                height: `${(file.hits.length + 1) * height()}px`,
               }}
             >
               <h3 class="usageFile cut" title={file.path}>
@@ -174,7 +177,7 @@ export function UsageResults(props: { locations: Locations }) {
                       }
                       classList={{ chosen: index === locations.index() }}
                       style={{
-                        top: `${(rows().offsets[index] - file.top) * height}px`,
+                        top: `${(rows().offsets[index] - file.top) * height()}px`,
                       }}
                       onClick={() => locations.select(index)}
                     >

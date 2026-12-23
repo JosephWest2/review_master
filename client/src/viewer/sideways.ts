@@ -1,5 +1,5 @@
 import type { Side } from "../api";
-import { element, wheelPixels } from "./paint";
+import { column, element, wheelPixels } from "./paint";
 
 // The offset that shows a name that is cut off. Return to the start of the
 // lines if it fits there, otherwise leave a third of the free room before it.
@@ -21,7 +21,7 @@ export function sideways(
   host: HTMLElement,
   lines: Map<number, HTMLElement>,
   sides: Side[][],
-  columns: Record<Side, number>,
+  columns: Record<Side, number[]>,
   start: Partial<Record<Side, number>>,
   wrap: boolean,
   signal: AbortSignal,
@@ -55,6 +55,7 @@ export function sideways(
     );
   // The line numbers and signs beside the code, once a row shows them.
   let gutter = 0;
+  let letter = column(host);
   let unmeasured: [Pane, HTMLElement][] = [];
   let frame = 0;
 
@@ -108,16 +109,13 @@ export function sideways(
     gutter = source.parentElement.clientWidth - source.clientWidth;
     measure();
     const padding = 2 * (ink.offsetLeft - source.offsetLeft);
-    const pen = document.createElement("canvas").getContext("2d");
-    if (!pen) return;
-    // The font shorthand is empty when ligatures are switched off.
-    const { fontSize, fontFamily } = getComputedStyle(host);
-    pen.font = `${fontSize} ${fontFamily}`;
-    const advance = pen.measureText("0".repeat(100)).width / 100;
+    letter = column(host);
+    const tab = Number.parseInt(getComputedStyle(host).tabSize, 10) - 1;
     for (const pane of panes) {
       const text = Math.max(
         pane.grown,
-        advance * Math.max(...pane.sides.map((side) => columns[side])),
+        letter.width *
+          Math.max(...pane.sides.map((side) => columns[side][tab] ?? 0)),
       );
       pane.limit = Math.max(
         0,
@@ -138,7 +136,7 @@ export function sideways(
     for (const pane of panes)
       for (const ink of inks(node, pane)) {
         if (pane.x) shift(ink, pane.x);
-        if (/[^\t -~]/.test(ink.textContent ?? ""))
+        if (!letter.fixed || /[^\t -~]/.test(ink.textContent ?? ""))
           unmeasured.push([pane, ink]);
       }
   }
@@ -203,6 +201,7 @@ export function sideways(
     // A new font or size changes every width.
     reset() {
       gutter = 0;
+      letter = column(host);
       unmeasured = [];
       for (const pane of panes) pane.grown = 0;
       for (const node of lines.values()) add(node);

@@ -1,5 +1,5 @@
 .usageResults {
-  --usage-height: 28px;
+  --usage-height: calc(28px * var(--interface-scale, 1));
   overflow-anchor: none;
 }
 .usageGroup {

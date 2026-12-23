@@ -7,6 +7,7 @@ import { point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
+import { textAndParts } from "./text.mjs";
 
 async function diffViews(page) {
   const code = page.locator(".code");
@@ -89,6 +90,7 @@ async function generatedSettings(page) {
       "#abcdef",
       { color: "CSS color", choices: [], palette: [], follows: null, transparent: null },
     ],
+    ["font", "First", "Second", { font: "font name", choices: ["First", "Second"] }],
   ];
   const settings = declarations.map(([control, value, , accepted], i) => ({
     key: `future.${i}`,
@@ -156,9 +158,9 @@ async function generatedSettings(page) {
   try {
     await page.locator(".top .settingsButton").click();
     const group = (name) => dialog.getByRole("radio", { name });
-    await group("Examples 6").waitFor();
+    await group("Examples 7").waitFor();
     assert.ok(await search.evaluate((el) => el === document.activeElement));
-    assert.equal(await dialog.locator(".setting").count(), 6);
+    assert.equal(await dialog.locator(".setting").count(), 7);
     assert.equal(await dialog.locator("h3 ~ .setting legend").textContent(), "Example 0");
     // The groups are one Tab stop, and the arrows choose.
     await page.keyboard.press("Tab");
@@ -189,7 +191,7 @@ async function generatedSettings(page) {
     await page.keyboard.press("q");
     await dialog.waitFor({ state: "detached" });
     await page.locator(".top .settingsButton").click();
-    await group("Examples 6").waitFor();
+    await group("Examples 7").waitFor();
     await search.pressSequentially("g?");
     assert.equal(await search.inputValue(), "g?");
     await search.fill("extra.0");
@@ -202,7 +204,7 @@ async function generatedSettings(page) {
     await group("Other 1").check();
     await dialog.getByText("1 matching setting", { exact: true }).waitFor();
     await search.fill("example special");
-    assert.ok(await group("All groups 7").isChecked());
+    assert.ok(await group("All groups 8").isChecked());
     assert.ok(await group("More 0").isDisabled());
     // A save that fails after the window closed says so, with a way back.
     const text = dialog.getByLabel("Example 3", { exact: true });
@@ -249,7 +251,7 @@ async function generatedSettings(page) {
       ];
       async function edit() {
         const value = declarations[i][2];
-        if (kind === "choice") return control.selectOption(value);
+        if (kind === "choice" || kind === "font") return control.selectOption(value);
         if (kind === "switch") return control.press("Space");
         if (kind === "list" && refuse) await row.getByRole("button", { name: "Add item" }).click();
         if (kind === "color" && !refuse) return row.getByLabel(`Pick Example ${i}`).fill(value);
@@ -527,7 +529,9 @@ async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   const added = dialog.getByLabel("Added lines", { exact: true });
   const deleted = dialog.getByLabel("Deleted lines", { exact: true });
-  const signs = dialog.getByLabel("Show + and − in comparisons", { exact: true });
+  const signs = [/^\+ on added/, /^− on deleted/].map((name) => dialog.getByLabel(name));
+  const hidden = (names) =>
+    page.waitForFunction((names) => document.documentElement.dataset.hide === names, names);
   const read = () =>
     page.evaluate(() =>
       ["head", "base"].map((side) => {
@@ -571,7 +575,7 @@ async function diffAppearance(page) {
   );
   assert.equal(await added.inputValue(), "Green");
   assert.equal(await deleted.inputValue(), "Red");
-  assert.ok(await signs.isChecked());
+  for (const sign of signs) assert.ok(await sign.isChecked());
   const picker = dialog.getByLabel("Pick Added lines", { exact: true });
   const line = dialog.getByRole("group", { name: "Added lines", exact: true });
   const underline = dialog.getByRole("group", { name: "Added underline", exact: true });
@@ -596,16 +600,23 @@ async function diffAppearance(page) {
   await picked("Added underline", originalColor);
   await added.fill("Red");
   await deleted.fill("Green");
-  await signs.uncheck();
-  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "off");
+  // Each sign has a setting of its own.
+  await signs[1].uncheck();
+  await hidden("deleted_sign");
+  assert.deepEqual(
+    (await read()).map((side) => side[3] === "rgba(0, 0, 0, 0)"),
+    [false, true],
+  );
+  await signs[0].uncheck();
+  await hidden("added_sign deleted_sign");
   const changed = await read();
   for (const [i, side] of changed.entries()) {
     assert.deepEqual(side.slice(0, 3), original[1 - i].slice(0, 3));
     assert.equal(side[3], "rgba(0, 0, 0, 0)");
   }
-  await signs.check();
+  for (const sign of signs) await sign.check();
   await reset.click();
-  await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
+  await hidden("");
   await picked("Added lines", originalColor);
   assert.deepEqual(await read(), original);
   const release = Promise.withResolvers();
@@ -874,6 +885,7 @@ async function appearance(page, dialog) {
     "Source Code Pro",
     "IBM Plex Mono",
     "System monospace",
+    "Another font",
   ]);
   assert.deepEqual(await scheme.locator("option").allTextContents(), [
     "One Dark",
@@ -896,6 +908,16 @@ async function appearance(page, dialog) {
   const separate = await glyphs();
   for (const i of [0, 1]) assert.ok(!joined[i].equals(separate[i]), "operator did not change");
   assert.deepEqual(await widths(), columns);
+  // Any other font is typed.
+  await font.selectOption({ label: "Another font" });
+  const typed = dialog.getByLabel("Code font name", { exact: true });
+  await typed.fill("Another Mono");
+  await typed.press("Enter");
+  await page.waitForFunction(() =>
+    getComputedStyle(document.querySelector(".code")).fontFamily.startsWith('"Another Mono", '),
+  );
+  await font.selectOption({ label: "Commit Mono" });
+  await typed.waitFor({ state: "detached" });
   const release = Promise.withResolvers();
   await page.route(
     "**/owner/change_settings",
@@ -2204,6 +2226,9 @@ Count all three.`,
   await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied });
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
+  phase("client text sizes and parts");
+  const cli = (...args) => run(rvw, args);
+  await textAndParts(page, { dir: join(root, "sizes"), git, agent, cli, copied });
   phase("client responses");
   // The reader asks the submitting agent to record the answer and finish.
   const delegated = agent("submit", {

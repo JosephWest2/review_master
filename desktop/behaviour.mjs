@@ -191,6 +191,14 @@ export async function behaviourSettings(page, root, env, rvw) {
     await live({ "viewer.side_panel": true, "search.regex": false });
     await live({ "viewer.side_panel": false, "search.regex": true });
     await shows(opening, chosen);
+    // The panel stays while its filter is in use and the window changes form.
+    for (const width of [900, 1024]) {
+      await page.setViewportSize({ width, height: 677 });
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+      );
+      assert.ok(await find(".filters input:focus").isVisible(), `${width} px`);
+    }
     await page.reload();
     await button("Search").click();
     await shows(opening, other);

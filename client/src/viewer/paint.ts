@@ -186,6 +186,21 @@ export function wheelPixels(e: WheelEvent, host: HTMLElement) {
       : 1;
 }
 
+// The width of a column of code. Nothing is counted in columns in a font
+// whose letters differ in width: each line is measured instead.
+export function column(host: HTMLElement) {
+  const pen = document.createElement("canvas").getContext("2d");
+  if (!pen) return { width: 0, fixed: false };
+  // The font shorthand is empty when ligatures are switched off.
+  const { fontSize, fontFamily } = getComputedStyle(host);
+  pen.font = `${fontSize} ${fontFamily}`;
+  const width = (letter: string) =>
+    pen.measureText(letter.repeat(100)).width / 100;
+  const zero = width("0");
+  const same = (letter: string) => Math.abs(width(letter) - zero) < 0.01;
+  return { width: zero, fixed: same("i") && same("W") };
+}
+
 // A canvas needs the colour a property comes to, not the property.
 export function color(canvas: HTMLElement, property: string) {
   canvas.style.color = `var(--${property})`;
@@ -234,7 +249,10 @@ export function strip(
         if (side) ranges.push({ row: start, side, top, bottom: top + height });
       }
     }
-    bars(marks.changes, canvas.width - 10, 5);
+    const hidden = (document.documentElement.dataset.hide ?? "").split(" ");
+    if (!hidden.includes("overview_changes"))
+      bars(marks.changes, canvas.width - 10, 5);
+    if (hidden.includes("overview_listed_lines")) return;
     bars(marks.base, amberLeft, amberWidth, "base");
     bars(marks.head, amberLeft, amberWidth, "head");
   }
@@ -386,5 +404,8 @@ export function strip(
     },
     { signal },
   );
-  return { draw, move, atEnd };
+  const leaveEnd = () => {
+    bottom = false;
+  };
+  return { draw, move, atEnd, leaveEnd };
 }

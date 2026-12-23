@@ -162,13 +162,13 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   );
   await toggle("other wrap");
   await page.evaluate(() => {
-    document.documentElement.dataset.diffSigns = "off";
+    document.documentElement.dataset.hide = "added_sign deleted_sign";
   });
   await button("Changes only").click();
   await gone("keep10");
   await toggle("changes only, signs off");
   await page.evaluate(() => {
-    document.documentElement.dataset.diffSigns = "on";
+    document.documentElement.dataset.hide = "";
   });
   await button("Whole file").click();
   await shown("keep10");

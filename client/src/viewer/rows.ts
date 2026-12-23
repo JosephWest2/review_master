@@ -28,8 +28,8 @@ export interface Marks {
   changes: Interval[];
   head: Interval[];
   base: Interval[];
-  // The widest line of each side, in columns.
-  columns: Record<Side, number>;
+  // The widest line of each side in columns, for each tab width from 1.
+  columns: Record<Side, number[]>;
   // The longest sign that counts removed lines, in characters.
   sign: number;
 }
