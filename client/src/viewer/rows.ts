@@ -129,8 +129,27 @@ export class Rows {
       return value;
     });
   }
-  // The runs counted on a row, or the open run it is part of.
+  // The runs a click on this row opens or folds. Those around the last new
+  // line share one count when folded, so they also fold together.
   runs(row: number): Run[] {
+    const runs = this.counted(row);
+    const { removed = [], total = 0, head } = this.page ?? {};
+    const last = head?.lines ?? 0;
+    const around = [last - 1, last];
+    if (
+      !runs.some((r) => around.includes(r.after)) ||
+      !around.every((n) => this.input.expanded?.includes(n))
+    )
+      return runs;
+    const [before, after] = removed.slice(-2).map(([a, b]) => b - a + 1);
+    const end = total - after;
+    return [
+      { after: last - 1, row: end - 1 - before, count: before, open: true },
+      { after: last, row: end, count: after, open: true },
+    ];
+  }
+  // The runs counted on a row, or the open run it is part of.
+  private counted(row: number): Run[] {
     const data = this.data.get(row);
     if (!data) return [];
     const { head, base, run, removed_before, removed_after } = data;

@@ -1703,10 +1703,12 @@ export async function visibleDestinations(page, review, phase, window) {
         const avoid = [name, ...marks]
           .filter((r) => r?.height && r.bottom > top && r.top < bottom)
           .sort((a, b) => a.top - b.top);
+        // The client keeps the list 6 px from the pane's edges.
+        const end = bottom - 6;
         let band = 0;
-        let from = top;
-        for (const r of [...avoid, { top: bottom + 4, bottom: bottom + 4 }]) {
-          band = Math.max(band, Math.min(r.top - 4, bottom) - from);
+        let from = top + 6;
+        for (const r of [...avoid, { top: bottom, bottom }]) {
+          band = Math.max(band, Math.min(r.top - 4, end) - from);
           from = Math.max(from, r.bottom + 4);
         }
         const sides =
@@ -1718,8 +1720,9 @@ export async function visibleDestinations(page, review, phase, window) {
             sides &&
             (box.top >= top - 1 ||
               (!strict &&
-                // The list keeps 2 px of its own and a 4 px margin.
-                band < need + 2 &&
+                // The client extends it when that band cuts off the first
+                // result by more than a pixel, before rounding.
+                band < need &&
                 box.top >= 0 &&
                 box.top >= top - need - 6)),
           arrow: !!name || !el.dataset.arrow,
@@ -2822,7 +2825,14 @@ async function pinnedSplit(page) {
   assert.ok(moved < start - 90);
   await edge.press("ArrowRight");
   assert.ok((await aligned()) > moved);
+  // A reload before the reset is saved would keep the narrow side.
+  const saved = page.waitForResponse((r) => {
+    if (!r.url().endsWith("/owner/change_settings")) return false;
+    const [change] = r.request().postDataJSON().changes;
+    return change.key === "viewer.split_width" && change.value === undefined;
+  });
   await edge.dblclick();
+  await saved;
   assert.ok(Math.abs((await aligned()) - start) < 1);
   await page.keyboard.press("Escape");
 }

@@ -8,7 +8,7 @@
     var(--controls-left) -
     env(titlebar-area-width, 100vw)
   );
-  --header-height: max(3.7rem, var(--controls-height));
+  --header-height: max(var(--bar-height), var(--controls-height));
 }
 .window-controls .app {
   grid-template-rows: var(--header-height) minmax(0, 1fr) 2rem;
@@ -23,7 +23,22 @@
    Keep room for their labels below the window's top resize edge. */
 .window-controls .top,
 .window-controls .top .answers {
-  scrollbar-width: thin;
+  /* The standard properties would override the height below. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.window-controls .top::-webkit-scrollbar,
+.window-controls .top .answers::-webkit-scrollbar {
+  height: 0.45rem;
+}
+.window-controls .top::-webkit-scrollbar-thumb,
+.window-controls .top .answers::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  border-radius: 0.25rem;
+}
+/* Always leave a place to drag the window by. */
+.window-controls .top .spacer {
+  min-width: 2.5rem;
 }
 .window-controls .top > .link {
   flex: none;
@@ -109,11 +124,7 @@
 }
 @media (max-width: 34rem) {
   .window-controls .top {
-    gap: 0.25rem;
-    padding-inline: 0.35rem;
-  }
-  .window-controls .top .btn {
-    padding-inline: 0.35rem;
+    --bar-inset: 0.35rem;
   }
   .window-controls .brand svg {
     display: none;

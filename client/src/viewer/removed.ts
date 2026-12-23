@@ -43,7 +43,6 @@ export function removedMarks(
     const mark = line.querySelector(".removed");
     if (over !== line || !mark || !removed.length) return;
     const lines = removed.flat().slice(0, shown);
-    const more = runs.reduce((sum, r) => sum + r.count, 0) - lines.length;
     hide();
     card = element("div", "removedCard");
     card.role = "tooltip";
@@ -56,8 +55,8 @@ export function removedMarks(
       node.removeAttribute("id");
       code.append(node);
     }
-    const hint = `${more ? `${more} more · ` : ""}Click or Shift+U to show in place`;
-    card.append(code, element("p", "hint", hint));
+    const hint = element("p", "hint", "Click or Shift+U to show in place");
+    card.append(code, hint);
     document.body.append(card);
     placeCard(
       card,
@@ -66,6 +65,13 @@ export function removedMarks(
       inkEdge(host, "head"),
       { width: 320 },
     );
+    // A low window leaves room for only some of the lines.
+    const { bottom } = code.getBoundingClientRect();
+    const seen = [...code.children].filter(
+      (node) => node.getBoundingClientRect().bottom < bottom + 1,
+    ).length;
+    const more = runs.reduce((sum, r) => sum + r.count, 0) - seen;
+    if (more) hint.prepend(`${more} more · `);
   }
   host.addEventListener(
     "pointerover",

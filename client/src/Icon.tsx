@@ -1,5 +1,6 @@
 const icons = {
   panel: "M3 4h18v16H3z M9 4v16",
+  panelOpen: "M3 4h18v16H3z M9 4v16 M4.8 5v14M6 5v14M7.2 5v14",
   eye: "M2 12Q12 -2 22 12Q12 26 2 12z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
   hidden: "M3 3l18 18M9 6Q16 4 22 12l-3 4M15 18Q8 20 2 12l3-4",
   plus: "M12 5v14M5 12h14",
@@ -11,6 +12,7 @@ const icons = {
   down: "m6 9 6 6 6-6",
   right: "m9 6 6 6-6 6",
   summary: "M6 3h9l4 4v14H5V3h1m8 0v5h5M9 12h6m-6 4h5",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   editor: "M14 4H4v16h16V10M10 14 21 3m-7 0h7v7",
   wrap: "M3 6h18M3 12h14a3 3 0 1 1 0 6h-6m3-3-3 3 3 3M3 18h3",
 };

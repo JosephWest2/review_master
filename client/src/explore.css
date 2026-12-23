@@ -16,13 +16,33 @@
   background: var(--raised);
   padding-block: 0.75rem;
 }
-.toolbar .selector {
+/* Weak enough for the shared bar colours to win on hover and press. */
+:is(button, select).selector {
   flex: none;
   max-width: clamp(6rem, 16vw, 14rem);
   color: var(--ink);
-  padding: 0.15rem 0.55rem;
-  min-height: 1.9rem;
   background: var(--panel);
+}
+/* A native list that looks like the pickers beside it. */
+.revision {
+  display: grid;
+  align-self: stretch;
+  align-items: center;
+  flex: none;
+  color: var(--ink);
+}
+.revision > * {
+  grid-area: 1 / 1;
+}
+.revision > .selector {
+  appearance: none;
+  max-width: none;
+  padding-right: calc(var(--bar-inset) + 1.85rem);
+}
+.revision > svg {
+  justify-self: end;
+  margin-right: var(--bar-inset);
+  pointer-events: none;
 }
 .toolbar .readingSide {
   border: 2px solid var(--blue);
@@ -50,9 +70,9 @@
   box-shadow: 0 4px 12px #0004;
 }
 .editorTip {
-  --tip-position: translateY(calc(50% + 1.3rem));
+  --tip-position: translateY(calc(50% + var(--bar-row) / 2 + 0.35rem));
 }
-.toolbar .none {
+button.none:where(.selector) {
   color: var(--muted);
 }
 .picker {

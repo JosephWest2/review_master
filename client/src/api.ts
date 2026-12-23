@@ -1,6 +1,7 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
 import { owner } from "../public/session.js";
 import type { Thread } from "./comments/model";
+import type { MarkdownEvent } from "./Markdown";
 
 export class OwnerError extends Error {
   constructor(
@@ -61,6 +62,8 @@ export interface Item {
   section?: string;
   added_by?: { by: "agent" | "human"; session?: string };
   note: string;
+  // The note's document without code colours. Absent past the list's allowance.
+  note_events?: MarkdownEvent[];
   target: Target;
 }
 export interface Choice {

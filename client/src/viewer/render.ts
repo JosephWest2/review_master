@@ -62,8 +62,8 @@ interface Options {
   beginJump: () => () => void;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
-  // Open these runs of removed lines in New only, at the place found in
-  // their rows.
+  // Open these runs of removed lines in New only, or fold them if all are
+  // open, at the place found in the new rows.
   expand: (
     runs: number[],
     place: (next: Rows) => Promise<Position | undefined>,
@@ -569,17 +569,37 @@ export function renderCode(
   // the rule, so the rule and the code above it stay in place.
   function toggleRemoved(row: number) {
     const runs = rows.runs(row);
-    const open = runs.some((r) => !r.open);
-    const changed = runs.filter((r) => r.open !== open);
-    const [first] = changed;
+    const [first] = runs;
     if (!first) return;
-    const keys = changed.map((r) => r.after);
-    const others = (rows.input.expanded ?? []).filter((n) => !keys.includes(n));
-    options.expand(open ? [...others, ...keys] : others, async (next) => {
+    const keys = runs.map((r) => r.after);
+    options.expand(keys, async (next) => {
+      // Earlier clicks can have moved the run in the new layout.
+      const { after } = first;
+      const above = after ? await next.locate("head", after) : -1;
+      if (above === undefined) return;
+      const at = Math.min(above + 1, (next.page?.total ?? 0) - 1);
+      const old = first.row + at - above - 1;
+      // Folding a run from inside it can remove every row on screen. The
+      // line after the run then replaces the one it was folded from.
+      const top = host.scrollTop;
+      const inside = first.row < heights.row(top);
+      let offset = top - heights.top(inside ? row : old);
+      // At the bottom of the screen the lines would open out of sight.
+      // Bring them up as far as a jump would.
+      const count = runs.reduce((sum, r) => sum + r.count, 0);
+      const room = host.clientHeight + offset;
+      if (
+        next.input.expanded?.includes(after) &&
+        room < Math.min(count, 3) * heights.line
+      )
+        offset = -host.clientHeight * 0.25;
       // Load the new screen first, so the old one is replaced at once.
-      const from = Math.min(first.row, heights.row(host.scrollTop)) - 10;
-      await next.ensure(from, from + host.clientHeight / heights.line + 24);
-      const at = Math.min(first.row, (next.page?.total ?? 0) - 1);
+      // The end of the file can keep the first line from going that high.
+      const screen = host.clientHeight / heights.line;
+      const start = Math.floor(
+        Math.min(at + offset / heights.line, (next.page?.total ?? 0) - screen),
+      );
+      await next.ensure(Math.min(at, start - 10), start + screen + 14);
       const data = next.data.get(at);
       const cell = data?.head ?? data?.base;
       const here = position();
@@ -587,11 +607,6 @@ export function renderCode(
       const { line } = cell;
       const side = data.head ? "head" : "base";
       const headLine = data.head?.line ?? data.head_anchor;
-      // Folding a run from inside it can remove every row on screen. The
-      // line after the run then replaces the one it was folded from.
-      const top = host.scrollTop;
-      const above = first.row < heights.row(top);
-      const offset = top - heights.top(above ? row : at);
       return {
         ...here,
         side,

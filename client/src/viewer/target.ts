@@ -114,8 +114,12 @@ export function units(text: string, column: number) {
 // Changes only leaves out lines between hunks. New only leaves out the old
 // lines between open runs.
 function hasGaps({ input }: Rows, side: Side) {
-  return input.changes_only || (input.layout === "new" && side === "base");
+  return input.changes_only || openRuns({ input }, side);
 }
+
+// The old lines on screen in New only. A selection covers just these.
+const openRuns = ({ input }: Pick<Rows, "input">, side: Side) =>
+  input.layout === "new" && side === "base";
 
 function continuous(rows: Rows, side: Side, line: number) {
   return new Rows({
@@ -213,7 +217,7 @@ export async function selectedRange(rows: Rows, selection: Selection) {
   // At the start of a hunk, the preceding source line can be hidden.
   // Its final scalar boundary represents the complete line ending.
   let final = last.cell;
-  if (end !== b.row && hasGaps(rows, side)) {
+  if (end !== b.row && hasGaps(rows, side) && !openRuns(rows, side)) {
     await rows.ensure(b.row, b.row + 1);
     const next = rows.data.get(b.row)?.[side];
     if (next && next.line > final.line + 1) {
@@ -247,17 +251,18 @@ export async function selectedText(
 ): Promise<string> {
   const range = await selectedRange(rows, selection);
   if (!range) return "";
-  return rangeText(rows, range);
+  return rangeText(rows, range, openRuns(rows, range.side));
 }
 
 export async function rangeText(
   rows: Rows,
   range: NonNullable<Awaited<ReturnType<typeof selectedRange>>>,
+  shown = false,
 ) {
   const { side, lines, columns } = range;
   let { start, end } = range;
   // Recover context hidden between hunks in the continuous layout.
-  if (hasGaps(rows, side) && lines[0] < lines[1]) {
+  if (!shown && hasGaps(rows, side) && lines[0] < lines[1]) {
     rows = continuous(rows, side, lines[0]);
     start = (await rows.ready).offset;
     const final = await rows.locate(side, lines[1]);

@@ -644,15 +644,79 @@ Count all three.`,
     const [info, line, answer] = await Promise.all(
       [summary, separator, control].map((el) => el.boundingBox()),
     );
-    assert.ok(info.x + info.width < line.x && line.x + line.width < answer.x);
+    assert.ok(info.x + info.width <= line.x + 0.1 && line.x + line.width <= answer.x + 0.1);
     assert.ok(line.height > info.height / 2 && line.width === 1);
     const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
     assert.notEqual(await background(summary), await background(control));
   };
+  // Every control fills its row and meets the next one. Labels and the free
+  // space beside the path are the only places without a control.
+  const checkBars = () =>
+    page.evaluate(() => {
+      const height = 3.1 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const problems = [];
+      for (const bar of document.querySelectorAll(".top, .toolbar")) {
+        const controls = [...bar.querySelectorAll("button, select")].filter(
+          (el) => el.getClientRects().length,
+        );
+        if (controls.length < 4) problems.push("missing controls");
+        const boxes = controls.map((el) => el.getBoundingClientRect());
+        const { top } = bar.getBoundingClientRect();
+        boxes.forEach((box, i) => {
+          const name = controls[i].ariaLabel ?? controls[i].textContent;
+          const row = (box.top - top) / height;
+          if (Math.abs(box.height - height) > 1 || Math.abs(row - Math.round(row)) > 0.05)
+            problems.push(`${name}: ${box.top - top}, ${box.height}`);
+          const next = boxes[i + 1];
+          // A label such as "vs" may stand between two controls.
+          const joined =
+            controls[i].nextElementSibling === controls[i + 1] &&
+            !controls[i].nextSibling.data?.trim();
+          if (next && joined && Math.abs(next.top - box.top) < 1 && next.left - box.right > 1)
+            problems.push(`gap after ${name}`);
+        });
+      }
+      const path = document.querySelector(".path");
+      const name = path.querySelector(".name");
+      if (name.scrollWidth > name.clientWidth) problems.push("file name cut");
+      const [box, slot] = [path, path.parentElement].map((el) => el.getBoundingClientRect());
+      if (Math.abs(box.left + box.right - slot.left - slot.right) > 2)
+        problems.push("path off centre");
+      return problems;
+    });
+  // The colour under the pointer must visibly change, in place of whatever
+  // fill or bar was there before.
+  const checkHover = async () => {
+    const same = [];
+    const ground = (el) =>
+      el.evaluate((node) => {
+        for (let at = node; at; at = at.parentElement) {
+          const colour = getComputedStyle(at).backgroundColor;
+          const [r, g, b, alpha = 1] = colour.match(/[\d.]+/g).map(Number);
+          if (alpha) return [r, g, b].map((n) => (colour.startsWith("color(") ? n * 255 : n));
+        }
+      });
+    for (const control of await find(":is(.top, .toolbar) :is(button, select):enabled").all()) {
+      if (!(await control.isVisible())) continue;
+      await page.mouse.move(0, page.viewportSize().height - 1);
+      const before = await ground(control);
+      await control.hover();
+      const after = await ground(control);
+      if (Math.max(...before.map((n, i) => Math.abs(n - after[i]))) < 8)
+        same.push(await control.evaluate((el) => el.ariaLabel ?? el.textContent));
+    }
+    assert.deepEqual(same, [], "every bar control shows the pointer");
+  };
   await checkHeader(find(".answers button").first());
+  await checkHover();
+  // With a single revision there is nothing to choose.
+  assert.equal(await page.getByLabel("Revision", { exact: true }).count(), 0);
+  assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 620, height: 740 });
   await checkHeader(button("Respond"));
+  await checkHover();
+  assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Summary").click();
   assert.equal(await button("Summary").getAttribute("aria-expanded"), "true");
@@ -761,7 +825,9 @@ Count all three.`,
   await copied("100");
   const plan = join(repo, "src/plan.rs");
   await find(".toolbar .path").click();
-  await find(".toolbar .path").filter({ hasText: "Copied" }).waitFor();
+  await find(".messages .brief")
+    .filter({ hasText: `Copied ${plan}` })
+    .waitFor();
   assert.equal(await page.evaluate(() => window.copied), plan);
   // Moving away from the highlighted word must not change its side.
   await copied(`${plan}:1 @ ${base}`, "l");
@@ -1086,7 +1152,7 @@ Count all three.`,
     0,
   );
   await button("Record response").press("Enter");
-  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
   await code.focus();
   await press("r");
   await find("dialog")
@@ -1130,7 +1196,7 @@ Count all three.`,
   await press("1");
   await note.fill("Ready.");
   await button("Record response").click();
-  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
   assert.equal(await find(".top .answerDivider").count(), 0);
   await find(".launcher").waitFor();
   await press("Escape");
@@ -1209,8 +1275,26 @@ Count all three.`,
   await settings.getByRole("button", { name: /Close/ }).click();
   await page.setViewportSize({ width: 360, height: 480 });
   const selectRevision = page.getByLabel("Revision", { exact: true });
+  assert.deepEqual(await selectRevision.locator("option").allTextContents(), [
+    "Revision 2",
+    "Revision 1",
+  ]);
+  assert.match(await selectRevision.getAttribute("title"), /2 is the newest/);
+  // The list is native, but reads as one more picker in the row.
+  const look = (label) =>
+    page.getByLabel(label, { exact: true }).evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { height } = el.getBoundingClientRect();
+      return [Math.round(height), style.fontSize, style.fontWeight, style.paddingLeft].concat([
+        style.borderRadius,
+        style.backgroundColor,
+        style.color,
+      ]);
+    });
+  assert.deepEqual(await look("Revision"), await look("At"));
+  await checkHover();
   await selectRevision.selectOption("1");
-  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  await find(".top .link").filter({ hasText: "Revision 1 · Open newer revision 2" }).waitFor();
   assert.ok(await find(".top").evaluate((el) => el.scrollWidth <= el.clientWidth));
   assert.equal(await button("Settings").getAttribute("aria-description"), "Policy files changed");
   await button("Settings").click();
@@ -1484,7 +1568,7 @@ Count all three.`,
     note: "Ready to ship.",
     close: true,
   });
-  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   await button("Summary").click();
   await find(".summary").getByText("Recorded by agent session reader-test").waitFor();
   await find(".summary").getByText("Ready to ship.").waitFor();
@@ -1495,7 +1579,7 @@ Count all three.`,
   await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
   assert.equal(await finished.locator(".resolve").count(), 0);
   await entry("Final inventory").click();
-  await find(".top .response").filter({ hasText: "Approve · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   // Revisions submitted before settings existed have no saved rules.
   const legacy = agent("submit", {
     repo,
@@ -1522,7 +1606,7 @@ Count all three.`,
     await button("Keep left").click();
     await button("Flag this review").click();
     await button("Record response").click();
-    await find(".top .hold .cut").filter({ hasText: "Keep left · r1" }).waitFor();
+    await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
@@ -1705,9 +1789,33 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   };
   await page.goto(review.items[0].url);
   await page.locator(".code .source").first().waitFor();
-  await page.locator(".path").click();
-  const confirmation = page.locator(".path").getByText("Copied");
-  await confirmation.waitFor();
+  // Record every change to the path, however short, and every toast added.
+  const file = page.locator(".path");
+  const width = (await file.boundingBox()).width;
+  await page.evaluate(() => {
+    window.pathChanges = 0;
+    window.mostToasts = 0;
+    new MutationObserver(() => window.pathChanges++).observe(document.querySelector(".path"), {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    const messages = document.querySelector(".messages");
+    new MutationObserver(() => {
+      window.mostToasts = Math.max(window.mostToasts, messages.querySelectorAll(".brief").length);
+    }).observe(messages, { childList: true });
+  });
+  const confirmation = page.locator(".messages[aria-live=polite] .brief");
+  for (let i = 0; i < 3; i++) await file.click();
+  await confirmation.filter({ hasText: `Copied ${join(repo, "call.ts")}` }).waitFor();
+  assert.equal((await file.boundingBox()).width, width);
+  await confirmation.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => [window.pathChanges, window.mostToasts]), [0, 1]);
+  await page.locator(".code").focus();
+  await check("call.ts", 1);
+  await confirmation.filter({ hasText: `call.ts:1 @ ${head}` }).waitFor();
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
   await page.evaluate(() => {
     const clipboard = navigator.clipboard;
     const write = clipboard.write;
@@ -1717,7 +1825,7 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
     };
   });
   await page.keyboard.press("l");
-  await page.getByText("Clipboard unavailable").waitFor();
+  await page.locator(".messages").getByText("Could not copy · Clipboard unavailable").waitFor();
   assert.equal(await confirmation.count(), 0);
 
   await page.locator("#row-1 code").dblclick();
