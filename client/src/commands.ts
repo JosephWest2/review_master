@@ -180,12 +180,10 @@ const inTurn = ["close", "clear_selection", "focus_code", "cancel_drag"];
 const places = (id: Shortcut) => table[id][1].split(" ");
 // The search bar and the comment box add their keys to those of the reader.
 // Any other place takes a key before the reader sees it.
-const beside = ["find", "comment"];
 const together = (a: string, b: string) =>
   a === b ||
   [a, b].some((place) => place === "everywhere" || place === "desktop") ||
-  (a === "code" && beside.includes(b)) ||
-  (b === "code" && beside.includes(a));
+  /^(code (find|comment)|(find|comment) code)$/.test(`${a} ${b}`);
 // Other commands that take the same key while this one applies.
 export function clashes(id: Shortcut, key: string) {
   return (Object.keys(table) as Shortcut[]).filter(

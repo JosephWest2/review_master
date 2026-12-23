@@ -39,8 +39,7 @@ export function ShortcutField(props: {
   const recording = () => edit()?.at;
   const value = () => edit()?.value ?? props.value;
   const [held, setHeld] = createSignal("");
-  // The settings store changes its arrays in place.
-  const saved = () => [...(props.setting.value as string[])];
+  const saved = () => props.setting.value as string[];
   // What was saved before the last change here, until its clashes are settled.
   const [before, setBefore] = createSignal<string[]>();
   const isNew = (key: string) => !!before() && !before()?.includes(key);
@@ -62,6 +61,7 @@ export function ShortcutField(props: {
     const next = {
       at,
       typing,
+      // The settings store changes its arrays in place.
       value: [...value()],
       base: edit()?.base ?? props.base,
     };

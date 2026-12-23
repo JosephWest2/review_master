@@ -98,8 +98,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
         ),
       init,
     );
-  const hold = async (key) => {
-    for (let i = 0; i < 3; i++) await page.keyboard.down(key);
+  const hold = async (key, times = 3) => {
+    for (let i = 0; i < times; i++) await page.keyboard.down(key);
     await page.keyboard.up(key);
   };
   const press = (key) => page.keyboard.press(key);
@@ -152,7 +152,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("Tab");
   assert.deepEqual(await keys("Next item").allTextContents(), ["Alt-n", "+"]);
   await keys("Next item").first().focus();
-  await hold("Enter");
+  await hold("Enter", 2);
   await left({ key: "a", isComposing: true });
   assert.deepEqual(await keys("Next item").allTextContents(), ["Press the keys", "+"]);
   // Holding a key ends the recording once, and closes nothing after that.
@@ -215,16 +215,27 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await button("Use current").click();
   await button("Change j for Next item").click();
   await button("Type it").click();
-  await typed.fill("F7 x");
+  await typed.fill("k x");
   await live(() => typed.press("Enter"));
-  assert.match(await clash.textContent(), /^x is also Check off\. Swapping gives it j\./);
+  assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
+  assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
+  // The old key can be given away once.
+  await live(() => button("Swap").first().click());
+  assert.match(await clash.textContent(), /^x is also Check off\.Remove it there/);
+  await live(() => button("Reset Previous item").click());
   // A change from elsewhere while a key is recorded or typed is not lost.
-  await elsewhere({ next_item: ["j", "F4"] });
-  await button("Change j for Next item").click();
-  await elsewhere({ next_item: ["F4"] });
-  await press("F6");
-  await live(() => button("Use mine").click());
-  assert.deepEqual(read("next_item"), ["F6", "F4"]);
+  for (const typing of [false, true]) {
+    await elsewhere({ next_item: ["j", "F4"] });
+    await button("Change j for Next item").click();
+    await elsewhere({ next_item: ["F4"] });
+    if (typing) {
+      await button("Type it").click();
+      await typed.fill("F6");
+      await press("Enter");
+    } else await press("F6");
+    await live(() => button("Use mine").click());
+    assert.deepEqual(read("next_item"), ["F6", "F4"]);
+  }
   await button("Change F6 for Next item").click();
   await button("Type it").click();
   await typed.fill("F5");
@@ -258,7 +269,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     assert.match(await clash.textContent(), new RegExp(`^${key} is also ${other}`));
     assert.deepEqual(await found.allTextContents(), rows);
   }
-  await search.fill("");
+  // Escape clears the search first, and the same key again changes nothing.
+  await search.focus();
+  await press("Escape");
+  assert.equal(await search.inputValue(), "");
+  await button("Change e for Reveal file").click();
+  await press("e");
+  await live(() => config({ add_item: ["F8"] }));
+  assert.equal(await button("Reset Reveal file").count(), 0);
   await live(() => button("Reset shortcuts").click());
 
   // Every part of the window that reads keys follows the table.
@@ -280,7 +298,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       open: ["Ctrl-o"],
       peek: ["Alt-v"],
       pointed_down: ["n"],
-      post: ["Ctrl-s"],
+      post: ["Ctrl-s", "Ctrl-p"],
       previous_match: ["Shift-F3", "k"],
       settings: ["F2"],
       tree_down: ["s"],
@@ -292,8 +310,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await row("Next item").waitFor();
   assert.equal(await row("Add item").getByText("The browser keeps").count(), window ? 0 : 1);
   await row("Toggle changes only").getByText("z is also Close what is open.").waitFor();
-  // The search bar can be open while the code has the focus.
-  await row("Previous match").getByText("k is also Previous item.").waitFor();
+  // The search bar and a comment box can be open while the code has the focus.
+  for (const [name, clash] of [
+    ["Previous match", "k is also Previous item."],
+    ["Previous item", "k is also Previous match."],
+    ["Post comment, push or reply", /p is also Find a file\./],
+    ["Find a file", /p is also Post comment, push or reply\./],
+  ])
+    await row(name).getByText(clash).waitFor();
   // A closing letter is typed in a field. Escape no longer closes anything,
   // also when pressed again.
   await search.fill("w");
@@ -507,6 +531,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await page.locator(".code.split").waitFor();
   await press("Control+a");
   await offers();
+  assert.ok(!listed.has("Next match"));
   await press("Escape");
   await press("s");
   // Hints in the code follow the table too.
@@ -528,8 +553,16 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("w");
   await place("3");
   await offers();
-  await press("Escape");
+  // A closing letter works from a checkbox too, and only Escape leaves it.
+  const tick = page.locator('.item input[type="checkbox"]').first();
+  await tick.focus();
+  await press("q");
   await gone(list);
+  await tick.focus();
+  await press("q");
+  assert.ok(await tick.evaluate((el) => el === document.activeElement));
+  await press("Escape");
+  await focused(".code");
   await press("Control+f");
   await field.fill("weigh");
   await count(0);
@@ -537,8 +570,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await count(4);
   await page.locator(".code").focus();
   await offers();
-  await press("Escape");
-  await press("Escape");
+  // Escape may repeat.
+  await press("Control+Shift+p");
+  await palette.waitFor();
+  await hold("Escape");
   await gone(field);
   await press("c");
   await draft.fill("Which pears?");
