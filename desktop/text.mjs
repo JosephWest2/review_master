@@ -15,6 +15,48 @@ const looks = {
   around: { interface_scale: 130 },
 };
 
+// Where two pictures of an element differ, and what is there now.
+function difference(element, ...pictures) {
+  return element.evaluate(
+    async (el, pictures) => {
+      const [a, b] = await Promise.all(
+        pictures.map(async (data) => {
+          const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+          const image = await createImageBitmap(new Blob([bytes]));
+          const { width, height } = image;
+          const context = new OffscreenCanvas(width, height).getContext("2d");
+          context.drawImage(image, 0, 0);
+          return context.getImageData(0, 0, width, height);
+        }),
+      );
+      if (a.width !== b.width || a.height !== b.height)
+        return `${a.width}x${a.height} became ${b.width}x${b.height}`;
+      const box = el.getBoundingClientRect();
+      const xs = [];
+      const ys = [];
+      const found = new Set();
+      for (let i = 0; i < a.data.length; i += 4) {
+        if ([0, 1, 2].every((n) => a.data[i + n] === b.data[i + n])) continue;
+        const x = (i / 4) % a.width;
+        const y = Math.floor(i / 4 / a.width);
+        // One pixel in 50 is enough to name what is there.
+        if (xs.push(x) % 50 === 1) {
+          const at = document.elementFromPoint(
+            box.left + (x * box.width) / a.width,
+            box.top + (y * box.height) / a.height,
+          );
+          const cell = at?.closest(".number, .sign, .source, .marks") ?? at;
+          found.add(`${at?.closest(".row")?.id ?? ""} ${cell?.className}`.trim());
+        }
+        ys.push(y);
+      }
+      const ends = (all) => all.reduce(([l, h], n) => [Math.min(l, n), Math.max(h, n)], [1e9, 0]);
+      return `${xs.length} pixels, x ${ends(xs).join("-")}, y ${ends(ys).join("-")}: ${[...found].slice(0, 20).join(", ")}`;
+    },
+    pictures.map((picture) => picture.toString("base64")),
+  );
+}
+
 // Sizes, fonts and hidden parts change while the code is open. Whatever
 // belongs to a place in it stays there, and pointing still finds its text.
 export async function textAndParts(page, { dir, git, agent, cli, copied }) {
@@ -259,6 +301,19 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     document.adoptedStyleSheets.push(sheet);
   });
   await point(page, "été", "tally");
+  // The card waits for its delay, and the rows above the listed ones come in a
+  // second answer. Either would look like a part that changed.
+  await page.locator(".signature[data-declaration]").waitFor();
+  await page.waitForFunction(
+    (pane) => {
+      const { left, top, bottom } = pane.getBoundingClientRect();
+      return [top + 2, bottom - 2].every((y) =>
+        document.elementFromPoint(left + 9, y)?.closest(".row"),
+      );
+    },
+    await code.elementHandle(),
+  );
+  await frames();
   const canvas = page.locator(".canvas");
   const whole = await canvas.screenshot();
   for (const part of parts) {
@@ -266,7 +321,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     assert.ok(!whole.equals(await canvas.screenshot()), `${part} is still drawn`);
   }
   await wear({});
-  assert.ok(whole.equals(await canvas.screenshot()), "a part did not come back");
+  const again = await canvas.screenshot();
+  if (!whole.equals(again))
+    assert.fail(`a part did not come back: ${await difference(canvas, whole, again)}`);
 
   // Without anything beside the code, keys and the mouse still choose lines
   // to comment on, and the marks of the comments stay clear of the code.
