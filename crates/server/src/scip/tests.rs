@@ -1356,6 +1356,34 @@ fn git_at(root: &Path) -> impl Fn(&[&str]) {
     }
 }
 
+#[tokio::test]
+async fn shallow_attachment_explains_the_worktree_alternative() -> Result<()> {
+    let f = Fixture::new(&[("a.rs", "fn add() {}")]);
+    let root = f.dir.path().canonicalize()?.join("source");
+    let git = git_at(&root);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "start"]);
+    fs::copy(root.join(".git/refs/heads/main"), root.join(".git/shallow"))?;
+    let docs = [doc("a.rs", vec![record("local 1", true, &[0, 3, 6])])];
+    let index = f.write_index(&docs, None, &[])?;
+    let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
+    let attach = |at: &str| {
+        api.change_index(
+            root.to_str().unwrap().into(),
+            at.into(),
+            Some(index.clone()),
+            None,
+        )
+    };
+    let message = attach("HEAD").await.unwrap_err().to_string();
+    for part in ["shallow", "WORKTREE", "full history"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert_eq!(attach("WORKTREE").await?["documents"], 1);
+    Ok(())
+}
+
 #[test]
 fn changing_the_checkout_rejects_even_an_identical_tree() {
     let f = Fixture::new(&[("a.rs", "fn a() {}")]);

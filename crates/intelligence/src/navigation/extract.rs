@@ -373,6 +373,7 @@ impl Grammar {
             js_derived: HashSet::new(),
             java_derived: vec![],
             java_cases: vec![],
+            java_excluded: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
@@ -531,7 +532,43 @@ impl Grammar {
                     .into_iter()
                     .map(|t| intern(&mut pool, t))
                     .collect();
-                out.java_derived.push((range(node), supertypes));
+                let body =
+                    (node.named_children(&mut node.walk())).find(|c| c.kind().ends_with("body"));
+                let body = body.map_or(node.end_byte(), |b| b.start_byte()) as u32;
+                out.java_derived.push((range(node), body, supertypes));
+            }
+            // Member-type precedence models only simple names in the bodies
+            // of ordinary top-level or member classes, interfaces and enums.
+            // Exclude a whole unsupported scope, including its header and any
+            // declarations that would otherwise look like outer members.
+            if self == Grammar::Java
+                && match kind {
+                    "record_declaration"
+                    | "annotation_type_declaration"
+                    | "permits"
+                    | "scoped_type_identifier" => true,
+                    "class_declaration" | "enum_declaration" | "interface_declaration" => {
+                        !matches!(
+                            node.parent().map(|p| p.kind()),
+                            Some(
+                                "program"
+                                    | "class_body"
+                                    | "interface_body"
+                                    | "enum_body_declarations"
+                            )
+                        )
+                    }
+                    "class_body" => matches!(
+                        node.parent().map(|p| p.kind()),
+                        Some("object_creation_expression" | "enum_constant")
+                    ),
+                    "object_creation_expression" => {
+                        node.child(0).is_some_and(|c| c.kind() != "new")
+                    }
+                    _ => false,
+                }
+            {
+                out.java_excluded.push(range(node));
             }
             if self == Grammar::Java && node.kind() == "switch_label" {
                 let mut cursor = node.walk();
@@ -2179,7 +2216,7 @@ fn simple(s: &str) -> &str {
 /// type an anonymous class extends. None for any other node.
 fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
     let k = node.kind();
-    let types = if k == "object_creation_expression" {
+    let types = if matches!(k, "object_creation_expression" | "enum_constant") {
         node.named_children(&mut node.walk())
             .find(|c| c.kind() == "class_body")?;
         node.child_by_field_name("type").into_iter().collect()
@@ -2199,9 +2236,6 @@ fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
                     types.push(t);
                 }
             }
-        }
-        if types.is_empty() {
-            return None;
         }
         types
     } else {

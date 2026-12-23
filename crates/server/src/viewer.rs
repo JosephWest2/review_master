@@ -88,7 +88,13 @@ enum IndexTarget {
 impl IndexTarget {
     fn read(self, reader: &Reader) -> Result<rvw_git::Snapshot> {
         match self {
-            Self::Named(at) => reader.snapshot(&at).map_err(read_error),
+            Self::Named(at) => reader.snapshot(&at).map_err(|error| {
+                if error.is::<rvw_git::ShallowRepository>() {
+                    invalid("This shallow repository has incomplete local history. Use WORKTREE for the matching working tree, or fetch the full history and retry the commit.")
+                } else {
+                    read_error(error)
+                }
+            }),
             Self::Saved(revision, side) => {
                 let (head, base) = reader.saved(&revision).map_err(read_error)?;
                 match side {
@@ -132,6 +138,7 @@ impl Api {
             let indexes = api.snapshot_indexes(&scope, &snapshot, false);
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
+                "reused":api.builds.reused(&scope)?,
                 "commit":snapshot.commit(), "tree":snapshot.tree()
             }))
         })
@@ -200,6 +207,7 @@ impl Api {
         let code = self.code.clone();
         let directory = self.directory.clone();
         let settings = self.settings();
+        let builds = self.builds.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
@@ -218,6 +226,7 @@ impl Api {
             if let Ok(value) = &result
                 && value["removed"] != false
             {
+                builds.clear_reuse(&scope, language.or_else(|| value["language"].as_str()));
                 viewer.background.invalidate(&scope);
                 viewer.index_changed(&scope);
             }

@@ -62,6 +62,7 @@ impl File {
                 .as_ref()
                 .and_then(|doc| doc.lines.as_deref()),
             container: d.owner.as_deref(),
+            skipped: false,
             changed: self.changed,
         }
     }
@@ -80,6 +81,7 @@ impl File {
             documentation: None,
             documentation_lines: None,
             container: None,
+            skipped: false,
             changed: self.changed,
         }
     }
@@ -350,11 +352,19 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
-        expand: Expansion<'a, '_>,
+        mut expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         use Grammar::*;
         if blank(f, n) {
             return Answer::None;
+        }
+        // In Java a member type in scope comes before imports and the package.
+        if f.symbols.grammar == Java
+            && n.role == Role::Type
+            && n.receiver.is_none()
+            && let Some(hits) = self.java_member_type(f, n, &mut expand)
+        {
+            return answer(hits, Badge::Scoped);
         }
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -1129,7 +1139,7 @@ impl Index {
             };
         }
         let page = match expand {
-            Expansion::Names => return Answer::NameOnly,
+            Expansion::Names | Expansion::Batch(_) => return Answer::NameOnly,
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
@@ -1327,6 +1337,7 @@ impl Index {
                     documentation: None,
                     documentation_lines: None,
                     container: None,
+                    skipped: false,
                     changed,
                 });
             }

@@ -189,6 +189,35 @@ fn cpp() {
     )
 }
 #[test]
+fn java_member_lookup_reuses_only_the_same_file_class_and_name() {
+    let mut index = Index::default();
+    let source = "package p; class Outer { class C {} class D {}
+        C first; D second; <C> void f(C local) {}
+        class Inner { class C {} C nested; } C again; }";
+    for path in ["One.java", "Two.java"] {
+        add(
+            &mut index,
+            path,
+            &source.replace("Outer", &path[..3]),
+            false,
+        );
+    }
+    let mut page = Candidates::default();
+    for path in ["One.java", "Two.java"] {
+        for (id, link) in index.identifiers(path, 0).zip(index.links(path)) {
+            let s = id.span();
+            let answer = index.lookup(path, s.line, s.columns[0]);
+            if let Answer::Jump { target, .. } = answer {
+                for candidate in [link.answer, id.preload(&mut page).answer] {
+                    assert!(matches!(candidate, Answer::Jump { target: t, .. }
+                        if t.path == target.path && t.span == target.span));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn java() {
     check(
         "A.java",
