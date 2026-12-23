@@ -9,6 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
@@ -460,13 +461,11 @@ export function Explorer(props: {
   return (
     <section class="files">
       <div class="cap">
-        <button
-          type="button"
-          aria-expanded={expanded()}
-          onClick={() => setExpanded(!expanded())}
-        >
-          Files
-        </button>
+        <Heading
+          title="Files"
+          expanded={expanded()}
+          toggle={() => setExpanded(!expanded())}
+        />
         <button
           type="button"
           class="filter"

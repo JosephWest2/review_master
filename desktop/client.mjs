@@ -273,7 +273,9 @@ export async function reviewSettings(page) {
   assert.deepEqual(
     await page
       .locator(".reading .cap button")
-      .evaluateAll((buttons) => buttons.map((b) => b.ariaLabel ?? b.textContent)),
+      .evaluateAll((buttons) =>
+        buttons.map((b) => b.ariaLabel ?? b.querySelector(".cut").textContent),
+      ),
     ["Reading list", "Hide read items", "Add item"],
   );
   const check = async () => {
@@ -1688,6 +1690,42 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await check("price.ts", 1, "WORKTREE");
 }
 
+// Each heading's bar collapses its section, up to the buttons at its right end.
+async function panelHeadings(page, filter, include) {
+  const arrows = [];
+  for (const [section, content] of [
+    [".reading", ".items"],
+    [".files", ".tree"],
+  ]) {
+    const bar = page.locator(`${section} .cap`);
+    const heading = bar.locator(".heading");
+    const body = page.locator(content);
+    const arrow = () => heading.locator("path").getAttribute("d");
+    const [outer, box, next] = await Promise.all(
+      [bar, heading, bar.locator(".heading + button")].map((part) => part.boundingBox()),
+    );
+    assert.ok(Math.abs(box.x - outer.x) < 1 && Math.abs(box.height - outer.height) < 1);
+    assert.ok(Math.abs(box.x + box.width - next.x) < 1);
+    const open = await arrow();
+    await heading.click({ position: { x: box.width - 3, y: box.height - 3 } });
+    await body.waitFor({ state: "hidden" });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    const closed = await arrow();
+    await heading.press("Enter");
+    await body.waitFor();
+    assert.equal(await heading.getAttribute("aria-expanded"), "true");
+    assert.equal(await arrow(), open);
+    arrows.push([open, closed]);
+  }
+  assert.ok(!(await include.isVisible()));
+  assert.deepEqual(arrows[0], arrows[1]);
+  assert.notEqual(...arrows[0]);
+  await filter.click({ position: { x: 3, y: 20 } });
+  await include.waitFor();
+  assert.ok(await page.locator(".tree").isVisible());
+  await filter.click();
+}
+
 export async function filesPanel(page, repo, agent) {
   const folder = "main/java/org/messaging";
   const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
@@ -1756,9 +1794,8 @@ export async function filesPanel(page, repo, agent) {
     });
   }
   const button = page.locator(".cap .filter");
-  const box = await button.boundingBox();
-  assert.ok(box.width >= 80 && box.height >= 30);
   const include = page.getByLabel("Include", { exact: true });
+  await panelHeadings(page, button, include);
   await button.click();
   await include.fill("Queue");
   await button.click();

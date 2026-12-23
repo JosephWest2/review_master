@@ -384,15 +384,48 @@ main {
   text-transform: uppercase;
   font-size: 0.8rem;
 }
-.cap button {
+.cap :where(button) {
   padding: 0.17rem;
 }
 .cap > :first-child {
   padding-left: 0;
 }
+/* The heading fills its bar up to the buttons at the right end. */
+.cap:where(:has(> .heading)) {
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+.heading ~ :where(button) {
+  border-radius: 0;
+  padding: 0 0.2rem;
+}
+.cap > .heading {
+  border-radius: 0;
+  flex: 1;
+  justify-content: start;
+  /* Line the arrow up with the arrow on the tree's first row. */
+  padding: 0 0.45rem 0 0.8rem;
+  font-size: inherit;
+}
+.filter {
+  padding-left: 0.65rem;
+}
+.heading ~ :where(:last-child) {
+  /* End where the counts in the tree end. */
+  padding-right: 1rem;
+}
+.heading > svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
 .progress {
-  margin-left: auto;
-  margin-right: 0.15rem;
+  /* In a narrow panel, wrap before the heading is cut. */
+  flex: 1 1 min-content;
+  white-space: normal;
+  text-align: right;
+  letter-spacing: normal;
+  text-transform: none;
 }
 .items,
 .tree {
@@ -456,13 +489,6 @@ main {
   justify-content: space-between;
   border-radius: 0;
   font-size: 0.9rem;
-}
-.cap .filter {
-  border: 1px solid var(--line);
-  min-height: 2.5rem;
-  min-width: 7rem;
-  font-size: 0.95rem;
-  padding: 0.35rem 0.75rem;
 }
 .filter b,
 .count {
