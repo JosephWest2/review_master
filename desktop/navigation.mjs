@@ -3715,7 +3715,7 @@ async function fixedLists(page, review) {
   await press("w");
   await panels.locator(".results button").first().waitFor();
   await frames(page);
-  const [shown, room] = [await panels.boundingBox(), await excerpt.boundingBox()];
+  const [shown, room] = [await panels.boundingBox(), await page.locator(".peek").boundingBox()];
   assert.ok(shown.y + shown.height <= room.y + room.height, JSON.stringify({ shown, room }));
   for (let i = 0; i < 2; i++) await press("Escape");
 }
