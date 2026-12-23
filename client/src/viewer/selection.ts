@@ -233,6 +233,7 @@ export async function reference(
     rows = new Rows({
       ...rows.input,
       path,
+      layout: "unified",
       changes_only: false,
       lines: undefined,
       base_lines: undefined,

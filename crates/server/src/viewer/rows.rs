@@ -37,6 +37,10 @@ pub(super) struct Request {
     base_lines: Vec<[usize; 2]>,
     #[serde(default)]
     marks: bool,
+    // Runs of removed lines to show in the new-only layout. Each is named
+    // by the new line before it, or 0 at the start of the file.
+    #[serde(default)]
+    expanded: Vec<usize>,
     offset: Option<usize>,
     limit: Option<usize>,
 }
@@ -302,26 +306,48 @@ impl Cache {
             let mut flags = keep.into_iter();
             layout.retain(|_| flags.next().unwrap());
         }
-        // Keep the split pairs for word marks. Count unpaired deletions at
-        // the boundary between surviving rows, before slicing out a page.
+        // Keep the split pairs for word marks. Count each run of unpaired
+        // deletions on the row below it, before slicing out a page. A run
+        // at the end of the file is counted on the last new line instead.
         let new_only = matches!(req.layout, Layout::New) && file.comparison;
-        let mut removed = HashMap::new();
+        let mut removed_before = HashMap::new();
+        let mut removed_after = None;
+        let mut shown = Vec::new();
         if new_only {
-            let mut boundary = 0;
+            let (mut kept, mut line, mut run) = (0, 0, 0);
+            let mut last = None;
             layout.retain(|row| {
-                if row.right.is_some() {
-                    boundary += 1;
-                    true
-                } else {
-                    *removed.entry(boundary).or_insert(0usize) += 1;
-                    false
+                if let Some(head) = row.right.and_then(|v| v.head) {
+                    if run > 0 && !req.expanded.contains(&line) {
+                        removed_before.insert(kept, run);
+                    }
+                    (line, run, last) = (head, 0, Some(kept));
+                    kept += 1;
+                    return true;
                 }
+                run += 1;
+                let open = req.expanded.contains(&line);
+                if open {
+                    // The count stays where it was, now on the first line
+                    // of the open run.
+                    removed_before.insert(kept + 1 - run, run);
+                    mark(&mut shown, row.left.and_then(|v| v.base).unwrap());
+                    kept += 1;
+                }
+                open
             });
+            if run > 0
+                && let Some(row) = last
+            {
+                removed_before.remove(&(row + 1));
+                removed_after = Some((row, run));
+            }
         }
         let total = layout.len();
         let selected = |r: &SplitRow| {
             (
-                !new_only && r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
+                !(new_only && r.right.is_some())
+                    && r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
                 r.right.and_then(|v| v.head).is_some_and(|n| after[n]),
             )
         };
@@ -338,18 +364,18 @@ impl Cache {
             let mut marks = Marks::default();
             for (i, row) in layout.iter().enumerate() {
                 let (a, b) = selected(row);
-                if let Some(v) = row.left.filter(|_| !new_only) {
+                // New only shows old lines in open runs.
+                if let Some(v) = row.left.filter(|_| !new_only || row.right.is_none()) {
                     marks.columns.base = marks.columns.base.max(columns(&v.text));
                 }
                 if let Some(v) = row.right {
                     marks.columns.head = marks.columns.head.max(columns(&v.text));
                 }
-                let mut count = removed.get(&i).copied().unwrap_or(0);
-                if i + 1 == total {
-                    count += removed.get(&total).copied().unwrap_or(0);
-                }
+                let count = removed_before.get(&i).copied().unwrap_or(0)
+                    + removed_after.map_or(0, |(row, run)| if row == i { run } else { 0 });
                 if count > 0 {
-                    let sign = format!("{}−{count}", if changed(row) { "+" } else { "" });
+                    let added = row.right.is_some() && changed(row);
+                    let sign = format!("{}−{count}", if added { "+" } else { "" });
                     marks.sign = marks.sign.max(sign.chars().count());
                 }
                 if a {
@@ -359,8 +385,8 @@ impl Cache {
                     mark(&mut marks.head, i);
                 }
                 if changed(row)
-                    || removed.contains_key(&i)
-                    || (i + 1 == total && removed.contains_key(&total))
+                    || removed_before.contains_key(&i)
+                    || removed_after.is_some_and(|(row, _)| row == i)
                 {
                     mark(&mut marks.changes, i);
                 }
@@ -383,18 +409,21 @@ impl Cache {
             if let Some(line) = r.right.and_then(|v| v.head) {
                 last_head = line;
             }
-            let left = if new_only { None } else { r.left };
+            let left = if new_only && r.right.is_some() {
+                None
+            } else {
+                r.left
+            };
             bytes += left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
             rows.push(DisplayRow {
                 changed: changed(r),
                 head_anchor: (r.right.is_none() && head.lines > 0)
                     .then_some((last_head + 1).min(head.lines)),
-                removed_before: removed.get(&i).copied(),
-                removed_after: if i + 1 == total {
-                    removed.get(&total).copied()
-                } else {
-                    None
-                },
+                run: (new_only && r.right.is_none()).then_some(last_head),
+                removed_before: removed_before.get(&i).copied(),
+                removed_after: removed_after
+                    .filter(|(row, _)| *row == i)
+                    .map(|(_, count)| count),
                 base: left.map(|v| base.cell(v, v.base.unwrap(), a)),
                 head: r.right.map(|v| head.cell(v, v.head.unwrap(), b)),
             });
@@ -421,6 +450,7 @@ impl Cache {
             next: (next < total).then_some(next),
             rows,
             marks,
+            removed: shown,
         })?;
         Ok((
             bytes,
@@ -581,6 +611,9 @@ struct DisplayRow<'a> {
     changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_anchor: Option<usize>,
+    // The open run a removed line belongs to, named as in the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     removed_before: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -605,6 +638,9 @@ struct Page<'a> {
     rows: Vec<DisplayRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     marks: Option<Marks>,
+    // Old line numbers of the open runs in the new-only layout.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<[usize; 2]>,
 }
 
 #[cfg(test)]

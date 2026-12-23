@@ -390,8 +390,20 @@ export function searchTools(
   // The query is a name `f` picked up, not text typed or selected.
   const [named, setNamed] = createSignal(false);
   const [regex, setRegex] = createSignal(false);
-  const [hits, setHits] = createSignal<Hit[]>([]);
-  const [index, setIndex] = createSignal(-1);
+  const [found, setFound] = createSignal<Hit[]>([]);
+  // New only finds old text just in the removed lines that are open.
+  const hits = createMemo(() => {
+    if (!compared() || !newOnly()) return found();
+    const removed = viewer()?.rows.page?.removed ?? [];
+    return found().filter(
+      ({ side, line }) =>
+        side === "head" ||
+        removed.some(([first, last]) => first <= line && line <= last),
+    );
+  });
+  // Opening or folding lines keeps the current match.
+  const [match, setMatch] = createSignal<Hit>();
+  const index = createMemo(() => hits().indexOf(match() as Hit));
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
   let version = 0;
@@ -496,7 +508,7 @@ export function searchTools(
         hit.start < at.column &&
         at.column <= hit.end,
     );
-    if (i >= 0) setIndex(i);
+    if (i >= 0) setMatch(hits()[i]);
   }
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
@@ -603,8 +615,8 @@ export function searchTools(
       n = hits().length;
     if (!v || !n) return;
     const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
-    setIndex(i);
     const hit = hits()[i];
+    setMatch(hit);
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
@@ -622,8 +634,8 @@ export function searchTools(
     const kind = mode(),
       value = text();
     version++;
-    setHits([]);
-    setIndex(-1);
+    setFound([]);
+    setMatch();
     setStatus("");
     pendingStep = 0;
     results = undefined;
@@ -631,7 +643,6 @@ export function searchTools(
     const local = kind === "file";
     if (!local) refresh();
     const at = snapshot();
-    const headOnly = local && compared() && newOnly();
     const input = {
       ...at,
       text: value,
@@ -676,11 +687,7 @@ export function searchTools(
           const message = await search<Hit>(input, stop.signal, (batch) => {
             if (id !== version) return;
             if (local) {
-              found.push(
-                ...(headOnly
-                  ? batch.filter((hit) => hit.side === "head")
-                  : batch),
-              );
+              found.push(...batch);
               return;
             }
             const entries = batch.map((hit) => ({
@@ -696,7 +703,7 @@ export function searchTools(
           });
           if (id !== version) return;
           if (local) {
-            setHits(found);
+            setFound(found);
             pick();
           } else
             update({

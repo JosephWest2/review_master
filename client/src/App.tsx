@@ -53,11 +53,17 @@ import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
 import { readNotes } from "./Markdown";
-import { itemPlace, link, type Place, remember } from "./navigation";
+import {
+  itemPlace,
+  link,
+  type Place,
+  type Position,
+  remember,
+} from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
-import { type FileInfo, query } from "./viewer/rows";
+import { type FileInfo, query, type Rows } from "./viewer/rows";
 import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
@@ -252,9 +258,21 @@ export function App() {
           : ("unified" as const),
     changes_only: compared() && changes(),
   });
+  // The runs of removed lines open in New only. They stay open in any
+  // layout, and fold with another file or comparison.
+  const fileKey = createMemo(() =>
+    JSON.stringify([snapshot(), place()?.target?.path]),
+  );
+  const opened = createMemo(on(fileKey, () => createSignal<number[]>([])));
   const input = createMemo(() => {
     const target = place()?.target;
-    if (target) return query(snapshot(), target, layout(), !place()?.item);
+    if (!target) return;
+    const shown = layout();
+    const runs = opened()[0]();
+    return {
+      ...query(snapshot(), target, shown, !place()?.item),
+      expanded: shown.layout === "new" && runs.length ? runs : undefined,
+    };
   });
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
@@ -571,17 +589,68 @@ export function App() {
       setNewOnly(value);
     });
   }
-  function preserve(action: () => void) {
+  function preserve(
+    action: () => void,
+    focused = document.activeElement?.classList.contains("code") ?? false,
+    position?: Position,
+  ) {
     const here = place();
     if (!here) return;
-    const focused = document.activeElement?.classList.contains("code") ?? false;
     batch(() => {
       action();
       focusNext = focused;
       const next = state(here);
+      if (position) next.position = position;
       setPlace(next);
       remember(next, true);
     });
+  }
+  // Open the runs, or fold them if they are all open. A click made before
+  // the last one is answered adds to it, and one answer then shows both.
+  let expanding:
+    | { file: ReturnType<typeof opened>; runs: number[] }
+    | undefined;
+  async function expandRemoved(
+    keys: number[],
+    place?: (next: Rows) => Promise<Position | undefined>,
+  ) {
+    const from = input();
+    if (!from) return;
+    const file = opened();
+    const [runs, setRuns] = file;
+    const before = expanding?.file === file ? expanding.runs : runs();
+    const others = before.filter((n) => !keys.includes(n));
+    const open = keys.some((n) => !before.includes(n));
+    const mine = { file, runs: open ? [...others, ...keys] : others };
+    expanding = mine;
+    const current = () => expanding === mine && opened() === file;
+    try {
+      const next = openRows({
+        ...from,
+        expanded: mine.runs.length ? mine.runs : undefined,
+      });
+      await next.ready;
+      const position = await place?.(next);
+      if (!current()) return;
+      // Another layout can have replaced the code the place was taken from.
+      if (input() === from) preserve(() => setRuns(mine.runs), true, position);
+      else preserve(() => setRuns(mine.runs));
+    } catch (e) {
+      if (current()) fail(e);
+    } finally {
+      if (expanding === mine) expanding = undefined;
+    }
+  }
+  // Whether newly opened content takes the keyboard.
+  function takeFocus() {
+    const take =
+      focusNext &&
+      !comments.visible() &&
+      !panel() &&
+      !launcher() &&
+      !document.activeElement?.matches("input,textarea");
+    if (take) focusNext = false;
+    return take;
   }
   function comparison(base_revision?: number | null) {
     const { review_id, revision } = snapshot();
@@ -1982,17 +2051,7 @@ export function App() {
                     // same file must leave an already open Feedback menu alone.
                     if (!v) comments.close(false);
                     setViewer(v);
-                    if (
-                      v &&
-                      focusNext &&
-                      !comments.visible() &&
-                      !panel() &&
-                      !launcher() &&
-                      !document.activeElement?.matches("input,textarea")
-                    ) {
-                      v.focus();
-                      focusNext = false;
-                    }
+                    if (v && takeFocus()) v.focus();
                   }}
                   report={(text, side, attached) => {
                     setStatus(text);
@@ -2000,6 +2059,8 @@ export function App() {
                     setIndexed(attached);
                   }}
                   display={setDisplay}
+                  expand={expandRemoved}
+                  takeFocus={takeFocus}
                   fail={fail}
                   ready={() => {
                     setReady(true);
