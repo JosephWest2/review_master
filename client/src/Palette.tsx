@@ -40,14 +40,14 @@ export function Palette(props: { commands: Command[]; close: () => void }) {
       </For>
       <p class="hint">
         Use arrows, Page Up, Page Down, Home and End to read. Hold Shift to
-        select lines. Drag to select text or Alt-double-click a word. Ctrl or
-        Cmd + C copies the selection. Click a name or press g to follow it,
-        right-click or press w to find uses, and middle-click or press f to
-        search this file. Ctrl-click (Cmd-click on macOS) also follows a name.
-        Use v to peek. After a jump, arrows move by line or name. Press c to
-        comment, or p to push code to a listening agent. Press t for Feedback.
-        In a comment, Enter starts a line, Ctrl or Cmd + Enter posts and Escape
-        keeps a draft.
+        select lines. Click a name to select it, including in Peek. Hover for
+        documentation. Click away or press Esc to clear. Drag to select text or
+        double-click a word. Ctrl or Cmd + C copies. Press g to follow, v to
+        peek, w for uses or f to search this file. Ctrl-click (Cmd-click on
+        macOS) follows directly. Alt+Left goes back. After a jump, arrows move
+        by line or name. Press c to comment, or p to push code to a listening
+        agent. Press t for Feedback. In a comment, Enter starts a line, Ctrl or
+        Cmd + Enter posts and Escape keeps a draft.
       </p>
     </Overlay>
   );

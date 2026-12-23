@@ -16,6 +16,7 @@ export interface Selection {
   anchor: Point;
   focus: Point;
   whole: boolean;
+  clicked?: boolean;
   // A unified keyboard selection can start on a row still in flight.
   pendingSide?: Promise<Side>;
 }

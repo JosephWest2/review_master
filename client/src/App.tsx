@@ -47,7 +47,6 @@ import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
-import { loadMouse, mouseKeys } from "./viewer/mouse";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -306,8 +305,6 @@ export function App() {
       event.by.startsWith("browser:")
     )
       return;
-    if (event.changes?.some((c) => mouseKeys.includes(c.key)))
-      loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.some((c) => follow.keys.includes(c.key)))
       follow.limits().catch(fail);
@@ -1438,7 +1435,6 @@ export function App() {
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
-    loadMouse().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -1934,11 +1930,7 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={(action) =>
-                    action === "search"
-                      ? search.findName()
-                      : follow.follow(action)
-                  }
+                  follow={() => follow.follow()}
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                   landed={() => {

@@ -39,7 +39,6 @@ import {
   peekNames,
   pinnedLists,
   point,
-  primaryPaste,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
@@ -650,7 +649,6 @@ async function installed(t, phase) {
     assert.deepEqual(failures, []);
     return;
   }
-  if (process.env.RVW_TEST_XVFB === "1") await primaryPaste(page, app);
   await followNames(page);
   phase("desktop SCIP navigation");
   await attachedNavigation(page, code, cli, root);

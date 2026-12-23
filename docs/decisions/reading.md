@@ -28,7 +28,9 @@ data to maintain, and an attached precise index answers these.
 ## D15: Pointing, not a cursor
 
 **Decision.** The mouse pointer names the target, and there is no text cursor. A selection
-overrides the pointer, and single keys act on the target. After a jump, the arrow keys move the
+overrides the pointer, and single keys act on the target. Clicking a name selects its text,
+including in Peek. Hovering elsewhere shows documentation without changing that choice.
+Click away or press Esc to return to pointing. After a jump, the arrow keys move the
 target, so the viewer can be used without a mouse.
 
 **Status.** Accepted 2026-12-19. Built except the symbols list.

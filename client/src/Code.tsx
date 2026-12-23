@@ -10,7 +10,6 @@ import { Divider, splitWidth } from "./Divider";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
-import type { NameAction } from "./viewer/mouse";
 import { renderCode } from "./viewer/render";
 import {
   type FileInfo,
@@ -122,7 +121,7 @@ export function Code(props: {
   fail: (error: unknown) => void;
   ready: () => void;
   landed: () => void;
-  follow: (action: NameAction) => void;
+  follow: () => void;
   moved: () => void;
   beginJump: () => () => void;
 }) {
