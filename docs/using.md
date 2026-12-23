@@ -133,13 +133,16 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **Open in editor** (`o`) opens the file from the working tree at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.
-  To jump to the line under the pointer or the active line, set an editor command, for example
+  To jump to the line under the pointer or the active line, pick one of the editors found on
+  this computer in *Settings → Reading → Editor command*, or type a command there. The same
+  setting from a terminal is
   `rvw config set 'editor.command=["code","--goto","{path}:{line}"]'`. Each argument is literal
   except for those two substitutions. In rendered Markdown the line is the start of the last
   pointed block still visible, otherwise the first item or row starting in view. A paragraph
   or code fence that fills the screen uses its first source line. The line defaults to 1
   and the path is appended if omitted.
-  `rvw config unset editor.command` restores the system opener.
+  `rvw config unset editor.command` restores the system opener. A command that cannot start, or
+  fails within five seconds, shows a message.
 - Amber bars to the left of the line numbers mark reading list ranges. The scroll bar shows
   each range from first line to last on the left, changes in green on the right, and marks for
   comments and annotations. Click an amber range to jump to its first line, or drag to scroll.

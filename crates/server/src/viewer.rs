@@ -285,7 +285,7 @@ impl Api {
                 let _permit = permit;
                 let request: editor::Request = decode(input)?;
                 let path = viewer.cache.file_path(&reader, &revision, &request.path)?;
-                return editor::handle(&scope, &path, request.line, command).map(reply);
+                return editor::handle(&scope, &path, request.line, command);
             }
             if document {
                 let _permit = permit;
@@ -324,14 +324,7 @@ impl Api {
                     .await
                     .map_err(std::io::Error::other)?
                 });
-                Ok((
-                    [
-                        ("content-type", "application/x-ndjson"),
-                        ("cache-control", "no-store"),
-                    ],
-                    Body::from_stream(first.chain(tail)),
-                )
-                    .into_response())
+                Ok(records(first.chain(tail)))
             }
         })
         .await
@@ -346,6 +339,19 @@ fn reply(bytes: Vec<u8>) -> Response {
             ("cache-control", "no-store"),
         ],
         bytes,
+    )
+        .into_response()
+}
+
+fn records(
+    lines: impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static,
+) -> Response {
+    (
+        [
+            ("content-type", "application/x-ndjson"),
+            ("cache-control", "no-store"),
+        ],
+        Body::from_stream(lines),
     )
         .into_response()
 }

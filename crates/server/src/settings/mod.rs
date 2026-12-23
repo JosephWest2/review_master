@@ -58,8 +58,7 @@ impl Snapshot {
         self.view().number(key)
     }
     pub(crate) fn editor(&self) -> Vec<String> {
-        serde_json::from_value(self.view().value("editor.command"))
-            .expect("validated editor command")
+        serde_json::from_value(self.view().value(EDITOR)).expect("validated editor command")
     }
     pub fn text(&self, key: &str) -> String {
         self.view().value(key).as_str().unwrap_or_default().into()
@@ -1028,6 +1027,9 @@ impl Manager {
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);
+                    }
+                    if key == EDITOR {
+                        row["suggestions"] = json!(crate::editors::suggestions());
                     }
                     if scope.is_empty() {
                         row["revision"] = json!(snapshot.revision(key));

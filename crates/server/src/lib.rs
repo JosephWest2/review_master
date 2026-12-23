@@ -3,6 +3,7 @@
 mod api;
 mod desktop;
 mod dispatch;
+mod editors;
 mod indexing;
 pub mod operations;
 mod scip;
