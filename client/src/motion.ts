@@ -80,9 +80,10 @@ export function fadeOut(el: HTMLElement) {
     });
     parent.append(el);
     for (const [part, top] of scrolled) part.scrollTop = top;
-    Promise.allSettled(el.getAnimations().map((a) => a.finished)).then(() =>
-      el.remove(),
-    );
+    // A person's stylesheet can animate it without end, so it has 300 ms.
+    const ends = el.getAnimations().map((a) => a.finished);
+    const limit = el.animate(null, 300).finished;
+    Promise.race([Promise.allSettled(ends), limit]).then(() => el.remove());
   });
 }
 

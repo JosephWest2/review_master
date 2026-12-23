@@ -33,15 +33,19 @@
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
   --bar-height: 3.1rem;
-  /* How long a colour takes, how long and how far a thing moves. Zero until
-     motion.ts says otherwise. */
-  --ease: 0s;
+  /* How long a colour takes, how long and how far a thing moves. */
+  --ease: 120ms;
   --move: 0s;
   --shift: 0px;
   --curve: cubic-bezier(0.2, 0, 0, 1);
 }
-:root:is([data-motion="Full"], [data-motion="Reduced"]) {
-  --ease: 120ms;
+/* None, and until motion.ts sets a level. A person's stylesheet cannot change
+   these two back. */
+:root:not([data-motion="Full"], [data-motion="Reduced"]) {
+  /* biome-ignore-start lint/complexity/noImportantStyles: see above. */
+  --ease: 0s !important;
+  --move: 0s !important;
+  /* biome-ignore-end lint/complexity/noImportantStyles: see above. */
 }
 :root[data-motion="Full"] {
   --move: 180ms;
@@ -1514,8 +1518,7 @@ dialog::backdrop {
   animation: surface var(--ease);
 }
 .leaving {
-  /* biome-ignore lint/complexity/noImportantStyles: the element goes when this ends, whatever a person's stylesheet animates. */
-  animation: leave var(--ease) var(--curve) forwards !important;
+  animation: leave var(--ease) var(--curve) forwards;
 }
 :where(dialog.leaving) {
   display: block;

@@ -248,14 +248,14 @@ async function movement(page) {
 
   // An endless animation of the person's own does not keep a closed window.
   await restyle(
-    `:root { --ink: blue; } @keyframes pulse { to { opacity: 0.8; } }
+    `:root { --ink: blue; --ease: 300ms; --move: 300ms; } @keyframes pulse { to { opacity: 0.8; } }
     [data-area="settings"], [data-area="top-bar"] { animation: pulse 1s infinite; }`,
     "blue",
   );
   await page.keyboard.press("Escape");
   await page.locator("dialog.leaving").waitFor({ state: "detached" });
 
-  // None ends what is on its way.
+  // None ends what is on its way, and the stylesheet's durations with it.
   await hold(true);
   await panel.click();
   assert.ok((await moving("aside")).includes("translate"));
@@ -263,6 +263,9 @@ async function movement(page) {
   await level("None");
   assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
   assert.equal(await page.evaluate(() => localStorage.getItem("rvw.motion")), "None");
+  await panel.click();
+  assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
+  await panel.click();
   await hold(false);
   await restyle("", ink);
   await motion(page, "Full");
