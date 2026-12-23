@@ -232,11 +232,11 @@ fn help_shows_how_to_write_an_item() {
     for command in ["submit", "revise", "amend"] {
         let help = success(h.command().args([command, "--help"]).output().unwrap());
         for text in [
-            "note: Markdown",
+            "note: For a reader",
             "lines: ",
             "base_lines: ",
             "in backticks",
-            "what to check",
+            "what could go wrong",
         ] {
             assert!(help.contains(text), "{command}: {text}");
         }
