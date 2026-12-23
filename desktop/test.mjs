@@ -29,7 +29,8 @@ import {
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
 import { exploration } from "./exploration.mjs";
-import { flags, installation, mac } from "./installation.mjs";
+import { flags, installation, mac, motion } from "./installation.mjs";
+import { controlsAndMotion } from "./motion.mjs";
 import {
   bundledReferences,
   clickedNames,
@@ -325,6 +326,7 @@ async function installed(t, phase) {
       return (await owner("get_setting", { setting: "server.port" })).status;
     });
   assert.equal(await owner(page), 200);
+  await motion(page);
   async function titleBar(selector, compact = false) {
     const ready = ({ selector, compact }) => {
       if (compact && Math.abs(innerWidth - 320) > 1) return false;
@@ -1476,6 +1478,8 @@ async function installed(t, phase) {
   await app.close();
   app = null;
   env.RVW_PORT = "0";
+  phase("browser controls and motion");
+  await controlsAndMotion(tab, root, env, rvw);
   phase("client");
   await exerciseClient(tab, rvw, root, env, phase);
 }

@@ -33,6 +33,23 @@
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
   --bar-height: 3.1rem;
+  /* How long a colour takes, how long and how far a thing moves. */
+  --ease: 120ms;
+  --move: 0s;
+  --shift: 0px;
+  --curve: cubic-bezier(0.2, 0, 0, 1);
+}
+/* None, and until motion.ts sets a level. A person's stylesheet cannot change
+   these two back. */
+:root:not([data-motion="Full"], [data-motion="Reduced"]) {
+  /* biome-ignore-start lint/complexity/noImportantStyles: see above. */
+  --ease: 0s !important;
+  --move: 0s !important;
+  /* biome-ignore-end lint/complexity/noImportantStyles: see above. */
+}
+:root[data-motion="Full"] {
+  --move: 180ms;
+  --shift: 0.45rem;
 }
 * {
   box-sizing: border-box;
@@ -70,8 +87,104 @@ select {
   color: inherit;
   min-width: 0;
 }
+/* Everything that takes a click. A control with a look of its own sets the
+   fill it rests on and the fills under the pointer and while it is pressed,
+   not a background, and has the rest from here. */
+:where(button, select, summary, [type="checkbox"], [type="color"], .pressable) {
+  --rest: transparent;
+  --over: var(--hover-here);
+  --down: var(--press-here);
+  background-color: var(--rest);
+  cursor: pointer;
+}
+:is(
+  button,
+  select,
+  summary,
+  [type="checkbox"],
+  [type="color"],
+  .pressable
+):hover:not(:disabled) {
+  background-color: var(--over);
+  &:active {
+    background-color: var(--down);
+  }
+}
+:where(button, select, summary, .pressable):where(:hover:not(:disabled)) {
+  color: var(--strong);
+}
+:is(
+  .btn,
+  select,
+  input,
+  .marker,
+  .current,
+  .chosen,
+  [aria-pressed="true"],
+  [aria-expanded="true"]
+) {
+  --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
+  --down: color-mix(in srgb, var(--ink) 24%, var(--rest));
+}
+/* The hover colour is made for the panel. It hardly shows on a raised card. */
+:root {
+  --hover-here: var(--hover);
+  --press-here: var(--highlight);
+}
+:where(
+  dialog,
+  .summary,
+  .picker,
+  .blurb,
+  .feedbackMenu,
+  .navigationResults,
+  .locations,
+  .messages,
+  .banner,
+  .note,
+  .waiting,
+  .entry:hover
+) {
+  --hover-here: var(--highlight);
+  --press-here: color-mix(in srgb, var(--ink) 18%, var(--highlight));
+}
+.current {
+  --hover-here: color-mix(in srgb, var(--ink) 12%, var(--highlight));
+  --press-here: color-mix(in srgb, var(--ink) 24%, var(--highlight));
+}
+:is(.current, .chosen, [aria-pressed="true"]),
+:is(
+  .btn,
+  .filter,
+  .summaryToggle,
+  .feedbackButton,
+  .indexSource
+)[aria-expanded="true"] {
+  --rest: var(--highlight);
+}
+/* Colours ease, and nothing here lays the page out. */
+:where(
+  button,
+  select,
+  input,
+  textarea,
+  summary,
+  a,
+  .md-link,
+  .pressable,
+  .entry
+) {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease),
+    outline-color var(--ease),
+    box-shadow var(--ease),
+    color var(--ease),
+    opacity var(--ease);
+}
 button {
-  background: transparent;
   border: 0;
   padding: 0.22rem 0.38rem;
   display: inline-flex;
@@ -79,20 +192,20 @@ button {
   justify-content: center;
   gap: 0.35rem;
   border-radius: 0.35rem;
-  cursor: pointer;
   white-space: nowrap;
 }
-button:where(:hover:not(:disabled)),
-.toolbar :is(.selector, select):hover,
-button[aria-pressed="true"],
+/* A row in a list lets go at once, so that a pointer crossing the list leaves
+   no trail of fading rows, and the selected row keeps up with the keyboard. */
+:where(.tree, .items, .results, .feedbackRows, .finder, .choices)
+  :where(button:not(:hover)),
+:where(.marker) {
+  transition: none;
+}
+[aria-pressed="true"],
 .btn[aria-expanded="true"] {
-  background: var(--hover);
   color: var(--strong);
 }
-.toolbar :is(.selector, select):is(:active, :open, [aria-expanded="true"]) {
-  background: var(--highlight);
-}
-button:disabled {
+:is(button, select, input):disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -101,24 +214,64 @@ button:disabled {
   outline-offset: -2px;
 }
 select,
-input:not([type="checkbox"]),
+input,
 textarea {
-  background: var(--paper);
+  --rest: var(--paper);
+  background-color: var(--rest);
   border: 1px solid var(--edge);
   border-radius: 0.4rem;
   padding: 0.38rem 0.65rem;
 }
+:where(select, input, textarea):hover:not(:disabled) {
+  border-color: var(--muted);
+}
 select {
-  cursor: pointer;
   max-width: 13rem;
 }
+select:open {
+  --rest: var(--highlight);
+}
 input[type="checkbox"] {
+  appearance: none;
   margin: 0;
+  padding: 0;
   flex: none;
   width: 1.03rem;
   height: 1.03rem;
+  border-radius: 0.22rem;
+}
+/* The mark grows into the box. */
+input[type="checkbox"]::before {
+  content: "✓";
+  display: block;
+  color: var(--green);
+  font-size: 0.85rem;
+  line-height: 1rem;
+  text-align: center;
+  opacity: 0;
+  scale: 0.4;
+  transition:
+    opacity var(--ease),
+    scale var(--move) var(--curve);
+}
+input[type="checkbox"]:is(:checked, :indeterminate)::before {
+  opacity: 1;
+  scale: 1;
+}
+input[type="checkbox"]:indeterminate::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.12rem;
+  margin: 0.38rem auto;
+  background: var(--green);
+}
+:where(label:has(> [type="checkbox"]:not(:disabled))) {
   cursor: pointer;
-  accent-color: var(--green);
+}
+summary {
+  width: fit-content;
+  padding-inline: 0.35rem;
+  border-radius: 0.35rem;
 }
 input[aria-invalid="true"] {
   border-color: var(--red);
@@ -187,7 +340,7 @@ kbd {
   border: 1px solid var(--line);
 }
 .btn {
-  background: var(--raised);
+  --rest: var(--raised);
   border: 1px solid var(--edge);
   font-size: 0.96rem;
   font-weight: 600;
@@ -199,8 +352,11 @@ kbd {
 /* Controls in a bar fill its height and meet their neighbours, so the hover
    colour covers everything that reacts to the pointer. */
 .bar {
+  display: flex;
   --bar-inset: 0.85rem;
+  --bar-text: 1rem;
   --bar-row: var(--bar-height);
+  align-items: center;
   gap: 0;
   padding: 0;
 }
@@ -212,35 +368,21 @@ kbd {
   padding: 0 var(--bar-inset);
   border-width: 0;
   border-radius: 0;
-  font-size: 1rem;
+  font-size: var(--bar-text);
   gap: 0.45rem;
 }
-.bar :is(button, select):where(:hover:not(:disabled)) {
-  background: var(--hover);
-  color: var(--strong);
-}
-/* The answers' own fill is close to the hover colour, so tint that instead. */
-.bar button:where(.answer, .compact):where(:hover) {
-  background: color-mix(in srgb, var(--ink) 12%, var(--raised));
-}
-/* A toggle that is on rests on its own fill, so that hovering it still shows. */
-:is(.bar, .segment) button[aria-pressed="true"]:where(:not(:hover)) {
-  background: var(--highlight);
-}
-.bar :is(button, select):where(:active:not(:disabled)) {
-  background: var(--highlight);
-}
-.bar svg {
+.top svg,
+.toolbar svg,
+.windowButtons svg {
   width: 1.4rem;
   height: 1.4rem;
 }
 .btn.primary {
-  background: var(--primary);
+  --rest: var(--primary);
+  --over: rgb(from var(--primary) calc(r + 8) calc(g + 18) calc(b + 12));
+  --down: rgb(from var(--primary) calc(r - 8) calc(g - 8) calc(b - 8));
   border-color: rgb(from var(--primary) calc(r + 23) calc(g + 27) calc(b + 23));
   color: var(--primary-ink);
-}
-.btn.primary:hover {
-  background: rgb(from var(--primary) calc(r + 8) calc(g + 18) calc(b + 12));
 }
 .link,
 .brand,
@@ -253,8 +395,10 @@ kbd {
   color: var(--amber);
 }
 .current,
-.current:hover:not(:disabled) {
-  background: var(--highlight);
+.chosen {
+  background-color: var(--highlight);
+}
+.current {
   box-shadow: inset 2px 0 var(--blue);
   color: var(--strong);
 }
@@ -292,26 +436,35 @@ header {
 .settingsButton.warning {
   color: var(--amber);
 }
-.settingsButton:hover {
-  color: var(--strong);
-}
 .panelButton svg {
   width: 1.7rem;
   height: 1.7rem;
 }
-.panelButton[aria-pressed="true"]:not(:hover) {
-  background: transparent;
+.panelButton[aria-pressed="true"] {
+  --rest: transparent;
+  --over: var(--hover-here);
+}
+/* The part of the window that the panel takes fills up as it slides open. */
+.shade {
+  transform-origin: 12.5% 50%;
+  transition:
+    opacity var(--ease),
+    transform var(--move) var(--curve);
+}
+[aria-pressed="false"] .shade {
+  opacity: 0;
+  transform: scaleX(0);
 }
 .brand {
   font-weight: 750;
   font-size: 1rem;
 }
 .brand.btn {
-  background: transparent;
+  --rest: transparent;
+  --over: var(--hover-here);
 }
-.brand.btn:is(:hover, :focus-visible) {
-  background: var(--hover);
-  color: var(--strong);
+.brand.btn:focus-visible {
+  --rest: var(--hover-here);
 }
 .arrivals {
   min-width: 1.25rem;
@@ -339,7 +492,6 @@ header {
   color: var(--muted);
 }
 .summaryToggle[aria-expanded="true"]:where(:not(:hover)) {
-  background: var(--highlight);
   color: var(--blue);
 }
 .summaryToggle:where(:hover, [aria-expanded="true"]) svg {
@@ -404,6 +556,34 @@ header {
   min-height: 0;
   --panel-size: min(var(--panel-width), 65vw);
 }
+/* The page is laid out once. Only the panel moves, over the code. */
+.slides :is(aside, .scrim) {
+  transition:
+    translate var(--move) var(--curve),
+    opacity var(--move),
+    display var(--move) allow-discrete;
+  &[hidden] {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    translate: -100%;
+  }
+  @starting-style {
+    translate: -100%;
+  }
+}
+.slides .scrim {
+  &[hidden] {
+    inset: 0;
+    z-index: 1;
+    opacity: 0;
+    translate: none;
+  }
+  @starting-style {
+    opacity: 0;
+    translate: none;
+  }
+}
 aside {
   width: var(--panel-size);
   flex: none;
@@ -438,10 +618,12 @@ main {
   flex: 1 0 7rem;
 }
 .cap {
-  padding: 0.6rem 0.75rem 0.45rem 1rem;
-  min-height: 2.7rem;
+  --bar-row: 2.7rem;
+  --bar-inset: 0.5rem;
+  --bar-text: inherit;
+  padding-left: 1rem;
+  min-height: var(--bar-row);
   justify-content: space-between;
-  gap: 0.2rem;
   color: var(--muted);
   font-size: 0.83rem;
 }
@@ -452,34 +634,17 @@ main {
   text-transform: uppercase;
   font-size: 0.8rem;
 }
-.cap :where(button) {
-  padding: 0.17rem;
-}
-.cap > :first-child {
-  padding-left: 0;
-}
 /* The heading fills its bar up to the buttons at the right end. */
 .cap:where(:has(> .heading)) {
-  align-items: stretch;
-  gap: 0;
   padding: 0;
 }
-.heading ~ :where(button) {
-  border-radius: 0;
-  padding: 0 0.2rem;
-}
 .cap > .heading {
-  border-radius: 0;
   flex: 1;
   justify-content: start;
   /* Line the arrow up with the arrow on the tree's first row. */
   padding: 0 0.45rem 0 0.8rem;
-  font-size: inherit;
 }
-.filter {
-  padding-left: 0.65rem;
-}
-.heading ~ :where(:last-child) {
+.cap > .heading ~ :last-child {
   /* End where the counts in the tree end. */
   padding-right: 1rem;
 }
@@ -512,16 +677,25 @@ main {
   min-width: max-content;
 }
 .item {
-  gap: 0.6rem;
-  padding: 0 0.83rem 0 1rem;
+  align-items: stretch;
+  gap: 0;
   font-size: 0.96rem;
 }
+.item > button {
+  border-radius: 0;
+}
+.item > :last-child {
+  padding-right: 0.83rem;
+}
+.item > label {
+  padding: 0 0.3rem 0 var(--indent, 1rem);
+}
 .item.grouped {
-  padding-left: 1.85rem;
+  --indent: 1.85rem;
 }
 .itemLink,
 .file {
-  padding: 0.23rem 0;
+  padding: 0.23rem 0.3rem;
   flex: 1;
   justify-content: start;
   text-align: left;
@@ -533,35 +707,12 @@ main {
 .itemLink small {
   font-size: 0.84rem;
 }
-.items input {
-  appearance: none;
-  border: 1px solid var(--edge);
-  border-radius: 0.22rem;
-  background: var(--paper);
-}
-.items input:checked::before {
-  content: "✓";
-  display: block;
-  color: var(--green);
-  font-size: 0.85rem;
-  line-height: 1rem;
-  text-align: center;
-}
-.items input:indeterminate::before {
-  content: "";
-  display: block;
-  width: 0.5rem;
-  height: 0.12rem;
-  margin: 0.38rem auto;
-  background: var(--green);
-}
 .item.read,
 .rangeRow.read {
   color: var(--muted);
 }
 .fold {
-  align-self: stretch;
-  padding: 0 0.2rem;
+  padding: 0 0.4rem;
   font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
 }
@@ -582,7 +733,6 @@ main {
 }
 .rangeRow label {
   padding: 0 0.6rem 0 2.63rem;
-  cursor: pointer;
 }
 :where(.grouped) > .rangeRow label {
   padding-left: 3.48rem;
@@ -591,7 +741,6 @@ main {
   background: var(--hover);
 }
 .rangeRow button {
-  background: none;
   flex: 1;
   justify-content: space-between;
   padding: 0 1rem 0 0.2rem;
@@ -599,7 +748,8 @@ main {
 }
 .policy {
   padding: 0.35rem 1rem;
-  background: var(--caution);
+  --rest: var(--caution);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--caution));
   justify-content: space-between;
   border-radius: 0;
   font-size: 0.9rem;
@@ -831,7 +981,8 @@ main {
   line-height: 1.6;
 }
 .note.expandable {
-  cursor: pointer;
+  --rest: var(--raised);
+  --over: color-mix(in srgb, var(--ink) 6%, var(--raised));
 }
 .note:not(.expanded) {
   overflow: clip;
@@ -847,8 +998,16 @@ main {
   position: sticky;
   top: 0;
 }
-.note.expanded button svg {
-  transform: rotate(180deg);
+/* An arrow turns with what it opens. */
+[data-icon="arrow"],
+.note [data-icon] {
+  transition: rotate var(--move) var(--curve);
+}
+[aria-expanded="true"] > [data-icon="arrow"] {
+  rotate: 90deg;
+}
+.expanded [data-icon] {
+  rotate: 180deg;
 }
 .empty {
   margin: 2rem;
@@ -1283,15 +1442,17 @@ main {
 }
 footer {
   color: var(--muted);
-  padding: 0 0.85rem;
   font-size: 0.85rem;
   overflow: hidden;
 }
-footer :where(button) {
-  flex: none;
+footer.bar {
+  --bar-row: 2rem;
+  --bar-inset: 0.7rem;
+  --bar-text: inherit;
 }
 footer span {
   margin-left: auto;
+  padding-inline: var(--bar-inset);
 }
 .summary,
 dialog,
@@ -1302,6 +1463,72 @@ dialog,
   border-radius: 0.8rem;
   color: var(--ink);
 }
+/* Things that open come in from close by, and fade where they were. Cards and
+   lists at a name only fade in, because the pointer is already on its way. */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 var(--from, var(--shift));
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes surface {
+  from {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+@keyframes leave {
+  to {
+    opacity: 0;
+    translate: 0 var(--from, var(--shift));
+  }
+}
+:where(
+  .summary,
+  .picker,
+  .feedbackMenu,
+  .blurb,
+  .peek,
+  .followMessage,
+  .messages > div,
+  dialog[open] > :not(.windowButtons),
+  .filters,
+  .items,
+  .tree,
+  .itemRanges,
+  .unfolded
+) {
+  animation: arrive var(--ease) var(--curve);
+}
+:where(.picker, .filters, .items, .tree, .itemRanges, .unfolded) {
+  --from: calc(-1 * var(--shift));
+}
+:where(.signature, .removedCard, .markPreview, .arriving, .launcher),
+dialog::backdrop {
+  animation: appear var(--ease);
+}
+/* The window buttons are inside an open dialog and must not move with it. */
+:where(dialog[open]) {
+  animation: surface var(--ease);
+}
+.leaving {
+  animation: leave var(--ease) var(--curve) forwards;
+}
+:where(dialog.leaving) {
+  display: block;
+}
+dialog.leaving {
+  z-index: 9;
+  box-shadow:
+    0 16px 58px #0009,
+    0 0 0 100vmax var(--scrim);
+}
 .summary {
   position: absolute;
   right: 0.85rem;
@@ -1311,10 +1538,13 @@ dialog,
   z-index: 3;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
-dialog .cap,
-.summary .cap {
-  padding: 0.7rem 1.3rem;
+:is(dialog, .summary) .cap {
+  --bar-row: 3rem;
+  --bar-inset: 1.1rem;
+  flex: none;
+  padding-left: 1.3rem;
   border-bottom: 1px solid var(--line);
 }
 .contents {
@@ -1438,7 +1668,6 @@ pre {
   float: right;
 }
 .md-diagram summary {
-  cursor: pointer;
   font-size: 0.9em;
   color: var(--muted);
   margin-top: 0.35rem;
@@ -1532,7 +1761,7 @@ textarea {
 }
 .launcher header {
   grid-column: 1 / -1;
-  padding: 0 2rem;
+  padding: 0 0 0 2rem;
 }
 .launcher input {
   flex: 1;
@@ -1564,16 +1793,19 @@ textarea {
 }
 .entry {
   display: flex;
-  align-items: center;
   border-radius: 0.65rem;
-  padding: 0.35rem 0.5rem;
+  overflow: hidden;
+}
+.entry button {
+  border-radius: 0;
+  padding-inline: 0.7rem;
 }
 .entry button:where(:first-child) {
   flex: 1;
   text-align: left;
   justify-content: flex-start;
   gap: 1.2rem;
-  padding: 0.45rem 0.55rem;
+  padding: 0.8rem 1.05rem;
 }
 .entry :where(button:first-child) > span:where(:first-child) {
   margin-right: auto;
@@ -1592,39 +1824,33 @@ textarea {
 .entry details {
   flex-basis: 100%;
   min-width: 0;
-  padding: 0 0.55rem 0.45rem;
+  padding: 0 0.7rem 0.45rem;
 }
 .entry summary {
-  width: fit-content;
   color: var(--blue);
-  cursor: pointer;
 }
 .entry details p {
   margin-top: 0.35rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.entry:hover {
+.entry:hover:not(.current) {
   background: var(--raised);
 }
 .entry:not(:hover, :focus-within) .reviewFlag[aria-pressed="false"] {
   color: var(--muted);
 }
-button.reviewFlag[aria-pressed="true"] svg {
+.reviewFlag [data-icon] {
+  transform-origin: 20% 90%;
+  transition:
+    rotate var(--move) var(--curve),
+    fill var(--ease);
+  fill: transparent;
+}
+.reviewFlag[aria-pressed="true"] [data-icon] {
   color: var(--red);
   fill: currentColor;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .reviewFlag svg {
-    transform-origin: 20% 90%;
-    transition:
-      transform 160ms ease-out,
-      fill 160ms;
-    fill: transparent;
-  }
-  .reviewFlag[aria-pressed="true"] svg {
-    transform: rotate(-9deg);
-  }
+  rotate: -9deg;
 }
 .resolve {
   color: var(--muted);
@@ -1641,27 +1867,39 @@ button.reviewFlag[aria-pressed="true"] svg {
   display: block;
   text-align: left;
   width: 100%;
-  background: var(--raised);
+  --rest: var(--raised);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--raised));
   border: 1px solid var(--line);
   padding: 1rem;
   margin-top: 0.8rem;
   border-radius: 0.65rem;
 }
+.launcher header button {
+  align-self: stretch;
+  padding-inline: 1.3rem;
+  border-radius: 0;
+}
 .repos > button[aria-pressed="true"] {
+  --rest: var(--highlight);
   border-color: var(--blue);
 }
+/* It scrolls, so it cuts off shadows at its edges. The padding is the room
+   that the notices' shadows need. */
 .messages {
   position: absolute;
-  right: 1rem;
-  bottom: 2.8rem;
-  max-height: 32%;
-  max-width: min(36rem, 95vw);
+  right: 0;
+  bottom: 2rem;
+  padding: 1.2rem 1rem 0.8rem 1.2rem;
+  max-height: calc(32% + 2rem);
+  max-width: min(38.2rem, 100vw);
   overflow: auto;
   z-index: 8;
   pointer-events: none;
 }
 .messages > div {
-  padding: 0.65rem 1rem;
+  --bar-row: 2.7rem;
+  overflow: hidden;
+  box-shadow: 0 3px 12px #0005;
   margin-top: 0.45rem;
   overflow-wrap: anywhere;
   pointer-events: auto;
@@ -1678,6 +1916,7 @@ button.reviewFlag[aria-pressed="true"] svg {
 }
 .messages > div > span {
   flex: 1;
+  padding: 0.65rem 1rem;
 }
 @container window (max-width: 59.08rem) {
   .top:has(> .link, > .hold) .summaryToggle span {
@@ -1685,6 +1924,10 @@ button.reviewFlag[aria-pressed="true"] svg {
   }
 }
 @container window (max-width: 41.85rem) {
+  /* Leaves the search field its room. */
+  .launcher header button {
+    padding-inline: 0.5rem;
+  }
   /* Keep the answer above Undo on narrow screens. */
   .top .hold {
     flex-direction: column;
@@ -1733,13 +1976,14 @@ button.reviewFlag[aria-pressed="true"] svg {
     max-width: calc(100% - 2 * var(--bar-inset));
     line-height: var(--bar-height);
   }
-  .scrim,
-  .scrim:hover {
+  .scrim {
     display: block;
     position: absolute;
     inset: 0;
     z-index: 1;
-    background: #05080e80;
+    --rest: #05080e80;
+    --over: var(--rest);
+    --down: var(--rest);
   }
   .workspace {
     --panel-size: min(var(--panel-width), 94vw);
@@ -1758,7 +2002,10 @@ button.reviewFlag[aria-pressed="true"] svg {
     align-content: start;
   }
   .launcher header {
-    padding: 1rem;
+    padding-left: 1rem;
+  }
+  .launcher header input {
+    margin-block: 1rem;
   }
   .queue,
   .repos {
@@ -1777,9 +2024,8 @@ button.reviewFlag[aria-pressed="true"] svg {
   }
 }
 @container window (max-width: 33.24rem) {
-  footer {
-    gap: 0.2rem;
-    padding-inline: 0.25rem;
+  footer.bar {
+    --bar-inset: 0.4rem;
   }
   .top:has(.hold) .brand svg {
     display: none;

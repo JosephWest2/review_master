@@ -494,7 +494,7 @@ export function agents(
   const Banner = () => (
     <Show when={notice()}>
       {(action) => (
-        <div class="agentBanner">
+        <div class="agentBanner bar">
           <span>
             {by(action())} · {action().locations[0]?.status ?? "View updated"}
           </span>

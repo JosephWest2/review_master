@@ -340,6 +340,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
   colours of the scheme, of the code and of the window around it. The sample at the top shows them
   as you change them.
+- *Motion* there sets how much moves when things open and close. It follows the operating system's
+  setting for reduced motion until you choose otherwise.
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
   scales both. In a code font whose letters differ in width, a file with long lines can scroll
   past their end.

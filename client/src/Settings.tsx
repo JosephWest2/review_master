@@ -779,7 +779,7 @@ export function settingsWindow(
             <legend>Settings group</legend>
             <For each={choices()}>
               {(name) => (
-                <label>
+                <label class="pressable">
                   <input
                     type="radio"
                     name="settings-group"

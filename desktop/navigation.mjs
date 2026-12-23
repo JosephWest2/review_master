@@ -1519,6 +1519,7 @@ async function refreshedDocumentation(tab, review) {
     batch.docs = batch.docs.map((doc) => (doc === "Doubles the argument." ? "Updated." : doc));
     await third.fulfill({ response, json: batch });
     await card.filter({ hasText: "Updated." }).waitFor();
+    assert.equal(await card.evaluate((el) => el.style.animationName), "none");
   } finally {
     await page.close();
     await tab.bringToFront();

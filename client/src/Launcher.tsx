@@ -225,7 +225,7 @@ export function Launcher(props: {
             aria-expanded={resolved() || !!search()}
             onClick={() => setResolved(!resolved())}
           >
-            <Icon name={resolved() || search() ? "down" : "right"} />
+            <Icon name="arrow" />
             Resolved · {history().length}
           </button>
           <Show when={resolved() || search()}>{reviews(history)}</Show>

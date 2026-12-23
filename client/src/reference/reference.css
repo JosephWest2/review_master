@@ -1,4 +1,4 @@
-.reference[open] {
+.reference:is([open], .leaving) {
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -104,7 +104,7 @@ dialog.reference.quick {
   color: var(--property);
 }
 @media (max-width: 750px) {
-  dialog.reference[open] {
+  dialog.reference:is([open], .leaving) {
     width: 97vw;
   }
   .refHead,

@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
+import { fades } from "./motion";
 import { CloseKeys, Overlay } from "./Overlay";
 
 export function required(view: View) {
@@ -233,8 +234,8 @@ export function Summary(props: {
     }
   }
   return (
-    <section class="summary" aria-label="Review summary">
-      <div class="cap">
+    <section class="summary" ref={fades} aria-label="Review summary">
+      <div class="cap bar">
         <span class="cut">Summary · From {props.view.entry.review.agent}</span>
         <button type="button" onClick={props.close}>
           <CloseKeys />

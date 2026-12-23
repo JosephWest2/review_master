@@ -1,5 +1,6 @@
 import { For, type JSX, onCleanup, onMount } from "solid-js";
 import { closeKeys, closes } from "./commands";
+import { fadeOut } from "./motion";
 
 export const CloseKeys = () => (
   <For each={closeKeys}>
@@ -35,6 +36,7 @@ export function Overlay(props: {
   });
   onCleanup(() => {
     document.removeEventListener("keydown", key);
+    fadeOut(dialog);
     dialog.close();
   });
   return (
@@ -48,7 +50,7 @@ export function Overlay(props: {
         props.close();
       }}
     >
-      <div class="cap">
+      <div class="cap bar">
         <span>{props.title}</span>
         <button type="button" onClick={props.close}>
           <CloseKeys />

@@ -51,7 +51,7 @@ export function markerLayer(
     if (top !== undefined) mark.style.top = `${top}px`;
     else if (group.length > 1) mark.textContent = String(group.length);
     mark.onpointerenter = () => {
-      if (document.querySelector(".blurb")) return;
+      if (document.querySelector(".blurb:not([inert])")) return;
       const box = mark.getBoundingClientRect();
       preview.textContent = label;
       preview.hidden = false;

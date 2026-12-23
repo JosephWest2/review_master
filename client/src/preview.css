@@ -15,13 +15,13 @@
   padding: 0.2rem 0.8rem;
 }
 .appearancePreview .btn {
+  background: var(--rest);
   height: 1.9rem;
   display: flex;
   align-items: center;
 }
 .appearancePreview .btn.primary {
   margin-left: auto;
-  background: var(--primary);
 }
 .previewSubtle {
   color: var(--subtle);

@@ -604,7 +604,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.mouse.up();
   assert.notEqual(pressed, hovered);
   await picker.waitFor();
-  assert.equal(await fill(), pressed);
+  assert.ok(![idle, hovered].includes(await fill()));
   assert.ok((await border(reading)) > (await border(against)));
   await picker.fill("HEAD~1");
   await picker.press("Enter");

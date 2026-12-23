@@ -146,6 +146,13 @@ function NavigationPanel(
   panel.replaceChildren();
   panel.removeAttribute("style");
   panel.className = "locations navigationResults";
+  if (!preview) {
+    // Once. The list moves between parents, and would fade in at each of them.
+    panel.classList.add("arriving");
+    panel.addEventListener("animationend", () =>
+      panel.classList.remove("arriving"),
+    );
+  }
   panel.dataset.area = "pop-up";
   panel.role = "region";
   panel.setAttribute("aria-label", "Location list");
@@ -871,7 +878,7 @@ export function searchTools(
   }
   const Bar = () => (
     <Show when={mode()}>
-      <div class="findBar" ref={(bar) => onMount(() => steady(bar))}>
+      <div class="findBar bar" ref={(bar) => onMount(() => steady(bar))}>
         <button
           type="button"
           aria-pressed={mode() === "file"}

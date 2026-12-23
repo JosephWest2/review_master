@@ -13,6 +13,7 @@ import { type Command, closeKeys } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
 import { interfaceScale, rowsInView } from "../look";
+import { fades } from "../motion";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
@@ -568,7 +569,7 @@ export function feedback(
         {count() ? ` · ${count()} held` : ""}
       </button>
       <Show when={menu()}>
-        <div class="feedbackMenu" data-area="comments">
+        <div class="feedbackMenu" data-area="comments" ref={fades}>
           <div class="feedbackHeading">
             <b>Feedback · {threads().length}</b>
             <small>↑ ↓ Choose · Enter Open · Esc or q Close</small>
