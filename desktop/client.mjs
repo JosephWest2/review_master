@@ -893,7 +893,7 @@ Count all three.`,
   await press("Home");
   // Hit shaped glyphs in two distinct visual lines of one wrapped row.
   const offsets = [rows[1].indexOf("🍐"), rows[1].lastIndexOf("日本語")];
-  const [from, to] = await find("#row-1 code").evaluate(
+  const [from, to] = await find("#row-1 .ink").evaluate(
     (node, offsets) =>
       offsets.map((offset) => {
         const r = document.createRange();

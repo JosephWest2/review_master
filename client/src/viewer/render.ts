@@ -8,6 +8,7 @@ import { element, Heights, paintRow, strip } from "./paint";
 import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
+import { sideways } from "./sideways";
 import {
   type CommandTarget,
   type Point,
@@ -136,15 +137,27 @@ export function renderCode(
   let blank = false;
   let nameTarget = false;
   let afterJump: (() => void) | undefined;
+  // A destination whose row has not been painted yet can be cut off.
+  let uncover =
+    restored !== undefined && options.position?.offset === undefined;
   let origin: typeof pointer;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   let dismissed: false | "card" | "all" = false;
   let held: Source[] = [];
-  let hintScroller = host;
+  let hintSide: Side = side;
   let hintTop = 0,
     hintLeft = 0;
   const hint = hover(rows, lines);
+  const across = sideways(
+    host,
+    lines,
+    split ? [["base"], ["head"]] : [["head", "base"]],
+    page.marks?.columns ?? { head: 0, base: 0 },
+    options.position?.left ?? {},
+    wrap,
+    signal,
+  );
   let previous: Point | undefined;
   function stripJump(row: number, side?: Side) {
     jump(row, side, 1, side ? "marker" : undefined);
@@ -317,7 +330,7 @@ export function renderCode(
         headAnchor,
         headOffset,
         offset: top - heights.top(row),
-        left: host.scrollLeft,
+        left: { head: across.left("head"), base: across.left("base") },
         active: selected
           ? {
               side: at.side,
@@ -547,6 +560,10 @@ export function renderCode(
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
       if (pinned) goneTo();
+      if (uncover && pinned) {
+        uncover = false;
+        revealAcross();
+      }
       // A distant row can take a second draw to arrive. Only the jump
       // that still owns the active row should reposition an open list.
       if (afterJump && pinned && !selection?.pendingSide) {
@@ -669,9 +686,7 @@ export function renderCode(
     const y = host.scrollTop;
     if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
-    // Include the horizontal scrollbar when choosing rows to mount.
-    // Otherwise a long last row can add the bar and evict itself on resize.
-    const bottom = heights.row(y + host.offsetHeight);
+    const bottom = heights.row(y + viewport);
     const movement = top - (previousTop ?? top);
     const scrolling = movement && Math.abs(movement) <= bottom - top;
     // Count travel even during a fetch. A redraw without movement neither
@@ -710,6 +725,7 @@ export function renderCode(
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
+        across.add(node);
         markers.decorate(node, i);
         dirty = true;
       }
@@ -755,6 +771,7 @@ export function renderCode(
     } else previousTop = top;
     if (dirty) {
       for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
+      across.settle();
       if (atEnd) host.scrollTop = host.scrollHeight;
       if (selection) shade(rows, lines, selection);
       find.paint();
@@ -763,7 +780,10 @@ export function renderCode(
     rail.move();
     noteReading();
     if (pinned && viewport && !visible(active)) pinned = false;
-    if (!pinned) afterJump = undefined;
+    if (!pinned) {
+      afterJump = undefined;
+      uncover = false;
+    }
     if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
     if (fetching || signal.aborted) return;
@@ -909,11 +929,13 @@ export function renderCode(
     row: number,
     which?: Side,
     col = 1,
-    mode?: "marker" | "extend" | "line",
+    mode?: "marker" | "extend" | "line" | "step",
     lastColumn?: number,
   ) {
     openingScroll = undefined;
     afterJump = options.beginJump();
+    // Moving line by line keeps the columns being read.
+    uncover = mode !== "extend" && mode !== "step";
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
     if (mode === "extend") {
@@ -931,7 +953,7 @@ export function renderCode(
       side,
       column,
       lastColumn,
-      whole: mode === "line" || mode === "extend",
+      whole: mode === "line" || mode === "extend" || mode === "step",
     };
     nameTarget = false;
     const start = heights.top(active);
@@ -942,8 +964,21 @@ export function renderCode(
       host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
     focus();
     draw();
-    if (mode === "line" || (which && !mode)) revealDestination();
+    if (mode === "line" || mode === "step" || (which && !mode))
+      revealDestination();
     shade(rows, lines, selection);
+  }
+  // Bring the name, or the start of the line, into its pane.
+  function revealAcross() {
+    if (wrap) return;
+    const at = destinationSpan();
+    const line = at && lines.get(active);
+    const last =
+      destination?.whole || pinned === "marker" ? undefined : at?.end;
+    const ink =
+      line &&
+      sourceRange(line, side, at.cell.text, at.first, last ?? at.first + 1);
+    if (ink) across.reveal(side, ink.getBoundingClientRect());
   }
   function revealDestination() {
     if (wrap) {
@@ -985,28 +1020,25 @@ export function renderCode(
     const box = host.getBoundingClientRect();
     const delta =
       pointer.y - Math.max(box.top, Math.min(pointer.y, box.bottom));
+    const speed = (by: number) =>
+      Math.sign(by) * Math.min(Math.abs(by) + 6, 80);
+    const beyond = wrap ? 0 : across.beyond(drag.side, pointer.x);
+    if (beyond) across.by(drag.side, speed(beyond));
     if (delta) {
-      host.scrollTop += Math.sign(delta) * Math.min(Math.abs(delta) + 6, 80);
+      host.scrollTop += speed(delta);
       draw();
-      point(pointer.x, pointer.y);
     }
+    if (delta || beyond) point(pointer.x, pointer.y);
     frame = requestAnimationFrame(autoscroll);
   }
   function allowHint(at: Point | undefined) {
     dismissed = false;
     // Track the hit cell, even while the viewer captures pointer events.
-    // Each unwrapped split line scrolls horizontally on its own.
-    hintScroller = host;
-    if (split && !wrap && at) {
-      const source = lines
-        .get(at.row)
-        ?.querySelector<HTMLElement>(`[data-side=${at.side}] .source`);
-      if (source) hintScroller = source;
-    }
+    hintSide = at?.side ?? side;
     // The pointer can follow the same name before the scroll event arrives.
     // Even a small scroll can reveal a longer line without mounting new rows.
     const top = host.scrollTop;
-    const left = hintScroller.scrollLeft;
+    const left = across.left(hintSide);
     if (top !== hintTop || left !== hintLeft) hint.layoutChanged();
     hintTop = top;
     hintLeft = left;
@@ -1041,17 +1073,11 @@ export function renderCode(
   );
   host.addEventListener(
     "scroll",
-    (event) => {
+    () => {
       // An event can arrive after the pointer has already moved to the
-      // new position or to a different line with its own scroll offset.
-      // A split cell can scroll to reveal a pinned destination without a
-      // host redraw. In that case keep the mark on the followed name.
-      if (host.scrollTop !== hintTop || hintScroller.scrollLeft !== hintLeft)
-        dismiss(event.target !== host && !!pinned);
-      // The host redraw handles its own scroll. Horizontal scrolling in a
-      // split cell also changes which name is under a stationary pointer.
-      if (event.target !== host && pointer && !pinned)
-        point(pointer.x, pointer.y);
+      // new position or to the other side with its own offset.
+      if (host.scrollTop !== hintTop || across.left(hintSide) !== hintLeft)
+        dismiss();
     },
     { capture: true, signal },
   );
@@ -1156,7 +1182,6 @@ export function renderCode(
     "pointerdown",
     (e) => {
       covered = false;
-      if (e.target === host && e.offsetY >= host.clientHeight) return;
       if (e.shiftKey && selection?.pendingSide) return;
       const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
       if (!beginCodePress(e)) return;
@@ -1240,7 +1265,7 @@ export function renderCode(
   // Moving by row keeps the pane in split view. In unified view the new
   // row chooses its side, even after a marker pinned a particular copy.
   function moveToRow(row: number) {
-    jump(row, split ? side : undefined, 1, "line");
+    jump(row, split ? side : undefined, 1, "step");
   }
   function moveLine(direction: number, extend: boolean) {
     if (!pinned && !extend) {
@@ -1263,7 +1288,7 @@ export function renderCode(
   }
   function moveName(direction: number) {
     if (!pinned) {
-      host.scrollBy(direction * 40, 0);
+      across.by(side, direction * 40);
       return;
     }
     const cell = rows.data.get(active)?.[side];
@@ -1295,6 +1320,7 @@ export function renderCode(
       destination = undefined;
       column = found;
       const start = { row: active, side, column };
+      revealAcross();
       allowHint(start);
       nameTarget = true;
       selection = undefined;
@@ -1445,10 +1471,9 @@ export function renderCode(
     (options.snippet || (restored && options.position?.offset !== undefined))
   )
     openingScroll = host.scrollTop;
-  host.scrollLeft = options.position?.left ?? 0;
   draw();
   if (!wrap && options.snippet) {
-    // The first draw can add a horizontal scrollbar.
+    // The first draw can add a sideways scroll bar.
     const before = host.scrollTop;
     host.scrollTop = openingTop();
     if (host.scrollTop !== before) draw();
@@ -1582,6 +1607,7 @@ export function renderCode(
       }
       hint.layoutChanged();
     }
+    if (resized || fontChanged) across.reset();
     // A divider move changes wrapping but not the overview's dimensions.
     if (!movedSplit || resized || height !== host.clientHeight) rail.draw();
     draw(readingRow, pinnedOffset, place);
@@ -1651,7 +1677,6 @@ export function renderCode(
       held = sources;
     },
     rect,
-    destinationRect: destinationBounds,
     destination() {
       if (pinned) goneTo();
       return went;

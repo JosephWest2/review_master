@@ -778,7 +778,7 @@ main {
   );
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
   /* Keep gutter and overview markers beneath the floating location list. */
@@ -798,31 +798,43 @@ main {
   grid-area: 1 / 1;
 }
 .code {
-  overflow: auto;
+  /* The marks strip and the bars below are the scroll bars. */
+  overflow: hidden auto;
   scrollbar-width: none;
   position: relative;
-  flex: 1;
   min-width: 0;
   overflow-anchor: none;
   font: 0.98rem / 1.56rem var(--mono);
   tab-size: 4;
   user-select: none;
 }
-/* The marks strip is the vertical scrollbar. Keep the native horizontal
-   control in unwrapped files where the engine supports separate axes. */
-@supports selector(::-webkit-scrollbar) {
-  .code {
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-  }
-  .code::-webkit-scrollbar {
-    width: 0;
-    height: 9px;
-  }
-  .code::-webkit-scrollbar-thumb {
-    background: var(--thumb);
-    border-radius: 5px;
-  }
+.bars {
+  grid-area: 2 / 1;
+  display: flex;
+  background: var(--panel);
+}
+.bar {
+  flex: 1;
+  position: relative;
+  touch-action: none;
+}
+.bars.overflowing .bar {
+  height: 12px;
+}
+.code.split ~ .bars .bar:first-child {
+  flex: none;
+  width: var(--left-size);
+  margin-right: var(--split-handle);
+}
+.thumb {
+  position: absolute;
+  inset-block: 2px;
+  border-radius: 4px;
+  background: var(--thumb);
+}
+.thumb:hover,
+.thumb:active {
+  background: color-mix(in srgb, var(--ink) 55%, var(--panel));
 }
 .code:focus-visible {
   /* The active line and its gutter already show the keyboard target. */
@@ -836,8 +848,6 @@ main {
   left: 0;
   right: 0;
   display: flex;
-  width: max-content;
-  min-width: 100%;
   min-height: 1lh;
 }
 .cell {
@@ -906,13 +916,14 @@ main {
   display: block;
   flex: 1;
   min-width: 0;
+  overflow: clip;
   padding: 0 0.6rem;
   white-space: pre;
   cursor: text;
 }
-.wrap .row,
-.split .row {
-  width: 100%;
+.code:not(.wrap) .ink {
+  display: block;
+  width: max-content;
 }
 .wrap .source {
   white-space: pre-wrap;
@@ -931,10 +942,6 @@ main {
 .split .number {
   max-width: 38%;
   overflow: hidden;
-}
-.split:not(.wrap) .source {
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 .row.active[data-active="head"] [data-side="head"] .source,
 .row.active[data-active="base"] [data-side="base"] .source,
@@ -1034,8 +1041,8 @@ main {
   background: transparent;
 }
 .marks {
+  grid-area: 1 / 2 / -1;
   position: relative;
-  flex: none;
   width: max(30px, 2.25rem);
   background: var(--panel);
   cursor: pointer;

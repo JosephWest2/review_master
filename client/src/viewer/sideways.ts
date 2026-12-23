@@ -1,0 +1,194 @@
+import type { Side } from "../api";
+import { element, wheelPixels } from "./paint";
+
+// The lines of a pane move sideways together. The rows of a split
+// comparison hold both sides, so no element can scroll one of them.
+// Each pane has an offset, applied to its mounted lines, and a scroll bar.
+export function sideways(
+  host: HTMLElement,
+  lines: Map<number, HTMLElement>,
+  sides: Side[][],
+  columns: Record<Side, number>,
+  start: Partial<Record<Side, number>>,
+  wrap: boolean,
+  signal: AbortSignal,
+) {
+  const root = element("div", "bars");
+  host.parentElement?.append(root);
+  const panes = sides.map((sides) => {
+    const bar = element("div", "bar");
+    const thumb = element("div", "thumb");
+    bar.append(thumb);
+    root.append(bar);
+    // Text the server can only estimate, such as Hebrew, widens the range
+    // when it is mounted and measured.
+    return { sides, bar, thumb, x: start[sides[0]] ?? 0, grown: 0, limit: 0 };
+  });
+  type Pane = (typeof panes)[number];
+  const pane = (side: Side) =>
+    panes.find((p) => p.sides.includes(side)) ?? panes[0];
+  const inks = (node: HTMLElement, { sides }: Pane) =>
+    sides.flatMap((side) =>
+      Array.from(
+        node.querySelectorAll<HTMLElement>(`[data-side=${side}] .ink`),
+      ),
+    );
+  // The line numbers and signs beside the code, once a row shows them.
+  let gutter = 0;
+  let unmeasured: [Pane, HTMLElement][] = [];
+  let frame = 0;
+
+  function shift(ink: HTMLElement, x: number) {
+    ink.style.transform = x ? `translateX(${-Math.round(x)}px)` : "";
+  }
+  function draw({ bar, thumb, x, limit }: Pane) {
+    const track = bar.clientWidth;
+    const size = Math.max(24, (track * track) / (track + limit));
+    thumb.hidden = !limit;
+    thumb.style.width = `${size}px`;
+    thumb.style.left = `${limit && ((track - size) * x) / limit}px`;
+  }
+  function move(pane: Pane, to: number) {
+    const x = Math.max(0, Math.min(to, pane.limit));
+    if (x === pane.x) return;
+    pane.x = x;
+    for (const node of lines.values())
+      for (const ink of inks(node, pane)) shift(ink, x);
+    draw(pane);
+    // Like a native scroll, once before the next paint.
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      host.dispatchEvent(new Event("scroll"));
+    });
+  }
+  function fit() {
+    const source = host.querySelector<HTMLElement>(".source");
+    const ink = source?.firstElementChild;
+    if (wrap || !source?.parentElement || !(ink instanceof HTMLElement)) return;
+    gutter = source.parentElement.clientWidth - source.clientWidth;
+    const padding = 2 * (ink.offsetLeft - source.offsetLeft);
+    const pen = document.createElement("canvas").getContext("2d");
+    if (!pen) return;
+    // The font shorthand is empty when ligatures are switched off.
+    const { fontSize, fontFamily } = getComputedStyle(host);
+    pen.font = `${fontSize} ${fontFamily}`;
+    const advance = pen.measureText("0".repeat(100)).width / 100;
+    for (const [pane, ink] of unmeasured)
+      pane.grown = Math.max(pane.grown, ink.offsetWidth);
+    unmeasured = [];
+    for (const pane of panes) {
+      const text = Math.max(
+        pane.grown,
+        advance * Math.max(...pane.sides.map((side) => columns[side])),
+      );
+      pane.limit = Math.max(
+        0,
+        Math.ceil(text + padding - pane.bar.clientWidth + gutter),
+      );
+    }
+    root.classList.toggle(
+      "overflowing",
+      panes.some((p) => p.limit),
+    );
+    for (const pane of panes) {
+      move(pane, pane.x);
+      draw(pane);
+    }
+  }
+  function add(node: HTMLElement) {
+    if (wrap) return;
+    for (const pane of panes)
+      for (const ink of inks(node, pane)) {
+        if (pane.x) shift(ink, pane.x);
+        if (/[^\t -~]/.test(ink.textContent ?? ""))
+          unmeasured.push([pane, ink]);
+      }
+  }
+  // The visible part of a pane's code, without its gutter.
+  function view({ bar }: Pane) {
+    const { left, right } = bar.getBoundingClientRect();
+    return { left: left + gutter, right };
+  }
+  function wheel(e: WheelEvent, target?: Pane) {
+    const across = e.shiftKey || !!target;
+    const delta = across ? e.deltaX || e.deltaY : e.deltaX;
+    if (e.ctrlKey || (!across && Math.abs(e.deltaY) >= Math.abs(delta))) return;
+    const pane =
+      target ??
+      panes.find((p) => e.clientX < p.bar.getBoundingClientRect().right) ??
+      panes[panes.length - 1];
+    if (!pane.limit) return;
+    if (e.cancelable) e.preventDefault();
+    move(pane, pane.x + delta * wheelPixels(e, host));
+  }
+  if (!wrap) {
+    host.addEventListener("wheel", wheel, { signal, passive: false });
+    for (const pane of panes) {
+      const { bar, thumb } = pane;
+      let grab: number | undefined;
+      const drag = (e: PointerEvent) => {
+        if (grab === undefined) return;
+        const x = e.clientX - bar.getBoundingClientRect().left - grab;
+        const room = bar.clientWidth - thumb.offsetWidth;
+        if (room > 0) move(pane, (pane.limit * x) / room);
+      };
+      bar.onpointerdown = (e) => {
+        if (e.button || !pane.limit) return;
+        const { left, right, width } = thumb.getBoundingClientRect();
+        // A press beside the thumb brings its middle there.
+        const held = e.clientX >= left && e.clientX <= right;
+        grab = held ? e.clientX - left : width / 2;
+        bar.setPointerCapture(e.pointerId);
+        e.preventDefault();
+        drag(e);
+      };
+      bar.onpointermove = drag;
+      bar.onlostpointercapture = () => {
+        grab = undefined;
+      };
+      bar.addEventListener("wheel", (e) => wheel(e, pane), { passive: false });
+    }
+  }
+  const observer = new ResizeObserver(fit);
+  for (const { bar } of panes) observer.observe(bar);
+  signal.addEventListener("abort", () => {
+    observer.disconnect();
+    cancelAnimationFrame(frame);
+    root.remove();
+  });
+  return {
+    add,
+    // Measure once the first rows are mounted, and any text that can be
+    // wider than the server's estimate.
+    settle() {
+      if (!gutter || unmeasured.length) fit();
+    },
+    // A new font or size changes every width.
+    reset() {
+      gutter = 0;
+      unmeasured = [];
+      for (const pane of panes) pane.grown = 0;
+      for (const node of lines.values()) add(node);
+    },
+    left: (side: Side) => pane(side).x,
+    by(side: Side, delta: number) {
+      const p = pane(side);
+      move(p, p.x + delta);
+    },
+    // How far a point is outside the code of a pane.
+    beyond(side: Side, x: number) {
+      const { left, right } = view(pane(side));
+      return x - Math.max(left, Math.min(x, right));
+    },
+    // Show a name that is cut off. Return to the start of the lines if it
+    // fits there, otherwise leave a third of the free room before it.
+    reveal(side: Side, ink: DOMRect) {
+      const p = pane(side);
+      const { left, right } = view(p);
+      if (!p.limit || (ink.left >= left && ink.right <= right)) return;
+      const at = p.x + ink.left - left;
+      const room = right - left - ink.width;
+      move(p, at <= room ? 0 : at - Math.max(0, room / 3));
+    },
+  };
+}

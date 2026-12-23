@@ -117,7 +117,7 @@ export async function stableWrap(page, { repo, base, head, agent }) {
       const visible = [];
       for (const cell of el.querySelectorAll(".number, .source")) {
         if (!cell.textContent) continue;
-        range.selectNodeContents(cell);
+        range.selectNodeContents(cell.querySelector(".ink") ?? cell);
         const rect = range.getBoundingClientRect();
         if (rect.bottom > box.top && rect.top < box.bottom)
           visible.push([cell.textContent, rect.top]);

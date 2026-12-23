@@ -338,6 +338,12 @@ impl Cache {
             let mut marks = Marks::default();
             for (i, row) in layout.iter().enumerate() {
                 let (a, b) = selected(row);
+                if let Some(v) = row.left.filter(|_| !new_only) {
+                    marks.columns.base = marks.columns.base.max(columns(&v.text));
+                }
+                if let Some(v) = row.right {
+                    marks.columns.head = marks.columns.head.max(columns(&v.text));
+                }
                 if a {
                     mark(&mut marks.base, i);
                 }
@@ -493,6 +499,37 @@ struct Marks {
     changes: Vec<[usize; 2]>,
     base: Vec<[usize; 2]>,
     head: Vec<[usize; 2]>,
+    /// The widest line of each side, so that the viewer knows how far the
+    /// file scrolls before it has the rows.
+    columns: Columns,
+}
+
+#[derive(Serialize, Default)]
+struct Columns {
+    base: usize,
+    head: usize,
+}
+
+/// The width of a line in a fixed-width font. The viewer measures the text
+/// that this can only estimate when it shows the line.
+fn columns(text: &str) -> usize {
+    if text.bytes().all(|b| b.is_ascii() && b != b'\t') {
+        return text.len();
+    }
+    text.chars().fold(0, |n, c| match c as u32 {
+        0x9 => n + 4 - n % 4,
+        0x300..=0x36f => n,
+        0x1100..=0x115f
+        | 0x2e80..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1faff
+        | 0x20000.. => n + 2,
+        _ => n + 1,
+    })
 }
 
 #[derive(Serialize, Default)]
@@ -558,4 +595,20 @@ struct Page<'a> {
     rows: Vec<DisplayRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     marks: Option<Marks>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn columns_count_tabs_and_wide_text() {
+        for (text, width) in [
+            ("plain", 5),
+            ("\ta\tb", 9),
+            ("漢字\t🍐", 10),
+            ("e\u{301}é", 2),
+            ("", 0),
+        ] {
+            assert_eq!(super::columns(text), width, "{text:?}");
+        }
+    }
 }

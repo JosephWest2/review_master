@@ -27,6 +27,8 @@ export interface Marks {
   changes: Interval[];
   head: Interval[];
   base: Interval[];
+  // The widest line of each side, in columns.
+  columns: Record<Side, number>;
 }
 interface Meta {
   language: string | null;
