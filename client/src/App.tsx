@@ -69,6 +69,7 @@ type Panel =
   | "line";
 interface Message {
   text: string;
+  toast?: "brief" | "failed";
   appearance?: string[];
   action?: string;
   run?: () => void;
@@ -267,8 +268,18 @@ export function App() {
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
-  const fail = (e: unknown) =>
-    notify(e instanceof Error ? e.message : String(e));
+  const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const fail = (e: unknown) => notify(reason(e));
+  // A new toast replaces the one on screen. Failures stay until dismissed.
+  let toastTimer: number | undefined;
+  onCleanup(() => clearTimeout(toastTimer));
+  function toast(text: string, kind: Message["toast"] = "brief") {
+    const clear = () => setMessages((items) => items.filter((m) => !m.toast));
+    clearTimeout(toastTimer);
+    clear();
+    setMessages((items) => [...items, { text, toast: kind }]);
+    if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
+  }
   const look = appearance();
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
@@ -1135,17 +1146,11 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
-  const [copied, setCopied] = createSignal<string>();
   let copyId = 0;
-  let copyTimer: number | undefined;
-  onCleanup(() => clearTimeout(copyTimer));
-  const showCopied = () => copied() === fullPath(scope(), path() ?? "");
   function copyLocation(withReference: boolean) {
     const file = path();
     if (!file) return reveal();
-    const full = fullPath(scope(), file);
     const id = ++copyId;
-    setCopied();
     let text: Promise<string>;
     if (withReference) {
       const v = viewer();
@@ -1154,15 +1159,15 @@ export function App() {
       const rows = v?.rows ?? doc?.rows;
       if (!rows || !data) return;
       text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
-    } else text = Promise.resolve(full);
+    } else text = Promise.resolve(fullPath(scope(), file));
     writeClipboard(text)
-      .then(() => {
-        if (id !== copyId) return;
-        setCopied(full);
-        clearTimeout(copyTimer);
-        copyTimer = window.setTimeout(() => setCopied(), 1500);
-      })
-      .catch(fail);
+      .then(() => text)
+      .then(
+        // A reference can carry the source below its first line.
+        (value) => id === copyId && toast(`Copied ${value.split("\n", 1)[0]}`),
+        (e) =>
+          id === copyId && toast(`Could not copy · ${reason(e)}`, "failed"),
+      );
   }
   const [editorPath, setEditorPath] = createSignal<string>();
   const [editorReason, setEditorReason] = createSignal("Select a file first");
@@ -1781,17 +1786,13 @@ export function App() {
                       type="button"
                       class="path cut"
                       title={path()}
-                      aria-live="polite"
                       onClick={() => copyLocation(false)}
                     >
-                      <span class="cut" classList={{ concealed: showCopied() }}>
+                      <span class="cut">
                         <bdi dir="ltr">
                           {path()?.split("/").join(" / ") ?? "Files"}
                         </bdi>
                       </span>
-                      <Show when={showCopied()}>
-                        <span>Copied</span>
-                      </Show>
                     </button>
                     <Show when={markdown(path())}>
                       <button type="button" onClick={toggleDocument}>
@@ -2156,7 +2157,12 @@ export function App() {
             const dismiss = () =>
               setMessages((items) => items.filter((m) => m !== message));
             return (
-              <div classList={{ appearanceNotice: !!message.appearance }}>
+              <div
+                classList={{
+                  appearanceNotice: !!message.appearance,
+                  brief: message.toast === "brief",
+                }}
+              >
                 <span>{message.text}</span>
                 <Show when={message.action}>
                   <button
@@ -2170,9 +2176,11 @@ export function App() {
                     {message.action}
                   </button>
                 </Show>
-                <button type="button" aria-label="Dismiss" onClick={dismiss}>
-                  <Icon name="close" />
-                </button>
+                <Show when={message.toast !== "brief"}>
+                  <button type="button" aria-label="Dismiss" onClick={dismiss}>
+                    <Icon name="close" />
+                  </button>
+                </Show>
               </div>
             );
           }}

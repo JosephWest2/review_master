@@ -760,7 +760,9 @@ Count all three.`,
   await copied("100");
   const plan = join(repo, "src/plan.rs");
   await find(".toolbar .path").click();
-  await find(".toolbar .path").filter({ hasText: "Copied" }).waitFor();
+  await find(".messages .brief")
+    .filter({ hasText: `Copied ${plan}` })
+    .waitFor();
   assert.equal(await page.evaluate(() => window.copied), plan);
   // Moving away from the highlighted word must not change its side.
   await copied(`${plan}:1 @ ${base}`, "l");
@@ -1702,9 +1704,33 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   };
   await page.goto(review.items[0].url);
   await page.locator(".code .source").first().waitFor();
-  await page.locator(".path").click();
-  const confirmation = page.locator(".path").getByText("Copied");
-  await confirmation.waitFor();
+  // Record every change to the path, however short, and every toast added.
+  const file = page.locator(".path");
+  const width = (await file.boundingBox()).width;
+  await page.evaluate(() => {
+    window.pathChanges = 0;
+    window.mostToasts = 0;
+    new MutationObserver(() => window.pathChanges++).observe(document.querySelector(".path"), {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    const messages = document.querySelector(".messages");
+    new MutationObserver(() => {
+      window.mostToasts = Math.max(window.mostToasts, messages.querySelectorAll(".brief").length);
+    }).observe(messages, { childList: true });
+  });
+  const confirmation = page.locator(".messages[aria-live=polite] .brief");
+  for (let i = 0; i < 3; i++) await file.click();
+  await confirmation.filter({ hasText: `Copied ${join(repo, "call.ts")}` }).waitFor();
+  assert.equal((await file.boundingBox()).width, width);
+  await confirmation.waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => [window.pathChanges, window.mostToasts]), [0, 1]);
+  await page.locator(".code").focus();
+  await check("call.ts", 1);
+  await confirmation.filter({ hasText: `call.ts:1 @ ${head}` }).waitFor();
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
   await page.evaluate(() => {
     const clipboard = navigator.clipboard;
     const write = clipboard.write;
@@ -1714,7 +1740,7 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
     };
   });
   await page.keyboard.press("l");
-  await page.getByText("Clipboard unavailable").waitFor();
+  await page.locator(".messages").getByText("Could not copy · Clipboard unavailable").waitFor();
   assert.equal(await confirmation.count(), 0);
 
   await page.locator("#row-1 code").dblclick();

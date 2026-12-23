@@ -91,7 +91,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
-- Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
+- Click the path above the code to copy the absolute path. A toast shows what was
+  copied. Press `l` to copy a reference such as
   `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
   A drag out of Peek copies only the source lines selected inside it. Stopping at the start
   of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
