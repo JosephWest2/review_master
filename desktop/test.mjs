@@ -1133,6 +1133,14 @@ async function installed(t, phase) {
   cli("open", submission.review.review_id);
   await page.locator(".toolbar h1").filter({ hasText: "Read labels" }).waitFor();
   await reviewSettings(page);
+  // Resizing uncovers the window behind the page, in the page's own colour.
+  cli("config", "set", "viewer.colors.background=#123456");
+  const until = Date.now() + 5000;
+  let behind;
+  while (behind !== "#123456" && Date.now() < until)
+    behind = await window.evaluate((w) => w.getBackgroundColor());
+  assert.equal(behind, "#123456");
+  cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
   phase("desktop actions");

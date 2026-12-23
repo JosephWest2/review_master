@@ -408,12 +408,12 @@ button.none:where(.selector) {
   width: 4px;
 }
 ::highlight(found) {
-  color: var(--strong);
-  background-color: color-mix(in srgb, var(--amber) 20%, transparent);
+  color: var(--match-ink);
+  background-color: var(--match);
 }
 ::highlight(current-match) {
-  background-color: var(--amber);
-  color: var(--paper);
+  background-color: var(--match-current);
+  color: var(--match-current-ink);
 }
 @media (max-width: 700px) {
   .results button {

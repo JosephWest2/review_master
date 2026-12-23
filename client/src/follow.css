@@ -1,6 +1,6 @@
 ::highlight(follow) {
   text-decoration: underline;
-  text-decoration-color: var(--blue);
+  text-decoration-color: var(--jump);
 }
 .signature,
 .removedCard,

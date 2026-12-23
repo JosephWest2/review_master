@@ -1,8 +1,9 @@
-import { createMemo, createSignal, onCleanup, Show } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { Setting } from "./Settings";
 
 export interface Colors {
   color: string;
+  property: string;
   choices: string[];
   palette: string[];
   follows: string | null;
@@ -20,6 +21,23 @@ export function cssColor(s?: Setting) {
   if (name) return `var(--${name.toLowerCase()})`;
 }
 
+// What a colour comes to now. Many are mixed from others or see-through, and a
+// picker holds only a solid colour, so paint it over the page.
+let pixel: CanvasRenderingContext2D | null | undefined;
+function solidColor(el: HTMLElement, property: string) {
+  pixel ??= document
+    .createElement("canvas")
+    .getContext("2d", { willReadFrequently: true });
+  if (!pixel) return "#000000";
+  for (const name of ["paper", property]) {
+    el.style.color = `var(--${name})`;
+    pixel.fillStyle = getComputedStyle(el).color;
+    pixel.fillRect(0, 0, 1, 1);
+  }
+  const [r, g, b] = pixel.getImageData(0, 0, 1, 1).data;
+  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+}
+
 export function ColorField(props: {
   setting: Setting;
   description: string;
@@ -30,23 +48,20 @@ export function ColorField(props: {
   save: (value: string, draft?: string) => void;
 }) {
   const colors = props.setting.accepted as Colors;
-  const [scheme, setScheme] = createSignal(
-    document.documentElement.dataset.theme,
-  );
-  const changed = () => setScheme(document.documentElement.dataset.theme);
+  const [painted, repaint] = createSignal(0);
+  const changed = () => repaint((n) => n + 1);
   document.addEventListener("rvw-theme", changed);
   onCleanup(() => document.removeEventListener("rvw-theme", changed));
-  const resolved = createMemo(() => {
-    let color = cssColor(props.setting);
-    if (!color || color === "transparent") color = cssColor(props.line);
-    if (!color) return "#000000";
-    if (color.startsWith("var(")) {
-      scheme();
-      color = getComputedStyle(document.documentElement)
-        .getPropertyValue(color.slice(4, -1))
-        .trim();
-    }
-    return color.slice(0, 7);
+  let swatch!: HTMLInputElement;
+  const [resolved, setResolved] = createSignal("#000000");
+  createEffect(() => {
+    painted();
+    // A colour that is off shows the one its line has.
+    const shown = props.value === colors.transparent ? props.line : undefined;
+    const { property } = (shown ?? props.setting).accepted as Colors;
+    setResolved(
+      props.setting.color_hex?.slice(0, 7) ?? solidColor(swatch, property),
+    );
   });
   return (
     <div class="colorField">
@@ -61,6 +76,7 @@ export function ColorField(props: {
         }
       />
       <input
+        ref={swatch}
         type="color"
         aria-label={`Pick ${props.setting.label}`}
         aria-describedby={props.description}

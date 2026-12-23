@@ -323,15 +323,19 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Saved pane sizes, provider keys and repository overrides stay separate.
 - In a one-line text field, Enter saves and Shift+Enter adds a line. A change that was not saved
   stays listed at the top of the window. Closing the window repeats it as a notice.
-- *Appearance* sets the code font, ligatures and colour scheme in every open window.
-  Choose colours for added and deleted lines and their changed words, and show or
-  hide the `+` and `−` signs. Use the picker or type a CSS colour such as `#329acb`, `coral`
-  or `rgb(10 80 90)`. *Follow scheme* restores the default. The saved names `Green`, `Red`,
-  `Blue` and `Amber` follow the scheme. Use lowercase for literal CSS names.
+- *Appearance* sets the code font, ligatures and colour scheme in every open window, and shows
+  or hides the `+` and `−` signs. *Colors* changes single colours of the scheme, of the code
+  and of the window around it. The sample at the top shows them as you change them.
+- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Your
+  colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
+  start from another: search matches from *Warning*, added lines from *Success*, the current
+  line from *Accent*. Changing the first changes both until the second has its own.
+- Added and deleted lines, highlights and underlines can also name `Green`, `Red`, `Blue` or
+  `Amber`, which follow the scheme. Use lowercase for literal CSS names.
 - For added and deleted text, set *word highlight* to *Faint* and turn on *Keep syntax colors*
   for a subtle highlight with the original syntax colours. Set *Underline* to *Off* to remove
   the rule. Line tint and word highlight can each be turned off too. *Follow line* follows the
-  corresponding line colour. The samples show changes as you make them.
+  corresponding line colour.
 - In a review, *Rubric and policy* shows the rules saved with the
   revision. The gear turns amber for a policy change or a review warning.
 - You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
