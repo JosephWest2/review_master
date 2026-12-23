@@ -80,7 +80,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   // Answers that arrive late show nothing.
   const opens = (request) =>
     request.url().endsWith("/owner/file_rows") && request.postDataJSON().expanded;
-  let held = [];
+  const held = [];
   const hold = (route) => (opens(route.request()) ? held.push(route) : route.continue());
   async function ask(act) {
     const asked = page.waitForRequest(opens);
