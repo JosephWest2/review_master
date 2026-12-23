@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
+import { createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import { Flag, Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
 import { Count } from "./Count";
@@ -20,13 +20,17 @@ export function Launcher(props: {
   const [repo, setRepo] = createSignal("");
   const [mode, setMode] = createSignal("");
   const [flaggedOnly, setFlaggedOnly] = createSignal(false);
+  // Keep a second click on the same review until the filter changes.
+  const cleared = createMemo(
+    on([flaggedOnly, search, mode, repo], () => new Set<string>()),
+  );
   const [resolved, setResolved] = createSignal(false);
   const matches = (s: string) =>
     s.toLowerCase().includes(search().toLowerCase().trim());
   function entries(items: Entry[]) {
     const selected = items.filter(
       ({ review: r, flagged }) =>
-        (!flaggedOnly() || flagged) &&
+        (!flaggedOnly() || flagged || cleared().has(r.id)) &&
         (!repo() || r.scope === repo()) &&
         (!mode() || r.mode === mode()) &&
         matches(
@@ -106,7 +110,10 @@ export function Launcher(props: {
                 compact
                 label={`Flag ${r()?.title}`}
                 pressed={!!entry()?.flagged}
-                toggle={() => props.setFlag(id, !entry()?.flagged)}
+                toggle={() => {
+                  if (flaggedOnly() && entry()?.flagged) cleared().add(id);
+                  props.setFlag(id, !entry()?.flagged);
+                }}
               />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
