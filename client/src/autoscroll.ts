@@ -25,8 +25,7 @@ function onBar(e: MouseEvent, at: Element) {
 const paned = (at: Element) =>
   at.matches(".code") && !!at.parentElement?.querySelector(".overflowing");
 
-// The nearest element that scrolls each way. A wide block in a document
-// moves sideways by itself while the document moves up and down.
+// The nearest element that scrolls each way, which can be two elements.
 function scrollers(from: Element) {
   let across: Element | undefined;
   for (let at: Element | null = from; at; at = at.parentElement) {
@@ -83,7 +82,12 @@ function begin(e: PointerEvent, from: Element) {
     const y = Math.trunc(restY);
     restX -= x;
     restY -= y;
-    if (y) down?.scrollBy(0, y);
+    if (y && down) {
+      down.scrollBy(0, y);
+      // The browser says so a frame later. By then a fast scroll has passed
+      // the rows drawn ahead, and would show an empty pane.
+      down.dispatchEvent(new Event("scroll"));
+    }
     if (x && across && paned(across))
       across.dispatchEvent(
         new WheelEvent("wheel", { deltaX: x, clientX: start.x }),

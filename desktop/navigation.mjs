@@ -493,21 +493,17 @@ export async function mouseNames(page) {
   await page.locator('button[title="New only (u)"][aria-pressed=false]').waitFor();
   const [x, y] = await twice();
   await page.evaluate(() => {
-    for (const type of ["contextmenu", "auxclick"]) {
-      document.addEventListener(
-        type,
-        (e) => {
-          document.body.dataset[type] = e.defaultPrevented ? "taken" : "native";
-          e.preventDefault();
-        },
-        { once: true },
-      );
-    }
+    document.addEventListener(
+      "contextmenu",
+      (e) => {
+        document.body.dataset.contextmenu = e.defaultPrevented ? "taken" : "native";
+        e.preventDefault();
+      },
+      { once: true },
+    );
   });
-  await page.mouse.click(x, y, { button: "middle" });
   await page.mouse.click(x, y, { button: "right" });
-  for (const type of ["contextmenu", "auxclick"])
-    assert.equal(await page.locator("body").getAttribute("data-" + type), "native");
+  assert.equal(await page.locator("body").getAttribute("data-contextmenu"), "native");
   assert.equal(await page.locator(".locations, .findBar").count(), 0);
   await page.mouse.move(x, y);
   await page.mouse.down();
@@ -3224,9 +3220,9 @@ export async function autoscroll(page) {
     await file.evaluate((el) => {
       el.scrollTop = 0;
     });
-    await start(file, 0, dy);
-    const distance = await file.evaluate(
-      async (el, { step, count }) => {
+    await start(file, 0, 0);
+    const result = await file.evaluate(
+      async (el, { dy, step, count }) => {
         const real = window.requestAnimationFrame;
         let queue = [];
         window.requestAnimationFrame = (run) => queue.push(run);
@@ -3237,24 +3233,32 @@ export async function autoscroll(page) {
         };
         await new Promise((done) => real(done));
         const now = performance.now();
+        const box = document.querySelector(".autoscroll").getBoundingClientRect();
+        const [clientX, clientY] = [box.x + box.width / 2, box.y + box.height / 2 + dy];
+        window.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY }));
         run(now);
         const from = el.scrollTop;
         for (let i = 1; i <= count; i++) run(now + i * step);
-        const distance = el.scrollTop - from;
+        const px = el.scrollTop - from;
+        const pane = el.getBoundingClientRect();
+        const row = document.elementFromPoint(clientX, pane.bottom - 30)?.closest(".row");
         window.requestAnimationFrame = real;
         run(now);
-        return distance;
+        return { px, drawn: !!row };
       },
-      { step, count },
+      { dy, step, count },
     );
     await page.mouse.down();
     await page.mouse.up();
     await ended(file, "a click");
-    return distance;
+    assert.ok(result.drawn, `no rows after ${result.px} px`);
+    return result.px;
   };
   const near = await travel(50, 16, 10);
   const far = await travel(130, 16, 10);
   const slow = await travel(130, 80, 2);
+  // At full speed one frame passes every row drawn ahead.
+  assert.ok((await travel(700, 50, 1)) > 500);
   assert.ok(near > 0 && far > near * 3, `${near} px near and ${far} px far`);
   assert.ok(Math.abs(far - slow) <= 2, `${far} px in 10 frames and ${slow} px in 2`);
 

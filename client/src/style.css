@@ -1132,8 +1132,8 @@ main {
   position: fixed;
   inset: auto;
   translate: -50% -50%;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   margin: 0;
   padding: 0;
   overflow: visible;
@@ -1157,7 +1157,7 @@ main {
   display: grid;
 }
 .autoscroll.across::after {
-  content: "◀ ▶";
+  content: "◀  ▶";
   white-space: pre;
   display: grid;
 }
