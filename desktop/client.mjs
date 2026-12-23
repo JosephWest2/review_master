@@ -1286,7 +1286,6 @@ Count all three.`,
       const { height } = el.getBoundingClientRect();
       return [Math.round(height), style.fontSize, style.fontWeight, style.paddingLeft].concat([
         style.borderRadius,
-        style.borderWidth,
         style.backgroundColor,
         style.color,
       ]);
