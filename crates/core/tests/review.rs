@@ -5409,3 +5409,110 @@ impl DbFile {
         self.0.path().join("reviews.sqlite")
     }
 }
+
+async fn listening_store() -> Store {
+    Store::open(
+        ":memory:",
+        vec![Arc::new(Sample::default())],
+        Settings::default(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn only_waits_that_would_return_a_push_are_listening() {
+    let db = listening_store().await;
+    let id = submit(&db, "first").await;
+    // A finished wait would still count, so this also shows that none was registered.
+    let answer = poll(&db, id, Until::Response).await;
+    assert!(answer.timed_out);
+    assert_eq!(db.listening(), Listening::new());
+    // Read past the opening event so each wait below is held.
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    tokio::time::pause();
+    tokio::time::advance(LISTENING_GAP).await;
+    tokio::time::resume();
+    let one = |watch, name: String| Listening::from([(watch, name)]);
+    let here = one("review", review_id::format(id));
+    for (watch, until, expected) in [
+        (Watch::Reviews(vec![id]), Until::Push, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Actionable, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Any, here),
+        (
+            Watch::Session("s".into()),
+            Until::Push,
+            one("session", "s".into()),
+        ),
+        (
+            Watch::Scope("example".into()),
+            Until::Push,
+            one("repo", "example".into()),
+        ),
+    ] {
+        assert_eq!(db.listening(), Listening::new());
+        let mut changes = db.listening_changes();
+        let wait = tokio::spawn({
+            let (db, cursor) = (db.clone(), cursor.clone());
+            async move {
+                db.wait("s".into(), watch, cursor, until, Duration::from_secs(600))
+                    .await
+            }
+        });
+        // Only guards against a hang.
+        tokio::time::timeout(Duration::from_secs(30), changes.changed())
+            .await
+            .expect("a wait that starts wakes windows")
+            .unwrap();
+        assert_eq!(db.listening(), expected);
+        wait.abort();
+        assert!(wait.await.is_err());
+        assert!(
+            changes.has_changed().unwrap(),
+            "a stopped wait wakes windows"
+        );
+        assert_eq!(db.listening(), Listening::new());
+    }
+}
+
+// Nothing here is held, so the paused clock moves only when told to.
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_ended_well_is_listening_for_a_while() {
+    let db = listening_store().await;
+    let id = submit(&db, "first").await;
+    let here = Listening::from([("review", review_id::format(id))]);
+    let fail = async |session: &str, ids, cursor: Option<&str>| {
+        let watch = Watch::Reviews(ids);
+        let cursor = cursor.map(str::to_owned);
+        db.wait(session.into(), watch, cursor, Until::Push, Duration::ZERO)
+            .await
+            .unwrap_err()
+    };
+    fail("s", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), Listening::new());
+    fail("s", vec![id, id + 1], None).await;
+    assert_eq!(db.listening(), Listening::new());
+
+    let mut changes = db.listening_changes();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert_eq!(db.listening(), here);
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert!(
+        !changes.has_changed().unwrap(),
+        "waiting again changes nothing"
+    );
+    // The session's next wait takes over from the ended ones, and another's does not.
+    fail("other", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), here);
+    fail("s", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), Listening::new());
+
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    let instant = Duration::from_millis(1);
+    tokio::time::advance(LISTENING_GAP - instant).await;
+    assert_eq!(db.listening(), here);
+    tokio::time::advance(instant).await;
+    assert_eq!(db.listening(), Listening::new());
+}

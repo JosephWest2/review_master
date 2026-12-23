@@ -285,7 +285,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
   agent to listen on the repository when exploring or on this review when reviewing.
-  If none is listening, the next listener can still see the push.
+  With **Push** on, the box says whether an agent is listening: one whose wait would receive
+  this push, or whose last wait ended in the past 15 seconds. If none is, the next listener gets it.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - **Feedback** (`t`) lists the discussions in this review or repository, oldest first.
@@ -315,16 +316,19 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Settings
 
-- The gear opens Settings. Choose a group or search across groups by name, description or
-  alias. **Modified** marks values that differ from their defaults. Reset one setting, a whole
-  group or all settings in the window. Search leaves the scope of each reset unchanged.
+- The gear opens Settings. Choose a group from the list, or search all of them by name,
+  description or alias. **Modified** marks values that differ from their defaults. Reset one
+  setting, a whole group or all settings in the window. Search leaves the scope of each reset
+  unchanged.
   Saved pane sizes, provider keys and repository overrides stay separate.
+- In a one-line text field, Enter saves and Shift+Enter adds a line. A change that was not saved
+  stays listed at the top of the window. Closing the window repeats it as a notice.
 - *Appearance* sets the code font, ligatures and colour scheme in every open window.
   Choose colours for added and deleted lines and their changed words, and show or
   hide the `+` and `−` signs. Use the picker or type a CSS colour such as `#329acb`, `coral`
   or `rgb(10 80 90)`. *Follow scheme* restores the default. The saved names `Green`, `Red`,
   `Blue` and `Amber` follow the scheme. Use lowercase for literal CSS names.
-- For added and deleted text, set *Word highlight* to *Faint* and tick *Keep syntax colors*
+- For added and deleted text, set *word highlight* to *Faint* and turn on *Keep syntax colors*
   for a subtle highlight with the original syntax colours. Set *Underline* to *Off* to remove
   the rule. Line tint and word highlight can each be turned off too. *Follow line* follows the
   corresponding line colour. The samples show changes as you make them.

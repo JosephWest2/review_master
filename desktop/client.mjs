@@ -67,14 +67,20 @@ async function diffViews(page) {
   await pressed("Split");
 }
 
+// Whether a field leaves a key to the input method that is composing.
+const composing = (el, key) =>
+  el.dispatchEvent(
+    new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true, cancelable: true }),
+  );
+
 // A future daemon can add a setting without this client knowing its key.
 async function generatedSettings(page) {
   const declarations = [
     ["switch", false, true, [true, false]],
     ["choice", "First", "Second", ["First", "Second"]],
-    ["number", 5, 7, { minimum: 3, maximum: 9 }],
+    ["number", 5, 7, { minimum: 0, maximum: 9 }],
     ["text", "", "g?", "text"],
-    ["list", [], ["a b"], "strings"],
+    ["list", [], ["a\nb"], "strings"],
     ["json", {}, { hello: "world" }, "object"],
     [
       "color",
@@ -86,6 +92,8 @@ async function generatedSettings(page) {
   const settings = declarations.map(([control, value, , accepted], i) => ({
     key: `future.${i}`,
     group: i === 3 ? "Other" : "Examples",
+    section: i === 0 ? "Later" : "",
+    revision: 0,
     control,
     value,
     accepted,
@@ -98,8 +106,9 @@ async function generatedSettings(page) {
     aliases: "unfamiliar",
   }));
   settings[6].color_hex = "#101010ff";
-  settings[2].rejected = [{ scope: "", value: 999 }];
-  settings[1].separate_reset = "Keeps the connection.";
+  settings[2].rejected = [{ scope: "", value: 999, reason: "Example 2 accepts 0–9" }];
+  settings[2].overrides = 1;
+  settings[1].separate_reset = "Keeps the assistant connection and provider key.";
   const extra = Array.from({ length: 300 }, (_, i) => ({
     ...settings[0],
     key: `extra.${i}`,
@@ -111,13 +120,21 @@ async function generatedSettings(page) {
   extra[0].layer = "user";
   const find = "**/owner/find_settings";
   const change = "**/owner/change_settings";
-  const read = (route) =>
-    Object.keys(route.request().postDataJSON()).length
+  let unreadable = false;
+  const read = (route) => {
+    if (unreadable) return route.abort();
+    return Object.keys(route.request().postDataJSON()).length
       ? route.continue()
       : route.fulfill({ json: { settings: [...settings, ...extra] } });
-  let refuse = false;
-  const write = (route) => {
-    if (refuse) return route.fulfill({ status: 400, json: { error: { message: "Refused" } } });
+  };
+  let refuse = 0;
+  let held;
+  let id = 0;
+  const write = async (route) => {
+    await held?.promise;
+    if (refuse) return route.fulfill({ status: refuse, json: { error: { message: "Refused" } } });
+    id++;
+    const changes = [];
     for (const { key, value } of route.request().postDataJSON().changes) {
       const row = settings.find((s) => s.key === key);
       assert.ok(row, key);
@@ -125,8 +142,10 @@ async function generatedSettings(page) {
       row.value = value ?? row.default;
       if (row.control === "color") row.color_hex = `${row.value}ff`;
       row.modified = value !== undefined;
+      row.revision = id;
+      changes.push({ key, new: value ?? null, after: row.value });
     }
-    return route.fulfill({ json: { id: 1, changes: route.request().postDataJSON().changes } });
+    return route.fulfill({ json: { id, changes } });
   };
   await page.route(find, read);
   await page.route(change, write);
@@ -135,18 +154,85 @@ async function generatedSettings(page) {
   const button = (name) => dialog.getByRole("button", { name, exact: true });
   try {
     await page.locator(".top .settingsButton").click();
-    await dialog.locator("option").filter({ hasText: "Examples" }).waitFor({ state: "attached" });
+    const group = (name) => dialog.getByRole("radio", { name });
+    await group("Examples 6").waitFor();
     assert.ok(await search.evaluate((el) => el === document.activeElement));
     assert.equal(await dialog.locator(".setting").count(), 6);
-    await dialog.getByLabel("Settings group").selectOption("Other");
+    assert.equal(await dialog.locator("h3 ~ .setting legend").textContent(), "Example 0");
+    // The groups are one Tab stop, and the arrows choose.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    assert.ok(await group("More 299").isChecked());
+    // Only the settings scroll. The dialog has nothing below its frame.
+    assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight));
+    const size = page.viewportSize();
+    for (const width of [390, 427]) {
+      await page.setViewportSize({ width, height: 600 });
+      const crowded = await dialog.locator(".settingsSide").evaluate((side) => {
+        const items = [...side.children].filter((el) => el.clientWidth);
+        const boxes = items.map((el) => el.getBoundingClientRect());
+        return (
+          side.querySelector("select").clientWidth < 100 ||
+          items.some((el) => el.scrollWidth > el.clientWidth) ||
+          boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.bottom > b.top && a.right > b.left))
+        );
+      });
+      assert.ok(!crowded, `Settings at ${width} px`);
+    }
+    await page.setViewportSize(size);
+    await page.locator('[name="settings-group"]:checked').focus();
+    await page.keyboard.press("ArrowDown");
+    await dialog.getByRole("heading", { name: "Other" }).waitFor();
     assert.equal(await dialog.locator(".setting").count(), 1);
+    await page.keyboard.press("q");
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".top .settingsButton").click();
+    await group("Examples 6").waitFor();
     await search.pressSequentially("g?");
     assert.equal(await search.inputValue(), "g?");
     await search.fill("extra.0");
     assert.equal(await dialog.locator(".setting").count(), 0);
     await search.fill("EXAMPLE special unfamiliar");
     assert.equal(await dialog.locator(".setting").count(), declarations.length);
-    await dialog.getByText(/Rejected 999.*3–9 px/).waitFor();
+    await dialog.getByText(/Rejected 999.*accepts 0–9/).waitFor();
+    await dialog.getByText("1 repository overrides this.").waitFor();
+    // A group narrows the matches, and the next search starts from all of them.
+    await group("Other 1").check();
+    await dialog.getByText("1 matching setting", { exact: true }).waitFor();
+    await search.fill("example special");
+    assert.ok(await group("All groups 7").isChecked());
+    assert.ok(await group("More 0").isDisabled());
+    // A save that fails after the window closed says so, with a way back.
+    const text = dialog.getByLabel("Example 3", { exact: true });
+    refuse = 400;
+    await text.fill("late");
+    await page.keyboard.press("Escape");
+    await page
+      .locator(".messages > div")
+      .filter({ hasText: "Example 3 was not saved. Refused" })
+      .getByRole("button", { name: "Show" })
+      .click();
+    await dialog.getByRole("alert").filter({ hasText: "Refused" }).waitFor();
+    assert.equal(await text.inputValue(), "late");
+    await search.fill("future.0");
+    const unsaved = dialog.getByRole("status").filter({ hasText: "Not saved: Example 3" });
+    await unsaved.waitFor();
+    // It stays in sight, also when the failed row is a scroll away.
+    await search.fill("special");
+    await dialog.locator(".setting").nth(200).waitFor();
+    await dialog.locator(".setting").last().scrollIntoViewIfNeeded();
+    const [frame, notice] = [await dialog.boundingBox(), await unsaved.boundingBox()];
+    assert.ok(notice.y > frame.y && notice.y + notice.height < frame.y + frame.height);
+    await unsaved.getByRole("button").click();
+    assert.ok(await search.evaluate((el) => el === document.activeElement));
+    refuse = 0;
+    await button("Retry").click();
+    await dialog.getByText("Modified").waitFor();
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    assert.equal(settings[3].value, "late");
+    assert.ok(await text.evaluate((el) => el === document.activeElement));
+    await search.fill("unfamiliar");
     async function reopen() {
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
@@ -156,7 +242,7 @@ async function generatedSettings(page) {
     for (const [i, [kind]] of declarations.entries()) {
       const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
       const control = row.getByLabel(`Example ${i}`, { exact: true });
-      const input = kind === "list" ? row.getByLabel(`Example ${i} 1`) : control;
+      const input = kind === "list" ? row.getByLabel(`Example ${i} 1`, { exact: true }) : control;
       const refused = { list: "bad", text: "bad", json: '{"n":1}', number: "8", color: "invalid" }[
         kind
       ];
@@ -169,29 +255,98 @@ async function generatedSettings(page) {
         await input.fill(
           refuse ? refused : kind === "json" ? JSON.stringify(value) : String(value),
         );
-        await reopen();
+        if (refuse) await input.press("Tab");
+        else await reopen();
       }
       if (kind === "number") {
+        for (const text of ["10", "-7", "7e0", "3.0000000000000001", ""]) {
+          await control.fill("");
+          await control.pressSequentially(text);
+          await control.press("Enter");
+          await row.getByText("Enter a whole number from 0 to 9.").waitFor();
+          assert.equal(await control.inputValue(), text);
+          assert.ok(await control.evaluate((el) => el === document.activeElement));
+          await row.getByRole("button", { name: "Use current" }).click();
+          assert.equal(await control.inputValue(), "5");
+        }
+        assert.ok(await control.evaluate(composing, "ArrowUp"));
+        await control.press("ArrowUp");
+        await row.getByText("Modified").waitFor();
+        assert.equal(settings[i].value, 6);
+        // Closing submits the field, so a refusal has to be told outside it.
         await control.fill("10");
         await reopen();
-        await row.getByRole("alert").waitFor();
-        await row.getByRole("button", { name: "Reset" }).click();
+        await page.locator(".messages").getByText("Example 2 was not saved. Enter").waitFor();
+        await row.getByRole("button", { name: "Use current" }).click();
+        assert.equal(await control.inputValue(), "6");
       }
-      refuse = true;
+      if (kind === "json") {
+        await control.fill("secret");
+        await reopen();
+        await row.getByText("Enter a valid JSON object.").waitFor();
+        assert.equal(
+          await page
+            .locator(".messages")
+            .getByText(/secret/)
+            .count(),
+          0,
+        );
+        assert.equal(await row.getByText(/secret/).count(), 0);
+      }
+      refuse = 400;
       await edit();
       await row.getByText("Refused").waitFor();
       if (refused) assert.equal(await input.inputValue(), refused);
-      refuse = false;
-      await edit();
+      refuse = 0;
+      if (refused) await edit();
+      else await row.getByRole("button", { name: "Retry" }).click();
       await row.getByText("Modified").waitFor();
       assert.deepEqual(settings[i].value, declarations[i][2]);
     }
+    // What was saved stays, although the settings cannot be read again.
+    unreadable = true;
+    const count = dialog.getByLabel("Example 2", { exact: true });
+    await count.fill("8");
+    await count.press("Enter");
+    await dialog.getByText("Cannot refresh settings.").waitFor();
+    assert.equal(await count.inputValue(), "8");
+    unreadable = false;
+    await button("Retry").click();
+    await dialog.getByRole("alert").waitFor({ state: "detached" });
     const first = dialog.getByRole("group", { name: "Example 0" });
     await first.getByRole("button", { name: "Reset" }).click();
     await first.getByText("Modified").waitFor({ state: "detached" });
     assert.equal(settings[0].value, false);
+    // Whether another writer made the same change is unknown until it is read.
+    await first.getByRole("checkbox").press("Space");
+    await first.getByText("Modified").waitFor();
+    settings[0].value = false;
+    settings[0].modified = false;
+    await reopen();
+    await first.getByText("Off", { exact: true }).waitFor();
+    refuse = 409;
+    unreadable = true;
+    await first.getByRole("button", { name: "Reset" }).click();
+    await first.getByText("Refused").waitFor();
+    refuse = 0;
+    unreadable = false;
+    await first.getByRole("button", { name: "Use mine" }).click();
+    await first.getByRole("alert").waitFor({ state: "detached" });
     await search.fill("future.2");
-    assert.equal(await dialog.getByText("Keeps the connection.").count(), 2);
+    assert.equal(
+      await dialog.getByText("Keeps the assistant connection and provider key.").count(),
+      2,
+    );
+    held = Promise.withResolvers();
+    refuse = 400;
+    await button("Reset examples").click();
+    await dialog.getByRole("button", { name: /Close/ }).click();
+    await dialog.waitFor({ state: "detached" });
+    held.resolve();
+    await page.getByText("Settings were not reset. Refused").waitFor();
+    refuse = 0;
+    await page.locator(".top .settingsButton").click();
+    await search.fill("future.2");
     await button("Reset examples").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");
@@ -228,7 +383,7 @@ async function outsideEdits(page, env, config) {
   const search = dialog.getByRole("searchbox");
   await page.locator(".top .settingsButton").click();
   await search.fill("editor.command");
-  const argument = dialog.getByLabel("Command 2");
+  const argument = dialog.getByLabel("Editor command 2", { exact: true });
   await argument.fill("draft");
   config("set", 'editor.command=["different-editor","new","extra"]');
   await argument.press("Tab");
@@ -236,8 +391,8 @@ async function outsideEdits(page, env, config) {
   assert.equal(await argument.inputValue(), "draft");
   await dialog.getByRole("button", { name: "Use current" }).click();
   assert.equal(await argument.inputValue(), "new");
-  assert.equal(await dialog.getByLabel("Command 3").inputValue(), "extra");
-  await dialog.getByRole("button", { name: "Reset editor", exact: true }).click();
+  assert.equal(await dialog.getByLabel("Editor command 3", { exact: true }).inputValue(), "extra");
+  await dialog.getByRole("button", { name: "Reset Editor command" }).click();
   await dialog.getByText("Modified").waitFor({ state: "detached" });
 
   await search.fill("assistant.model");
@@ -301,6 +456,50 @@ async function outsideEdits(page, env, config) {
     await reset.click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
   }
+  // Both writers chose the same value, so there is nothing to ask.
+  await model.fill("identical");
+  config("set", "assistant.model=identical");
+  await model.press("Tab");
+  await dialog.getByText("Modified").waitFor();
+  await reset.click({ trial: true });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  config("set", "assistant.model=alpha\nbeta");
+  await dialog.getByText("Modified").waitFor();
+  assert.equal(await model.inputValue(), "alpha\nbeta");
+  await model.press("Control+End");
+  await model.press("Shift+Enter");
+  await model.press("x");
+  assert.ok(await model.evaluate(composing, "Enter"));
+  await model.press("Enter");
+  await reset.click({ trial: true });
+  assert.ok(await model.evaluate((el) => el === document.activeElement));
+  assert.match(config("get", "assistant.model"), /alpha(\n|\\n)beta(\n|\\n)x/);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  // An option set removed elsewhere takes no unsaved text with it.
+  config("set", 'options.sets.apple={"options":[{"id":"a","label":"A"}]}');
+  await search.fill("options.sets");
+  const set = dialog.getByLabel("Option set: Apple", { exact: true });
+  const draft = '{"options":[{"id":"b","label":"B"}]}';
+  await set.fill(draft);
+  const order = await dialog.locator(".setting legend").allTextContents();
+  assert.ok(order.length > 1);
+  config("unset", "options.sets.apple");
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await set.inputValue(), draft);
+  assert.ok(await set.evaluate((el) => el === document.activeElement));
+  assert.deepEqual(await dialog.locator(".setting legend").allTextContents(), order);
+  await set.press("Tab");
+  await dialog.getByRole("button", { name: "Use mine" }).click();
+  await dialog.getByText("Modified").waitFor();
+  await set.fill("{}");
+  config("unset", "options.sets.apple");
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await set.press("Tab");
+  await dialog.getByRole("button", { name: "Use current" }).click();
+  await set.waitFor({ state: "detached" });
   await search.fill("viewer.usage_rows");
   // The pinned-list phases already saved the default in this file.
   config("set", "viewer.usage_rows=16");
@@ -312,7 +511,7 @@ async function outsideEdits(page, env, config) {
     const warning = dialog.getByText(/Rejected 99.*2–30/);
     writeFileSync(file, invalid);
     await warning.waitFor();
-    assert.equal(await dialog.getByLabel("Usage rows").inputValue(), "16");
+    assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "16");
     writeFileSync(file, original);
     await warning.waitFor({ state: "detached" });
   } finally {
@@ -327,7 +526,7 @@ async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
   const added = dialog.getByLabel("Added lines", { exact: true });
   const deleted = dialog.getByLabel("Deleted lines", { exact: true });
-  const signs = dialog.getByLabel("Show + and − in comparisons");
+  const signs = dialog.getByLabel("Show + and − in comparisons", { exact: true });
   const read = () =>
     page.evaluate(() =>
       ["head", "base"].map((side) => {
@@ -356,12 +555,6 @@ async function diffAppearance(page) {
   await added.focus();
   await page.keyboard.press("Tab");
   assert.ok(await picker.evaluate((e) => e === document.activeElement));
-  await page.keyboard.press("Tab");
-  assert.ok(
-    await line
-      .getByRole("button", { name: "Follow scheme" })
-      .evaluate((e) => e === document.activeElement),
-  );
   await picker.fill("#aabbcc");
   await line.getByText("Modified").waitFor();
   assert.equal(await swatch.inputValue(), "#aabbcc");
@@ -417,8 +610,8 @@ async function diffAppearance(page) {
   assert.equal(await added.inputValue(), "rgb(100%, 0, 0)");
   const red = await read();
   assert.notEqual(red[0][0], "rgba(0, 0, 0, 0)");
-  await dialog.getByLabel("added line tint").selectOption("Off");
-  await dialog.getByLabel("deleted line tint").selectOption("Faint");
+  await dialog.getByLabel("Added line tint", { exact: true }).selectOption("Off");
+  await dialog.getByLabel("Deleted line tint", { exact: true }).selectOption("Faint");
   await page.waitForFunction(
     ([head, base]) => {
       const bg = (side) =>
@@ -453,12 +646,12 @@ async function diffAppearance(page) {
     await page.locator(word).first().waitFor();
     const before = await readWord(word);
     await page.locator(".top .settingsButton").click();
-    await dialog.getByLabel("added word highlight").selectOption("Faint");
+    await dialog.getByLabel("Added word highlight", { exact: true }).selectOption("Faint");
     await page.waitForFunction(
       ([selector, bg]) => getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
       [word, before.backgroundColor],
     );
-    await dialog.getByLabel("added keep syntax colors").check();
+    await dialog.getByLabel("Keep syntax colors on added words", { exact: true }).check();
     const hex = dialog.getByLabel("Pick added underline");
     await hex.fill("#123abc");
     await hex.press("Tab");
@@ -476,7 +669,7 @@ async function diffAppearance(page) {
     if (mode === "Unified") {
       const base = ".code .base .word";
       const old = await readWord(base);
-      const highlight = dialog.getByLabel("Deleted highlight color", { exact: true });
+      const highlight = dialog.getByLabel("Deleted word highlight color", { exact: true });
       await highlight.fill("rgb(20 60 110)");
       await highlight.press("Enter");
       await page.waitForFunction(
@@ -484,7 +677,7 @@ async function diffAppearance(page) {
           getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
         [base, old.backgroundColor],
       );
-      await dialog.getByLabel("Deleted word highlight").selectOption("Off");
+      await dialog.getByLabel("Deleted word highlight", { exact: true }).selectOption("Off");
       await dialog
         .getByRole("group", { name: "Deleted underline" })
         .getByRole("button", { name: "Off" })
@@ -514,7 +707,7 @@ async function diffAppearance(page) {
 async function appearance(page, dialog) {
   const font = dialog.getByRole("combobox", { name: "Code font", exact: true });
   const scheme = dialog.getByRole("combobox", { name: "Color scheme", exact: true });
-  const ligatures = dialog.getByLabel("Ligatures and arrows");
+  const ligatures = dialog.getByLabel("Ligatures and arrows", { exact: true });
   const reset = dialog.getByRole("button", { name: "Reset appearance" });
   const applied = (family, paper, joins) =>
     page.waitForFunction(
@@ -632,11 +825,11 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   assert.ok(bottom > 100);
   await page.locator(".top .settingsButton").click();
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const joins = dialog.getByLabel("Ligatures and arrows");
+  const joins = dialog.getByLabel("Ligatures and arrows", { exact: true });
   await joins.uncheck();
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");
   assert.equal(await code.evaluate((el) => el.scrollTop), bottom);
-  await dialog.getByLabel("Code font").selectOption({ label: "Source Code Pro" });
+  await dialog.getByLabel("Code font", { exact: true }).selectOption({ label: "Source Code Pro" });
   await page.waitForFunction(() => document.documentElement.dataset.font === "Source Code Pro");
   assert.ok(
     await code.evaluate((el) => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1),

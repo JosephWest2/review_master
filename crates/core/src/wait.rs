@@ -143,6 +143,22 @@ impl Store {
             db.sql.execute("INSERT INTO waiting VALUES(?,1) ON CONFLICT(session) DO UPDATE SET count=count+1", [&session])?;
             Ok(Waiting { jobs, session })
         }).await?;
+        let mut listener = self.listen(&caller, &watch, until);
+        let result = self.next(caller, watch, cursor, until, timeout).await;
+        if let Some(listener) = &mut listener {
+            listener.finished = result.is_ok();
+        }
+        result
+    }
+
+    async fn next(
+        &self,
+        caller: String,
+        watch: Watch,
+        cursor: Option<String>,
+        until: Until,
+        timeout: Duration,
+    ) -> Result<Feedback> {
         let mut changed = self.changed.clone();
         let deadline = Instant::now() + timeout;
         loop {

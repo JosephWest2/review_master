@@ -3,8 +3,8 @@ import { cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
 import { type Setting, settingsWindow } from "./Settings";
 
-export function appearance() {
-  const settings = settingsWindow(Preview);
+export function appearance(notSaved: (text: string, key: string) => void) {
+  const settings = settingsWindow(Preview, notSaved);
   let current = new Map<string, Setting>();
   let version = 0;
   let font = "";
@@ -82,6 +82,7 @@ export function appearance() {
     load,
     Controls: settings.Controls,
     refresh: settings.refresh,
+    find: settings.find,
     label: (key: string) => current.get(key)?.label ?? key,
     includes: (key: string) => !current.size || current.has(key),
   };
@@ -89,7 +90,7 @@ export function appearance() {
 
 function Preview() {
   return (
-    <>
+    <div class="samples">
       <pre class="appearancePreview">
         <code>
           <span class="t-comment">{"// Check the status"}</span>
@@ -120,6 +121,6 @@ function Preview() {
           {";"}
         </code>
       </pre>
-    </>
+    </div>
   );
 }

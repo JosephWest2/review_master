@@ -172,12 +172,20 @@ export async function testEditor(page, root, env, run, repo, path) {
   }
 }
 
-export async function explorationPush(page, repo, agent) {
+export async function explorationPush(page, repo, agent, listens) {
   const line = page.locator(".code .source").filter({ hasText: "second line" }).first();
   await line.dblclick({ position: { x: 8, y: 8 } });
   await page.keyboard.press("p");
   const push = page.getByRole("checkbox", { name: "Push" });
   assert.equal(await push.isChecked(), true);
+  await listens(
+    page,
+    [
+      ["--watch-session", "nobody"],
+      ["--repo", ".."],
+    ],
+    ["--repo", repo],
+  );
   await page.locator(".blurb textarea").press("Control+Enter");
   await page.getByText("You · Push").waitFor();
   const { events } = agent("wait", { repo, until: "push" });
@@ -203,7 +211,7 @@ export async function explorationPush(page, repo, agent) {
   await page.keyboard.press("Escape");
 }
 
-export async function exploration(page, root, env, rvw, pair, { agent, path }, phase) {
+export async function exploration(page, root, env, rvw, pair, { agent, path, listens }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
   const errors = [];
@@ -221,7 +229,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
-  await explorationPush(page, repo, agent);
+  await explorationPush(page, repo, agent, listens);
   await button("Settings").click();
   await page.getByRole("combobox", { name: "Code font", exact: true }).waitFor();
   assert.equal(await page.locator(".reviewPolicy").count(), 0);

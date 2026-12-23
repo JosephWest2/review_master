@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { type Comparison, request, type View } from "../api";
 import { type Command, closeKeys } from "../commands";
+import { listening } from "../events";
 import type { Workspace } from "../explore";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
@@ -92,6 +93,16 @@ export function feedback(
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
+  // Whether an agent's wait covers a push made in this window.
+  const heard = () => {
+    const v = view();
+    return listening().some(([watch, name]) =>
+      v?.entry
+        ? (watch === "review" && name === v.entry.review.id) ||
+          (watch === "session" && name === v.entry.review.session)
+        : watch === "repo" && name === v?.repo,
+    );
+  };
   const [before, setBefore] = createSignal<Thread[]>([]);
   createEffect(() => {
     const { review_id, base_revision: revision } = snapshot();
@@ -676,6 +687,7 @@ export function feedback(
           hold={hold()}
           canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
+          heard={heard()}
           togglePush={(value, body) => {
             setPush(value);
             save(d, body);

@@ -28,6 +28,26 @@ fn table(text: &str) -> Result<Values> {
     toml::from_str(text).map_err(|_| invalid("Invalid settings TOML"))
 }
 
+// The value a file entry stands for, with its Markdown file read.
+fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
+    if d.key.starts_with("guidance.")
+        && let Some(file) = v["markdown"].as_str()
+    {
+        if !file.ends_with(".md") || file.contains('/') || v.as_object().unwrap().len() != 1 {
+            return Err(invalid(
+                "Expected a markdown file in the settings directory",
+            ));
+        }
+        // The read refuses a link.
+        let text =
+            read(&dir.join(file)).map_err(|e| invalid(format!("Cannot read {file}: {e}")))?;
+        v = json!(text);
+    }
+    rvw_core::normalize_saved_option_set(&d.key, &mut v);
+    d.check(&v)?;
+    Ok(v)
+}
+
 fn flatten(
     prefix: &str,
     raw: Values,
@@ -37,7 +57,7 @@ fn flatten(
     rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let mut visit = |name: String, mut v: Value| {
+    let mut visit = |name: String, v: Value| {
         let key = if prefix.is_empty() {
             name
         } else {
@@ -48,35 +68,24 @@ fn flatten(
             return Ok(());
         }
         if let Ok(d) = declaration(&key) {
-            if d.secret || (!scope.is_empty() && d.scope == "global") {
-                return Err(invalid(format!(
-                    "{key} is not allowed in this file or scope"
-                )));
+            if d.secret {
+                return Err(invalid(format!("{key} is not allowed in this file")));
             }
-            if key.starts_with("guidance.")
-                && let Some(file) = v["markdown"].as_str()
-            {
-                if !file.ends_with(".md")
-                    || file.contains('/')
-                    || v.as_object().unwrap().len() != 1
-                    || fs::symlink_metadata(dir.join(file))?
-                        .file_type()
-                        .is_symlink()
-                {
-                    return Err(invalid(
-                        "Expected a markdown file in the settings directory",
-                    ));
+            let checked = if !scope.is_empty() && d.scope == "global" {
+                Err(invalid(format!("{key} cannot be set for one repository")))
+            } else {
+                accept(&d, dir, v.clone())
+            };
+            let v = match checked {
+                Ok(v) => v,
+                Err(error) => {
+                    rejected
+                        .entry(key)
+                        .or_default()
+                        .push(json!({"scope":scope, "value":v, "reason":error.to_string()}));
+                    return Err(error);
                 }
-                v = json!(read(&dir.join(file))?);
-            }
-            rvw_core::normalize_saved_option_set(&key, &mut v);
-            if let Err(error) = d.check(&v) {
-                rejected
-                    .entry(key)
-                    .or_default()
-                    .push(json!({"scope":scope, "value":v}));
-                return Err(error);
-            }
+            };
             if values.insert(key, v).is_some() {
                 return Err(invalid("Duplicate setting"));
             }
@@ -158,9 +167,9 @@ impl User {
                 serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
             for (scope, values) in repos {
                 if !Path::new(&scope).is_absolute() {
-                    return Err(invalid(
+                    result = result.and(Err(invalid(
                         "Use the absolute main worktree or bare repository path",
-                    ));
+                    )));
                 }
                 result = result.and(flatten(
                     "",
@@ -717,13 +726,14 @@ impl<'a> View<'a> {
             } else if own.contains_key(name) {
                 Ok(name.to_owned())
             } else {
+                let reason = format!("{key} needs an available option set");
                 if self.scope.is_empty() || layer == "repository_override" {
                     rejected
                         .entry(key.into())
                         .or_default()
-                        .push(json!({"scope":self.scope,"value":name}));
+                        .push(json!({"scope":self.scope,"value":name,"reason":reason}));
                 }
-                Err(invalid(format!("{key} needs an available option set")))
+                Err(invalid(reason))
             }
         };
         let blocking = default("options.default.blocking");

@@ -1,11 +1,14 @@
 import {
   batch,
   type Component,
+  createEffect,
   createMemo,
   createSignal,
   For,
   Index,
+  type JSX,
   Match,
+  on,
   onCleanup,
   Show,
   Switch,
@@ -18,10 +21,12 @@ export interface Setting {
   key: string;
   label: string;
   group: string;
+  section: string;
   control:
     | "switch"
     | "choice"
     | "text"
+    | "prose"
     | "number"
     | "list"
     | "json"
@@ -38,7 +43,11 @@ export interface Setting {
   modified: boolean;
   revision: number;
   separate_reset?: string | null;
-  rejected?: { scope: string; value: unknown }[];
+  rejected?: { scope: string; value: unknown; reason: string }[];
+  // How many repositories have a value of their own.
+  overrides?: number;
+  // Removed elsewhere, and kept while it holds unsaved text.
+  gone?: boolean;
 }
 
 type Change = { key: string; value?: unknown };
@@ -48,8 +57,11 @@ type Edit = {
   draft?: Draft;
   pending?: Change;
   error?: string;
-  conflict?: Change;
+  // The change that failed. The person decides whether to send it again.
+  refused?: Change;
+  conflict?: boolean;
 };
+const ALL = "All groups";
 
 function message(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -57,53 +69,113 @@ function message(e: unknown) {
 
 function hint(s: Setting) {
   const a = s.accepted;
-  if (Array.isArray(a)) return a.join(", ");
-  if (typeof a === "string") return a;
-  if ("color" in a) return `${a.choices.join(", ")} or a ${a.color}`;
-  return `${a.minimum}–${a.maximum} ${s.unit}`;
+  if (typeof a === "string") return a === "text" ? "" : `Accepts ${a}.`;
+  if (!("minimum" in a)) return "";
+  return `Accepts ${a.minimum.toLocaleString()}–${a.maximum.toLocaleString()}${s.unit && ` ${s.unit}`}.`;
 }
 
-export function settingsWindow(Preview: Component) {
+// "changes_only" reads "Changes only".
+function words(value: string) {
+  const text = value.replaceAll("_", " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// A button about to disappear hands focus to the field it belongs to,
+// or to the search field.
+function leave(button: HTMLElement) {
+  button
+    .closest("fieldset, dialog")
+    ?.querySelector<HTMLElement>("input, select, textarea")
+    ?.focus();
+}
+
+// A one-line field that can hold line breaks, which an input would drop.
+// Enter submits it, as it does an input.
+const line = {
+  rows: 1,
+  class: "line",
+  onKeyDown(e: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    e.currentTarget.blur();
+    e.currentTarget.focus();
+  },
+};
+
+export function settingsWindow(
+  Preview: Component,
+  notSaved: (text: string, key: string) => void,
+) {
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
   const [error, setError] = createSignal("");
+  const [query, setQuery] = createSignal("");
+  // The setting being typed in. Its text is not an edit until it is submitted.
+  const [typingIn, setTypingIn] = createSignal("");
   const fail = (e: unknown) => setError(message(e));
   let open = false;
   let version = 0;
   async function refresh() {
-    if (!open) return;
+    if (!open) return false;
     const id = ++version;
-    try {
-      const data = await request<{ settings: Setting[]; file_error?: string }>(
+    const find = (input = {}) =>
+      request<{ settings: Setting[]; file_error?: string }>(
         "find_settings",
+        input,
       );
-      if (id !== version) return;
-      setAll(
-        reconcile(
-          data.settings.filter((s) => s.control),
-          { key: "key" },
-        ),
+    try {
+      const data = await find();
+      let rows = data.settings.filter((s) => s.control);
+      const found = new Set(rows.map((s) => s.key));
+      const lost = [typingIn(), ...Object.keys(edits())].filter(
+        (key, i, keys) => key && !found.has(key) && keys.indexOf(key) === i,
       );
+      if (lost.length) {
+        const { settings } = await find({ keys: lost });
+        rows = [...rows, ...settings.map((s) => ({ ...s, gone: true }))];
+        // The daemon's order, so that the field being edited stays in place.
+        rows.sort((a, b) => (a.key < b.key ? -1 : 1));
+      }
+      if (id !== version) return false;
+      setAll(reconcile(rows, { key: "key" }));
       setError(data.file_error ?? "");
+      return true;
     } catch (e) {
-      if (id === version) fail(e);
+      if (id === version) setError(`Cannot refresh settings. ${message(e)}`);
+      return false;
     }
   }
 
+  const shown = createMemo(() =>
+    all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
+  );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  const failed = () => shown().filter((s) => edits()[s.key]?.error);
+  function report(key: string, label: string, error: string) {
+    notSaved(`${label} was not saved. ${error}`, key);
+  }
   function discard(key: string) {
     const next = { ...edits() };
     delete next[key];
     setEdits(next);
+  }
+  // Another writer can have made the same change.
+  function isSaved({ key, value }: Change) {
+    const s = byKey().get(key);
+    return (
+      !!s && JSON.stringify(s.value) === JSON.stringify(value ?? s.default)
+    );
   }
   // Consecutive edits share their starting revision. Only a successful
   // write from this window advances it, never a refresh from outside.
   let writes = Promise.resolve();
   function save(changes: Change[], draft?: Draft, base?: Edit["base"]) {
     const submitted = { ...edits() };
+    let label = "";
     for (const change of changes) {
       const s = byKey().get(change.key);
       if (!s) return;
+      label = s.label;
       submitted[s.key] = {
         base: base ?? { revision: s.revision },
         pending: change,
@@ -116,48 +188,67 @@ export function settingsWindow(Preview: Component) {
       if (changes.length === 1 && edits()[first.key]?.pending !== first) return;
       let failure: Edit | undefined;
       try {
-        const result = await request<{ id: number; changes: Change[] }>(
-          "change_settings",
-          {
-            changes: changes.map((c) => ({
-              ...c,
-              if_revision: submitted[c.key].base.revision,
-            })),
-          },
-        );
-        for (const { key } of result.changes) {
+        const result = await request<{
+          id: number;
+          changes: { key: string; new: unknown; after: unknown }[];
+        }>("change_settings", {
+          changes: changes.map((c) => ({
+            ...c,
+            if_revision: submitted[c.key].base.revision,
+          })),
+        });
+        for (const { key, new: saved, after } of result.changes) {
           if (submitted[key]) submitted[key].base.revision = result.id;
+          // Show what was saved even when the refresh below fails.
+          setAll((s) => s.key === key && s.revision < result.id, {
+            value: after,
+            layer: saved === null ? "default" : "user",
+            revision: result.id,
+          });
         }
         await refresh();
       } catch (e) {
         const conflict = e instanceof OwnerError && e.status === 409;
-        if (conflict) await refresh();
-        if (changes.length > 1) fail(e);
-        else
+        const current = conflict && (await refresh());
+        if (changes.length > 1) {
+          fail(e);
+          if (!open) notSaved(`Settings were not reset. ${message(e)}`, "");
+        } else if (!(current && isSaved(first)))
           failure = {
             base: submitted[first.key].base,
             draft,
             error: message(e),
-            conflict: conflict ? first : undefined,
+            refused: first,
+            conflict,
           };
       }
       const next = { ...edits() };
       for (const { key } of changes) {
         if (next[key] !== submitted[key]) continue;
-        if (failure) next[key] = failure;
-        else delete next[key];
+        if (failure) {
+          next[key] = failure;
+          if (!open) report(key, label, failure.error ?? "");
+        } else delete next[key];
       }
       setEdits(next);
     });
   }
 
-  function Reset(props: { rows: Setting[]; label: string; bulk?: boolean }) {
+  function Reset(props: {
+    rows: Setting[];
+    label: string;
+    // Names the setting, for a label that repeats on every row.
+    name?: string;
+    always?: boolean;
+  }) {
     const rows = () =>
-      props.rows.filter((s) => !props.bulk || !s.separate_reset);
+      props.rows.filter((s) => props.name || !s.separate_reset);
     const note = () =>
-      props.bulk && props.rows.find((s) => s.separate_reset)?.separate_reset;
+      !props.name && props.rows.find((s) => s.separate_reset)?.separate_reset;
     const id = `reset-${props.label.replaceAll(" ", "-")}`;
-    function reset() {
+    const needed = () =>
+      rows().some((s) => s.layer !== "default" || edits()[s.key]?.error);
+    function reset(button: HTMLElement) {
       const next = { ...edits() };
       for (const s of rows()) delete next[s.key];
       setEdits(next);
@@ -165,25 +256,24 @@ export function settingsWindow(Preview: Component) {
         .filter((s) => s.layer !== "default")
         .map(({ key }) => ({ key }));
       if (changes.length) save(changes);
+      leave(button);
     }
     return (
-      <>
+      <Show when={props.always || needed()}>
         <button
           type="button"
-          class="btn"
+          class={props.name ? "link" : "btn"}
+          aria-label={props.name}
           aria-describedby={note() ? id : undefined}
-          disabled={
-            rows().some((s) => edits()[s.key]?.pending) ||
-            !rows().some((s) => s.layer !== "default" || edits()[s.key]?.error)
-          }
-          onClick={reset}
+          disabled={!needed() || rows().some((s) => edits()[s.key]?.pending)}
+          onClick={(e) => reset(e.currentTarget)}
         >
           {props.label}
         </button>
         <Show when={note()}>
           <small id={id}>{note()}</small>
         </Show>
-      </>
+      </Show>
     );
   }
 
@@ -194,14 +284,28 @@ export function settingsWindow(Preview: Component) {
     const edit = createMemo(() => typing() ?? edits()[s.key]);
     const base = () => edit()?.base ?? { revision: s.revision };
     const value = createMemo(() => {
-      const pending = edit()?.pending ?? edit()?.conflict;
+      const pending = edit()?.pending ?? edit()?.refused;
       return pending ? (pending.value ?? s.default) : s.value;
     });
     const colors = s.accepted as Colors;
-    const change = (value: unknown, draft?: Draft) =>
+    const follow =
+      s.control === "color" &&
+      (colors.follows ? "Follow line" : "Follow scheme");
+    // Submitted text is an edit from here on, so that its outcome shows even
+    // while the field keeps focus.
+    function submitted() {
+      setTyping();
+      if (typingIn() === s.key) setTypingIn("");
+    }
+    function change(value: unknown, draft?: Draft) {
       save([{ key: s.key, value }], draft, base());
+      submitted();
+    }
     const draft = () => edit()?.draft as string | undefined;
-    const setDraft = (draft: Draft) => setTyping({ base: base(), draft });
+    function setDraft(draft: Draft) {
+      setTyping({ base: base(), draft });
+      setTypingIn(s.key);
+    }
     const description = `hint-${s.key}`;
     const range = s.accepted as { minimum: number; maximum: number };
     const list = () => (edit()?.draft ?? value()) as string[];
@@ -212,79 +316,136 @@ export function settingsWindow(Preview: Component) {
     };
     function retry() {
       const current = edit();
-      if (!current?.conflict) return;
-      save([current.conflict], current.draft);
+      if (current?.refused) save([current.refused], current.draft);
     }
     function commit(field: HTMLInputElement | HTMLTextAreaElement) {
       try {
-        if (!field.validity.valid) throw Error(field.validationMessage);
         const parsed =
           s.control === "number"
-            ? Number(field.value)
+            ? number(field.value)
             : s.control === "json"
-              ? JSON.parse(field.value)
+              ? object(field.value)
               : field.value;
-        if (parsed === null) throw Error("Enter a JSON object.");
         change(parsed, field.value);
       } catch (e) {
         setEdits({
           ...edits(),
           [s.key]: { base: base(), draft: field.value, error: message(e) },
         });
+        submitted();
       }
     }
+    // The parser's own message quotes the input, which can hold a secret.
+    function object(text: string) {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {}
+      if (parsed === null) throw Error("Enter a valid JSON object.");
+      return parsed;
+    }
+    const whole = (text: string) =>
+      /^[+-]?\d+$/.test(text.trim()) ? Number(text) : Number.NaN;
+    function number(text: string) {
+      const n = whole(text);
+      if (!(n >= range.minimum && n <= range.maximum))
+        throw Error(
+          `Enter a whole number from ${range.minimum} to ${range.maximum}.`,
+        );
+      return n;
+    }
+    function step(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+      const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
+      const n = whole(e.currentTarget.value);
+      if (!by || e.isComposing || Number.isNaN(n)) return;
+      e.preventDefault();
+      const next = Math.min(range.maximum, Math.max(range.minimum, n + by));
+      change(next, String(next));
+    }
     return (
-      <fieldset class="setting" onFocusOut={() => setTyping()}>
+      <fieldset
+        class="setting"
+        classList={{
+          wide: ["prose", "json", "list"].includes(s.control ?? ""),
+        }}
+        onFocusOut={submitted}
+      >
         <legend>{s.label}</legend>
-        <div class="flex">
-          <strong aria-hidden="true">{s.label}</strong>
-          <Show when={s.modified}>
-            <span class="modified">Modified</span>
-          </Show>
-          <div class="spacer" />
-          <Show when={s.control !== "color"}>
-            <Reset rows={[s]} label="Reset" />
-          </Show>
-        </div>
-        <div id={description}>
-          {s.description}
-          <Show when={s.control === "number" || typeof s.accepted === "string"}>
-            {" "}
-            ({hint(s)})
-          </Show>
-          <For each={s.rejected}>
-            {(issue) => (
-              <div class="warning">
-                config.toml {issue.scope} · Rejected{" "}
-                {JSON.stringify(issue.value)}. Accepted values: {hint(s)}
+        <div class="about">
+          <div class="name">
+            <strong aria-hidden="true">{s.label}</strong>
+            <Show when={s.modified}>
+              <span class="modified">Modified</span>
+            </Show>
+            <Reset
+              rows={[s]}
+              label={follow || "Reset"}
+              name={follow ? `${follow} for ${s.label}` : `Reset ${s.label}`}
+            />
+          </div>
+          <div id={description}>
+            {s.description} {hint(s)}
+            <Show when={s.overrides}>
+              {(count) => (
+                <div>
+                  {count() === 1
+                    ? "1 repository overrides this."
+                    : `${count()} repositories override this.`}
+                </div>
+              )}
+            </Show>
+            <For each={s.rejected}>
+              {(issue) => (
+                <div class="warning">
+                  config.toml {issue.scope} · Rejected{" "}
+                  {JSON.stringify(issue.value)}. {issue.reason}
+                </div>
+              )}
+            </For>
+            <Show when={edit()?.error}>
+              <div class="warning" role="alert">
+                {edit()?.error}
+                <Show when={edit()?.refused}>
+                  {" "}
+                  Current value: {JSON.stringify(s.value)}
+                </Show>
+                <div class="flex">
+                  <button
+                    type="button"
+                    class="btn"
+                    onClick={(e) => {
+                      leave(e.currentTarget);
+                      discard(s.key);
+                    }}
+                  >
+                    Use current
+                  </button>
+                  <Show when={edit()?.refused}>
+                    <button
+                      type="button"
+                      class="btn"
+                      onClick={(e) => {
+                        leave(e.currentTarget);
+                        retry();
+                      }}
+                    >
+                      {edit()?.conflict ? "Use mine" : "Retry"}
+                    </button>
+                  </Show>
+                </div>
               </div>
-            )}
-          </For>
-          <Show when={edit()?.error}>
-            <div class="warning" role="alert">
-              {edit()?.error}
-              <Show when={edit()?.conflict}>
-                {" "}
-                Current value: {JSON.stringify(s.value)}
-                <button type="button" onClick={() => discard(s.key)}>
-                  Use current
-                </button>
-                <button type="button" onClick={retry}>
-                  Use mine
-                </button>
-              </Show>
-            </div>
-          </Show>
+            </Show>
+          </div>
         </div>
         <Switch>
           <Match when={s.control === "switch"}>
-            <label>
+            <label class="switch">
               <input
                 {...attributes}
                 type="checkbox"
                 checked={value() === true}
                 onChange={(e) => change(e.currentTarget.checked)}
-              />{" "}
+              />
               {value() ? "On" : "Off"}
             </label>
           </Match>
@@ -295,18 +456,35 @@ export function settingsWindow(Preview: Component) {
             >
               <For each={s.accepted as string[]}>
                 {(option) => (
-                  <option selected={value() === option}>{option}</option>
+                  <option value={option} selected={value() === option}>
+                    {words(option)}
+                  </option>
                 )}
               </For>
             </select>
           </Match>
           <Match when={s.control === "number"}>
-            <input
+            <div class="amount" data-unit={s.unit}>
+              <input
+                {...attributes}
+                type="text"
+                inputmode="numeric"
+                role="spinbutton"
+                aria-valuemin={range.minimum}
+                aria-valuemax={range.maximum}
+                aria-valuenow={Number(value())}
+                aria-invalid={!!edit()?.error}
+                value={draft() ?? String(value())}
+                onInput={(e) => setDraft(e.currentTarget.value)}
+                onChange={(e) => commit(e.currentTarget)}
+                onKeyDown={step}
+              />
+            </div>
+          </Match>
+          <Match when={s.control === "text"}>
+            <textarea
               {...attributes}
-              type="number"
-              min={range.minimum}
-              max={range.maximum}
-              required
+              {...line}
               aria-invalid={!!edit()?.error}
               value={draft() ?? String(value())}
               onInput={(e) => setDraft(e.currentTarget.value)}
@@ -318,8 +496,8 @@ export function settingsWindow(Preview: Component) {
               <Index each={adding() ? [...list(), ""] : list()}>
                 {(item, i) => (
                   <div class="flex">
-                    <input
-                      type="text"
+                    <textarea
+                      {...line}
                       aria-label={`${s.label} ${i + 1}`}
                       aria-describedby={description}
                       value={item()}
@@ -335,6 +513,8 @@ export function settingsWindow(Preview: Component) {
                     />
                     <button
                       type="button"
+                      class="btn"
+                      aria-label={`Remove ${s.label} ${i + 1}`}
                       onClick={() => {
                         if (i === list().length) return setAdding(false);
                         const items = list().filter((_, j) => j !== i);
@@ -349,11 +529,12 @@ export function settingsWindow(Preview: Component) {
               <button
                 type="button"
                 class="btn"
+                aria-label={`Add item to ${s.label}`}
                 disabled={adding()}
                 onClick={(e) => {
                   setAdding(true);
                   e.currentTarget.parentElement
-                    ?.querySelector<HTMLInputElement>("div:last-of-type input")
+                    ?.querySelector<HTMLElement>("div:last-of-type textarea")
                     ?.focus();
                 }}
               >
@@ -372,7 +553,7 @@ export function settingsWindow(Preview: Component) {
               save={change}
             />
           </Match>
-          <Match when={s.control === "text" || s.control === "json"}>
+          <Match when={s.control === "prose" || s.control === "json"}>
             <textarea
               aria-invalid={!!edit()?.error}
               {...attributes}
@@ -391,37 +572,71 @@ export function settingsWindow(Preview: Component) {
     );
   }
 
-  function Controls(props: { first: boolean }) {
+  function Controls(props: { first: boolean; children?: JSX.Element }) {
+    let main!: HTMLDivElement;
     open = true;
     void refresh();
     onCleanup(() => {
       open = false;
+      for (const s of failed())
+        report(s.key, s.label, edits()[s.key].error ?? "");
       version++;
       setAll([]);
+      setQuery("");
+      setTypingIn("");
     });
-    const [query, setQuery] = createSignal("");
-    const [selected, setGroup] = createSignal("Appearance");
-    const groups = createMemo(() =>
-      [...new Set(all.map((s) => s.group))].sort(),
-    );
-    const group = () =>
-      groups().includes(selected()) ? selected() : groups()[0];
-    const words = createMemo(() =>
+    const [selected, setSelected] = createSignal("Appearance");
+    // While searching, one group's matches or all of them.
+    const [within, setWithin] = createSignal(ALL);
+    const search = createMemo(() =>
       query().toLowerCase().trim().split(/\s+/).filter(Boolean),
     );
-    const results = createMemo(() => {
-      const search = words();
-      return all.filter((s) => {
-        if (!search.length) return s.group === group();
-        const text = [s.key, s.group, s.label, s.description, s.aliases]
+    const searching = () => search().length > 0;
+    createEffect(on(query, () => setWithin(ALL)));
+    const groups = createMemo(() =>
+      [...new Set(shown().map((s) => s.group))].sort(),
+    );
+    const group = () => {
+      if (searching()) return within();
+      return groups().includes(selected()) ? selected() : groups()[0];
+    };
+    createEffect(on([query, group], () => main.scrollTo(0, 0)));
+    function choose(name: string) {
+      if (searching()) setWithin(name);
+      if (name !== ALL) setSelected(name);
+    }
+    const matches = createMemo(() =>
+      shown().filter((s) => {
+        const text = [
+          s.key,
+          s.group,
+          s.section,
+          s.label,
+          s.description,
+          s.aliases,
+        ]
           .join(" ")
           .toLowerCase();
-        return search.every((word) => text.includes(word));
-      });
-    });
+        return search().every((word) => text.includes(word));
+      }),
+    );
+    const count = (name: string) =>
+      name === ALL
+        ? matches().length
+        : matches().filter((s) => s.group === name).length;
+    const choices = createMemo(() =>
+      searching() ? [ALL, ...groups()] : groups(),
+    );
+    const results = createMemo(() =>
+      group() === ALL
+        ? matches()
+        : matches().filter((s) => s.group === group()),
+    );
+    const names = (rows: Setting[], key: "group" | "section") =>
+      [...new Set(rows.map((s) => s[key]))].sort();
     return (
-      <section class="settings">
-        <div class="flex settingsBar">
+      <>
+        <div class="settingsSide">
           <input
             type="search"
             aria-label="Search settings"
@@ -430,75 +645,131 @@ export function settingsWindow(Preview: Component) {
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
           />
+          <fieldset class="settingsGroups">
+            <legend>Settings group</legend>
+            <For each={choices()}>
+              {(name) => (
+                <label>
+                  <input
+                    type="radio"
+                    name="settings-group"
+                    checked={name === group()}
+                    disabled={!count(name)}
+                    onChange={() => choose(name)}
+                  />
+                  <span>{name}</span> <small>{count(name)}</small>
+                </label>
+              )}
+            </For>
+          </fieldset>
           <select
             aria-label="Settings group"
-            onChange={(e) => {
-              setGroup(e.currentTarget.value);
-              setQuery("");
-            }}
+            onChange={(e) => choose(e.currentTarget.value)}
           >
-            <Show when={words().length}>
-              <option selected disabled>
-                All groups
-              </option>
-            </Show>
-            <For each={groups()}>
+            <For each={choices()}>
               {(name) => (
-                <option selected={!words().length && name === group()}>
-                  {name}
+                <option
+                  value={name}
+                  selected={name === group()}
+                  disabled={!count(name)}
+                >
+                  {name} ({count(name)})
                 </option>
               )}
             </For>
           </select>
-          <Reset bulk rows={all} label="Reset all settings" />
+          <Reset always rows={all} label="Reset all settings" />
         </div>
-        <Show when={error()}>
-          <div class="warning" role="alert">
-            {error()}{" "}
-            <For each={all.filter((s) => s.rejected)}>
-              {(s) => (
-                <button
-                  type="button"
-                  class="link"
-                  onClick={() => setQuery(s.key)}
-                >
-                  {s.key}
+        <div class="settingsMain">
+          <div class="settingsNotes">
+            <Show when={error()}>
+              <div class="warning" role="alert">
+                {error()}{" "}
+                <For each={all.filter((s) => s.rejected)}>
+                  {(s) => (
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() => setQuery(s.key)}
+                    >
+                      {s.key}
+                    </button>
+                  )}
+                </For>
+                <button type="button" class="link" onClick={refresh}>
+                  Retry
                 </button>
-              )}
-            </For>
-            <button type="button" class="link" onClick={refresh}>
-              Retry
-            </button>
-          </div>
-        </Show>
-        <div role="status">
-          <Show when={words().length}>
-            {results().length} matching settings
-          </Show>
-        </div>
-        <For each={[...new Set(results().map((s) => s.group))]}>
-          {(name) => (
-            <section aria-label={name}>
-              <div class="flex">
-                <h2>{name}</h2>
-                <div class="spacer" />
-                <Reset
-                  bulk
-                  rows={all.filter((s) => s.group === name)}
-                  label={`Reset ${name.toLowerCase()}`}
-                />
               </div>
-              <Show when={name === "Appearance"}>
-                <Preview />
+            </Show>
+            <div role="status">
+              <Show when={failed().length}>
+                <div class="warning">
+                  Not saved:{" "}
+                  <For each={failed()}>
+                    {(s) => (
+                      <button
+                        type="button"
+                        class="link"
+                        onClick={(e) => {
+                          leave(e.currentTarget);
+                          setQuery(s.key);
+                        }}
+                      >
+                        {s.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </Show>
-              <For each={results().filter((s) => s.group === name)}>
-                {Field}
-              </For>
-            </section>
-          )}
-        </For>
-      </section>
+            </div>
+          </div>
+          <div class="settings" ref={main}>
+            <div role="status">
+              <Show when={searching()}>
+                {results().length} matching{" "}
+                {results().length === 1 ? "setting" : "settings"}
+              </Show>
+            </div>
+            <For each={names(results(), "group")}>
+              {(name) => {
+                const rows = createMemo(() =>
+                  results().filter((s) => s.group === name),
+                );
+                return (
+                  <section aria-label={name}>
+                    <div class="settingsHead">
+                      <h2>{name}</h2>
+                      <Reset
+                        rows={all.filter((s) => s.group === name)}
+                        label={`Reset ${name.toLowerCase()}`}
+                      />
+                    </div>
+                    <Show when={name === "Appearance"}>
+                      <Preview />
+                    </Show>
+                    <For each={names(rows(), "section")}>
+                      {(section) => (
+                        <>
+                          <Show when={section}>
+                            <h3>{section}</h3>
+                          </Show>
+                          <For
+                            each={rows().filter((s) => s.section === section)}
+                          >
+                            {Field}
+                          </For>
+                        </>
+                      )}
+                    </For>
+                  </section>
+                );
+              }}
+            </For>
+            {props.children}
+          </div>
+        </div>
+      </>
     );
   }
-  return { Controls, refresh, fail };
+  return { Controls, refresh, fail, find: setQuery };
 }
