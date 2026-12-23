@@ -520,6 +520,18 @@ async fn run() -> Result<ExitCode> {
                 .unwrap_or("Cannot open this path")
                 .to_owned(),
         )?;
+        // Agents have overlooked the person's instructions above other text, so
+        // they end the output. The browser starts after that, because its opener
+        // can fail or wait for the browser to close.
+        let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
+        match &page {
+            Ok(Some(path)) => println!(
+                "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
+                path.display()
+            ),
+            Ok(None) => println!("Opened in the Review Master window."),
+            Err(_) => {}
+        }
         for entry in value["navigation"].as_array().into_iter().flatten() {
             let language = entry["language"].as_str().unwrap_or_default();
             println!(
@@ -538,7 +550,15 @@ async fn run() -> Result<ExitCode> {
             if entry["guidance"].is_string()
                 && let Some(reason) = entry["reason"].as_str()
             {
-                println!("{reason}");
+                // It can quote a file name. On one line, that cannot pass for
+                // text of ours or the person's.
+                println!(
+                    "{}",
+                    reason.replace(
+                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                        " "
+                    )
+                );
             }
             if let Some(missing) = entry["missing"].as_str() {
                 println!(
@@ -547,7 +567,12 @@ async fn run() -> Result<ExitCode> {
                 );
             }
         }
-        install::open(&format!("explore={id}"), matches.get_flag("browser")).await?;
+        if let Some(text) = value["standing_instructions"].as_str() {
+            println!("\n{text}");
+        }
+        if let Some(path) = page? {
+            install::browse(&path)?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     match matches.subcommand() {

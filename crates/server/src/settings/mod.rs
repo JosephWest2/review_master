@@ -73,7 +73,20 @@ impl Snapshot {
         self.view().value(key)
     }
     pub fn instructions(&self) -> String {
-        self.text("guidance.instructions")
+        let guidance = self.text("guidance.instructions");
+        // First, because some clients cut long instructions short.
+        match self.standing_instructions() {
+            Some(standing) => format!("{standing}\n\n{guidance}"),
+            None => guidance,
+        }
+    }
+    /// The person's own instructions, worded the same wherever an agent gets them.
+    pub fn standing_instructions(&self) -> Option<String> {
+        let text = self.text(STANDING);
+        let text = text.trim();
+        (!text.is_empty()).then(|| {
+            format!("Standing instructions from the person using Review Master, for every agent:\n{text}")
+        })
     }
     pub fn description(&self, op: &Operation) -> String {
         self.text(&format!("guidance.tools.{}", op.name))

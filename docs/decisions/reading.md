@@ -178,8 +178,10 @@ publication of an index still being imported.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
-Opening a window needs no build or paired browser to report this. The default guidance asks the
-agent to build on opening unless the person opts out, because people expect precise navigation.
+Opening a window needs no build or paired browser to report this. The default guidance says
+navigation is approximate and how to build an index, and leaves the choice to the person, who
+can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
+agents told only to open a project did not build even when the guidance asked them to.
 
 Before starting the indexer, capture the checkout and working tree, and hash ignored
 sources and configuration for the language under the repository root. Check the checkout,

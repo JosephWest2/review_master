@@ -101,7 +101,7 @@ pub(super) const GO: Recipe = Recipe {
         program: "go",
         homes: &[],
         missing: "the Go toolchain",
-        supply: "Install the Go version in go.mod (https://go.dev/dl/) and put go on PATH, then build again.",
+        supply: "An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.",
     }],
     causes: &[
         Cause {
