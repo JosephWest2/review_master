@@ -32,9 +32,11 @@ fn flatten(
     raw: Values,
     values: &mut Values,
     dir: &Path,
-    scoped: bool,
+    scope: &str,
+    rejected: &mut Values,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
+    let mut failure = None;
     for (name, mut v) in raw {
         let key = if prefix.is_empty() {
             name
@@ -46,7 +48,7 @@ fn flatten(
             continue;
         }
         if let Ok(d) = declaration(&key) {
-            if d.secret || (scoped && d.scope == "global") {
+            if d.secret || (!scope.is_empty() && d.scope == "global") {
                 return Err(invalid(format!(
                     "{key} is not allowed in this file or scope"
                 )));
@@ -68,7 +70,11 @@ fn flatten(
                 v = json!(read(&dir.join(file))?);
             }
             rvw_core::normalize_saved_option_set(&key, &mut v);
-            d.check(&v)?;
+            if let Err(error) = d.check(&v) {
+                rejected.insert(key, json!({"scope":scope, "value":v}));
+                failure = Some(error);
+                continue;
+            }
             if values.insert(key, v).is_some() {
                 return Err(invalid("Duplicate setting"));
             }
@@ -78,19 +84,22 @@ fn flatten(
                     .keys()
                     .any(|name| name.starts_with(&format!("{key}."))))
         {
-            flatten(
+            if let Err(error) = flatten(
                 &key,
                 serde_json::from_value(v)?,
                 values,
                 dir,
-                scoped,
+                scope,
+                rejected,
                 retired,
-            )?;
+            ) {
+                failure = Some(error);
+            }
         } else {
             return Err(invalid("Unknown setting. See config schema."));
         }
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
@@ -100,7 +109,8 @@ pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
         table(&format!("{key} = {value}"))?,
         &mut values,
         dir,
-        false,
+        "",
+        &mut Values::new(),
         &mut BTreeSet::new(),
     )?;
     values
@@ -117,6 +127,13 @@ impl User {
         Self::parse(dir, &source(dir)?.unwrap_or_default())
     }
     pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
+        Self::parse_noting(dir, text, &mut Values::new())
+    }
+    pub(super) fn parse_noting(
+        dir: &Path,
+        text: &str,
+        rejected: &mut Values,
+    ) -> Result<(Self, BTreeSet<String>)> {
         let mut retired = BTreeSet::new();
         let mut raw = table(text)?;
         let mut user = Self::default();
@@ -132,9 +149,10 @@ impl User {
                 flatten(
                     "",
                     values,
-                    user.0.entry(scope).or_default(),
+                    user.0.entry(scope.clone()).or_default(),
                     dir,
-                    true,
+                    &scope,
+                    rejected,
                     &mut retired,
                 )?;
             }
@@ -144,7 +162,8 @@ impl User {
             raw,
             user.0.entry(String::new()).or_default(),
             dir,
-            false,
+            "",
+            rejected,
             &mut retired,
         )?;
         user.0.retain(|_, values| !values.is_empty());

@@ -1719,3 +1719,102 @@ async fn check_section_replacement(m: &Arc<Manager>, source: &str, prefix: &str,
         assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
     }
 }
+
+#[tokio::test]
+async fn window_edits_and_file_rejections_share_the_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |a, input| m.execute(a, "browser:1".into(), None, input);
+    let cases = [
+        ("review.require_read", "switch", json!(true), json!(1)),
+        ("viewer.usage_rows", "number", json!(12), json!(31)),
+        (
+            "viewer.default_layout",
+            "choice",
+            json!("split"),
+            json!("other"),
+        ),
+        (BRANCH, "text", json!("dev"), json!("a..b")),
+        (PATHS, "list", json!(["src"]), json!(["../src"])),
+        (RUBRIC, "json", json!({"tip":"Hello"}), json!({"tip":1})),
+    ];
+    let schema = call(Action::Schema, json!({})).await.unwrap();
+    for key in [
+        SECRET,
+        "viewer.panel_width",
+        "viewer.list_height",
+        "viewer.split_width",
+    ] {
+        assert!(
+            schema["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["key"] == key && s["control"].is_null())
+        );
+    }
+    let changes = cases
+        .iter()
+        .map(|(key, _, value, _)| json!({"key":key,"value":value}))
+        .collect::<Vec<_>>();
+    call(Action::Change, json!({"changes":changes}))
+        .await
+        .unwrap();
+    let modified = call(Action::Find, json!({"modified":true})).await.unwrap();
+    for (key, control, value, invalid) in cases {
+        let row = modified["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap();
+        assert_eq!(row["control"], control);
+        assert_eq!(row["value"], value);
+        assert_eq!(row["modified"], true);
+        assert!(
+            call(
+                Action::Change,
+                json!({"changes":[{"key":key,"value":invalid}]})
+            )
+            .await
+            .is_err()
+        );
+        call(Action::Unset, json!({"setting":key})).await.unwrap();
+        let reset = call(Action::Find, json!({"keys":[key]})).await.unwrap();
+        assert_eq!(reset["settings"][0]["value"], row["default"]);
+        assert_eq!(reset["settings"][0]["modified"], false);
+    }
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, "[viewer]\nusage_rows = 99\ncode_font = 'not a font'").unwrap();
+    let rows = call(
+        Action::Find,
+        json!({"query":"appearance TYPEFACE code font"}),
+    )
+    .await
+    .unwrap();
+    let font = &rows["settings"][0];
+    assert_eq!(font["rejected"]["value"], "not a font");
+    assert_eq!(font["value"], font["default"]);
+    assert!(
+        font["accepted"]
+            .as_array()
+            .unwrap()
+            .contains(&font["default"])
+    );
+    let rows = call(Action::Find, json!({"keys":["viewer.usage_rows"]}))
+        .await
+        .unwrap();
+    assert_eq!(rows["settings"][0]["rejected"]["value"], 99);
+    assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
+    std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
+    let rows = call(Action::Find, json!({})).await.unwrap();
+    assert!(rows["file_error"].is_string());
+    assert!(!rows.to_string().contains("hidden-value"));
+    assert!(
+        rows["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("rejected").is_none())
+    );
+}

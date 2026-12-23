@@ -100,6 +100,7 @@ pub struct Manager {
     code: Arc<Code>,
     // Retired settings the user file named at its last read.
     retired: std::sync::Mutex<BTreeSet<String>>,
+    rejected: std::sync::Mutex<layers::Values>,
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -290,6 +291,7 @@ impl Manager {
             writer: tokio::sync::Mutex::new(pending),
             keyring,
             retired: Default::default(),
+            rejected: Default::default(),
         });
         let _ = manager.reload().await;
         // One reader handles file batches in order, even across a restart. The
@@ -351,13 +353,19 @@ impl Manager {
 
     async fn read_file(&self, old: &User, lock: &mut Pending) -> Result<User> {
         let dir = self.dir.clone();
-        let (source, (mut file, retired)) = tokio::task::spawn_blocking(move || {
-            let text = layers::source(&dir)?;
-            let parsed = User::parse(&dir, text.as_deref().unwrap_or_default())?;
-            Ok::<_, Error>((text, parsed))
+        let (read, rejected) = tokio::task::spawn_blocking(move || {
+            let mut rejected = layers::Values::new();
+            let read = layers::source(&dir).and_then(|text| {
+                let parsed =
+                    User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)?;
+                Ok((text, parsed))
+            });
+            (read, rejected)
         })
         .await
-        .map_err(|_| Error::Panic)??;
+        .map_err(|_| Error::Panic)?;
+        *self.rejected.lock().unwrap() = rejected;
+        let (source, (mut file, retired)) = read?;
         lock.source = source;
         *self.retired.lock().unwrap() = retired;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
@@ -959,7 +967,9 @@ impl Manager {
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();
+                let rejected = self.rejected.lock().unwrap();
                 let mut keys = view.searchable_keys();
+                keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
                     keys = BTreeSet::from([k]);
                 }
@@ -972,17 +982,30 @@ impl Manager {
                 let mut values = vec![];
                 for key in keys {
                     let d = declaration(key)?;
-                    let text = format!("{} {} {}", key, d.description, d.aliases).to_lowercase();
+                    let text = format!(
+                        "{key} {} {} {} {}",
+                        d.group, d.label, d.description, d.aliases
+                    )
+                    .to_lowercase();
                     if !words.split_whitespace().all(|w| text.contains(w)) {
                         continue;
                     }
-                    if input["modified"] == true && view.value(key) == d.default {
+                    let (value, layer) = view.public_value(key);
+                    let modified = if value.is_null() {
+                        view.value(key) != d.default
+                    } else {
+                        value != d.default
+                    };
+                    if input["modified"] == true && !modified {
                         continue;
                     }
-                    let (value, layer) = view.public_value(key);
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);
+                    }
+                    row["modified"] = json!(modified);
+                    if let Some(problem) = rejected.get(key) {
+                        row["rejected"] = problem.clone();
                     }
                     row["value"] = value;
                     row["layer"] = json!(layer);
