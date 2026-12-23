@@ -52,7 +52,7 @@ export function ShortcutField(props: {
       const key = pressed(e);
       const defaults = props.setting.default as string[];
       setHeld(pressed(e, ""));
-      if (silent.test(e.key) || e.repeat || e.isComposing) return;
+      if (silent.test(e.key) || e.repeat) return;
       const cancel = key === "Escape" && !defaults.includes(key);
       if (cancel || e.key === "Tab") stop();
       else set(at, [key]);
@@ -62,9 +62,6 @@ export function ShortcutField(props: {
     window.addEventListener("keyup", (e) => setHeld(pressed(e, "")), {
       signal,
       capture: true,
-    });
-    window.addEventListener("blur", (e) => e.target === window && stop(), {
-      signal,
     });
     document.addEventListener(
       "pointerdown",

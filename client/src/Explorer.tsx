@@ -447,7 +447,7 @@ export function Explorer(props: {
         scroll(j);
       },
     },
-    () => expanded() && !!row(),
+    () => !!row(),
   );
   const offset = () => Math.max(0, start() - 4);
   const windowed = createMemo(() =>
