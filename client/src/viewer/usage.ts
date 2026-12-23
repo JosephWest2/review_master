@@ -225,11 +225,10 @@ export function placeNavigation(
       }
     }
     if (strict) return false;
-    // No place shows the first result. Let the pane cut the list off.
-    const above = name.top - pane.top;
-    const below = pane.bottom - name.bottom;
-    at(across(above > below ? "down" : "up"));
-    style.maxHeight = `${Math.max(need(), Math.max(above, below) - 8)}px`;
+    // No place shows the first result. Let the pane cut the list off below
+    // the name. The code can't scroll to anything above its first line.
+    at(across("up"));
+    style.maxHeight = `${Math.max(need(), pane.bottom - name.bottom - 8)}px`;
     return true;
   }
 
@@ -244,7 +243,7 @@ export function placeNavigation(
     panel.classList.remove("attached");
     Object.assign(style, { height: "", display: "" });
   }
-  function attach(strict: boolean) {
+  function attach(strict: boolean, show: boolean) {
     release();
     put(host);
     // A short excerpt has just grown for the list and moved the name.
@@ -276,6 +275,14 @@ export function placeNavigation(
     panel.classList.add("attached");
     state.docked = false;
     follow();
+    // A list that just opened, or got its rows, shows whole if its name can
+    // stay in view.
+    if (show) {
+      const { top, bottom } = paneOf(host, side);
+      const above = Math.min(0, box.top - view.top);
+      const below = Math.min(box.bottom - bottom, name.top - top);
+      host.scrollTop += above || Math.max(0, below);
+    }
     return true;
   }
   // Wrapped lines above take their measured heights as they are painted.
@@ -342,14 +349,14 @@ export function placeNavigation(
       complete()
     );
   }
-  function place(fresh = false) {
+  function place(fresh = false, show = false) {
     // Trying out sizes can move the list's own scroll position.
     const list = panel.querySelector(".results");
     const top = list?.scrollTop ?? 0;
-    choose(fresh);
+    choose(fresh, show);
     list?.scrollTo(0, top);
   }
-  function choose(fresh: boolean) {
+  function choose(fresh: boolean, show: boolean) {
     const { wants } = state;
     const strict = wants === "row" || !!state.docked;
     // A followed row can still be opening its file.
@@ -362,7 +369,7 @@ export function placeNavigation(
         return;
       if (fresh) spot = undefined;
       // The next row to try and the place of the last one both have to show.
-      if (attach(strict || !!panel.querySelector(".chosen"))) return;
+      if (attach(strict || !!panel.querySelector(".chosen"), show)) return;
     }
     if (name || strict || lost || wants === "list") dock();
     else if (fixed !== undefined) stale ||= wants !== "place";
@@ -388,6 +395,7 @@ export function placeNavigation(
     follow();
     returned();
   };
+  const open = () => place(false, true);
   const refit = () => place(true);
   const refont = () => queueMicrotask(refit);
 
@@ -429,13 +437,13 @@ export function placeNavigation(
   }
   let closed = false;
   names.add(nameRect);
-  place();
+  open();
   watch();
   host.addEventListener("scroll", returned);
   code.addEventListener("rvw-rows", painted);
   document.addEventListener("rvw-font", refont);
   return {
-    place,
+    open,
     // The viewer has another file or layout, or a jump has landed in it.
     moved(changed: boolean, jump: boolean) {
       queueMicrotask(() => {

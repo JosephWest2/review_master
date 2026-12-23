@@ -3704,20 +3704,32 @@ async function fixedLists(page, review) {
   await page.waitForFunction(() => !document.querySelector(".navigationResults").dataset.arrow);
   for (let i = 0; i < 2; i++) await press("Escape");
 
-  // A short window still has room for a list inside Peek.
+  // In a short window a list inside Peek opens whole, also for a name below
+  // the middle with too little room on either side.
   await resize(1000, 520);
   await place(36, 0.2);
   await point(page, "countCalls(36)", "countCalls");
   await press("v");
   const excerpt = page.locator(".peek .excerpt");
-  const inner = await textBox(excerpt.locator("[data-line] > code").first(), "countCalls");
-  await page.mouse.move((inner.left + inner.right) / 2, inner.y);
-  await press("w");
-  await panels.locator(".results button").first().waitFor();
-  await frames(page);
-  const [shown, room] = [await panels.boundingBox(), await page.locator(".peek").boundingBox()];
-  assert.ok(shown.y + shown.height <= room.y + room.height, JSON.stringify({ shown, room }));
-  for (let i = 0; i < 2; i++) await press("Escape");
+  for (const above of ["0", "5rem"]) {
+    await excerpt.evaluate((el, above) => {
+      el.style.paddingTop = above;
+    }, above);
+    const inner = await textBox(excerpt.locator("[data-line] > code").first(), "countCalls");
+    await page.mouse.move((inner.left + inner.right) / 2, inner.y);
+    await press("w");
+    await panels.locator(".results button").first().waitFor();
+    await frames(page);
+    const shown = await panels.boundingBox();
+    const [room, all] = [await excerpt.boundingBox(), await page.locator(".peek").boundingBox()];
+    assert.ok(
+      shown.y >= room.y && shown.y + shown.height <= all.y + all.height,
+      JSON.stringify({ above, shown, room, all }),
+    );
+    await press("Escape");
+    await panels.waitFor({ state: "hidden" });
+  }
+  await press("Escape");
 }
 
 // Each occurrence has its own card, cursor, request and attachment.
@@ -4256,7 +4268,7 @@ export async function peekNames(page, review) {
   await aimed("order.deduct", "deduct");
   await press("Escape");
   await panel.waitFor({ state: "hidden" });
-  await page.mouse.click(...center(box));
+  await page.mouse.click(...center(await word(line, "subtotal")));
   await press("w");
   await aimed(line, "subtotal");
   await press("Escape");

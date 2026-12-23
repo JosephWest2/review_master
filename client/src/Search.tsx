@@ -226,7 +226,7 @@ function NavigationPanel(
           if (previous) position.moved(v !== previous[0], id !== previous[1]);
         }),
       );
-      createEffect(on(l.list, () => position.place(), { defer: true }));
+      createEffect(on(l.list, () => position.open(), { defer: true }));
       onCleanup(position.destroy);
     }),
   );
