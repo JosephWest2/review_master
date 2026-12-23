@@ -728,12 +728,16 @@ impl Api {
                 .await;
         }
         if action == "refs" {
-            let (repo, _) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
+            let details = v["details"] == true;
+            let (repo, revision) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
             let code = self.code.clone();
             return tokio::task::spawn_blocking(move || {
                 let reader = code
                     .reader(&repo)
                     .map_err(|_| invalid("Cannot open repository"))?;
+                if details {
+                    return Ok(reader.comparison_details(&revision.payload));
+                }
                 Ok(json!(reader.refs()?))
             })
             .await

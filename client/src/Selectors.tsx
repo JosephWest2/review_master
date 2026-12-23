@@ -46,6 +46,63 @@ export function Selectors(props: {
       ? "Saved working tree"
       : label(requested);
   };
+  type Commit = { id?: string; summary?: string; requested: string };
+  type Details = { head?: Commit; base?: Commit; checkout?: string };
+  const [details, setDetails] = createSignal<Details>();
+  const [target, setTarget] = createSignal<HTMLElement>();
+  createEffect(() => {
+    const el = target();
+    const snapshot = props.snapshot;
+    setDetails();
+    if (!el || picker()) return;
+    el.dataset.tip = "";
+    const stop = new AbortController();
+    const timer = setTimeout(() => {
+      request<Details>("refs", { ...snapshot, details: true }, stop.signal)
+        .then((data) => {
+          if (!stop.signal.aborted) setDetails(data);
+        })
+        .catch(() => {}); // The snapshot alone still identifies the side.
+    }, 150);
+    onCleanup(() => {
+      delete el.dataset.tip;
+      clearTimeout(timer);
+      stop.abort();
+    });
+  });
+  function show(e: Event & { currentTarget: HTMLElement }) {
+    const el = e.currentTarget;
+    const box = el.getBoundingClientRect();
+    el.style.setProperty("--tip-x", `${box.left}px`);
+    el.style.setProperty("--tip-y", `${box.bottom + 5}px`);
+    setTarget(el);
+  }
+  function hide(e: Event) {
+    if (target() === e.currentTarget) setTarget();
+  }
+  function tip(side: "head" | "base") {
+    const first = side === "head";
+    const earlier = !first && props.snapshot.base_revision;
+    const shot = earlier ? null : props.payload[side];
+    const name = first ? head() : label(props.base);
+    if (!first && !props.base) return "No comparison.";
+    const role = first ? "Reading (new side)" : "Compared against (old side)";
+    const info = details()?.[side];
+    const id = info?.id ?? shot?.commit;
+    const lines = [`${role} · ${name}`];
+    if (earlier && info?.requested === "WORKTREE")
+      lines.push("Saved working tree");
+    if (shot?.compare === "merge_base")
+      lines.push(
+        `Using the merge base with ${shot.requested_commit?.slice(0, 8)}`,
+      );
+    if (id) {
+      lines.push([id.slice(0, 8), info?.summary].filter(Boolean).join(" · "));
+      if (id === details()?.checkout)
+        lines.push("Commit checked out in the working tree");
+    }
+    return lines.join("\n");
+  }
   const selected = createMemo<Choice | undefined>(() => {
     // The current refs may differ from those at capture. Older snapshots
     // and expressions without a corresponding ref retain their literal name.
@@ -168,11 +225,15 @@ export function Selectors(props: {
   return (
     <Show when={props.git} fallback={<span>Working tree</span>}>
       <button
-        class="selector btn"
+        class="selector btn readingSide"
         type="button"
         aria-label="At"
         aria-expanded={picker() === "at"}
-        title={props.payload.head.commit ?? head()}
+        aria-description={tip("head")}
+        onMouseEnter={show}
+        onMouseLeave={hide}
+        onFocus={show}
+        onBlur={hide}
         onClick={(e) => open("at", e.currentTarget)}
       >
         <span class="cut">{head()}</span> <Icon name="down" />
@@ -184,7 +245,11 @@ export function Selectors(props: {
         type="button"
         aria-label="Compare with"
         aria-expanded={picker() === "compare"}
-        title={props.base}
+        aria-description={tip("base")}
+        onMouseEnter={show}
+        onMouseLeave={hide}
+        onFocus={show}
+        onBlur={hide}
         classList={{ none: !props.base }}
         onClick={(e) => open("compare", e.currentTarget)}
       >

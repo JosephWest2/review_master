@@ -480,6 +480,35 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await pair();
   await source("new value").waitFor();
   await source("old column").waitFor();
+  const reading = button("At");
+  const against = button("Compare with");
+  const border = (el) => el.evaluate((b) => parseFloat(getComputedStyle(b).borderLeftWidth));
+  assert.ok((await border(reading)) > (await border(against)));
+  for (const [el, ref, role] of [
+    [reading, "HEAD", "Reading (new side)"],
+    [against, "HEAD~1", "Compared against (old side)"],
+  ]) {
+    if (el === reading) await el.hover();
+    else await el.focus();
+    const summary = execFileSync("git", ["show", "-s", "--format=%cs · %s", ref], {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+    }).trim();
+    await page.waitForFunction(
+      ([role, summary]) =>
+        [...document.querySelectorAll(".selector")].some((b) => {
+          const tip = getComputedStyle(b, "::after").content;
+          return tip.includes(role) && tip.includes(summary) && b.ariaDescription.includes(summary);
+        }),
+      [role, summary],
+    );
+    assert.equal(
+      (await el.getAttribute("aria-description")).includes("checked out"),
+      el === reading,
+    );
+  }
+  assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
   await testEditor(page, root, env, run, repo, path);
   await button("At").click();
   await picker.fill("HEAD~1");

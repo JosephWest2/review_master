@@ -85,7 +85,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Reading code
 
-- Two header pickers choose what you look at and what it is compared with; *None* means no diff.
+- The heavier outline marks **Reading (new side)**. The other picker shows **Compared against
+  (old side)**. Hover or focus either for the commit, date, subject and which commit is checked
+  out in the working tree. A merge base is the common ancestor used for the comparison.
+  *None* means no comparison.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
@@ -113,7 +116,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
   The window limits the sizes to keep both panes visible. Moving a divider updates open
   windows quietly. Changes made with `rvw config` still show an Undo notice.
-- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+- **Open in editor** (`o`) opens the file from the working tree at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.
   To jump to the line under the pointer or the active line, set an editor command, for example

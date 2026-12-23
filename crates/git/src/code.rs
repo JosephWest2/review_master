@@ -483,6 +483,38 @@ impl Reader {
         Ok(side)
     }
 
+    pub fn comparison_details(&self, payload: &Value) -> Value {
+        let mut op = self.operation();
+        let mut details = json!({});
+        if self.root.join(".git").exists() {
+            details["checkout"] = json!(op.text(&["rev-parse", "--verify", "HEAD"]).ok());
+        }
+        for side in ["head", "base"] {
+            let snapshot = &payload[side];
+            let id = if snapshot["live"] == true {
+                details["checkout"].as_str()
+            } else {
+                snapshot["commit"]
+                    .as_str()
+                    .or(snapshot["checkout"].as_str())
+            };
+            let summary = id.and_then(|id| {
+                op.text(&[
+                    "show",
+                    "-s",
+                    "--format=%cs · %s",
+                    "--end-of-options",
+                    id,
+                    "--",
+                ])
+                .ok()
+            });
+            let info = json!({"id":id,"summary":summary,"requested":snapshot["requested"]});
+            details[side] = info;
+        }
+        details
+    }
+
     pub fn refs(&self) -> core::Result<Vec<String>> {
         let bytes = self
             .operation()
