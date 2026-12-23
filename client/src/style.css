@@ -181,11 +181,15 @@ kbd {
   font-size: 1rem;
   gap: 0.45rem;
 }
-.bar button:where(:hover:not(:disabled)) {
+.bar :is(button, select):where(:hover:not(:disabled)) {
   background: var(--hover);
   color: var(--strong);
 }
-.bar button:where(:active:not(:disabled)) {
+/* The answers' own fill is close to the hover colour, so tint that instead. */
+.bar button:where(.answer, .compact):where(:hover) {
+  background: color-mix(in srgb, var(--ink) 12%, var(--raised));
+}
+.bar :is(button, select):where(:active:not(:disabled)) {
   background: var(--highlight);
 }
 .bar svg {
@@ -294,7 +298,7 @@ header {
 .summaryToggle svg {
   color: var(--muted);
 }
-.summaryToggle[aria-expanded="true"] {
+.summaryToggle[aria-expanded="true"]:where(:not(:hover)) {
   background: var(--highlight);
   color: var(--blue);
 }
@@ -706,8 +710,10 @@ main {
   flex: none;
 }
 .segment button[aria-pressed="true"] {
-  background: var(--highlight);
   box-shadow: inset 0 -2px var(--blue);
+}
+.segment button[aria-pressed="true"]:where(:not(:hover)) {
+  background: var(--highlight);
 }
 .segment button {
   padding: 0.22rem 0.7rem;

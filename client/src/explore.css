@@ -16,7 +16,8 @@
   background: var(--raised);
   padding-block: 0.75rem;
 }
-.toolbar .selector {
+/* Weak enough for the shared bar colours to win on hover and press. */
+:is(button, select).selector {
   flex: none;
   max-width: clamp(6rem, 16vw, 14rem);
   color: var(--ink);
@@ -43,7 +44,7 @@
   margin-right: var(--bar-inset);
   pointer-events: none;
 }
-.toolbar .none {
+button.none:where(.selector) {
   color: var(--muted);
 }
 .picker {

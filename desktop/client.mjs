@@ -684,12 +684,37 @@ Count all three.`,
         problems.push("path off centre");
       return problems;
     });
+  // The colour under the pointer must visibly change, in place of whatever
+  // fill or bar was there before.
+  const checkHover = async () => {
+    const same = [];
+    const ground = (el) =>
+      el.evaluate((node) => {
+        for (let at = node; at; at = at.parentElement) {
+          const colour = getComputedStyle(at).backgroundColor;
+          const [r, g, b, alpha = 1] = colour.match(/[\d.]+/g).map(Number);
+          if (alpha) return [r, g, b].map((n) => (colour.startsWith("color(") ? n * 255 : n));
+        }
+      });
+    for (const control of await find(":is(.top, .toolbar) :is(button, select):enabled").all()) {
+      if (!(await control.isVisible())) continue;
+      await page.mouse.move(0, page.viewportSize().height - 1);
+      const before = await ground(control);
+      await control.hover();
+      const after = await ground(control);
+      if (Math.max(...before.map((n, i) => Math.abs(n - after[i]))) < 8)
+        same.push(await control.evaluate((el) => el.ariaLabel ?? el.textContent));
+    }
+    assert.deepEqual(same, [], "every bar control shows the pointer");
+  };
   await checkHeader(find(".answers button").first());
+  await checkHover();
   // With a single revision there is nothing to choose.
   assert.equal(await page.getByLabel("Revision", { exact: true }).count(), 0);
   assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 620, height: 740 });
   await checkHeader(button("Respond"));
+  await checkHover();
   assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Summary").click();
@@ -1267,6 +1292,7 @@ Count all three.`,
       ]);
     });
   assert.deepEqual(await look("Revision"), await look("At"));
+  await checkHover();
   await selectRevision.selectOption("1");
   await find(".top .link").filter({ hasText: "Revision 1 · Open newer revision 2" }).waitFor();
   assert.ok(await find(".top").evaluate((el) => el.scrollWidth <= el.clientWidth));
