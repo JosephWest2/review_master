@@ -515,8 +515,55 @@ main {
   line-height: 1rem;
   text-align: center;
 }
-.item.read {
+.items input:indeterminate::before {
+  content: "";
+  display: block;
+  width: 0.5rem;
+  height: 0.12rem;
+  margin: 0.38rem auto;
+  background: var(--green);
+}
+.item.read,
+.rangeRow.read {
   color: var(--muted);
+}
+.fold {
+  align-self: stretch;
+  padding: 0 0.2rem;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+.fold svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
+/* A range's box stands under its file's name. Label and button share the row. */
+.rangeRow {
+  display: flex;
+  min-height: 1.6rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.items label {
+  display: flex;
+  align-items: center;
+}
+.rangeRow label {
+  padding: 0 0.6rem 0 2.63rem;
+  cursor: pointer;
+}
+:where(.grouped) > .rangeRow label {
+  padding-left: 3.48rem;
+}
+:where(.rangeRow:hover) {
+  background: var(--hover);
+}
+.rangeRow button {
+  background: none;
+  flex: 1;
+  justify-content: space-between;
+  padding: 0 1rem 0 0.2rem;
+  border-radius: 0;
 }
 .policy {
   padding: 0.35rem 1rem;

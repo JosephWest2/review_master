@@ -197,7 +197,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 6;
+const SCHEMA: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -359,6 +359,18 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
              INSERT INTO review_flags SELECT review,revision FROM response_flags;
              DROP TABLE response_flags;
              PRAGMA user_version=6;",
+        )?;
+    }
+    if found < 7 {
+        // Full check-offs stay where they are. These hold partly read items.
+        tx.execute_batch(
+            "ALTER TABLE reading_lists ADD COLUMN partial TEXT NOT NULL DEFAULT '{}';
+             CREATE TABLE IF NOT EXISTS partial_checks(
+               review INTEGER NOT NULL, revision INTEGER NOT NULL, item TEXT NOT NULL,
+               ranges TEXT NOT NULL,
+               PRIMARY KEY(review,revision,item),
+               FOREIGN KEY(review,revision) REFERENCES revisions ON DELETE CASCADE);
+             PRAGMA user_version=7;",
         )?;
     }
     // The first pairing survives revocation and expiry. Backfill its public

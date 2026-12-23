@@ -13,6 +13,7 @@ import {
   openingShow,
   previousRevisionPush,
   publishedDiscussions,
+  rangeTicks,
   viewerActions,
   viewerComparison,
   viewerWindows,
@@ -1419,6 +1420,8 @@ async function installed(t, phase) {
   await viewerComparison(tab, root, env, rvw, submission);
   phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
+  phase("range ticks");
+  await rangeTicks(browser, tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);

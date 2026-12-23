@@ -139,11 +139,16 @@ export interface Revision {
   };
 }
 export type Checks = Record<string, { at: number; carried: boolean }>;
+// The ticked ranges of items that are only partly read, by their position in
+// the target's lines (head) or base_lines (base).
+export type RangeRef = { side: Side; index: number };
+export type Ticks = Record<string, RangeRef[]>;
 export interface View {
   held_comments: number;
   entry: Entry;
   revision: Revision;
   checks: Checks;
+  partial?: Ticks;
   response: Answer | null;
   threads: Thread[];
   pin_pending: boolean;
@@ -164,13 +169,42 @@ export function checkItem(
   destination: ListDestination,
   item: Item,
   read: boolean,
+  range?: RangeRef,
 ) {
-  return request("check_item", {
+  // An older daemon refuses the range action instead of checking the item.
+  return request(range ? "check_range" : "check_item", {
     ...destination,
     item: item.id,
     target: item.target,
+    range,
     read,
   });
+}
+export interface ItemRange extends RangeRef {
+  first: number;
+  last: number;
+  read: boolean;
+}
+// The ranges to tick one by one. An item with fewer than two has none.
+export function itemRanges(
+  item: Item,
+  checks: Checks,
+  partial: Ticks = {},
+): ItemRange[] {
+  const { lines = [], base_lines = [], missing } = item.target;
+  if (missing || lines.length + base_lines.length < 2) return [];
+  const all = checked(checks, item);
+  const rows = (side: Side, ranges: Interval[]) =>
+    ranges.map(([first, last], index) => ({
+      side,
+      index,
+      first,
+      last,
+      read:
+        all ||
+        !!partial[item.id]?.some((r) => r.side === side && r.index === index),
+    }));
+  return [...rows("head", lines), ...rows("base", base_lines)];
 }
 export function removeItem(destination: ListDestination, item: Item) {
   return request("remove_own_item", {

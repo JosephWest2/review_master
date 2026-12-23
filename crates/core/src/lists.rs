@@ -43,6 +43,7 @@ impl Store {
                         "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
                         params![review, revision, item],
                     )?;
+                    db.save_partial(review, revision, &item, &BTreeSet::new())?;
                     db.bump_generation(review)?;
                     db.event(
                         review,
@@ -57,9 +58,11 @@ impl Store {
                     remove(&mut list.items)?;
                     let mut checks = db.list_checks(&scope)?;
                     checks.remove(&item);
+                    let mut partial = db.list_partial(&scope)?;
+                    partial.remove(&item);
                     db.sql.execute(
-                        "UPDATE reading_lists SET document=?,checks=? WHERE scope=?",
-                        params![json!(list), json!(checks), scope],
+                        "UPDATE reading_lists SET document=?,checks=?,partial=? WHERE scope=?",
+                        params![json!(list), json!(checks), json!(partial), scope],
                     )?;
                     db.list_event(&list, &call.actor(), "item.removed", json!({"item":item}))?;
                     None
@@ -306,14 +309,16 @@ impl Store {
             if db.list_version(&list.scope, true)? != version {
                 return Err(Conflict::StaleList.into());
             }
-            let mut checks = BTreeMap::new();
+            let (mut checks, mut partial) = (BTreeMap::new(), Partial::new());
             if !retained.is_empty() {
                 checks = db.list_checks(&list.scope)?;
                 checks.retain(|id, _| retained.contains(id));
+                partial = db.list_partial(&list.scope)?;
+                partial.retain(|id, _| retained.contains(id));
             }
             db.sql.execute(
-                "INSERT OR REPLACE INTO reading_lists(scope,document,checks) VALUES(?,?,?)",
-                params![list.scope, json!(list), json!(checks)],
+                "INSERT OR REPLACE INTO reading_lists(scope,document,checks,partial) VALUES(?,?,?,?)",
+                params![list.scope, json!(list), json!(checks), json!(partial)],
             )?;
             let ids: Vec<_> = list.items.iter().map(|i| &i.id).collect();
             db.list_event(
@@ -373,73 +378,128 @@ impl Store {
             Ok(ListView {
                 list: db.reading_list(&scope)?,
                 checks: db.list_checks(&scope)?,
+                partial: db.list_partial(&scope)?,
             })
         })
         .await
     }
 
     /// Apply a checkbox action to the prepared target shown in the owner view.
+    /// With a range, only that range changes. The item becomes a check-off
+    /// when its last range is ticked, and stops being one when any is cleared.
     pub async fn check_item(
         &self,
         destination: Target,
         item: String,
         expected: Value,
+        range: Option<RangeRef>,
         read: bool,
     ) -> Result<()> {
-        match destination {
-            Target::Review { review, revision } => {
-                self.set_review_check(review, revision, item, Some(expected), read)
-                    .await
-            }
-            Target::Scope { scope, .. } => {
-                self.set_list_check(scope, item, Some(expected), read).await
-            }
-        }
+        self.set_check(destination, item, Some(expected), range, read)
+            .await
+    }
+
+    /// Check by current id. For a previously displayed item use [Self::check_item].
+    pub async fn check(&self, review: Id, revision: u32, item: String, read: bool) -> Result<()> {
+        self.set_check(Target::Review { review, revision }, item, None, None, read)
+            .await
     }
 
     /// Check by current id. For a previously displayed item use [Self::check_item].
     pub async fn check_list_item(&self, scope: String, item: String, read: bool) -> Result<()> {
-        self.set_list_check(scope, item, None, read).await
+        let kind = String::new();
+        self.set_check(Target::Scope { scope, kind }, item, None, None, read)
+            .await
     }
 
-    async fn set_list_check(
+    async fn set_check(
         &self,
-        scope: String,
+        destination: Target,
         item: String,
         expected: Option<Value>,
+        range: Option<RangeRef>,
         read: bool,
     ) -> Result<()> {
         self.run(move |db| {
             db.changed.set(true);
-            require_item(&db.reading_list(&scope)?.items, &item, expected.as_ref())?;
-            let mut checks = db.list_checks(&scope)?;
-            if read {
-                checks.entry(item).or_insert(CheckOff {
-                    at: db.now,
-                    carried: false,
-                });
-            } else {
-                checks.remove(&item);
+            let (items, mut checks, mut partial) = match &destination {
+                &Target::Review { review, revision } => (
+                    db.revision(review, revision)?.items,
+                    db.checks(review, revision)?,
+                    db.partial(review, revision)?,
+                ),
+                Target::Scope { scope, .. } => (
+                    db.reading_list(scope)?.items,
+                    db.list_checks(scope)?,
+                    db.list_partial(scope)?,
+                ),
+            };
+            let current = items
+                .iter()
+                .find(|i| i.id == item)
+                .ok_or(Error::Missing(Missing::Item))?;
+            if expected.is_some_and(|target| target != current.target) {
+                return Err(Conflict::StaleItem.into());
             }
-            db.sql.execute(
-                "UPDATE reading_lists SET checks=? WHERE scope=?",
-                params![json!(checks), scope],
-            )?;
+            let mut ticks = partial.remove(&item).unwrap_or_default();
+            let read = if let Some(range) = range {
+                let all: BTreeSet<_> = current.ranges().into_iter().map(|(r, _)| r).collect();
+                if all.len() < 2 || !all.contains(&range) {
+                    return Err(Error::Invalid("Choose one of the item's ranges".into()));
+                }
+                if checks.contains_key(&item) {
+                    ticks.clone_from(&all);
+                }
+                if read {
+                    ticks.insert(range);
+                } else {
+                    ticks.remove(&range);
+                }
+                ticks == all
+            } else {
+                ticks.clear();
+                read
+            };
+            if read {
+                ticks.clear();
+            }
+            match destination {
+                Target::Review { review, revision } => {
+                    if read {
+                        db.sql.execute(
+                            "INSERT OR IGNORE INTO checks VALUES(?,?,?,?,0)",
+                            params![review, revision, item, db.now],
+                        )?;
+                    } else {
+                        db.sql.execute(
+                            "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
+                            params![review, revision, item],
+                        )?;
+                    }
+                    db.save_partial(review, revision, &item, &ticks)?;
+                }
+                Target::Scope { scope, .. } => {
+                    if !ticks.is_empty() {
+                        partial.insert(item.clone(), ticks);
+                    }
+                    if read {
+                        checks.entry(item).or_insert(CheckOff {
+                            at: db.now,
+                            carried: false,
+                        });
+                    } else {
+                        checks.remove(&item);
+                    }
+                    db.sql.execute(
+                        "UPDATE reading_lists SET checks=?,partial=? WHERE scope=?",
+                        params![json!(checks), json!(partial), scope],
+                    )?;
+                }
+            }
             Ok(())
         })
         .await
     }
-}
-
-pub(super) fn require_item(items: &[Item], id: &str, expected: Option<&Value>) -> Result<()> {
-    let item = items
-        .iter()
-        .find(|i| i.id == id)
-        .ok_or(Error::Missing(Missing::Item))?;
-    if expected.is_some_and(|target| target != &item.target) {
-        return Err(Conflict::StaleItem.into());
-    }
-    Ok(())
 }
 
 // An addition to an existing section goes after its last item. New
@@ -543,6 +603,14 @@ impl Db {
     fn list_checks(&self, scope: &str) -> Result<BTreeMap<String, CheckOff>> {
         Ok(from_value(self.sql.query_row(
             "SELECT checks FROM reading_lists WHERE scope=?",
+            [scope],
+            |r| r.get(0),
+        )?)?)
+    }
+
+    fn list_partial(&self, scope: &str) -> Result<Partial> {
+        Ok(from_value(self.sql.query_row(
+            "SELECT partial FROM reading_lists WHERE scope=?",
             [scope],
             |r| r.get(0),
         )?)?)

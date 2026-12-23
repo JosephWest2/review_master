@@ -1938,3 +1938,84 @@ export async function checkedRanges(page, root, env, rvw, { agent }) {
   }
   agent("withdraw", { review_id });
 }
+
+export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-offset.txt";
+  const item = {
+    id: "many",
+    path,
+    lines: [
+      [1, 1],
+      [100, 101],
+    ],
+    base_lines: [[700, 700]],
+  };
+  const items = [item, { id: "last", path, lines: [[300, 300]] }];
+  const { review_id, url } = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items });
+  await page.goto(url);
+  const row = (tab, name) =>
+    tab.locator(".items .rangeRow").filter({ hasText: new RegExp(`^${name}(Base)?$`) });
+  const box = (tab, name) => row(tab, name).getByRole("checkbox");
+  const whole = (tab) => tab.locator('[data-item="many"]').getByRole("checkbox");
+  const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
+  const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
+
+  // Going to a range marks it as current and ticks nothing.
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
+  await page.locator(".items .rangeRow.current").getByText("100–101").waitFor();
+  await count(page, "0/3");
+  // Tab reaches the box, Space ticks it and the focus stays there.
+  await whole(page).focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  await count(page, "1/3");
+  assert.equal(await box(page, "1").evaluate((el) => el === document.activeElement), true);
+  assert.equal(await box(page, "1").isChecked(), true);
+  assert.equal(await whole(page).evaluate((el) => el.indeterminate), true);
+  await page.locator(".progress").filter({ hasText: "0/2" }).waitFor();
+
+  execFileSync(rvw, ["open", "--browser", review_id], { env, cwd: repo });
+  const second = await browser.newPage();
+  second.setDefaultTimeout(5000);
+  try {
+    // Opening the review again takes up the first unticked range.
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await at(second, "Range 2 of 3");
+    await count(second, "1/3");
+    await box(page, "100–101").click();
+    await count(second, "2/3");
+    // The page still shows the old list when it sends this tick.
+    await page.route(
+      "**/owner/check_range",
+      async (route) => {
+        const lines = [
+          [1, 1],
+          [90, 101],
+        ];
+        agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await box(page, "1").click();
+    await page.locator(".messages").getByText("The item now points somewhere else").waitFor();
+    await count(page, "0/3");
+    agent("amend", { review_id, revision: 1, items });
+    await row(page, "100–101").waitFor();
+    await count(page, "0/3");
+    for (const name of ["1", "100–101", "700"]) await box(page, name).click();
+    await count(page, "3/3");
+    for (const tab of [page, second]) {
+      await tab.locator('[data-item="many"].read').waitFor();
+      await tab.locator(".progress").filter({ hasText: "1/2" }).waitFor();
+    }
+    await whole(second).click();
+    await count(page, "0/3");
+  } finally {
+    await second.close();
+  }
+  agent("withdraw", { review_id });
+}

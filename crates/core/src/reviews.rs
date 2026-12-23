@@ -426,6 +426,12 @@ impl Store {
             if let Some((items, changes)) = prepared {
                 let moved = section_moves(&revision.items, &items);
                 let mut removed = vec![];
+                for item in db.partial(id, n)?.keys() {
+                    if changes.changed.contains(item) || !same_target(&revision.items, &items, item)
+                    {
+                        db.save_partial(id, n, item, &BTreeSet::new())?;
+                    }
+                }
                 let checks = db.checks(id, n)?;
                 let current: BTreeSet<_> = items.iter().map(|i| &i.id).collect();
                 for old in &revision.items {
@@ -479,38 +485,6 @@ impl Store {
                     carried: vec![],
                 },
             )
-        })
-        .await
-    }
-
-    /// Check by current id. For a previously displayed item use [Self::check_item].
-    pub async fn check(&self, id: Id, n: u32, item: String, read: bool) -> Result<()> {
-        self.set_review_check(id, n, item, None, read).await
-    }
-
-    pub(super) async fn set_review_check(
-        &self,
-        id: Id,
-        n: u32,
-        item: String,
-        expected: Option<Value>,
-        read: bool,
-    ) -> Result<()> {
-        self.run(move |db| {
-            db.changed.set(true);
-            lists::require_item(&db.revision(id, n)?.items, &item, expected.as_ref())?;
-            if read {
-                db.sql.execute(
-                    "INSERT OR IGNORE INTO checks VALUES(?,?,?,?,0)",
-                    params![id, n, item, db.now],
-                )?;
-            } else {
-                db.sql.execute(
-                    "DELETE FROM checks WHERE review=? AND revision=? AND item=?",
-                    params![id, n, item],
-                )?;
-            }
-            Ok(())
         })
         .await
     }
@@ -795,6 +769,8 @@ impl Store {
                 pin_pending,
                 review,
                 revision,
+                checks: db.checks(id, n)?,
+                partial: db.partial(id, n)?,
                 response,
                 threads: db.review_threads(id, n, false)?,
             })
@@ -891,6 +867,7 @@ impl Store {
                 entry,
                 revision,
                 checks: db.checks(id, n)?,
+                partial: db.partial(id, n)?,
                 response: db.answer(id, n)?,
                 threads: db.review_threads(id, n, true)?,
             };
@@ -1106,6 +1083,14 @@ pub(super) fn validate_items(items: &[Item]) -> Result<()> {
     submitted_items(items)
 }
 
+/// A tick names a range by position, so it applies only while the item keeps
+/// its exact target.
+fn same_target(old: &[Item], new: &[Item], id: &str) -> bool {
+    let target = |items: &[Item]| items.iter().find(|i| i.id == id).map(|i| i.target.clone());
+    let kept = target(new);
+    kept.is_some() && target(old) == kept
+}
+
 pub(super) fn attribute(items: &mut [Item], previous: &[Item], author: &Author) {
     let known: BTreeMap<_, _> = previous.iter().map(|i| (&i.id, &i.added_by)).collect();
     for item in items {
@@ -1227,6 +1212,13 @@ impl RevisionPlan {
                 carried.push(item.id.clone());
             }
         }
+        for (item, ranges) in db.partial(id, review.latest_revision)? {
+            if !revision.changed.contains(&item)
+                && same_target(&self.base.revision.items, &revision.items, &item)
+            {
+                db.save_partial(id, number, &item, &ranges)?;
+            }
+        }
         db.sql.execute(
             "UPDATE reviews SET latest=?,blocking=?,updated=?,new_activity=0 WHERE id=?",
             params![number, mode == Mode::Blocking, db.now, id],
@@ -1330,7 +1322,7 @@ impl Db {
         Ok((from_value(doc)?, pending))
     }
 
-    fn checks(&self, id: Id, n: u32) -> Result<BTreeMap<String, CheckOff>> {
+    pub(super) fn checks(&self, id: Id, n: u32) -> Result<BTreeMap<String, CheckOff>> {
         let mut stmt = self
             .sql
             .prepare("SELECT item,at,carried FROM checks WHERE review=? AND revision=?")?;
@@ -1345,6 +1337,39 @@ impl Db {
                 ))
             })?
             .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(super) fn partial(&self, id: Id, n: u32) -> Result<Partial> {
+        let mut stmt = self
+            .sql
+            .prepare("SELECT item,ranges FROM partial_checks WHERE review=? AND revision=?")?;
+        stmt.query_map(params![id, n], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .map(|row| {
+                let (item, ranges) = row?;
+                Ok((item, from_value(ranges)?))
+            })
+            .collect()
+    }
+
+    pub(super) fn save_partial(
+        &self,
+        id: Id,
+        n: u32,
+        item: &str,
+        ranges: &BTreeSet<RangeRef>,
+    ) -> Result<()> {
+        if ranges.is_empty() {
+            self.sql.execute(
+                "DELETE FROM partial_checks WHERE review=? AND revision=? AND item=?",
+                params![id, n, item],
+            )?;
+        } else {
+            self.sql.execute(
+                "INSERT OR REPLACE INTO partial_checks VALUES(?,?,?,?)",
+                params![id, n, item, json!(ranges)],
+            )?;
+        }
+        Ok(())
     }
 
     fn close_review(&self, id: Id, actor: &str) -> Result<()> {

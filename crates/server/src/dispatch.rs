@@ -149,6 +149,31 @@ fn items(values: &[core::Item], url: Option<&str>) -> Value {
             .collect(),
     )
 }
+// What the reader has ticked in an item with several ranges. Agents read it,
+// and only the reader writes it.
+fn add_progress(
+    result: &mut Value,
+    items: &[core::Item],
+    checks: &std::collections::BTreeMap<String, core::CheckOff>,
+    partial: &core::Partial,
+) {
+    for (result, item) in result.as_array_mut().into_iter().flatten().zip(items) {
+        let read = checks.contains_key(&item.id);
+        let ticks = partial.get(&item.id);
+        let ranges = item.ranges();
+        if ranges.len() < 2 {
+            continue;
+        }
+        let ranges: Vec<_> = ranges
+            .into_iter()
+            .map(|(range, lines)| {
+                let read = read || ticks.is_some_and(|t| t.contains(&range));
+                json!({"side":range.side,"index":range.index,"lines":lines,"read":read})
+            })
+            .collect();
+        result["progress"] = json!({"read":read,"ranges":ranges});
+    }
+}
 fn list(value: core::ReadingList) -> Value {
     json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
 }
@@ -431,7 +456,13 @@ impl Api {
                 )
                 .await?,
             ),
-            GetList => list(db.reading_list(scope).await?),
+            GetList => {
+                let view = db.list_view(scope).await?;
+                let items = view.list.items.clone();
+                let mut result = list(view.list);
+                add_progress(&mut result["items"], &items, &view.checks, &view.partial);
+                result
+            }
             RemoveList => {
                 db.remove_reading_list(session, key, scope).await?;
                 json!({"removed":true})
@@ -498,6 +529,12 @@ impl Api {
                 // Item links always open the latest list, where an id can mean something else.
                 let latest = state.revision.number == state.review.latest_revision;
                 let mut rev = revision(&state.revision, latest.then_some(&url));
+                add_progress(
+                    &mut rev["items"],
+                    &state.revision.items,
+                    &state.checks,
+                    &state.partial,
+                );
                 rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
@@ -754,7 +791,7 @@ impl Api {
         }
         if matches!(
             action,
-            "add_items" | "check_item" | "remove_own_item" | "get_reading_list"
+            "add_items" | "check_item" | "check_range" | "remove_own_item" | "get_reading_list"
         ) {
             let target = if let Some(repo) = v.get("repo") {
                 if v.get("review_id").is_some() || v.get("revision").is_some() {
@@ -814,14 +851,21 @@ impl Api {
                     .await?;
                 return Ok(json!({"received":true}));
             }
-            if action == "check_item" {
+            // A range has its own action, so a daemon from before it refuses the
+            // call instead of checking the whole item.
+            if matches!(action, "check_item" | "check_range") {
+                let range = (action == "check_range")
+                    .then(|| decode(v["range"].take()))
+                    .transpose()?;
                 let item = decode(v["item"].take())?;
                 let read = decode(v["read"].take())?;
                 let expected = v["target"].take();
                 if !expected.is_object() {
                     return Err(invalid("Include the item's target from the owner view"));
                 }
-                self.store.check_item(target, item, expected, read).await?;
+                self.store
+                    .check_item(target, item, expected, range, read)
+                    .await?;
                 return Ok(json!({"received":true}));
             }
             return Err(invalid("Supply a repository path"));

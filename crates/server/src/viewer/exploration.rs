@@ -296,11 +296,13 @@ impl Api {
         };
         let mut title = None;
         let mut checks = Default::default();
+        let mut partial = Default::default();
         match self.store.list_view(shot.repo.clone()).await {
             Ok(list) => {
                 title = Some(list.list.title);
                 revision.items = list.list.items;
                 checks = list.checks;
+                partial = list.partial;
             }
             Err(Error::Missing(rvw_core::Missing::ReadingList)) => {}
             Err(e) => return Err(e),
@@ -314,7 +316,7 @@ impl Api {
                 obj.remove("manifest");
             }
         }
-        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"threads":threads});
+        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"partial":partial,"threads":threads});
         note_events(&mut view["revision"]["items"]);
         Ok(view)
     }

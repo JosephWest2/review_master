@@ -49,3 +49,4 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D36 | [Go is parsed with a maintained fork of its grammar](reading.md#d36-go-is-parsed-with-a-maintained-fork-of-its-grammar) | Accepted 2026-12-20; built | reading |
 | D37 | [Navigation reads `Cargo.toml`](reading.md#d37-navigation-reads-cargotoml) | Accepted 2026-12-20; built | reading |
 | D38 | [Indexers are fetched, builds run in the daemon](reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon) | Proposed; built for Rust | reading |
+| D39 | [Agents can read the reader's ticks](reviews.md#d39-agents-can-read-the-readers-ticks) | Accepted 2026-12-22; built | reviews |

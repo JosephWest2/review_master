@@ -17,7 +17,12 @@ A feature that cannot work without setup is justified on this page, and its setu
 ## Reviews
 
 - A check-off carries the target the reader saw. If the list changed since, the check is refused
-  and the reader decides again on the new list.
+  and the reader decides again on the new list. A tick on one range is refused the same way.
+- Only a whole item counts as read, for the count, for hiding and for required reading. Ticking
+  its last range checks the item off.
+- Range ticks survive a new note, section or order. They go when the item's target changes. A new
+  revision keeps them when the target and its code are both unchanged; they are not matched to
+  ranges that moved.
 - A snapshot that left anything out or holds raw filtered changes cannot satisfy a blocking gate,
   because an approval must cover every byte that will ship.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
