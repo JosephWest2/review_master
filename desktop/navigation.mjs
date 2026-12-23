@@ -3545,7 +3545,11 @@ export async function listsAtTheName(page, review, window) {
       file.locator(`.row.active[data-row="${Number(number) - 1}"]`),
     );
     // Opening a result leaves the list with its name, inside the code pane
-    // as the window shrinks and grows again.
+    // as the window shrinks and grows again. Playwright may have scrolled the
+    // code to reach the row.
+    await file.evaluate((el) => {
+      el.scrollTop = 40;
+    });
     await follows(-40);
     for (const [width, height] of [
       [560, 400],
