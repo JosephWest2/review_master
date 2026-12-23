@@ -630,16 +630,34 @@ export async function repositoryIndexes(page, fixture) {
     put("mode", "wait");
     put("order.py", "def add(): pass\n");
     put("order.rs", "fn add() {}\nfn total() { add() }\n");
+    put("other.rs", `//${"x".repeat(2 ** 21)}`);
     const base = commit();
-    put("order.rs", "fn add() {}\nfn total() { add() }\nfn main() { total() }\n");
-    put("generated.rs", `//${"x".repeat(2 ** 21)}`);
+    put(
+      "order.rs",
+      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall() }\n",
+    );
+    put("other.rs", "fn pick() {}\n");
+    put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
+    put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
     commit();
     const def = occurrence(0, 3, 6, "local 1", true);
+    const tall = "test cargo fruit 1.0 tall().";
+    const big = "test cargo fruit 1.0 big().";
+    const pick = "test cargo fruit 1.0 pick().";
     put(
       "rust.scip",
       Buffer.from([
-        ...file("order.rs", def, occurrence(1, 13, 16, "local 1")),
-        ...file("generated.rs", def),
+        ...file(
+          "order.rs",
+          def,
+          occurrence(1, 13, 16, "local 1"),
+          occurrence(2, 21, 24, big),
+          occurrence(2, 28, 32, pick),
+          occurrence(2, 36, 40, tall),
+        ),
+        ...file("generated.rs", occurrence(0, 3, 6, big, true), occurrence(0, 15, 19, pick, true)),
+        ...file("other.rs", occurrence(0, 3, 7, pick, true)),
+        ...file("tall.rs", occurrence(0, 3, 7, tall, true)),
       ]),
     );
     put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
@@ -738,15 +756,103 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "generated.rs:");
     assert.match(await rust.textContent(), /Files skipped · 1.*git.diff_bytes/);
     await press("Escape");
+    await point(page, "fn total", "add");
+    await press("v");
+    await show(page.locator(".peek"), "head · line 1");
+    await press("Escape");
+    await point(page, "fn main", "tall");
+    await press("v");
+    await show(page.locator(".peek"), "head · too large to display");
+    await press("Escape");
+    await point(page, "fn main", "big");
+    await show(page.locator(".signature"), "too large to index");
+    await press("v");
+    await show(page.locator(".peek"), "too large to index");
+    await press("Escape");
+    await point(page, "fn main", "pick");
+    await press("g");
+    await page
+      .locator(".definitionPanel button.candidateRow")
+      .filter({ hasText: "generated.rs" })
+      .hover();
+    await press("v");
+    await show(page.locator(".peek"), "too large to index");
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await page
+      .locator(".definitionPanel button.candidateRow")
+      .filter({ hasText: "other.rs" })
+      .hover();
+    await press("v");
+    await show(page.locator(".peek"), "head · too large to display");
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await press("Escape");
     await source("SCIP").click();
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
     put("Cargo.lock", "after");
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    // Let the parser finish before restoring the lockfile. A pending poll or
+    // a CLI list of stale indexes would refresh links independently of focus.
+    const stale = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith("/owner/navigation")) return false;
+      const input = response.request().postDataJSON();
+      if (input.action !== "links" || input.side !== "head") return false;
+      const batch = await response.json();
+      return !batch.pending && !batch.attachment && batch.next === null;
+    });
+    await focus();
     await show(rust, "Attached · out of date");
-    await show(rust, list()[0].error);
+    await stale;
+    await paint(page);
     await source("Parser").waitFor();
+    const requests = [];
+    const record = (req) => {
+      if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
+    };
+    page.on("request", record);
+    const checked = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/navigation") &&
+        res.request().postDataJSON().action === "attachments",
+    );
+    await focus();
+    await (await checked).finished();
+    await paint(page);
+    page.off("request", record);
+    assert.deepEqual(requests, ["attachments"]);
+    put("Cargo.lock", "before");
+    await focus();
+    await show(rust, "Attached · current");
+    await source("SCIP").waitFor();
+    // Exercise base first so the assertion cannot match a previous reuse.
+    const reused = "Reused the current working-tree index";
+    await button(panel, "base").click();
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    const baseBuild = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/build_index") && res.request().postDataJSON().side === "base",
+    );
+    await button(rust, "Build").click();
+    const response = await baseBuild;
+    assert.ok(response.ok());
+    await response.finished();
+    await show(rust, reused);
+    await show(rust, "No index");
+    await button(panel, "head").click();
+    await show(rust, "Attached · current");
+    await show(rust, reused);
+    put("Cargo.lock", "after");
+    await focus();
+    await show(rust, "Attached · out of date");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await show(rust, list()[0].error);
     await button(rust, "Rebuild").click();
     await show(rust, "Attached · current");
     await source("SCIP").waitFor();
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await button(rust, "Rebuild").click();
+    await show(rust, reused);
     await button(rust, "Detach").click();
     await show(rust, "No index");
     await source("Parser").waitFor();
@@ -762,6 +868,14 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "No active Python virtual environment");
     await show(rust, "Attached · current");
     assert.equal(list().length, 2);
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await button(panel, "Build all recognized languages").click();
+    await show(python, reused);
+    await show(rust, "Attached · current");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    assert.ok(await button(python, "Rebuild").isEnabled());
+
     await page.route(
       "**/owner/remove_indexer",
       async (route) => {
@@ -780,7 +894,8 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "Not installed");
     await show(rust, "Attached · current");
     // The same language on two snapshots. Only the selected side changes.
-    index("attach", base, join(repo, "rust.scip"), "--language", "rust");
+    put("base.scip", Buffer.from(file("order.rs", def)));
+    index("attach", base, join(repo, "base.scip"), "--language", "rust");
     await button(panel, "base").click();
     await show(python, "No index");
     await show(panel, base.slice(0, 9));

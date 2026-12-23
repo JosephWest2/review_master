@@ -5,6 +5,7 @@ import type { Place } from "./navigation";
 import type { Preview, Source } from "./viewer/target";
 
 export interface Location {
+  skipped?: boolean;
   target: Target;
   column?: number;
   lastColumn?: number;
