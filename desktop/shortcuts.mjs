@@ -360,4 +360,5 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await other.getByText(/The browser keeps (Ctrl|⌘)-w for itself\./).waitFor();
   await live(() => config({ add_item: [] }));
   await other.keyboard.press("Escape");
+  run(rvw, ["withdraw", "--input", "-"], JSON.stringify({ review_id: review.review_id }));
 }

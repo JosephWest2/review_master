@@ -82,7 +82,7 @@ fn key(text: &str) -> std::result::Result<String, String> {
     if word.is_empty()
         || MODIFIERS
             .iter()
-            .any(|(_, names)| names.iter().any(|n| is(n)))
+            .any(|(_, names)| names.iter().any(is))
     {
         return Err("has no key to press with it".into());
     }
