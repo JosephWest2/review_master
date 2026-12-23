@@ -144,9 +144,10 @@ export function placeNavigation(
   const covers = (ink?: DOMRect) =>
     !!ink && overlaps(panel.getBoundingClientRect(), ink);
 
-  // A card beside its name, or showing these choices, becomes the list in
+  // The list's place from its name, tried first at the next placement. A
+  // card beside its name, or showing these choices, becomes the list in
   // place. A card above or below only showed what fit there.
-  let kept: Kept | undefined;
+  let spot: (Kept & { dx: number }) | undefined;
   const arrow = panel.dataset.arrow;
   const opening = card && nameRect();
   if (
@@ -156,9 +157,10 @@ export function placeNavigation(
     (arrow === "left" || definition) &&
     !overlaps(card, opening)
   )
-    kept = {
+    spot = {
       arrow,
       left: card.left,
+      dx: card.left - opening.left,
       dy: card.top - opening.top,
       width: card.width,
       fixed: definition && arrow !== "left" ? card.height : undefined,
@@ -192,7 +194,9 @@ export function placeNavigation(
       return { arrow, left: Math.max(pane.left, left), dy: 0, width };
     };
     const fresh = [undefined, across("up"), across("down")];
-    const tries = kept ? [kept, ...fresh] : fresh;
+    const tries = spot
+      ? [{ ...spot, left: name.left + spot.dx }, ...fresh]
+      : fresh;
     for (const avoid of [[ink, ...others], [ink], ...(strict ? [] : [[]])]) {
       let best: [Kept | undefined] | undefined;
       let most = 0;
@@ -226,11 +230,8 @@ export function placeNavigation(
   // The list's place in the scrolled content, from the top of its line.
   let fixed:
     | {
-        dx: number;
-        dy: number;
         left: number;
         top: number;
-        width: number;
         cut: [number, number];
         from: number;
       }
@@ -261,12 +262,16 @@ export function placeNavigation(
     const at = line();
     text = at?.text;
     across = text?.scrollLeft ?? 0;
-    fixed = {
+    spot = {
+      arrow: panel.dataset.arrow ?? "",
+      left: box.left,
       dx: box.left - name.left,
       dy: box.top - name.top,
+      width: box.width,
+    };
+    fixed = {
       left: box.left - view.left + host.scrollLeft,
       top: box.top - view.top + host.scrollTop - (at?.top ?? 0),
-      width: box.width,
       cut: [edges[0] - box.left, box.right - edges[1]],
       from: across,
     };
@@ -279,7 +284,6 @@ export function placeNavigation(
       bottom: "",
     });
     panel.classList.add("attached");
-    kept = undefined;
     state.docked = false;
     follow();
     return true;
@@ -355,11 +359,11 @@ export function placeNavigation(
 
   // Whether the list is still whole and right by its name.
   function fits(name: DOMRect) {
-    if (!fixed) return false;
+    if (!fixed || !spot) return false;
     const box = panel.getBoundingClientRect();
     return (
-      Math.abs(box.left - name.left - fixed.dx) < 1 &&
-      Math.abs(box.top - name.top - fixed.dy) < 1 &&
+      Math.abs(box.left - name.left - spot.dx) < 1 &&
+      Math.abs(box.top - name.top - spot.dy) < 1 &&
       inside(paneOf(host, side)) &&
       complete()
     );
@@ -374,15 +378,7 @@ export function placeNavigation(
     if (name) {
       const clear = !covers(destination());
       if (fixed && clear && (wants === "match" || fits(name))) return;
-      if (fixed)
-        kept = fresh
-          ? undefined
-          : {
-              arrow: panel.dataset.arrow ?? "",
-              left: name.left + fixed.dx,
-              dy: fixed.dy,
-              width: fixed.width,
-            };
+      if (fresh) spot = undefined;
       if (attach(name, strict)) return;
     }
     if (strict || lost || wants === "list") dock();
@@ -435,7 +431,7 @@ export function placeNavigation(
   const track = surface.querySelector<HTMLElement>(".splitTrack");
   const measure = () =>
     [code, host, track]
-      .map((at) => `${at?.clientWidth} ${at?.offsetHeight}`)
+      .map((at) => `${at?.className} ${at?.clientWidth} ${at?.offsetHeight}`)
       .join();
   let size = "";
   let observer: ResizeObserver | undefined;
@@ -445,7 +441,8 @@ export function placeNavigation(
     observer?.disconnect();
     size = measure();
     observer = new ResizeObserver(() => {
-      if (size === measure()) return;
+      // The code is hidden while a file opens.
+      if (!code?.clientHeight || size === measure()) return;
       size = measure();
       refit();
     });
@@ -466,7 +463,10 @@ export function placeNavigation(
         if (closed) return;
         if (changed) {
           fixed = undefined;
-          watch();
+          if (viewer()) {
+            if (size !== measure()) spot = undefined;
+            watch();
+          }
         }
         if (jump && state.wants) reveal();
         going ||= jump;
