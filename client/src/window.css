@@ -26,7 +26,7 @@
 }
 .window-controls .app {
   grid-template-rows: var(--header-height) minmax(0, 1fr) 2rem;
-  background: linear-gradient(var(--panel) var(--header-height), transparent 0);
+  background: linear-gradient(var(--bar) var(--header-height), transparent 0);
 }
 .windowButtons {
   height: var(--controls-height);

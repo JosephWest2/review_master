@@ -28,7 +28,7 @@ pub struct Declaration {
     pub default: Value,
     pub(super) accepted: Value,
     pub description: String,
-    pub aliases: &'static str,
+    pub aliases: String,
     pub scope: &'static str,
     pub repository_file: bool,
     pub secret: bool,
@@ -81,6 +81,80 @@ fn title(name: &str) -> String {
     label
 }
 
+// One line for each colour of a scheme: name, custom property, label, description
+// and search words. themes.css holds what each property starts from.
+type SchemeColor = [&'static str; 5];
+#[rustfmt::skip]
+const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
+    ("Colors / Code", &[
+        ["code_background", "code-paper", "Code background", "Behind the code and mixed into the tint of changed lines.", "paper white black dark light"],
+        ["current_line", "current-line", "Current line", "Fill of the line the keyboard is on. It fades out to the right.", "active cursor row highlight"],
+        ["current_line_mark", "current-mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
+        ["diff_sign", "sign-ink", "+ and − signs", "Signs beside added and deleted lines.", "plus minus"],
+        ["line_number", "gutter-ink", "Line numbers", "Numbers beside unchanged lines. Changed lines use their own color.", "gutter"],
+        ["line_number_background", "gutter", "Line number background", "Behind the line numbers and mixed into their tint on changed lines.", "gutter margin"],
+        ["link", "jump", "Name under the pointer", "Underline of a name that can be followed.", "definition jump hover"],
+        ["listed_range", "range", "Listed lines", "Bar beside the lines the reading list points at.", "review range amber"],
+        ["match", "match", "Search matches", "Fill behind each match.", "find highlight"],
+        ["match_current", "match-current", "Current match", "Fill behind the match Find is on, and matches in the overview.", "find highlight"],
+        ["match_current_text", "match-current-ink", "Current match text", "Text of the match Find is on.", "find"],
+        ["match_text", "match-ink", "Search match text", "Text of each match.", "find"],
+        ["overview", "strip", "Overview", "Strip beside the code that shows changes, comments and matches.", "minimap ruler scroll bar"],
+        ["selection", "selection", "Selection", "Fill behind selected code.", "select highlight"],
+        ["selection_text", "selection-ink", "Selected text", "Text of selected code.", "select"],
+        ["usage", "use", "Names in lists of uses", "Fill behind the name in each row.", "references find highlight"],
+    ]),
+    ("Colors / Code: syntax", &[
+        ["attribute", "attribute", "Attributes", "Attributes of tags and items. Follows the text.", "html annotation decorator"],
+        ["comment", "comment", "Comments", "Comments in code.", "documentation"],
+        ["constant", "constant", "Constants", "Constants, true, false and null. Follows Numbers.", "boolean"],
+        ["constructor", "constructor", "Constructors", "Names that build a value. Follows Types.", "class new"],
+        ["escape", "escape", "Escapes", "Escapes such as \\n inside strings. Follows the text.", "backslash"],
+        ["function", "function", "Functions", "Names of functions and methods.", "method call"],
+        ["heading", "heading", "Headings", "Headings and other marked text in Markdown. Follows the text.", "title"],
+        ["keyword", "keyword", "Keywords", "Words such as if, return and const.", "reserved"],
+        ["number", "number", "Numbers", "Numbers in code.", "literal"],
+        ["operator", "operator", "Operators", "Signs such as =, + and =>.", "arrow"],
+        ["property", "property", "Properties", "Fields and keys.", "member field key json"],
+        ["punctuation", "punctuation", "Punctuation", "Brackets, commas and semicolons. Follows the text.", "bracket delimiter"],
+        ["string", "string", "Strings", "Text in quotes.", "quote literal character"],
+        ["tag", "tag", "Tags", "Names of HTML, XML and JSX elements. Follows the text.", "element"],
+        ["type", "type", "Types", "Types, classes and namespaces.", "class struct interface namespace"],
+        ["variable", "variable", "Variables", "Variables and parameters. Follows the text.", "parameter identifier local"],
+    ]),
+    ("Colors / Window", &[
+        ["backdrop", "scrim", "Backdrop", "Shade over the window behind a dialog.", "overlay dim"],
+        ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set.", "white black dark light page"],
+        ["hover", "hover", "Hover", "Fill under the pointer.", "pointer button"],
+        ["panel", "panel", "Panels", "Side panels, headings inside them and scroll bar tracks.", "sidebar file tree"],
+        ["popup", "raised", "Pop-ups and buttons", "Fill of dialogs, menus, cards and buttons.", "dialog menu tooltip card"],
+        ["scroll_bar", "thumb", "Scroll bars", "Handle of each scroll bar.", "scrollbar thumb"],
+        ["selected", "highlight", "Selected item", "Fill behind the selected item, open menus and buttons that are on.", "current active pressed"],
+        ["status_bar", "status", "Status bar", "Bar along the bottom of the window.", "footer bottom"],
+        ["top_bar", "bar", "Top bar", "Bar along the top, including the desktop window's buttons.", "header title toolbar"],
+    ]),
+    ("Colors / Window: accents and marks", &[
+        ["accent", "blue", "Accent", "Links, icons that are on and the mark beside the selected item. Keyboard focus and the current line follow it.", "blue link highlight"],
+        ["agent_note", "annotation", "Agent notes", "Marks and titles of notes agents leave on code.", "annotation purple"],
+        ["comment_mark", "note", "Comment marks", "Marks and titles of comments on code.", "thread bubble amber"],
+        ["error", "red", "Error", "Refused input, errors and the review flag. Deleted lines follow it unless they have their own color.", "red invalid danger"],
+        ["focus", "focus", "Keyboard focus", "Outline around the focused control.", "ring outline"],
+        ["primary_button", "primary", "Main button", "Fill of the button that sends or saves.", "green submit send"],
+        ["primary_button_text", "primary-ink", "Main button text", "Text on the button that sends or saves.", "green submit send"],
+        ["success", "green", "Success", "Ticks and answered comments. Added lines follow it unless they have their own color.", "green done read tick"],
+        ["warning", "amber", "Warning", "Warnings and badges. Comment marks, listed lines and search matches follow it.", "amber yellow orange"],
+        ["warning_background", "caution", "Warning background", "Fill behind badges and warnings.", "amber badge"],
+    ]),
+    ("Colors / Window: text and borders", &[
+        ["border", "edge", "Borders", "Edges of panels, buttons, text fields and pop-ups.", "line outline divider"],
+        ["border_faint", "line", "Faint borders", "Rules between rows and headings.", "line separator divider"],
+        ["text", "ink", "Text", "Main text, including code without a syntax color.", "foreground ink font"],
+        ["text_muted", "muted", "Muted text", "Details, hints and icons that are off.", "foreground gray grey"],
+        ["text_strong", "strong", "Strong text", "Headings and text on selected items.", "foreground bright white"],
+        ["text_subtle", "subtle", "Secondary text", "Text between main and muted.", "foreground gray grey"],
+    ]),
+];
+
 pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {
     use Placement::*;
     const TEXT: (&str, Option<ObjectRule>) = ("string", None);
@@ -94,7 +168,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                    default: Value,
                    accepted: Value,
                    description: &str,
-                   aliases,
+                   aliases: &str,
                    scope,
                    repository_file,
                    restart| {
@@ -150,7 +224,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             default,
             accepted,
             description: format!("{description}{suffix}"),
-            aliases,
+            aliases: aliases.into(),
             scope,
             repository_file,
             secret: key == SECRET,
@@ -552,7 +626,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 "color",
                 "lines",
                 json!(default),
-                colors(None, false),
+                colors(side, None, false),
                 "Line color",
             ),
             (
@@ -573,14 +647,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 "highlight_color",
                 "word highlight color",
                 json!("Line"),
-                colors(Some(&line), false),
+                colors(&format!("{side}-highlight"), Some(&line), false),
                 "Word highlight color",
             ),
             (
                 "underline",
                 "underline",
                 json!("Line"),
-                colors(Some(&line), true),
+                colors(&format!("{side}-underline"), Some(&line), true),
                 "Word underline",
             ),
             (
@@ -594,7 +668,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             add(
                 &format!("viewer.{side}_{suffix}"),
                 In(
-                    &format!("Appearance / {} text", title(side)),
+                    &format!("Colors / Code: {side} text"),
                     &if suffix == "keep_syntax" {
                         format!("Keep syntax colors on {side} words")
                     } else {
@@ -606,6 +680,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 accepted,
                 &format!("{description} for {side} text in comparisons."),
                 "diff colours highlights appearance",
+                "global",
+                false,
+                false,
+            );
+        }
+    }
+    for (group, rows) in SCHEME_COLORS {
+        for [name, property, label, description, words] in *rows {
+            add(
+                &format!("viewer.colors.{name}"),
+                In(group, label),
+                TEXT,
+                json!("Scheme"),
+                scheme_color(property),
+                description,
+                &format!("appearance colour theme {words}"),
                 "global",
                 false,
                 false,
@@ -625,7 +715,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "GitHub Light",
             "Solarized Light"
         ]),
-        "Color scheme for the reader and syntax highlighting in all windows.",
+        "Color scheme for the reader and syntax highlighting in all windows. Colors changes single colors of it.",
         "theme colours palette appearance light dark",
         "global",
         false,
@@ -993,9 +1083,24 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     Err(invalid("Unknown setting. See config schema."))
 }
 
+const COLOR: &str = "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)";
+
+// The palette names are scheme colours themselves, so offering them here
+// would let two settings follow each other.
+fn scheme_color(property: &str) -> Value {
+    json!({
+        "choices": ["Scheme"],
+        "color": COLOR,
+        "property": property,
+        "palette": [],
+        "follows": null,
+        "transparent": null,
+    })
+}
+
 // Palette names refer to scheme properties. A linked colour inherits
 // its line's colour when unset, and may offer a transparent override.
-fn colors(line: Option<&str>, off: bool) -> Value {
+fn colors(property: &str, line: Option<&str>, off: bool) -> Value {
     let palette = ["Green", "Red", "Blue", "Amber"];
     let mut choices = palette.to_vec();
     if line.is_some() {
@@ -1006,7 +1111,8 @@ fn colors(line: Option<&str>, off: bool) -> Value {
     }
     json!({
         "choices": choices,
-        "color": "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)",
+        "color": COLOR,
+        "property": property,
         "palette": palette,
         "follows": line,
         "transparent": off.then_some("Off"),

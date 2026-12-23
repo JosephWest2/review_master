@@ -64,6 +64,8 @@ type Edit = {
   conflict?: boolean;
 };
 const ALL = "All groups";
+// The groups whose settings show in the preview.
+export const previewed = ["Appearance", "Colors"];
 
 function message(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -789,7 +791,7 @@ export function settingsWindow(
                         label={`Reset ${name.toLowerCase()}`}
                       />
                     </div>
-                    <Show when={name === "Appearance"}>
+                    <Show when={previewed.includes(name)}>
                       <Preview />
                     </Show>
                     <For each={names(rows(), "section")}>

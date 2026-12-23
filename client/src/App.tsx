@@ -84,6 +84,12 @@ interface Message {
   action?: string;
   run?: () => void;
 }
+// A whole set of colours can change at once. `rvw config log` has them all.
+function some(texts: string[], most = 5) {
+  const rest = texts.length - most;
+  return `${texts.slice(0, most).join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+}
+
 export function App() {
   const [view, setView] = createSignal<Workspace>();
   const [shot, setShot] = createSignal<Exploration>();
@@ -374,9 +380,9 @@ export function App() {
       // Trying several fonts in succession replaces the previous choice.
       // Its Undo would conflict with the new value, so keep the current one.
       const keys = changes.map((c) => c.key);
-      const text = changes
-        .map((c) => `${look.label(c.key)} · ${c.after}`)
-        .join(", ");
+      const text = some(
+        changes.map((c) => `${look.label(c.key)} · ${c.after}`),
+      );
       setMessages((messages) => [
         ...messages.filter(
           (m) => !m.appearance?.some((key) => keys.includes(key)),
@@ -390,12 +396,12 @@ export function App() {
       ]);
       return;
     }
-    const text = changes
-      ?.map(
+    const text = some(
+      (changes ?? []).map(
         (c) =>
           `${c.key} → ${JSON.stringify(c.after)}${c.scope ? ` · ${c.scope}` : ""}`,
-      )
-      .join(", ");
+      ),
+    );
     notify(`${event.by} changed ${text}`, "Undo", () =>
       act("undo_settings", { id: event.id }),
     );
