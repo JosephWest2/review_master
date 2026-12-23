@@ -21,6 +21,7 @@ import {
   request,
   type Ticks,
 } from "./api";
+import { starting } from "./behaviour";
 import { Count } from "./Count";
 import type { Thread } from "./comments/model";
 import { Heading } from "./Heading";
@@ -209,7 +210,7 @@ export function Reading(props: {
   remove: (item: Item) => void;
   add: () => void;
 }) {
-  const [expanded, setExpanded] = createSignal(true);
+  const [expanded, setExpanded] = starting("viewer.reading_list");
   // An entry unfolds its ranges when it is first opened and stays that way,
   // so opening another one does not move the rows above it.
   const [unfolded, setUnfolded] = createSignal<Record<string, boolean>>({});

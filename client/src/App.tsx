@@ -29,9 +29,17 @@ import {
   request,
   response,
   type Side,
+  type Target,
   transient,
   type View,
 } from "./api";
+import {
+  behaves,
+  behaviour,
+  loadBehaviour,
+  readSettings,
+  starting,
+} from "./behaviour";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import { type Command, closeOnce, closes, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
@@ -139,23 +147,27 @@ export function App() {
   }
   createEffect(seenLauncher);
   const narrow = window.matchMedia("(max-width: 57rem)");
-  let compact = narrow.matches;
-  const [sidebar, setSidebar] = createSignal(!compact);
+  const [compact, setCompact] = createSignal(narrow.matches);
+  const [panelChoice, setSidebar] = createSignal<boolean>();
+  const sidebar = () =>
+    panelChoice() ?? (!compact() && behaviour("viewer.side_panel"));
   const resize = () => {
     // A key can arrive at the new zoom before the media query change
     // event. Apply the breakpoint before the viewer tests the pointer.
-    if (narrow.matches === compact) return;
-    compact = narrow.matches;
+    if (narrow.matches === compact()) return;
     // Keep a focused filter visible when zoom turns the sidebar into
     // an overlay. Hiding it would send the next letter to the reader.
-    if (compact && document.activeElement?.closest(".workspace > aside"))
-      return;
-    setSidebar(!compact);
+    const keep =
+      narrow.matches && document.activeElement?.closest(".workspace > aside");
+    batch(() => {
+      setCompact(narrow.matches);
+      setSidebar(keep ? true : undefined);
+    });
   };
   const dismissSidebar = () => {
     if (narrow.matches) setSidebar(false);
   };
-  const [hidden, setHidden] = createSignal(false);
+  const [hidden, setHidden] = starting("viewer.hide_read");
   const [summary, setSummary] = createSignal(false);
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
@@ -169,6 +181,12 @@ export function App() {
   const [rendered, setRendered] = createSignal<boolean>();
   const [display, setDisplay] = createSignal<Display>();
   const documentMode = () => !!display()?.document;
+  let openMarkdown = "automatic";
+  // Old lines can only be read, and checked off, in the source.
+  const startRendered = (target?: Target) =>
+    openMarkdown === "automatic"
+      ? undefined
+      : openMarkdown === "rendered" && !target?.base_lines?.length;
   const [status, setStatus] = createSignal("");
   const [indexed, setIndexed] = createSignal<boolean>();
   const [indexes, setIndexes] = createSignal<Side>();
@@ -191,6 +209,7 @@ export function App() {
   const [previousBase, setPreviousBase] = createSignal<string>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
+  let started: Promise<void> | undefined;
   let navigation = 0,
     refreshId = 0,
     initialized = false,
@@ -320,7 +339,8 @@ export function App() {
     clear();
     setMessages((items) => [{ text, toast: kind, ...next }, ...items]);
     notices.scrollTop = 0;
-    if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
+    if (kind === "brief")
+      toastTimer = window.setTimeout(clear, behaviour("notify.brief_ms"));
   }
   const look = appearance((text, key) => {
     setMessages((messages) => messages.filter((m) => m.text !== text));
@@ -374,6 +394,7 @@ export function App() {
       follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
+    if (event.changes?.some((c) => behaves(c.key))) loadBehaviour().catch(fail);
     if (event.name === "settings.warning") {
       notify(
         `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
@@ -415,11 +436,32 @@ export function App() {
       act("undo_settings", { id: event.id }),
     );
   }
-  function blocking(item: Entry) {
-    const r = item.review;
-    const title = `Blocking review · ${r.title}`;
+  async function announce({ review: r }: Entry) {
+    const blocking = r.mode === "blocking";
+    const keys = [
+      blocking ? "notify.blocking" : "notify.non_blocking",
+      "notify.desktop_alerts",
+    ];
+    let told = blocking,
+      alerts = true;
+    try {
+      let rows = await readSettings(keys);
+      if (rows.some((s) => s.overrides))
+        rows = await readSettings(keys, r.scope);
+      [told, alerts] = keys.map(
+        (key) => rows.find((s) => s.key === key)?.value === true,
+      );
+    } catch {
+      // A review an agent waits on is worth a notice without its settings.
+    }
+    if (!told) return;
+    const title = `${blocking ? "Blocking review" : "New review"} · ${r.title}`;
     notify(title, "Open", () => open({ review_id: r.id }));
-    if ("Notification" in window && Notification.permission === "granted") {
+    if (
+      alerts &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
       const alert = new Notification(title, { body: r.scope, tag: r.id });
       alert.onclick = () => {
         window.focus();
@@ -453,6 +495,20 @@ export function App() {
     trackDelivery(null);
     return !!same && review.status === "responded" && !!review.response;
   }
+  async function afterAnswer() {
+    const place = behaviour("review.after_answer");
+    if (place === "stay") return;
+    if (place === "next_review" && !initialized) {
+      // After a reload the review can arrive before the queue.
+      const here = navigation;
+      await refresh().catch(fail);
+      if (navigation !== here) return;
+    }
+    // The queue has blocking reviews first, then the newest.
+    const next = inbox().queue.find((e) => e.review.id !== review()?.id);
+    if (place === "next_review" && next) open({ review_id: next.review.id });
+    else setLauncher(true);
+  }
   let latestRefresh: Promise<void>;
   function refresh() {
     latestRefresh = loadState(++refreshId);
@@ -475,7 +531,6 @@ export function App() {
       for (const item of next.queue) {
         const r = item.review;
         if (
-          r.mode === "blocking" &&
           !inbox().queue.some(
             (e) =>
               e.review.id === r.id &&
@@ -487,7 +542,7 @@ export function App() {
               e.review.latest_revision === r.latest_revision,
           )
         )
-          blocking(item);
+          void announce(item);
       }
     initialized = true;
     setInbox(next);
@@ -507,7 +562,7 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
-      if (completed(updated.view.entry)) setLauncher(true);
+      if (completed(updated.view.entry)) void afterAnswer();
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -580,8 +635,8 @@ export function App() {
     }
     focusNext = !initial;
     batch(() => {
-      setExpanded(true);
-      setRendered(undefined);
+      setExpanded(behaviour("viewer.expand_notes"));
+      setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
@@ -767,22 +822,26 @@ export function App() {
       let observed = refreshId;
       let { view: data, shot: exploration } = await read(() => loadView(route));
       if (navigation !== id) return;
-      let layoutSetting: string | undefined;
+      const git = exploration?.git !== false;
+      let layoutSetting = git ? undefined : "unified";
+      let markdownSetting = openMarkdown;
       const repo = data.entry?.review.scope ?? exploration?.repo;
-      if (exploration?.git === false) layoutSetting = "unified";
-      else if (repo && (review()?.id !== route.review_id || repo !== scope())) {
+      const another = review()?.id !== route.review_id;
+      if (repo && (another || repo !== scope())) {
+        layoutSetting = "unified";
+        markdownSetting = "automatic";
         try {
-          const { settings } = await request<{ settings: { value: string }[] }>(
-            "get_setting",
-            { setting: "viewer.default_layout", repo },
-          );
-          layoutSetting = settings[0].value;
+          const keys = ["viewer.default_layout", "viewer.markdown"];
+          for (const s of await readSettings(keys, git ? repo : undefined))
+            if (s.key === "viewer.markdown") markdownSetting = String(s.value);
+            else if (git) layoutSetting = String(s.value);
         } catch (error) {
           fail(error);
-          layoutSetting = "unified";
         }
         if (navigation !== id) return;
       }
+      await started;
+      if (navigation !== id) return;
       const snapshot: Comparison = {
         review_id: route.review_id,
         revision: route.review_id ? data.revision.revision : undefined,
@@ -897,20 +956,27 @@ export function App() {
         setPending();
         setWatchError("");
         setView(data);
+        openMarkdown = markdownSetting;
         setRendered(
           initial?.lines || initial?.base_lines || next.range
             ? false
-            : undefined,
+            : startRendered(next.target),
         );
-        setExpanded(true);
+        setExpanded(behaviour("viewer.expand_notes"));
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
-        setLauncher(completed(data.entry));
-        setSummary(false);
+        setLauncher(false);
+        setSummary(
+          behaviour("viewer.open_summary") &&
+            !!route.review_id &&
+            another &&
+            !restore,
+        );
         setIndexes();
         closePanel();
       });
+      if (completed(data.entry)) void afterAnswer();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
@@ -1063,7 +1129,7 @@ export function App() {
       } finally {
         running = false;
       }
-    }, 2500);
+    }, behaviour("viewer.refresh_ms"));
     onCleanup(() => {
       stopped = true;
       clearInterval(timer);
@@ -1261,6 +1327,12 @@ export function App() {
   ) {
     // Holding x waits for each item instead of racing through the list.
     if (advance && checking) return;
+    const after = behaviour("review.after_check");
+    const onward =
+      read &&
+      (after === "always_next"
+        ? current()?.id === item.id
+        : after !== "stay" && advance);
     if (
       read &&
       (range ? range.side === "base" : item.target.base_lines?.length) &&
@@ -1289,10 +1361,10 @@ export function App() {
       await save;
       await refresh();
       if (
-        advance &&
+        onward &&
         here === place() &&
         current() &&
-        checked(view()?.checks ?? {}, item)
+        checked(ticks().checks, item)
       ) {
         const next = nextItem(1, true);
         if (next) go(next);
@@ -1457,6 +1529,10 @@ export function App() {
     locations.seek();
     viewer()?.change(direction);
   }
+  const checkOff = () =>
+    behaviour("review.after_check") === "stay"
+      ? "Check off"
+      : "Check off and next";
   function commands(): Command[] {
     const compareOn = compared();
     return [
@@ -1529,7 +1605,7 @@ export function App() {
         },
       },
       {
-        name: "Check off and next",
+        name: checkOff(),
         key: "x",
         run: () => {
           const item = current();
@@ -1700,6 +1776,7 @@ export function App() {
     window.addEventListener("keydown", resize, true);
     window.addEventListener("keydown", closeOnce, true);
     follow.settings().catch(fail);
+    started = loadBehaviour().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -2273,7 +2350,7 @@ export function App() {
                   if (item) check(item, true, true);
                 }}
               >
-                <kbd>x</kbd> Check off and next
+                <kbd>x</kbd> {checkOff()}
               </button>
               <button type="button" onClick={() => reveal()}>
                 <kbd>e</kbd> Explorer

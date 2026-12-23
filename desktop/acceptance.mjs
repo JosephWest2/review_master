@@ -395,7 +395,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const mode = page.getByLabel("Blocking filter");
   await mode.selectOption({ label: "Non-blocking" });
   await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
-  await mode.selectOption("");
+  await mode.selectOption("any");
   const entry = find(".entry").filter({ hasText: submission.title });
   await entry.getByText("Message", { exact: true }).click();
   const note = entry.locator("details p");
