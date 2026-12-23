@@ -468,8 +468,7 @@ export function feedback(
       choose_previous: () => choose(-1),
       open: () => select(threads()[selected()]),
     },
-    () => menu() && !!threads()[selected()],
-    "Feedback",
+    () => !!threads()[selected()],
   );
   function choose(step: number) {
     const i = Math.max(0, Math.min(threads().length - 1, selected() + step));

@@ -1,4 +1,5 @@
 import type { Interval, Side } from "../api";
+import { tip } from "../commands";
 import type { Place } from "../navigation";
 import type { Cell, Page, Row, Token } from "./rows";
 
@@ -114,8 +115,10 @@ export function paintRow(
         (side === "base"
           ? "here, shown"
           : `${where} this line${open ? ", shown" : ""}`);
-      labels.push(`${label}, Shift+U to ${open ? "fold" : "show"}`);
-      if (open) sign.title = "Click to fold the removed lines (Shift+U)";
+      const act = open ? "to fold" : "to show";
+      labels.push(tip(label, "removed_lines", ", ", ` ${act}`));
+      if (open)
+        sign.title = tip("Click to fold the removed lines", "removed_lines");
       sign.append(mark);
     }
     // The pane moves the ink sideways. The box around it stays and clips it.

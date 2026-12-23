@@ -72,8 +72,9 @@ export interface Setting {
 
 type Change = { key: string; value?: unknown };
 type Draft = string | string[];
+export type Base = { revision: number };
 type Edit = {
-  base: { revision: number };
+  base: Base;
   draft?: Draft;
   pending?: Change;
   error?: string;
@@ -206,7 +207,7 @@ export function settingsWindow(
   // Consecutive edits share their starting revision. Only a successful
   // write from this window advances it, never a refresh from outside.
   let writes = Promise.resolve();
-  function save(changes: Change[], draft?: Draft, base?: Edit["base"]) {
+  function save(changes: Change[], draft?: Draft, base?: Base) {
     const submitted = { ...edits() };
     let label = "";
     for (const change of changes) {
@@ -334,8 +335,8 @@ export function settingsWindow(
       setTyping();
       if (typingIn() === s.key) setTypingIn("");
     }
-    function change(value: unknown, draft?: Draft) {
-      save([{ key: s.key, value }], draft, base());
+    function change(value: unknown, draft?: Draft, from = base()) {
+      save([{ key: s.key, value }], draft, from);
       submitted();
     }
     const draft = () => edit()?.draft as string | undefined;
@@ -418,6 +419,7 @@ export function settingsWindow(
         );
       return n;
     }
+    // The arrows edit a number here, as in the browser's own number field.
     function step(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
       const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
       const n = whole(e.currentTarget.value);
@@ -683,8 +685,13 @@ export function settingsWindow(
                 setting={s}
                 description={description}
                 value={list()}
-                save={change}
-                give={(key, value) => save([{ key, value }])}
+                base={base()}
+                save={(value, base) => change(value, undefined, base)}
+                give={(id, edit) => {
+                  const key = `shortcuts.${id}`;
+                  const keys = byKey().get(key)?.value as string[];
+                  save([{ key, value: edit(keys) }]);
+                }}
               />
             )}
           </Match>
@@ -757,12 +764,16 @@ export function settingsWindow(
       s.control === "shortcut"
         ? (s.value as string[]).flatMap((key) => [key, shownKey(key)])
         : [];
-    const matches = createMemo(() => {
-      // One character finds the commands on exactly that key.
+    type Found = { key: string; rows: Setting[] };
+    const found = createMemo<Found>((last) => {
       const key = query().trim();
-      const exact = shown().filter((s) => keysOf(s).includes(key));
-      if (key.length === 1 && exact.length) return exact;
-      return shown().filter((s) => {
+      // A change can take away what the search found. The row stays, so that
+      // its error or clash can be settled.
+      const stays = (s: Setting) => last?.key === key && last.rows.includes(s);
+      // One character finds the commands on exactly that key.
+      const exact = shown().filter((s) => stays(s) || keysOf(s).includes(key));
+      if (key.length === 1 && exact.length) return { key, rows: exact };
+      const rows = shown().filter((s) => {
         const text = [
           s.key,
           s.group,
@@ -774,11 +785,16 @@ export function settingsWindow(
         ]
           .join(" ")
           .toLowerCase();
-        return search().every((word) =>
-          text.includes(word.replace(/(?<=\w)\+(?=.)/g, "-")),
+        return (
+          stays(s) ||
+          search().every((word) =>
+            text.includes(word.replace(/(?<=\w)\+(?=.)/g, "-")),
+          )
         );
       });
+      return { key, rows };
     });
+    const matches = () => found().rows;
     const count = (name: string) =>
       name === ALL
         ? matches().length

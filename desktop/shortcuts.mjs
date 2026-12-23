@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
+
+const table = Object.values(
+  JSON.parse(readFileSync(new URL("../client/src/shortcuts.json", import.meta.url), "utf8")),
+).flatMap((rows) => Object.entries(rows));
 
 // Changes keys in the settings window and from the command line, and uses them in
 // every part of the window. `other` is a browser tab, which follows along.
@@ -19,7 +23,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const git = (...args) =>
     run("git", ["-c", "user.name=Example", "-c", "user.email=example@example.invalid", ...args]);
   const code = (n) =>
-    `function weigh(pear) {\n  return ${n} * pear;\n}\nweigh(1);\nweigh(2);\nweigh(3);\n${"// Pears\n".repeat(60)}`;
+    `function weigh(pear) {\n  return ${n} * pear;\n}\nweigh(1);\nweigh(2);\nweigh(3);\n${n > 1 ? "" : "// Plums\n"}${"// Pears\n".repeat(60)}`;
   writeFileSync(join(repo, "code.js"), code(1));
   writeFileSync(join(repo, "sales.py"), "total = sum([1, 2])\n");
   writeFileSync(join(repo, "fruit/pears.md"), "# Pears\n");
@@ -37,20 +41,29 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
         repo,
         head: "HEAD",
         base: "HEAD~1",
+        title: "Weigh twice",
         mode: "non_blocking",
-        items: paths.map((path) => ({ path })),
+        items: paths.map((path, i) => ({
+          path,
+          lines: i
+            ? undefined
+            : [
+                [1, 2],
+                [4, 6],
+              ],
+        })),
       }),
     ),
   );
+  const change = (changes) => run(rvw, ["config", "set", "--changes", JSON.stringify(changes)]);
   const config = (values) =>
-    run(rvw, [
-      "config",
-      "set",
-      "--changes",
-      JSON.stringify(
-        Object.entries(values).map(([id, value]) => ({ key: `shortcuts.${id}`, value })),
-      ),
+    change(Object.entries(values).map(([id, value]) => ({ key: `shortcuts.${id}`, value })));
+  const modified = () =>
+    JSON.parse(run(rvw, ["config", "list", "--modified", "--json"])).settings.map((s) => [
+      s.key,
+      s.value,
     ]);
+  const untouched = modified();
   const read = (id) =>
     JSON.parse(run(rvw, ["config", "get", `shortcuts.${id}`, "--json"])).settings[0].value;
   // Both windows read what changed without a reload.
@@ -65,6 +78,29 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     await change();
     for (const reply of reads) await (await reply).finished();
     await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+  // A change from outside, once the settings window shows it.
+  const elsewhere = async (values) => {
+    const reply = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") && !Object.keys(r.request().postDataJSON()).length,
+    );
+    await live(() => config(values));
+    await (await reply).finished();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+  // Whether the page left a key to the browser. `init` can say it is part of a composition.
+  const left = (init) =>
+    page.evaluate(
+      (init) =>
+        document.activeElement.dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }),
+        ),
+      init,
+    );
+  const hold = async (key) => {
+    for (let i = 0; i < 3; i++) await page.keyboard.down(key);
+    await page.keyboard.up(key);
   };
   const press = (key) => page.keyboard.press(key);
   const button = (name, at = page) => at.getByRole("button", { name, exact: true });
@@ -116,10 +152,17 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("Tab");
   assert.deepEqual(await keys("Next item").allTextContents(), ["Alt-n", "+"]);
   await keys("Next item").first().focus();
-  for (let i = 0; i < 3; i++) await page.keyboard.down("Enter");
-  await page.keyboard.up("Enter");
+  await hold("Enter");
+  await left({ key: "a", isComposing: true });
   assert.deepEqual(await keys("Next item").allTextContents(), ["Press the keys", "+"]);
-  await press("Escape");
+  // Holding a key ends the recording once, and closes nothing after that.
+  await hold("Escape");
+  await keys("Next item").first().click();
+  await live(() => hold("q"));
+  assert.ok(await settings.isVisible());
+  assert.deepEqual(read("next_item"), ["q"]);
+  await live(() => config({ next_item: ["Alt-n"] }));
+  await keys("Next item").first().getByText("Alt-n", { exact: true }).waitFor();
   // Escape can still be the key of a command that has it by default.
   for (const key of ["F9", "Escape"]) {
     await row("Focus code").locator(".about strong").click();
@@ -158,17 +201,39 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   for (const name of ["Clear selection", "Move up"]) {
     assert.doesNotMatch(await row(name).textContent(), /is also/);
   }
-  await live(() => button("Reset Next item").click());
+  for (const name of ["Next item", "Check off"]) await live(() => button(`Reset ${name}`).click());
   assert.deepEqual(read("next_item"), ["j"]);
   // Type the keys. One that does not exist says so.
   await button("Change j for Next item").click();
   await button("Type it").click();
   const typed = row("Next item").getByLabel("Keys for Next item");
-  await typed.fill("ctrl+foo");
+  await typed.fill("x ctrl+foo");
   await typed.press("Enter");
   await row("Next item").getByText('"ctrl+foo" is not a key').waitFor();
+  // What was not saved has no clash to settle.
+  assert.equal(await button("Keep both").count(), 0);
   await button("Use current").click();
   await button("Change j for Next item").click();
+  await button("Type it").click();
+  await typed.fill("F7 x");
+  await live(() => typed.press("Enter"));
+  assert.match(await clash.textContent(), /^x is also Check off\. Swapping gives it j\./);
+  // A change from elsewhere while a key is recorded or typed is not lost.
+  await elsewhere({ next_item: ["j", "F4"] });
+  await button("Change j for Next item").click();
+  await elsewhere({ next_item: ["F4"] });
+  await press("F6");
+  await live(() => button("Use mine").click());
+  assert.deepEqual(read("next_item"), ["F6", "F4"]);
+  await button("Change F6 for Next item").click();
+  await button("Type it").click();
+  await typed.fill("F5");
+  await elsewhere({ next_item: ["F12"] });
+  assert.equal(await typed.inputValue(), "F5");
+  await typed.press("Enter");
+  await button("Use current").click();
+  assert.deepEqual(await keys("Next item").allTextContents(), ["F12", "+"]);
+  await button("Change F12 for Next item").click();
   await button("Type it").click();
   await typed.fill("cmd+J ↓");
   await live(() => typed.press("Enter"));
@@ -180,8 +245,19 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await search.click();
   await press("w");
   assert.deepEqual(await found.allTextContents(), ["Where used"]);
-  await search.fill("ctrl+j");
-  assert.deepEqual(await found.allTextContents(), ["Next item"]);
+  // A row stays when its key changes, with the clash to settle.
+  for (const [text, old, key, other] of [
+    ["ctrl+j", /-j for/, "x", "Check off"],
+    ["x", "Change x for Next item", "k", "Previous item"],
+  ]) {
+    await search.fill(text);
+    const rows = await found.allTextContents();
+    assert.ok(rows.includes("Next item") && rows.length < 3, rows.join());
+    await row("Next item").getByRole("button", { name: old }).first().click();
+    await live(() => press(key));
+    assert.match(await clash.textContent(), new RegExp(`^${key} is also ${other}`));
+    assert.deepEqual(await found.allTextContents(), rows);
+  }
   await search.fill("");
   await live(() => button("Reset shortcuts").click());
 
@@ -205,7 +281,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       peek: ["Alt-v"],
       pointed_down: ["n"],
       post: ["Ctrl-s"],
-      previous_match: ["Shift-F3"],
+      previous_match: ["Shift-F3", "k"],
       settings: ["F2"],
       tree_down: ["s"],
       tree_open: ["a"],
@@ -216,8 +292,13 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await row("Next item").waitFor();
   assert.equal(await row("Add item").getByText("The browser keeps").count(), window ? 0 : 1);
   await row("Toggle changes only").getByText("z is also Close what is open.").waitFor();
-  // Escape no longer closes anything, also when pressed again.
+  // The search bar can be open while the code has the focus.
+  await row("Previous match").getByText("k is also Previous item.").waitFor();
+  // A closing letter is typed in a field. Escape no longer closes anything,
+  // also when pressed again.
   await search.fill("w");
+  await press("z");
+  assert.equal(await search.inputValue(), "wz");
   await press("Escape");
   assert.equal(await search.inputValue(), "");
   await press("Escape");
@@ -255,7 +336,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("Control+k");
   assert.equal(await chosen(), before);
   await files.fill("code");
-  await press("Control+o");
+  // An input method uses these keys itself.
+  for (const key of ["F4", "Escape"]) assert.ok(await left({ key, isComposing: true }));
+  assert.ok(await files.isVisible());
+  assert.ok(!(await left({ key: "o", ctrlKey: true })));
   await gone(files);
   await focused(".code");
   // The search.
@@ -285,6 +369,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await place("3");
   await press("F6");
   await place("1 / 3");
+  await press("Control+Shift+F6");
   await list.locator(".results").hover();
   await press("n");
   await place("2 / 3");
@@ -336,11 +421,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.equal(await width(), wide);
   await page.mouse.up();
   await edge.focus();
-  await press("Shift+ArrowLeft");
+  await press("ArrowLeft");
   assert.notEqual(await width(), wide);
-  await press("F1");
-  await page.getByLabel("Find a command").fill("move divider left · ");
-  await page.locator("dialog .option").first().click();
   await press("Shift+d");
   await page.getByLabel("Search branches, tags or commits").fill("main");
   await press("F4");
@@ -370,8 +452,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await settings.waitFor();
   await press("F4");
   await gone(settings);
-  await press("F4");
+  await launcher.focus();
+  assert.ok(!(await left({ key: "o", ctrlKey: true })));
   await gone(launcher);
+  await current("code.js");
   if (window) {
     const zoom = () => window.evaluate((w) => w.webContents.getZoomFactor());
     const start = await zoom();
@@ -383,21 +467,18 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   }
 
   // With no keys at all, a pointer still finds every command and puts the keys back.
-  const ids = JSON.parse(run(rvw, ["config", "search", "shortcuts.", "--json"])).settings.map((s) =>
-    s.key.slice(10),
-  );
-  await live(() => config(Object.fromEntries(ids.map((id) => [id, []]))));
+  await live(() => config(Object.fromEntries(table.map(([id]) => [id, []]))));
   assert.equal(await page.locator("footer kbd").count(), 0);
   for (const key of ["j", "Shift+?", "Control+p", "Escape"]) await press(key);
   assert.equal(await page.locator("dialog").count(), 0);
-  await current("sales.py");
+  await current("code.js");
   await page
     .locator("footer")
     .getByRole("button", { name: /Commands/ })
     .click();
-  await page.getByLabel("Find a command").fill("previous item");
+  await page.getByLabel("Find a command").fill("next item");
   await page.locator("dialog .option").first().click();
-  await current("code.js");
+  await current("sales.py");
   await showKeys();
   await live(() => button("Reset shortcuts").click());
   assert.deepEqual(read("next_item"), ["j"]);
@@ -405,11 +486,109 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.equal(await settings.getByText(/ is also /).count(), 0);
   await press("Escape");
   await gone(settings);
+  await press("k");
+  await current("code.js");
+  await shown("code.js");
+
+  // The command list has every command, except those that only act inside
+  // something open or in progress. Some need the right moment.
+  const listed = new Set();
+  const offers = async () => {
+    await press("Control+Shift+p");
+    await palette.waitFor();
+    for (const name of await palette
+      .locator(".option")
+      .evaluateAll((all) => all.map((el) => el.firstChild.textContent)))
+      listed.add(name);
+    await press("Escape");
+    await gone(palette);
+  };
+  await press("s");
+  await page.locator(".code.split").waitFor();
+  await press("Control+a");
+  await offers();
+  await press("Escape");
+  await press("s");
+  // Hints in the code follow the table too.
+  await press("u");
+  const removed = page.locator(".code:not(.split) .row", { has: page.locator(".removed") });
+  await removed.waitFor();
+  assert.match(await removed.getAttribute("aria-label"), /Shift-u to show/);
+  await live(() => config({ removed_lines: ["Alt-u"] }));
+  assert.match(await removed.getAttribute("aria-label"), /Alt-u to show/);
+  await removed.locator(".removed").hover();
+  await page.getByText("Click or Alt-u to show in place").waitFor();
+  await offers();
+  await press("Alt+u");
+  await page.getByTitle("Click to fold the removed lines (Alt-u)").waitFor();
+  await press("Alt+u");
+  await live(() => change([{ key: "shortcuts.removed_lines" }]));
+  await press("u");
+  await point(page, "weigh(2)", "weigh");
+  await press("w");
+  await place("3");
+  await offers();
+  await press("Escape");
+  await gone(list);
+  await press("Control+f");
+  await field.fill("weigh");
+  await count(0);
+  await press("Control+Shift+Enter");
+  await count(4);
+  await page.locator(".code").focus();
+  await offers();
+  await press("Escape");
+  await press("Escape");
+  await gone(field);
+  await press("c");
+  await draft.fill("Which pears?");
+  await offers();
+  await press("Control+Shift+Enter");
+  await gone(draft);
+  await press("t");
+  await feedback.getByRole("option").getByText("Which pears?").click();
+  await page.locator(".threadLog").getByText("Which pears?").waitFor();
+  await offers();
+  const choose = async (name) => {
+    await press("Control+Shift+p");
+    await page.getByLabel("Find a command").fill(name);
+    await press("Enter");
+  };
+  await choose("Resolve thread");
+  await button("Reopen").waitFor();
+  await offers();
+  await press("Escape");
+  await choose("Hold until I publish");
+  await press("c");
+  await draft.fill("Any more?");
+  await press("Control+Enter");
+  await gone(draft);
+  await offers();
+  await choose("Send future comments immediately");
+  // From the repository to the review and a document.
+  await press("Shift+l");
+  await page.locator(".repos button", { hasText: "pears" }).click();
+  await button("Explore pears").click();
+  await gone(launcher);
+  await press("Shift+l");
+  await launcher.fill("weigh");
+  await press("Enter");
+  await gone(launcher);
+  await current("code.js");
   await press("j");
   await current("sales.py");
-  await press("Shift+?");
-  await palette.waitFor();
-  await press("Escape");
+  await press("j");
+  await current("pears.md");
+  await shown("fruit/pears.md");
+  await offers();
+  const has = (text) => [...listed].some((name) => name.startsWith(text));
+  const act = (place) =>
+    ["code", "find", "comment", ...(window ? ["desktop"] : [])].includes(place);
+  const expected = table.filter(([id]) => id !== "close" && (window || !id.startsWith("zoom")));
+  assert.deepEqual(
+    expected.filter(([, [name]]) => has(name)).map(([id]) => id),
+    expected.filter(([, [, places]]) => places.split(" ").some(act)).map(([id]) => id),
+  );
   // Only a browser tab points out the keys the browser takes, and it zooms by itself.
   const free = await other.evaluate(() =>
     document.body.dispatchEvent(
@@ -421,8 +600,11 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await other.keyboard.press("Control+,");
   await other.getByLabel("Search settings").fill("add item");
   await other.getByText(/The browser keeps (Ctrl|⌘)-w for itself\./).waitFor();
-  await live(() => config({ add_item: [] }));
+  await live(() => change([{ key: "shortcuts.add_item" }]));
   await other.keyboard.press("Escape");
+  // Later phases start from the settings that this one found.
+  change([{ key: "viewer.panel_width" }]);
+  assert.deepEqual(modified(), untouched);
   assert.deepEqual(await page.pageErrors(), []);
   run(rvw, ["withdraw", "--input", "-"], JSON.stringify({ review_id: review.review_id }));
 }

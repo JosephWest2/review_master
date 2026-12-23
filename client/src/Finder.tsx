@@ -77,9 +77,10 @@ export function Finder(props: {
         }}
         onKeyDown={(e) => {
           const id = choice(e, "open", "choose_previous", "choose_next");
+          if (!id) return;
+          e.preventDefault();
           if (id === "open") choose(index());
-          else if (id) {
-            e.preventDefault();
+          else {
             moved = true;
             setIndex((i) =>
               Math.max(

@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import { type Command, choice, nameOf } from "./commands";
+import { type Command, is, nameOf } from "./commands";
 import { Keys, Overlay } from "./Overlay";
 export function Palette(props: {
   commands: Command[];
@@ -27,7 +27,7 @@ export function Palette(props: {
         aria-label="Find a command"
         onInput={(e) => setSearch(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (choice(e, "open")) {
+          if (is(e, "open")) {
             // Enter would also click the newly focused dialog's Close button.
             e.preventDefault();
             run(matches()[0]);

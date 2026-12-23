@@ -3,7 +3,7 @@ import { Flag, Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
 import { starting } from "./behaviour";
 import { Count } from "./Count";
-import { choice } from "./commands";
+import { is } from "./commands";
 import { Icon } from "./Icon";
 import { Keys } from "./Overlay";
 
@@ -162,7 +162,8 @@ export function Launcher(props: {
           placeholder="Jump to a review or a repository…"
           onInput={(e) => setSearch(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (choice(e, "open")) {
+            if (is(e, "open")) {
+              e.preventDefault();
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
             }

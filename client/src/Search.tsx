@@ -14,7 +14,7 @@ import {
 import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import { starting } from "./behaviour";
-import { type Command, choice, closes, is, offer } from "./commands";
+import { type Command, choice, closes, is } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
@@ -851,13 +851,13 @@ export function searchTools(
       },
     },
   ];
-  offer(() =>
+  // Their keys are for the search field, and `key` handles them.
+  const matching = (): Command[] =>
     ([1, -1] as const).map((by) => ({
       id: by > 0 ? "next_match" : "previous_match",
       enabled: !!mode(),
       run: () => step(by).catch(fail),
-    })),
-  );
+    }));
   // The bar takes its height from the top of the code. Scroll by the same
   // amount, with room at the end of a short file, so the text stays put.
   function steady(bar: HTMLElement) {
@@ -1004,6 +1004,7 @@ export function searchTools(
   );
   return {
     commands,
+    matching,
     peekWord,
     start,
     Bar,

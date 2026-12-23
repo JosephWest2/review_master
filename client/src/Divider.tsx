@@ -167,8 +167,6 @@ export function Divider(props: {
     vertical
       ? { divider_left: back, divider_right: on }
       : { divider_up: back, divider_down: on },
-    undefined,
-    props.label,
   );
   return (
     <hr

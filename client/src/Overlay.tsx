@@ -22,8 +22,9 @@ export function Overlay(props: {
   area?: string;
 }) {
   let dialog!: HTMLDialogElement;
-  // The browser turns Escape into a cancel event, after a search field had
-  // the chance to clear itself. The letter has to be handled here, also when
+  // The browser turns Escape into a cancel event for the dialog on top, after a
+  // search field had the chance to clear itself. `keepOpen` stops it when the
+  // key does not close. Any other key has to be handled here, also when
   // focus fell to the page because a control in the dialog went away.
   function key(e: KeyboardEvent) {
     keepOpen(e);

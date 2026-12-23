@@ -1,5 +1,6 @@
+import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
-import { type Command, choice } from "../commands";
+import { type Command, choice, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
@@ -888,6 +889,21 @@ export function renderCode(
       load(end, Math.min(total, end + 193));
     }
   }
+  // Rows with removed lines name the key that shows them.
+  createRoot((dispose) => {
+    signal.addEventListener("abort", dispose);
+    const named = createMemo(() => tip("", "removed_lines"));
+    const rename = () => {
+      for (const [i, node] of lines) {
+        if (!node.querySelector(".removed")) continue;
+        node.remove();
+        lines.delete(i);
+        hits.delete(i);
+      }
+      draw();
+    };
+    createEffect(on(named, rename, { defer: true }));
+  });
   // A person's stylesheet can place the two sides of a line differently.
   function inHead(row: number, x: number) {
     const cells = Array.from(lines.get(row)?.children ?? []);

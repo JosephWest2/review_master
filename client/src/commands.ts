@@ -1,4 +1,3 @@
-import { onCleanup } from "solid-js";
 import { behaviour, type Shortcut } from "./behaviour";
 import sections from "./shortcuts.json";
 
@@ -54,9 +53,10 @@ export const shown = (key: string) =>
     .replace(/\w+$/, (name) => symbols[name] ?? name)
     .replace("Ctrl-", mac ? "⌘-" : "Ctrl-");
 
-export function tip(text: string, id: Shortcut) {
+// Text that ends in the key of a command, if it has one.
+export function tip(text: string, id: Shortcut, before = " (", after = ")") {
   const [key] = keys(id);
-  return key ? `${text} (${shown(key)})` : text;
+  return key ? text + before + shown(key) + after : text;
 }
 
 // Keys that write or move in a text field.
@@ -74,13 +74,9 @@ export function is(e: KeyboardEvent, id: Shortcut, key = pressed(e)) {
   return !e.isComposing && keys(id).includes(key) && !(edits(key) && inText(e));
 }
 
-// The command a list, tree or divider takes from a key. Holding Ctrl or Shift
-// does not stop the arrows and Enter there, unless it makes another command.
-export function choice<T extends Shortcut>(e: KeyboardEvent, ...ids: T[]) {
-  const key = pressed(e);
-  const plain = key.replace(/^(Ctrl-)?(Shift-)?(?=\w{2,}$)/, "");
-  return ids.find((id) => is(e, id, key)) ?? ids.find((id) => is(e, id, plain));
-}
+// The first of some commands that a key is for.
+export const choice = <T extends Shortcut>(e: KeyboardEvent, ...ids: T[]) =>
+  ids.find((id) => is(e, id));
 
 // Handlers of a closing key prevent the default, because closing can return
 // focus to a field that would otherwise receive the letter.
@@ -109,8 +105,9 @@ export const record = (next?: typeof recorder) => {
   recorder = next;
 };
 
-// Holding a key closes one thing. Its repeats would otherwise close the next,
-// or be typed in the field that gets the focus back. Escape may repeat.
+// Holding a key closes one thing, or is recorded once. Its repeats would
+// otherwise close the next, or be typed in the field that gets the focus back.
+// An Escape that closes may repeat.
 let held: string | undefined;
 // Sees each key before the rest of the window does.
 export function firstKey(e: KeyboardEvent) {
@@ -118,14 +115,17 @@ export function firstKey(e: KeyboardEvent) {
     e.preventDefault();
     e.stopImmediatePropagation();
   };
+  if (!e.repeat)
+    held =
+      recorder || (e.key !== "Escape" && closes(e))
+        ? e.key.toLowerCase()
+        : undefined;
+  else if (held === e.key.toLowerCase()) return stop();
   if (recorder) {
     stop();
     recorder(e);
     return;
   }
-  if (!e.repeat)
-    held = e.key !== "Escape" && closes(e) ? e.key.toLowerCase() : undefined;
-  else if (held === e.key.toLowerCase()) return stop();
   if (!desktop) return;
   const zoom = (["zoom_in", "zoom_out", "zoom_reset"] as const).find((id) =>
     is(e, id),
@@ -143,7 +143,6 @@ export function dispatch(commands: Command[], event: KeyboardEvent) {
   const key = pressed(event);
   if (
     event.defaultPrevented ||
-    event.isComposing ||
     (target instanceof HTMLElement &&
       // A focused checkbox, radio button or list box does not use a closing letter.
       ((!(edits(key) && closes(event)) &&
@@ -162,31 +161,14 @@ export function dispatch(commands: Command[], event: KeyboardEvent) {
   command.run();
 }
 
-// Commands whose keys are handled where they apply, for the command palette.
-const offers = new Set<() => Command[]>();
-export const offered = () => [...offers].flatMap((list) => list());
-export function offer(commands: () => Command[]) {
-  offers.add(commands);
-  onCleanup(() => offers.delete(commands));
-}
-
 // The keys of a tree, list or divider, which act while it has the focus.
 export function control(
   actions: Partial<Record<Shortcut, () => void>>,
   usable: () => boolean = () => true,
-  of?: string,
 ) {
-  const list = Object.entries(actions) as [Shortcut, () => void][];
-  offer(() =>
-    list.map(([id, run]) => ({
-      id,
-      name: of && `${label(id)} · ${of}`,
-      enabled: usable(),
-      run,
-    })),
-  );
+  const ids = Object.keys(actions) as Shortcut[];
   return (e: KeyboardEvent) => {
-    const id = usable() && choice(e, ...list.map(([id]) => id));
+    const id = usable() && choice(e, ...ids);
     if (!id) return;
     e.preventDefault();
     actions[id]?.();
@@ -196,8 +178,14 @@ export function control(
 // These share a key on purpose. Each press does the first that applies.
 const inTurn = ["close", "clear_selection", "focus_code", "cancel_drag"];
 const places = (id: Shortcut) => table[id][1].split(" ");
-const anywhere = (id: Shortcut) =>
-  places(id).some((place) => place === "everywhere" || place === "desktop");
+// The search bar and the comment box add their keys to those of the reader.
+// Any other place takes a key before the reader sees it.
+const beside = ["find", "comment"];
+const together = (a: string, b: string) =>
+  a === b ||
+  [a, b].some((place) => place === "everywhere" || place === "desktop") ||
+  (a === "code" && beside.includes(b)) ||
+  (b === "code" && beside.includes(a));
 // Other commands that take the same key while this one applies.
 export function clashes(id: Shortcut, key: string) {
   return (Object.keys(table) as Shortcut[]).filter(
@@ -205,9 +193,7 @@ export function clashes(id: Shortcut, key: string) {
       other !== id &&
       keys(other).includes(key) &&
       !(inTurn.includes(id) && inTurn.includes(other)) &&
-      (anywhere(id) ||
-        anywhere(other) ||
-        places(id).some((place) => places(other).includes(place))),
+      places(id).some((a) => places(other).some((b) => together(a, b))),
   );
 }
 

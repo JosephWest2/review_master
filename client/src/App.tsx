@@ -51,7 +51,6 @@ import {
   is,
   label,
   leaves,
-  offered,
   shown,
   tip,
   zoomBy,
@@ -1721,13 +1720,7 @@ export function App() {
     ];
   }
   function key(e: KeyboardEvent) {
-    if (
-      panel() ||
-      session.open() ||
-      e.isComposing ||
-      e.defaultPrevented ||
-      !document.hasFocus()
-    )
+    if (panel() || session.open() || e.defaultPrevented || !document.hasFocus())
       return;
     if (comments.visible() && is(e, "commands")) {
       e.preventDefault();
@@ -1764,7 +1757,8 @@ export function App() {
       )
         viewer()?.focus();
     }
-    // The arrow keys scroll a focused Peek, not the reader under it.
+    // The browser scrolls a focused Peek with the arrow keys, whichever
+    // commands have them.
     if (
       e.key.startsWith("Arrow") &&
       e.target instanceof Element &&
@@ -2421,7 +2415,7 @@ export function App() {
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette
-                  commands={[...commands(), ...offered()]}
+                  commands={[...commands(), ...search.matching()]}
                   change={() => {
                     look.choose("Shortcuts");
                     modal("settings");

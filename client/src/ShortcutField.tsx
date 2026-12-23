@@ -3,13 +3,12 @@ import type { Shortcut } from "./behaviour";
 import {
   browserKeeps,
   clashes,
-  keys,
   label,
   pressed,
   record,
   shown,
 } from "./commands";
-import { line, type Setting } from "./Settings";
+import { type Base, line, type Setting } from "./Settings";
 
 // Keys that type nothing by themselves.
 const silent =
@@ -22,37 +21,61 @@ export function ShortcutField(props: {
   setting: Setting;
   description: string;
   value: string[];
-  save: (value: string[]) => void;
-  // Gives another command its keys.
-  give: (key: string, value: string[]) => void;
+  base: Base;
+  save: (value: string[], base: Base) => void;
+  // Changes the saved keys of another command.
+  give: (id: Shortcut, edit: (keys: string[]) => string[]) => void;
 }) {
   const name = props.setting.label;
   let box!: HTMLDivElement;
-  // The place of the key being replaced, or the end to add one.
-  const [recording, setRecording] = createSignal<number>();
-  const [typing, setTyping] = createSignal(false);
+  // The key being replaced, or the end to add one, and what it began with. A
+  // change from elsewhere in the meantime is then a conflict to settle.
+  const [edit, setEdit] = createSignal<{
+    at: number;
+    typing?: boolean;
+    value: string[];
+    base: Base;
+  }>();
+  const recording = () => edit()?.at;
+  const value = () => edit()?.value ?? props.value;
   const [held, setHeld] = createSignal("");
-  // The last change here, until its clash is settled.
-  const [changed, setChanged] = createSignal<{ at: number; was?: string }>();
+  // The settings store changes its arrays in place.
+  const saved = () => [...(props.setting.value as string[])];
+  // What was saved before the last change here, until its clashes are settled.
+  const [before, setBefore] = createSignal<string[]>();
+  const isNew = (key: string) => !!before() && !before()?.includes(key);
+  // A key that this command gave up and nothing else has taken.
+  const spare = () =>
+    before()?.find(
+      (key) => !saved().includes(key) && !clashes(props.id, key).length,
+    );
   let listening: AbortController | undefined;
 
   function stop() {
     listening?.abort();
     listening = undefined;
     record();
-    setRecording();
-    setTyping(false);
+    setEdit();
   }
   onCleanup(stop);
-  function start(at: number) {
+  function begin(at: number, typing?: boolean) {
+    const next = {
+      at,
+      typing,
+      value: [...value()],
+      base: edit()?.base ?? props.base,
+    };
     stop();
+    setEdit(next);
+  }
+  function start(at: number) {
+    begin(at);
     setHeld("");
-    setRecording(at);
     record((e) => {
       const key = pressed(e);
       const defaults = props.setting.default as string[];
       setHeld(pressed(e, ""));
-      if (silent.test(e.key) || e.repeat) return;
+      if (silent.test(e.key) || e.repeat || e.isComposing) return;
       const cancel = key === "Escape" && !defaults.includes(key);
       if (cancel || e.key === "Tab") stop();
       else set(at, [key]);
@@ -72,43 +95,27 @@ export function ShortcutField(props: {
     );
   }
   function type() {
-    const at = recording();
-    stop();
-    setRecording(at);
-    setTyping(true);
+    begin(recording() ?? 0, true);
     box.querySelector("textarea")?.focus();
-  }
-  // Keys written in the place of one, which is none at the end of the list.
-  function put(at: number, ...next: string[]) {
-    props.save([
-      ...props.value.slice(0, at),
-      ...next,
-      ...props.value.slice(at + 1),
-    ]);
   }
   const focus = (at: number) =>
     box.querySelectorAll<HTMLElement>(".shortcutKey > .btn")[at]?.focus();
+  // Writes keys in the place of one, which is none at the end of the list.
   function set(at: number, next: string[]) {
+    const old = value();
+    const base = edit()?.base ?? props.base;
     stop();
-    const was = props.value[at];
-    if (next.join() !== (was ?? "")) {
-      setChanged({ at, was });
-      put(at, ...next);
+    if (next.join() !== (old[at] ?? "")) {
+      setBefore(saved());
+      props.save([...old.slice(0, at), ...next, ...old.slice(at + 1)], base);
     }
-    focus(at);
-  }
-  function remove(at: number) {
-    setChanged();
-    put(at);
-    focus(props.value.length);
+    focus(next.length ? at : value().length);
   }
   function settle(other: Shortcut, key: string) {
-    const was = changed()?.was;
-    props.give(
-      `shortcuts.${other}`,
-      keys(other).flatMap((k) => (k !== key ? k : was ? [was] : [])),
+    const swap = spare();
+    props.give(other, (keys) =>
+      keys.flatMap((k) => (k !== key ? k : swap ? [swap] : [])),
     );
-    setChanged();
     focus(0);
   }
   onMount(() =>
@@ -129,8 +136,8 @@ export function ShortcutField(props: {
       aria-label={
         recording() === at
           ? undefined
-          : at < props.value.length
-            ? `Change ${shown(props.value[at])} for ${name}`
+          : at < value().length
+            ? `Change ${shown(value()[at])} for ${name}`
             : `Add a key for ${name}`
       }
       aria-describedby={props.description}
@@ -139,11 +146,7 @@ export function ShortcutField(props: {
       <Show
         when={recording() === at}
         fallback={
-          at < props.value.length
-            ? shown(props.value[at])
-            : at
-              ? "+"
-              : "Add a key"
+          at < value().length ? shown(value()[at]) : at ? "+" : "Add a key"
         }
       >
         {held() ? `${shown(held())}…` : "Press the keys"}
@@ -152,10 +155,10 @@ export function ShortcutField(props: {
   );
   return (
     <div class="shortcut" ref={box}>
-      <Index each={[...props.value, ""]}>
+      <Index each={[...value(), ""]}>
         {(key, at) => (
           <Show
-            when={typing() && recording() === at}
+            when={edit()?.typing && recording() === at}
             fallback={
               <span class="shortcutKey">
                 {Key(at)}
@@ -163,7 +166,7 @@ export function ShortcutField(props: {
                   <button
                     type="button"
                     aria-label={`Remove ${shown(key())} from ${name}`}
-                    onClick={() => remove(at)}
+                    onClick={() => set(at, [])}
                   >
                     ×
                   </button>
@@ -189,13 +192,13 @@ export function ShortcutField(props: {
           </Show>
         )}
       </Index>
-      <For each={props.value}>
-        {(key, at) => (
+      <For each={saved()}>
+        {(key) => (
           <>
             <For each={clashes(props.id, key)}>
               {(other) => (
                 <Show
-                  when={changed()?.at === at()}
+                  when={isNew(key)}
                   fallback={
                     <small>
                       {shown(key)} is also {label(other)}.
@@ -204,8 +207,8 @@ export function ShortcutField(props: {
                 >
                   <div class="warning" role="alert">
                     {shown(key)} is also {label(other)}.
-                    <Show when={changed()?.was}>
-                      {(was) => ` Swapping gives it ${shown(was())}.`}
+                    <Show when={spare()}>
+                      {(old) => ` Swapping gives it ${shown(old())}.`}
                     </Show>
                     <div class="flex">
                       <button
@@ -213,12 +216,14 @@ export function ShortcutField(props: {
                         class="btn"
                         onClick={() => settle(other, key)}
                       >
-                        {changed()?.was ? "Swap" : "Remove it there"}
+                        {spare() ? "Swap" : "Remove it there"}
                       </button>
                       <button
                         type="button"
                         class="btn"
-                        onClick={() => setChanged()}
+                        onClick={() =>
+                          setBefore((keys) => [...(keys ?? []), key])
+                        }
                       >
                         Keep both
                       </button>

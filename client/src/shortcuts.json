@@ -101,13 +101,13 @@
     "find_name": ["Find the name in the file", "code", ["f"], "search word"],
     "find_all": ["Search in all files", "code", ["Ctrl-Shift-f"], "find text grep"],
     "next_match": ["Next match", "find", ["Enter"], "find result"],
-    "previous_match": ["Previous match", "find", ["Shift-Enter"], "find result"]
+    "previous_match": ["Previous match", "find", ["Shift-Enter", "Ctrl-Shift-Enter"], "find result"]
   },
   "Comments": {
     "feedback": ["Feedback", "code", ["t"], "threads list"],
     "comment": ["Comment on target", "code", ["c"], "line new"],
     "push": ["Push target to agent", "code", ["p"], "send"],
-    "post": ["Post comment, push or reply", "comment code", ["Ctrl-Enter"], "send submit"],
+    "post": ["Post comment, push or reply", "comment", ["Ctrl-Enter", "Ctrl-Shift-Enter"], "send submit"],
     "comment_file": ["Comment on file", "code", [], "new"],
     "comment_review": ["Comment on review", "code", [], "new"],
     "open_thread": ["Open thread or draft at target", "code", [], "comment"],
