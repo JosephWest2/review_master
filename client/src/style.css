@@ -952,12 +952,20 @@ main {
 }
 .head {
   --change: var(--added, var(--green));
+  --line-tint: var(--added-tint, 10%);
+  --word-highlight: var(--added-highlight, var(--change));
+  --strength: var(--added-strength, 20%);
+  --underline: var(--added-underline, var(--change));
 }
 .base {
   --change: var(--deleted, var(--red));
+  --line-tint: var(--deleted-tint, 10%);
+  --word-highlight: var(--deleted-highlight, var(--change));
+  --strength: var(--deleted-strength, 20%);
+  --underline: var(--deleted-underline, var(--change));
 }
 :is(.head, .base) {
-  background: color-mix(in srgb, var(--change) 10%, var(--paper));
+  background: color-mix(in srgb, var(--change) var(--line-tint), var(--paper));
 }
 :is(.head, .base) .number {
   background: color-mix(in srgb, var(--change) 21%, var(--paper));
@@ -1009,10 +1017,21 @@ main {
   --syntax: var(--number);
   color: var(--syntax);
 }
-:is(.head, .base) .word {
+:where(html:not([data-added-syntax])) .head .word,
+:where(html:not([data-deleted-syntax])) .base .word {
   color: color-mix(in srgb, var(--change) 65%, var(--strong));
-  background: color-mix(in srgb, var(--change) 20%, var(--paper));
-  box-shadow: inset 0 -1px var(--change);
+}
+:is(.head, .base) .word {
+  background: color-mix(
+    in srgb,
+    var(--word-highlight) var(--strength),
+    var(--paper)
+  );
+  box-shadow: inset 0 -1px var(--underline);
+}
+[data-added-off] .head .word,
+[data-deleted-off] .base .word {
+  background: transparent;
 }
 .marks {
   position: relative;
@@ -1261,6 +1280,30 @@ dialog {
   min-width: 0;
   gap: 0.35rem;
 }
+.diffSettings {
+  display: grid;
+  min-width: 0;
+  gap: 0.7rem;
+  border: 1px solid var(--edge);
+}
+.diffSettings code {
+  display: block;
+}
+.colorField .flex {
+  flex-wrap: nowrap;
+}
+.colorField {
+  min-width: 0;
+  display: grid;
+  gap: 0.35rem;
+}
+.colorField input[type="color"] {
+  width: 3rem;
+  flex: none;
+  padding: 2px;
+  cursor: pointer;
+}
+.colorField input:where(:not([type])),
 .appearanceFields select {
   width: 100%;
   max-width: none;

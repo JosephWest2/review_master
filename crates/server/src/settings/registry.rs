@@ -407,29 +407,54 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
-    for (key, default, description) in [
-        (
-            "viewer.added_color",
-            "Green",
-            "Color for added lines and words in comparisons.",
-        ),
-        (
-            "viewer.deleted_color",
-            "Red",
-            "Color for deleted lines and words in comparisons.",
-        ),
-    ] {
-        add(
-            key,
-            "string",
-            json!(default),
-            json!(["Green", "Red", "Blue", "Amber"]),
-            description,
-            "diff colours highlights appearance",
-            "global",
-            false,
-            false,
-        );
+    for (side, default) in [("added", "Green"), ("deleted", "Red")] {
+        let colors = |extra: &[&str]| {
+            let mut choices = extra.to_vec();
+            choices.extend(["Green", "Red", "Blue", "Amber"]);
+            json!({"choices":choices, "color":"CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)"})
+        };
+        let strengths = || json!(["Off", "Faint", "Normal"]);
+        let normal = json!("Normal");
+        let line = json!("Line");
+        for (suffix, value, accepted, description) in [
+            ("color", json!(default), colors(&[]), "Line color"),
+            ("line_tint", normal.clone(), strengths(), "Line tint"),
+            ("highlight", normal, strengths(), "Word highlight strength"),
+            (
+                "highlight_color",
+                line.clone(),
+                colors(&["Line"]),
+                "Word highlight color (Line follows the line color)",
+            ),
+            (
+                "underline",
+                line,
+                colors(&["Line", "Off"]),
+                "Word underline (Line follows the line color)",
+            ),
+            (
+                "keep_syntax",
+                json!(false),
+                json!([true, false]),
+                "Keep syntax colors on changed words",
+            ),
+        ] {
+            add(
+                &format!("viewer.{side}_{suffix}"),
+                if value.is_boolean() {
+                    "boolean"
+                } else {
+                    "string"
+                },
+                value,
+                accepted,
+                &format!("{description} for {side} text in comparisons."),
+                "diff colours highlights appearance",
+                "global",
+                false,
+                false,
+            );
+        }
     }
     add(
         "viewer.color_scheme",
@@ -757,7 +782,34 @@ pub fn declaration(key: &str) -> Result<Declaration> {
 }
 
 impl Declaration {
+    // Keep the spelling in the settings file and editor. Every reader paints
+    // the same parsed value, even when its CSS parser has different rules.
+    pub(super) fn color_hex(&self, value: &Value) -> Option<String> {
+        self.accepted.get("color")?;
+        if self.accepted["choices"].as_array()?.contains(value) {
+            return None;
+        }
+        let rgba = color::parse_color(value.as_str()?)
+            .ok()?
+            .to_alpha_color::<color::Srgb>()
+            .to_rgba8();
+        let [r, g, b, a] = rgba.to_u8_array();
+        Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+    }
+
     pub fn check(&self, v: &Value) -> Result<()> {
+        if let Some(example) = self.accepted["color"].as_str() {
+            let choices = &self.accepted["choices"];
+            if choices.as_array().is_some_and(|values| values.contains(v))
+                || self.color_hex(v).is_some()
+            {
+                return Ok(());
+            }
+            return Err(invalid(format!(
+                "{} accepts {choices} or a {example}",
+                self.key
+            )));
+        }
         let ok = match self.kind {
             "integer" => v.as_u64().is_some_and(|n| {
                 n >= self.accepted["minimum"].as_u64().unwrap()

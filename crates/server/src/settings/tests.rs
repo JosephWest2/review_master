@@ -295,6 +295,65 @@ async fn write_only_replacement_undo_and_address_binding() {
     assert!(vault.credential.lock().unwrap().is_none());
 }
 
+#[test]
+fn diff_colors_and_strengths() {
+    for side in ["added", "deleted"] {
+        let field = |suffix: &str| &REGISTRY[&format!("viewer.{side}_{suffix}")];
+        for suffix in ["color", "highlight_color", "underline"] {
+            let d = field(suffix);
+            for valid in [
+                "Red",
+                "Green",
+                "Amber",
+                "Blue",
+                "#abc",
+                "#123F",
+                "#Aa00cc",
+                "#98765432",
+                "red",
+                "coral",
+                "rgb(10 80 90)",
+                "hsl(120 50% 50%)",
+            ] {
+                d.check(&json!(valid)).unwrap();
+            }
+            for invalid in [
+                "",
+                "#",
+                "fff",
+                "#12345",
+                "#1234567",
+                "#GGG",
+                "rgb(12)",
+                "var(--blue)",
+            ] {
+                assert!(d.check(&json!(invalid)).is_err());
+            }
+            assert_eq!(
+                d.color_hex(&json!("rgb(100%, 0, 0)")).as_deref(),
+                Some("#ff0000ff")
+            );
+            assert_eq!(d.color_hex(&json!("#abcd")).as_deref(), Some("#aabbccdd"));
+            assert_eq!(d.color_hex(&json!("Red")), None);
+            assert_eq!(d.check(&json!("Line")).is_ok(), suffix != "color");
+            assert_eq!(d.check(&json!("Off")).is_ok(), suffix == "underline");
+        }
+        for suffix in ["line_tint", "highlight"] {
+            let d = field(suffix);
+            assert_eq!(d.default, "Normal");
+            for choice in ["Off", "Faint", "Normal"] {
+                d.check(&json!(choice)).unwrap();
+            }
+            assert!(d.check(&json!("Blue")).is_err());
+        }
+        assert_eq!(field("highlight_color").default, "Line");
+        assert_eq!(field("underline").default, "Line");
+        assert_eq!(field("keep_syntax").default, false);
+        field("keep_syntax").check(&json!(true)).unwrap();
+        assert!(field("keep_syntax").check(&json!("true")).is_err());
+    }
+}
+
 #[tokio::test]
 async fn reader_appearance_uses_global_defaults_and_undo() {
     let dir = tempfile::tempdir().unwrap();

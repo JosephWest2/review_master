@@ -104,7 +104,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
   target switches to **Split** for that visit without changing the default.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
-- By default, red underlines mark removed words and green underlines mark additions.
+- Changed words have a highlight and underline by default, red for removals and green for
+  additions. Change either in *Settings → Appearance*.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the
   divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
   keys to move it. Double-click to restore the default for that divider.
@@ -305,7 +306,14 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 - The gear opens Settings. *Appearance* sets the code font, ligatures and colour scheme in every
   open window. Choose colours for added and deleted lines and their changed words, and show or
-  hide the `+` and `−` signs. In a review, *Rubric and policy* shows the rules saved with the
+  hide the `+` and `−` signs. Use the picker or type a CSS colour such as `#329acb`, `coral`
+  or `rgb(10 80 90)`. *Follow scheme* restores the default. The saved names `Green`, `Red`,
+  `Blue` and `Amber` follow the scheme. Use lowercase for literal CSS names.
+- Under *Added* and *Deleted*, set *Word highlight* to *Faint* and tick *Keep syntax colors*
+  for a subtle highlight with the original syntax colours. Set *Underline* to *Off* to remove
+  the rule. Line tint and word highlight can each be turned off too. *Follow line* follows the
+  corresponding line colour. The samples show changes as you make them.
+- In a review, *Rubric and policy* shows the rules saved with the
   revision. The gear turns amber for a policy change or a review warning.
 - Change anything else by asking a coding agent or with `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
