@@ -556,7 +556,7 @@ impl ReaderState {
 
 impl Database {
     fn location(&self, (id, span): (usize, Span)) -> Location<'_> {
-        let (path, changed, _) = &self.paths[id];
+        let (path, changed, skipped) = &self.paths[id];
         Location {
             path,
             span,
@@ -566,6 +566,7 @@ impl Database {
             documentation: None,
             documentation_lines: None,
             container: None,
+            skipped: *skipped,
             changed: *changed,
         }
     }

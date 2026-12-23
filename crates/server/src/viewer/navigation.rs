@@ -176,6 +176,7 @@ enum Action {
     Definition,
     References,
     Links,
+    Attachments,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +253,12 @@ impl Subject {
 
     pub(super) fn request(&self, req: Request) -> Result<Vec<u8>> {
         let attached = self.attached();
+        if matches!(req.action, Action::Attachments) {
+            return json(serde_json::json!({
+                "head": identity(&self.current(&attached.head)),
+                "base": identity(&self.current(&attached.base)),
+            }));
+        }
         let (side, db) = if req.side == Which::Base {
             if self.revision.payload["base"].is_null() {
                 return Err(invalid("No base snapshot"));

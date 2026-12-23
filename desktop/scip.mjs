@@ -630,12 +630,18 @@ export async function repositoryIndexes(page, fixture) {
     put("mode", "wait");
     put("order.py", "def add(): pass\n");
     put("order.rs", "fn add() {}\nfn total() { add() }\n");
+    put("other.rs", `//${"x".repeat(2 ** 21)}`);
     const base = commit();
-    put("order.rs", "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick() }\n");
+    put(
+      "order.rs",
+      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall() }\n",
+    );
     put("other.rs", "fn pick() {}\n");
+    put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
     put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
     commit();
     const def = occurrence(0, 3, 6, "local 1", true);
+    const tall = "test cargo fruit 1.0 tall().";
     const big = "test cargo fruit 1.0 big().";
     const pick = "test cargo fruit 1.0 pick().";
     put(
@@ -647,9 +653,11 @@ export async function repositoryIndexes(page, fixture) {
           occurrence(1, 13, 16, "local 1"),
           occurrence(2, 21, 24, big),
           occurrence(2, 28, 32, pick),
+          occurrence(2, 36, 40, tall),
         ),
         ...file("generated.rs", occurrence(0, 3, 6, big, true), occurrence(0, 15, 19, pick, true)),
         ...file("other.rs", occurrence(0, 3, 7, pick, true)),
+        ...file("tall.rs", occurrence(0, 3, 7, tall, true)),
       ]),
     );
     put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
@@ -748,6 +756,14 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "generated.rs:");
     assert.match(await rust.textContent(), /Files skipped · 1.*git.diff_bytes/);
     await press("Escape");
+    await point(page, "fn total", "add");
+    await press("v");
+    await show(page.locator(".peek"), "head · line 1");
+    await press("Escape");
+    await point(page, "fn main", "tall");
+    await press("v");
+    await show(page.locator(".peek"), "head · too large to display");
+    await press("Escape");
     await point(page, "fn main", "big");
     await show(page.locator(".signature"), "too large to index");
     await press("v");
@@ -761,6 +777,14 @@ export async function repositoryIndexes(page, fixture) {
       .hover();
     await press("v");
     await show(page.locator(".peek"), "too large to index");
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await page
+      .locator(".definitionPanel button.candidateRow")
+      .filter({ hasText: "other.rs" })
+      .hover();
+    await press("v");
+    await show(page.locator(".peek"), "head · too large to display");
     await page.mouse.move(8, 8);
     await press("Escape");
     await press("Escape");
@@ -781,6 +805,21 @@ export async function repositoryIndexes(page, fixture) {
     await stale;
     await paint(page);
     await source("Parser").waitFor();
+    const requests = [];
+    const record = (req) => {
+      if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
+    };
+    page.on("request", record);
+    const checked = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/navigation") &&
+        res.request().postDataJSON().action === "attachments",
+    );
+    await focus();
+    await (await checked).finished();
+    await paint(page);
+    page.off("request", record);
+    assert.deepEqual(requests, ["attachments"]);
     put("Cargo.lock", "before");
     await focus();
     await show(rust, "Attached · current");
@@ -817,6 +856,14 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "No active Python virtual environment");
     await show(rust, "Attached · current");
     assert.equal(list().length, 2);
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await button(panel, "Build all recognized languages").click();
+    await show(python, reused);
+    await show(rust, "Attached · current");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    assert.ok(await button(python, "Rebuild").isEnabled());
+
     await page.route(
       "**/owner/remove_indexer",
       async (route) => {

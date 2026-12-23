@@ -61,6 +61,7 @@ function location(
     ]
       .filter(Boolean)
       .join(" · "),
+    skipped: target.skipped,
     column: target.columns[0],
     lastColumn: target.columns[1],
     badge: badges[badge],
@@ -634,11 +635,13 @@ export function followCode(
               </strong>
               <small>
                 {side} ·{" "}
-                {cells.length
-                  ? `line ${cells[0].line}`
+                {location.skipped
+                  ? "too large to index"
                   : large
-                    ? "too large to index"
-                    : "empty file"}
+                    ? "too large to display"
+                    : cells.length
+                      ? `line ${cells[0].line}`
+                      : "empty file"}
               </small>
               <div class="spacer" />
               <button

@@ -60,6 +60,7 @@ impl File {
                 .as_ref()
                 .and_then(|doc| doc.lines.as_deref()),
             container: d.owner.as_deref(),
+            skipped: false,
             changed: self.changed,
         }
     }
@@ -78,6 +79,7 @@ impl File {
             documentation: None,
             documentation_lines: None,
             container: None,
+            skipped: false,
             changed: self.changed,
         }
     }
@@ -1312,6 +1314,7 @@ impl Index {
                     documentation: None,
                     documentation_lines: None,
                     container: None,
+                    skipped: false,
                     changed,
                 });
             }

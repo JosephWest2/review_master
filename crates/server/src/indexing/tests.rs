@@ -384,6 +384,7 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     cached.state = "attached";
     builds.start(std::slice::from_mut(&mut cached)).unwrap();
     assert_eq!(cached.state, "attached");
+    assert_eq!(builds.reused("repo").unwrap(), [cached.language]);
     let (joined, cancel) = builds.start_one(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -1373,6 +1374,10 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
         .await?;
     let repeated = list(&restarted).await;
     assert_eq!(repeated["builds"][0]["state"], "attached", "{repeated}");
+    assert_eq!(
+        restarted.builds.reused(&scope)?,
+        ["typescript", "python", "go"]
+    );
     for i in 1..4 {
         assert_eq!(
             repeated["builds"][i]["id"], batch["builds"][i]["id"],

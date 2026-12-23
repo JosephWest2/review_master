@@ -462,6 +462,8 @@ pub enum Badge {
 
 #[derive(Debug, Serialize)]
 pub struct Location<'a> {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     pub path: &'a str,
     #[serde(flatten)]
     pub span: Span,
