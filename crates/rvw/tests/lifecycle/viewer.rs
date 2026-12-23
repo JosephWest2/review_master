@@ -251,6 +251,161 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
 }
 
 #[test]
+fn new_only_lays_out_the_open_runs_of_removed_lines() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let kept = |i: usize| format!("kept {i}\n");
+    let lines = |range: std::ops::RangeInclusive<usize>| range.map(kept).collect::<String>();
+    fs::write(
+        repo.join("runs"),
+        format!(
+            "start a\nstart b\n{}middle a\nmiddle b\nmiddle c\n{}before\n{}end a\nend b\n",
+            lines(1..=20),
+            lines(21..=39),
+            kept(40)
+        ),
+    )
+    .unwrap();
+    // Every second line of a long file goes.
+    let many = |keep: fn(usize) -> bool| {
+        (0..1000)
+            .filter(|&i| keep(i))
+            .map(|i| format!("line {i}\n"))
+            .collect::<String>()
+    };
+    fs::write(repo.join("many"), many(|_| true)).unwrap();
+    fs::write(repo.join("emptied"), "one\ntwo\n").unwrap();
+    for name in ["first", "last"] {
+        fs::write(repo.join(name), "one\ntwo\nthree\n").unwrap();
+    }
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "before"]);
+    fs::write(repo.join("runs"), lines(1..=40)).unwrap();
+    fs::write(repo.join("many"), many(|i| i % 2 == 0)).unwrap();
+    fs::write(repo.join("emptied"), "").unwrap();
+    fs::write(repo.join("first"), "two\nthree\n").unwrap();
+    fs::write(repo.join("last"), "one\ntwo\n").unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
+    let page = |path: &str, expanded: &[usize], extra: Value| {
+        let mut request = json!({
+            "review_id":receipt["review_id"],"revision":1,"path":path,
+            "layout":"new","expanded":expanded,"marks":true
+        });
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        h.owner("file_rows", request)
+    };
+    // The rows with removed lines, as text, old line, run, before and after.
+    let removed = |page: &Value| {
+        let offset = page["offset"].as_u64().unwrap() as usize;
+        let rows = page["rows"].as_array().unwrap().iter().enumerate();
+        rows.filter(|(_, r)| {
+            !r["base"].is_null() || r["removed_before"].is_u64() || r["removed_after"].is_u64()
+        })
+        .map(|(i, r)| {
+            let cell = if r["head"].is_null() { "base" } else { "head" };
+            json!([
+                offset + i,
+                r[cell]["text"],
+                r["base"]["line"],
+                r["run"],
+                r["removed_before"],
+                r["removed_after"]
+            ])
+        })
+        .collect::<Vec<_>>()
+    };
+    let folded = page("runs", &[], json!({}));
+    assert_eq!(folded["total"], 40);
+    assert!(folded.get("removed").is_none());
+    let marks = [
+        json!([0, "kept 1", null, null, 2, null]),
+        json!([20, "kept 21", null, null, 3, null]),
+        json!([39, "kept 40", null, null, 1, 2]),
+    ];
+    assert_eq!(removed(&folded), marks);
+    // Only the row that counts a run is marked in the overview.
+    for (path, row) in [("first", 0), ("last", 1)] {
+        let page = page(path, &[], json!({}));
+        assert_eq!(page["marks"]["changes"], json!([[row, row]]));
+    }
+    // Other layouts have no runs to open.
+    let unified = page("runs", &[20], json!({"layout":"unified"}));
+    assert_eq!(unified["total"], 48);
+    assert!(removed(&unified).iter().all(|row| row[3].is_null()));
+    // A run that is not there changes nothing.
+    assert_eq!(removed(&page("runs", &[7], json!({}))), marks);
+    let middle = page("runs", &[20], json!({}));
+    assert_eq!(middle["total"], 43);
+    assert_eq!(middle["removed"], json!([[23, 25]]));
+    assert_eq!(
+        removed(&middle),
+        [
+            marks[0].clone(),
+            json!([20, "middle a", 23, 20, 3, null]),
+            json!([21, "middle b", 24, 20, null, null]),
+            json!([22, "middle c", 25, 20, null, null]),
+            json!([42, "kept 40", null, null, 1, 2]),
+        ]
+    );
+    // Runs at either end, and both runs beside the last line.
+    let ends = page("runs", &[0, 39, 40], json!({}));
+    assert_eq!(ends["removed"], json!([[1, 2], [45, 45], [47, 48]]));
+    assert_eq!(
+        removed(&ends),
+        [
+            json!([0, "start a", 1, 0, 2, null]),
+            json!([1, "start b", 2, 0, null, null]),
+            json!([22, "kept 21", null, null, 3, null]),
+            json!([41, "before", 45, 39, 1, null]),
+            json!([42, "kept 40", null, null, null, 2]),
+            json!([43, "end a", 47, 40, null, null]),
+            json!([44, "end b", 48, 40, null, null]),
+        ]
+    );
+    // The rest of a run follows on the next page. An old line of an open run
+    // can be found, and one of a folded run cannot.
+    let rest = page("runs", &[20], json!({"offset":21,"limit":1}));
+    assert_eq!(
+        removed(&rest),
+        [json!([21, "middle b", 24, 20, null, null])]
+    );
+    let find = |line| {
+        let extra = json!({"base_lines":[[line,line]],"limit":1});
+        page("runs", &[20], extra)
+    };
+    assert_eq!(find(25)["offset"], 22);
+    assert_eq!(find(25)["rows"][0]["base"]["selected"], true);
+    assert_ne!(find(1)["rows"][0]["base"]["selected"], true);
+    let hunks = page("runs", &[20], json!({"changes_only":true}));
+    let shown = removed(&hunks);
+    assert_eq!(shown.len(), 5);
+    assert_eq!(shown[1][1], "middle a");
+    assert_eq!(page("emptied", &[], json!({}))["total"], 0);
+    let emptied = page("emptied", &[0], json!({}));
+    assert_eq!(
+        removed(&emptied),
+        [
+            json!([0, "one", 1, 0, 2, null]),
+            json!([1, "two", 2, 0, null, null]),
+        ]
+    );
+    let all = (1..=500).collect::<Vec<_>>();
+    let many = page("many", &all, json!({"offset":998,"limit":2}));
+    assert_eq!(many["total"], 1000);
+    assert_eq!(many["removed"].as_array().unwrap().len(), 500);
+    assert_eq!(
+        removed(&many),
+        [
+            json!([998, "line 998", null, null, null, 1]),
+            json!([999, "line 999", 1000, 500, null, null]),
+        ]
+    );
+}
+
+#[test]
 fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");

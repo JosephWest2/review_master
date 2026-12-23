@@ -1,4 +1,5 @@
 .usageResults {
+  --usage-height: 28px;
   overflow-anchor: none;
 }
 .usageGroup {

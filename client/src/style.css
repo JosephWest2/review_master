@@ -714,6 +714,9 @@ main {
   margin: 2rem;
   color: var(--muted);
 }
+.removedAll {
+  margin-left: 0.7rem;
+}
 .divider {
   margin: 0;
   border: 0;
@@ -872,6 +875,10 @@ main {
   width: auto;
   min-width: 2rem;
   white-space: nowrap;
+  cursor: pointer;
+}
+.sign:has(.removed):hover {
+  background: color-mix(in srgb, var(--deleted, var(--red)) 25%, transparent);
 }
 .sign .removed {
   color: var(--deleted, var(--red));
@@ -884,14 +891,26 @@ main {
   position: absolute;
   inset-inline: 0;
   height: 2px;
-  background: var(--deleted, var(--red));
-  pointer-events: none;
+  background: var(--deleted, var(--red)) padding-box;
+  border: 0 solid transparent;
 }
+/* The rule takes the pointer in the space between two lines of text. The
+   last row has nothing below it, where more height would add scrolling. */
 .removed.before::before {
-  top: 0;
+  top: -3px;
+  border-block-width: 3px 2px;
 }
 .removed.after::after {
   bottom: 0;
+  border-top-width: 4px;
+}
+.sign:hover .removed::before {
+  height: 4px;
+  border-block-width: 2px 1px;
+}
+.sign:hover .removed::after {
+  height: 4px;
+  border-top-width: 2px;
 }
 :root[data-diff-signs="off"] .sign {
   color: transparent;

@@ -104,7 +104,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
 - **Unified** shows changes inline. **Split** (`s`) puts the sides next to each other and gives
   the full width to the side with text when the other is empty. **New only** (`u`) keeps the
-  new side. A rule counts removed lines even with signs off. Press `u` again to return. Set
+  new side. A rule counts removed lines even with signs off. Point at the rule or its count to
+  see the lines. Click it, or press `Shift+U` on its line, to show them in place, and again to
+  fold them. They fold when you open another file or comparison. Press `u` again to return. Set
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
   target switches to **Split** for that visit without changing the default.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.

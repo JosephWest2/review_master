@@ -118,6 +118,11 @@ export function Code(props: {
   source: (info?: FileInfo) => void;
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
+  expand: (
+    runs: number[],
+    place?: (next: Rows) => Promise<Position | undefined>,
+  ) => void;
+  takeFocus: () => boolean;
   fail: (error: unknown) => void;
   ready: () => void;
   landed: () => void;
@@ -170,6 +175,7 @@ export function Code(props: {
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
+  const [allRemoved, setAllRemoved] = createSignal(0);
   createEffect(() => {
     const input = props.input,
       place = props.place,
@@ -190,6 +196,7 @@ export function Code(props: {
       props.display();
     });
     setDoc(undefined);
+    setAllRemoved(0);
     setVisible(false);
     setNotices("");
     props.report("");
@@ -273,21 +280,9 @@ export function Code(props: {
       props.source(page);
       props.ready();
       if (!page.total) {
-        if (
-          input.layout === "new" &&
-          page.base.lines &&
-          !page.head.lines &&
-          page.after?.size === 0
-        ) {
-          setMessage(
-            "All lines removed. Choose Unified or Split to see the old side.",
-          );
-          return;
-        }
-        if (input.layout === "new" && !page.after) {
-          setMessage(
-            "Deleted file. Choose Unified or Split to see the old side.",
-          );
+        if (input.layout === "new" && page.base.lines && !page.after?.size) {
+          setMessage(page.after ? "All lines removed." : "Deleted file.");
+          setAllRemoved(page.base.lines);
           return;
         }
         setMessage(
@@ -313,15 +308,18 @@ export function Code(props: {
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.
+        // Lines of an open run are still in New only.
+        const shown = async (line: number) =>
+          (await file.locate("base", line)) !== undefined;
         const active = pos.active;
-        if (active?.side === "base")
+        if (active?.side === "base" && !(await shown(active.line)))
           pos = {
             ...pos,
             active: active.headLine
               ? { ...active, side: "head", line: active.headLine, column: 1 }
               : undefined,
           };
-        if (pos.side === "base")
+        if (pos.side === "base" && !(await shown(pos.line)))
           pos = {
             ...pos,
             side: "head",
@@ -363,6 +361,7 @@ export function Code(props: {
         follow: props.follow,
         moved: props.moved,
         beginJump: props.beginJump,
+        expand: props.expand,
         fail: props.fail,
         report: (line, side) =>
           props.report(
@@ -429,6 +428,19 @@ export function Code(props: {
         <Show when={message()}>
           <div class="empty" role="status">
             {message()}
+            <Show when={allRemoved()}>
+              <button
+                type="button"
+                class="btn removedAll"
+                ref={(button) => {
+                  if (props.takeFocus()) queueMicrotask(() => button.focus());
+                }}
+                onClick={() => props.expand([0])}
+              >
+                Show {allRemoved()} removed{" "}
+                {allRemoved() === 1 ? "line" : "lines"}
+              </button>
+            </Show>
           </div>
         </Show>
         <Show when={doc()}>

@@ -3,6 +3,7 @@
   text-decoration-color: var(--blue);
 }
 .signature,
+.removedCard,
 .followMessage {
   display: flex;
   align-items: center;
@@ -17,12 +18,31 @@
   max-width: min(95vw, 60rem);
   pointer-events: none;
 }
-.signature {
+.signature,
+.removedCard {
   position: fixed;
   width: max-content;
   min-width: min(320px, 100vw - 16px);
   max-width: none;
   user-select: none;
+}
+.removedCard {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  padding-inline: 0;
+}
+.removedLines {
+  min-height: 0;
+  overflow: hidden;
+  font: 0.98rem / 1.56rem var(--mono);
+  tab-size: 4;
+}
+.removedLines .row {
+  position: static;
+}
+.removedCard .hint {
+  margin: 0 0.8rem;
 }
 /* Moving an arrow on a full-height list should not restyle all its rows. */
 @property --tip {
@@ -31,7 +51,7 @@
   initial-value: 0px;
 }
 /* One arrow for every card and list that opens from a name. */
-:is(.signature, .popover):is(
+:is(.signature, .popover, .removedCard):is(
   [data-arrow="left"],
   [data-arrow="up"],
   [data-arrow="down"]

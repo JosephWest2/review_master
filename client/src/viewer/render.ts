@@ -6,6 +6,7 @@ import { hover } from "./hover";
 import { markerLayer } from "./markers";
 import { element, Heights, paintRow, strip } from "./paint";
 import { visibleInk } from "./popover";
+import { removedMarks } from "./removed";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import {
@@ -61,6 +62,12 @@ interface Options {
   beginJump: () => () => void;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
+  // Open these runs of removed lines in New only, at the place found in
+  // their rows.
+  expand: (
+    runs: number[],
+    place: (next: Rows) => Promise<Position | undefined>,
+  ) => void;
 }
 export function renderCode(
   host: HTMLElement,
@@ -160,6 +167,7 @@ export function renderCode(
     options.fail,
     signal,
   );
+  const onMark = removedMarks(host, rows, toggleRemoved, signal);
   // The result supplies its full span. The file's links can arrive after
   // the first paint, so place the panel using the text already on screen.
   let destination = restored && {
@@ -557,6 +565,44 @@ export function renderCode(
     } else host.removeAttribute("aria-activedescendant");
     markName();
   }
+  // Show or fold the removed lines counted on this row. They open below
+  // the rule, so the rule and the code above it stay in place.
+  function toggleRemoved(row: number) {
+    const runs = rows.runs(row);
+    const open = runs.some((r) => !r.open);
+    const changed = runs.filter((r) => r.open !== open);
+    const [first] = changed;
+    if (!first) return;
+    const keys = changed.map((r) => r.after);
+    const others = (rows.input.expanded ?? []).filter((n) => !keys.includes(n));
+    options.expand(open ? [...others, ...keys] : others, async (next) => {
+      // Load the new screen first, so the old one is replaced at once.
+      const from = Math.min(first.row, heights.row(host.scrollTop)) - 10;
+      await next.ensure(from, from + host.clientHeight / heights.line + 24);
+      const at = Math.min(first.row, (next.page?.total ?? 0) - 1);
+      const data = next.data.get(at);
+      const cell = data?.head ?? data?.base;
+      const here = position();
+      if (!data || !cell || !here) return;
+      const { line } = cell;
+      const side = data.head ? "head" : "base";
+      const headLine = data.head?.line ?? data.head_anchor;
+      // Folding a run from inside it can remove every row on screen. The
+      // line after the run then replaces the one it was folded from.
+      const top = host.scrollTop;
+      const above = first.row < heights.row(top);
+      const offset = top - heights.top(above ? row : at);
+      return {
+        ...here,
+        side,
+        line,
+        offset,
+        headAnchor: headLine,
+        headOffset: offset,
+        active: { side, line, column: 1, offset, headLine },
+      };
+    });
+  }
   function load(first: number, end: number) {
     fetching = rows.ensure(first, end);
     fetching.then(
@@ -706,7 +752,8 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, total, rowLayout, options.range);
+        const open = rows.runs(i).every((r) => r.open);
+        node = paintRow(row, i, total, rowLayout, options.range, open);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -1157,6 +1204,8 @@ export function renderCode(
     (e) => {
       covered = false;
       if (e.target === host && e.offsetY >= host.clientHeight) return;
+      // The click toggles the lines, without selecting a name beside it.
+      if (onMark(e)) return;
       if (e.shiftKey && selection?.pendingSide) return;
       const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
       if (!beginCodePress(e)) return;
@@ -1381,6 +1430,12 @@ export function renderCode(
           selectLines({ row: 0, side, column: 1 }, total - 1);
           shade(rows, lines, selection);
         },
+      },
+      {
+        name: "Show or fold removed lines",
+        key: "Shift-u",
+        enabled: visible(active) && rows.runs(active).length > 0,
+        run: () => toggleRemoved(active),
       },
       {
         name: "Copy selection",

@@ -111,9 +111,16 @@ export function units(text: string, column: number) {
   return index;
 }
 
+// Changes only leaves out lines between hunks. New only leaves out the old
+// lines between open runs.
+function hasGaps({ input }: Rows, side: Side) {
+  return input.changes_only || (input.layout === "new" && side === "base");
+}
+
 function continuous(rows: Rows, side: Side, line: number) {
   return new Rows({
     ...rows.input,
+    layout: "unified",
     changes_only: false,
     lines: undefined,
     base_lines: undefined,
@@ -158,7 +165,7 @@ export function selectionContext(rows: Rows, page: Page, selection: Selection) {
   if (!page[side].lines) return null;
   if (
     whole &&
-    !rows.input.changes_only &&
+    !hasGaps(rows, side) &&
     a.row === 0 &&
     b.row === page.total - 1
   ) {
@@ -206,7 +213,7 @@ export async function selectedRange(rows: Rows, selection: Selection) {
   // At the start of a hunk, the preceding source line can be hidden.
   // Its final scalar boundary represents the complete line ending.
   let final = last.cell;
-  if (end !== b.row && rows.input.changes_only) {
+  if (end !== b.row && hasGaps(rows, side)) {
     await rows.ensure(b.row, b.row + 1);
     const next = rows.data.get(b.row)?.[side];
     if (next && next.line > final.line + 1) {
@@ -250,7 +257,7 @@ export async function rangeText(
   const { side, lines, columns } = range;
   let { start, end } = range;
   // Recover context hidden between hunks in the continuous layout.
-  if (rows.input.changes_only && lines[0] < lines[1]) {
+  if (hasGaps(rows, side) && lines[0] < lines[1]) {
     rows = continuous(rows, side, lines[0]);
     start = (await rows.ready).offset;
     const final = await rows.locate(side, lines[1]);
