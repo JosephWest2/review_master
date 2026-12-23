@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // The marks in New only for removed lines: the card, opening and folding by
@@ -414,12 +414,50 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   // A selection up to the second run ends with the first run's last line.
   const start = { position: { x: 11, y: 5 } };
   await row("cut2").locator(".source").click(start);
+  const told = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.request().postDataJSON().context?.selection?.end.line > 2,
+  );
   await row("cut3")
     .locator(".source")
     .click({ ...start, modifiers: ["Shift"] });
+  assert.deepEqual((await told).request().postDataJSON().context.selection.end, {
+    line: 3,
+    column: 1,
+  });
   await copied("const cut2 = pick(2);\n");
   await click();
   await gone("cut1");
   assert.equal(await row("cut3").count(), 0);
+
+  // An old line of a deleted file is not carried to another old file.
+  put("gone.js", some("cut", 1, 60));
+  const { review_id, url } = agent("submit", {
+    repo: dir,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path: "gone.js" }],
+  });
+  put("gone.js", [...some("more", 1, 20), ...some("cut", 1, 60)]);
+  agent("revise", { review_id, head: "WORKTREE" });
+  unlinkSync(join(dir, "gone.js"));
+  agent("revise", { review_id, head: "WORKTREE" });
+  await page.goto(url);
+  const open = async (revision, count) => {
+    await button("Compare with").click();
+    await page.locator(".picker button").filter({ hasText: revision }).first().click();
+    if (count === 60) {
+      await page.locator('.file[data-path="gone.js"]').click();
+      await button("New only").click();
+    }
+    await button(`Show ${count} removed lines`).click();
+    await shown("cut1");
+  };
+  await open("Revision 1", 60);
+  await row("cut7").locator(".source").click();
+  await active("cut7").waitFor();
+  await open("Revision 2", 80);
+  await active("more1").waitFor();
   if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
 }

@@ -303,7 +303,6 @@ export function Code(props: {
       // Only positions captured from a previous base need translation.
       if (
         pos?.baseId !== undefined &&
-        page.head.lines &&
         (input.layout === "new" || pos.baseId !== page.before?.id)
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
@@ -321,13 +320,16 @@ export function Code(props: {
               ? { ...active, side: "head", line: active.headLine, column: 1 }
               : undefined,
           };
+        // Without new lines there is nothing to carry over.
         if (pos.side === "base" && !(await shown(pos.line)))
-          pos = {
-            ...pos,
-            side: "head",
-            line: pos.headAnchor ?? pos.line,
-            offset: pos.headOffset ?? 0,
-          };
+          pos = page.head.lines
+            ? {
+                ...pos,
+                side: "head",
+                line: pos.headAnchor ?? pos.line,
+                offset: pos.headOffset ?? 0,
+              }
+            : undefined;
       }
       if (pos && page[pos.side].lines) {
         start =
