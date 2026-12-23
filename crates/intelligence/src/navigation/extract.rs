@@ -431,6 +431,7 @@ impl Grammar {
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
+        let mut directive_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
@@ -521,6 +522,15 @@ impl Grammar {
             }
             if let Some(owner) = container(self, node, source) {
                 out.containers.push((range(node), intern(&mut pool, owner)));
+            }
+            if self == Grammar::Cpp
+                && matches!(
+                    kind,
+                    "declaration" | "labeled_statement" | "expression_statement"
+                )
+                && cpp_directive(node, source)
+            {
+                directive_end = node.end_byte();
             }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
@@ -746,6 +756,10 @@ impl Grammar {
                         && let Some(receiver) = site.javascript_this()
                     {
                         out.js_this.insert(n.byte, receiver);
+                    }
+                    if node.start_byte() < directive_end {
+                        out.cpp.directive_bytes.insert(n.byte);
+                        out.cpp.directives.insert(n.name.clone());
                     }
                     if let Some(mut def) = site.binding(
                         &n,
@@ -2038,6 +2052,17 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The grammar can wrap the keyword in an ERROR or a declarator.
+/// Read the first token after export and attributes in the parsed statement.
+fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
+    while let Some(first) = node.children(&mut node.walk()).find(|c| {
+        !matches!(c.kind(), "comment" | "attribute_declaration") && &src[c.byte_range()] != "export"
+    }) {
+        node = first;
+    }
+    matches!(&src[node.byte_range()], "module" | "import")
+}
+
 fn is_name(k: &str) -> bool {
     matches!(
         k,

@@ -68,7 +68,7 @@ impl Build {
         }
     }
     pub(crate) fn finished(&self) -> bool {
-        matches!(self.state, "attached" | "failed" | "cancelled")
+        matches!(self.state, "reused" | "attached" | "failed" | "cancelled")
     }
     pub(crate) fn fail(&mut self, error: impl Into<String>) {
         self.state = "failed";
@@ -88,6 +88,8 @@ struct State {
     downloads: Vec<std::sync::Weak<Transfer>>,
     /// Failed or cancelled attempts. Successful builds live in the attachment.
     builds: Vec<Build>,
+    // Last build outcomes for the window, separate from the live attachments.
+    reused: Vec<(String, &'static str)>,
     running: VecDeque<(Build, Arc<Transfer>)>,
 }
 
@@ -165,6 +167,23 @@ impl Builds {
             })
             .collect())
     }
+    pub(crate) fn reused(&self, repo: &str) -> rvw_core::Result<Vec<&'static str>> {
+        let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
+        Ok(state
+            .reused
+            .iter()
+            .filter_map(|(r, l)| (r == repo).then_some(*l))
+            .collect())
+    }
+
+    pub(crate) fn clear_reuse(&self, repo: &str, language: Option<&str>) {
+        if let Ok(mut state) = self.state.lock() {
+            state
+                .reused
+                .retain(|(r, l)| r != repo || language.is_some_and(|name| name != *l));
+        }
+    }
+
     /// Wait until no build for these repositories is running, or the deadline.
     pub(crate) async fn settle(&self, repo: Option<&str>, limit: Duration) {
         let mut changed = self.changed.subscribe();
@@ -219,7 +238,13 @@ impl Builds {
             state
                 .builds
                 .retain(|b| b.repo != build.repo || b.language != build.language);
+            state
+                .reused
+                .retain(|(r, l)| *r != build.repo || *l != build.language);
             if build.finished() {
+                if build.state == "attached" {
+                    state.reused.push((build.repo.clone(), build.language));
+                }
                 continue;
             }
             let now = std::time::SystemTime::now()
@@ -251,10 +276,12 @@ impl Builds {
             }
             if build.finished() {
                 build.started = None;
-                if let Some((done, _)) = state.running.pop_front()
-                    && done.state != "attached"
-                {
-                    state.builds.push(done);
+                if let Some((done, _)) = state.running.pop_front() {
+                    match done.state {
+                        "reused" => state.reused.push((done.repo, done.language)),
+                        "attached" => {}
+                        _ => state.builds.push(done),
+                    }
                 }
             }
         }
@@ -338,7 +365,7 @@ impl Builds {
             _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
             result = installing => match result {
                 Ok(Ok(Some(program))) => program,
-                Ok(Ok(None)) => return self.update(id, |b| b.state = "attached"),
+                Ok(Ok(None)) => return self.update(id, |b| b.state = "reused"),
                 Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
                 Err(_) => return self.update(id, |b| b.fail("The install stopped")),
             },

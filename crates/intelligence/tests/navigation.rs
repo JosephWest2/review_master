@@ -188,6 +188,177 @@ fn cpp() {
         "void Remote(int);",
     )
 }
+
+#[test]
+fn cpp_module_lookalikes_are_ordinary_declarations() {
+    for (path, source) in [
+        ("test.c", "typedef int module;\nmodule value;"),
+        ("test.cpp", "struct module {}; \\\nmodule value;"),
+        ("test.cpp", "struct module {}; \\\r\nmodule value;"),
+        ("test.cpp", "struct module {};\nmodule value = {};"),
+        ("test.cpp", "int value;\nimport A;"),
+    ] {
+        let source = format!("{source}\nauto read() {{ return value; }}");
+        let mut index = Index::default();
+        add(&mut index, path, &source, false);
+        assert!(
+            matches!(lookup(&index, path, &source, "value"), Answer::Jump { .. }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn cpp_only_module_files_suppress_directives() {
+    let source = "import A;\nint A(int);\nint run() { return A(); }";
+    for path in [
+        "test.cpp",
+        "test.cc",
+        "test.h",
+        "test.hpp",
+        "test.tcc",
+        "test.inl",
+        "test.cppm",
+    ] {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "A.cppm",
+            "export module A; export int A() { return 3; }",
+            false,
+        );
+        add(&mut index, path, source, false);
+        let Answer::Matches { targets, .. } = lookup(&index, path, source, "A") else {
+            panic!("{path}");
+        };
+        assert_eq!(targets.len(), 2, "{path}");
+        assert_eq!(
+            targets.iter().any(|t| t.path == path && t.span.line == 1),
+            path != "test.cppm"
+        );
+    }
+    for prefix in [
+        "#define module int\nint x;",
+        "#define import int\nint x;",
+        "int x; struct module {};",
+    ] {
+        let ty = if prefix.contains("import") {
+            "import"
+        } else {
+            "module"
+        };
+        for splice in ["", "\\  "] {
+            let source = format!("{prefix} int f() {{ {splice}\n{ty} x;\nreturn sizeof(x); }}");
+            let mut index = Index::default();
+            add(&mut index, "test.cpp", &source, false);
+            let local = source.lines().count() as u32 - 1;
+            assert!(
+                matches!(lookup(&index, "test.cpp", &source, "x"),
+                Answer::Jump { target, .. } if target.span.line == local),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cpp_module_symbols_depend_on_the_path() {
+    let mut index = Index::default();
+    let source = "import A;\nint f() { return A(); }";
+    add(&mut index, "M.cppm", source, false);
+    assert!(matches!(
+        index.links("M.cppm").last().unwrap().answer,
+        Answer::None
+    ));
+    let other = "int g() { return A(); }";
+    add(&mut index, "other.cpp", other, false);
+    assert!(matches!(
+        lookup(&index, "other.cpp", other, "A"),
+        Answer::None
+    ));
+    add(&mut index, "same.cpp", source, false);
+    assert!(
+        matches!(lookup(&index, "same.cpp", source, "A"), Answer::Jump { target, .. } if target.span.line == 1)
+    );
+    assert!(
+        matches!(lookup(&index, "other.cpp", other, "A"), Answer::Matches { targets, .. } if targets.len() == 1 && targets[0].path == "same.cpp")
+    );
+}
+
+#[test]
+fn cpp_module_directives_are_outside_ordinary_lookup() {
+    let path = "test.cppm";
+    let controls = [
+        "int module = 1; int import = 3;\nint f(){ module = 2; return ::import + module; }",
+        "int import(int x){return x;}\nint module(int x){return x;}\nint f(int x){return module(x) + import(x);}",
+        "namespace module { int x; } namespace import { int y; }\nint f(){return module::x + import::y;}",
+        "int f(int module,int import){return module + import;}",
+        "struct T { int module; int import; };\nint f(T a){return a.module + a.import;}",
+        "struct module {}; struct import {};\nmodule *ptr; import *ptr2; bool f(){return ptr==nullptr || ptr2==nullptr;}",
+        "struct module {}; module obj; auto get() {return obj;}",
+        "struct import {}; import obj; auto get() {return obj;}",
+        "#define import(x) ((x)+1)\nint f(){return import(3);}",
+        "int M; int N; int A; int part; int Lib; int Sub; int vector; int tag; int X;\nint f(){return M+N+A+part+Lib+Sub+vector+tag+X;}",
+        "int f(){return 5;}",
+    ];
+    for header in [
+        "export module M;",
+        "export module M.N;",
+        "export module M:part;",
+        "module;\nexport module M;",
+        "export module M;\nmodule :private;",
+        "export module M [[vendor::tag]];",
+        "[[tag]] import A;",
+        "export [[tag]] import A;",
+        "export /* head */ module M;",
+        "import A [[tag]] [[X]];",
+        "module X;",
+        "export module M;\nimport A;",
+        "export module M;\nimport :part;",
+        "export module M;\nexport import :part;",
+        "export module M;\nexport import A;",
+        "export module M;\nimport Lib.Sub;",
+        "export module M;\nimport A [[vendor::tag]];",
+        "export module M;\n/* head */ import A;",
+        "export module M;\nexport /* head */ import A;",
+        "export module M;\nexport \\\nimport A;",
+        "export module M;\n\\\nimport A;",
+        "export module M;\n#if 1\nimport A;\n#endif",
+        "export module M;\nimport \"h.h\";",
+        "export module M;\nimport <vector>;",
+        "export module M;\nexport import A [[vendor::tag]];",
+        "export module M;\nexport import \"h.h\";",
+        "export module M;\nexport import <vector>;",
+        "export module M;\nexport int value = 1;\nexport int fun() { return value; }",
+    ] {
+        let end = header
+            .lines()
+            .take_while(|l| !l.starts_with("export int"))
+            .count() as u32;
+        for code in controls {
+            let source = format!("{header}\n{code}");
+            let mut index = Index::default();
+            add(&mut index, path, &source, false);
+            for link in index.links(path) {
+                let span = link.span;
+                let refs = index.references(path, span.line, span.columns[0], 0);
+                for answer in [link.answer, refs] {
+                    let ok = match &answer {
+                        Answer::None => true,
+                        _ if span.line <= end => false,
+                        Answer::Jump { target, .. } => target.span.line > end,
+                        Answer::Matches { targets, .. } => {
+                            targets.iter().all(|t| t.span.line > end)
+                        }
+                        _ => true,
+                    };
+                    assert!(ok, "{source}\n{span:?} {answer:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn java_member_lookup_reuses_only_the_same_file_class_and_name() {
     let mut index = Index::default();

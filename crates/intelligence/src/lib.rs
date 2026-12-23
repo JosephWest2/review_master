@@ -108,7 +108,8 @@ impl Grammar {
             "python" | "py" | "pyw" | "pyi" => Python,
             "go" | "golang" => Go,
             "c" | "h" => C,
-            "c++" | "cpp" | "hpp" | "cc" | "hh" | "cxx" | "hxx" | "ipp" => Cpp,
+            "c++" | "cpp" | "hpp" | "cc" | "hh" | "cxx" | "hxx" | "ipp" | "tcc" | "inl"
+            | "cppm" => Cpp,
             "java" => Java,
             "c#" | "csharp" | "cs" | "csx" => CSharp,
             "php" | "phtml" | "php8" => Php,

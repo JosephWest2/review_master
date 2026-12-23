@@ -27,6 +27,7 @@ interface Index {
 interface Report {
   indexers: Indexer[];
   indexes: Index[];
+  reused: string[];
   builds: (Index & { progress: string; seconds: number })[];
   commit?: string;
   tree: string;
@@ -168,6 +169,9 @@ export function Indexes(props: {
               </div>
             </>
           )}
+        </Show>
+        <Show when={!stale() && report()?.reused.includes(language)}>
+          <p role="status">Reused the current working-tree index</p>
         </Show>
         <Show when={index()?.error}>
           {(message) => <p class="warning">{message()}</p>}

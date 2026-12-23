@@ -384,6 +384,7 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     cached.state = "attached";
     builds.start(std::slice::from_mut(&mut cached)).unwrap();
     assert_eq!(cached.state, "attached");
+    assert_eq!(builds.reused("repo").unwrap(), [cached.language]);
     let (joined, cancel) = builds.start_one(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -1291,7 +1292,9 @@ async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Re
         (
             "rust",
             "a.rs",
-            "test -f Cargo.lock || echo lock > Cargo.lock",
+            r#"/bin/mkdir -p target
+printf '%s' "${CARGO_TARGET_DIR-}" > target/selected
+test -f Cargo.lock || echo lock > Cargo.lock"#,
             4,
         ),
         ("typescript", "a.ts", "echo '{}' > \"$RVW_CONFIGS\"", 6),
@@ -1340,6 +1343,14 @@ async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Re
         .tree()
         .to_owned();
     assert!(root.join("Cargo.lock").exists());
+    // Moving OUT_DIR outside the checkout hides generated signatures from
+    // rust-analyzer. Leave target selection to Cargo.
+    assert_eq!(
+        fs::read(root.join("target/selected"))?,
+        std::env::var_os("CARGO_TARGET_DIR")
+            .unwrap_or_default()
+            .as_encoded_bytes()
+    );
     assert_ne!(first["builds"][0]["attached"]["tree"], tree);
     api.shutdown().await;
     let restarted = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
@@ -1363,6 +1374,10 @@ async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Re
         .await?;
     let repeated = list(&restarted).await;
     assert_eq!(repeated["builds"][0]["state"], "attached", "{repeated}");
+    assert_eq!(
+        restarted.builds.reused(&scope)?,
+        ["typescript", "python", "go"]
+    );
     for i in 1..4 {
         assert_eq!(
             repeated["builds"][i]["id"], batch["builds"][i]["id"],

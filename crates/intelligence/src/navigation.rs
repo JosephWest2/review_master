@@ -337,6 +337,8 @@ pub struct Symbols {
 // a name can belong to.
 #[derive(Default)]
 struct CppScopes {
+    directives: HashSet<Name>,
+    directive_bytes: HashSet<u32>,
     // The qualifiers of each out-of-line function body, outermost first.
     bodies: Vec<(std::ops::Range<u32>, Name)>,
     // Each with the index of the namespace around it.
@@ -371,6 +373,11 @@ struct CppScopes {
 }
 
 impl Symbols {
+    fn directive(&self, d: &Definition) -> bool {
+        self.cpp
+            .directive_bytes
+            .contains(&self.names[d.pos as usize].byte)
+    }
     pub fn len(&self) -> usize {
         self.names.len()
     }
@@ -468,7 +475,8 @@ impl Symbols {
             + (self.containers.capacity() + self.cpp.bodies.capacity()) * 64
             + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
             + self.cpp.friends.capacity() * 8
-            + self.cpp.calls.capacity() * 8
+            + self.cpp.directives.capacity() * 24
+            + (self.cpp.calls.capacity() + self.cpp.directive_bytes.capacity()) * 8
             + self.cpp.usings.capacity() * 48
             + self.cpp.angled.iter().map(|p| 16 + p.len()).sum::<usize>()
             + self.cpp.misread.capacity() * 40
@@ -490,6 +498,8 @@ pub enum Badge {
 
 #[derive(Debug, Serialize)]
 pub struct Location<'a> {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     pub path: &'a str,
     #[serde(flatten)]
     pub span: Span,
@@ -615,6 +625,7 @@ impl<'a> Identifier<'a> {
 }
 
 struct File {
+    cppm: bool,
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
@@ -925,6 +936,10 @@ impl Index {
                 .or_default()
                 .push(id);
         }
+        // Identical blobs can be indexed under both .cpp and .cppm paths.
+        let cppm = path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cppm"));
         for (name, defs) in &symbols.definitions {
             if symbols.grammar == Grammar::CSharp {
                 for (j, d) in defs.iter().enumerate().filter(|(_, d)| !d.local) {
@@ -945,7 +960,10 @@ impl Index {
             {
                 self.js_instance_properties.insert(Some(name.clone()));
             }
-            if defs.iter().any(|d| !d.local) {
+            if defs
+                .iter()
+                .any(|d| !(d.local || cppm && symbols.directive(d)))
+            {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))
                     .or_default()
@@ -954,12 +972,10 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in symbols
-            .names
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind != OccurrenceKind::Definition)
-        {
+        for (i, n) in symbols.names.iter().enumerate().filter(|(_, n)| {
+            n.kind != OccurrenceKind::Definition
+                && !(cppm && symbols.cpp.directive_bytes.contains(&n.byte))
+        }) {
             self.references
                 .entry(n.name.clone())
                 .or_default()
@@ -976,6 +992,7 @@ impl Index {
         }
         let scopes = resolve::Scopes::new(&symbols);
         self.files.push(File {
+            cppm,
             path,
             symbols,
             changed,
