@@ -403,11 +403,11 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await page.getByLabel("Revision", { exact: true }).selectOption("1");
   // Both revisions have an offset item. The old list remains clickable
   // while the reader is loading the selected revision.
-  await find(".top .response").filter({ hasText: "Request changes · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Request changes · Revision 1" }).waitFor();
   await item("offset").locator(".itemLink").click();
   await source(line.trim()).waitFor();
   await progress(3);
-  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
   await find(".code .marker.comment").click();
   await find(".blurb").getByText(question).waitFor();
   await page.keyboard.press("Escape");

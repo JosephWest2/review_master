@@ -128,13 +128,15 @@ export function Blurb(props: {
                   </span>
                 )}
               </Show>
-              <Show when={t().addressed_in}>in r{t().addressed_in}</Show>
+              <Show when={t().addressed_in}>
+                in revision {t().addressed_in}
+              </Show>
               <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
               </Show>
               <Show when={t().outdated}>
-                Outdated{t().revision ? ` · r${t().revision}` : ""}
+                Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
               </Show>
               <Show when={moved(t())}>Moved</Show>
               <Show when={props.original}>

@@ -191,7 +191,7 @@ export function Selectors(props: {
     const outside = (event: PointerEvent) => {
       if (
         event.target instanceof Element &&
-        !event.target.closest(".picker,.selector")
+        !event.target.closest(".picker,button.selector")
       )
         setPicker();
     };
