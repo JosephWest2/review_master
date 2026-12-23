@@ -4905,20 +4905,34 @@ async function peekLists(page, review) {
   await press("w");
   await ready();
   const excerpt = peek.locator(".excerpt");
+  // Showing the list whole may have scrolled the excerpt.
   await excerpt.evaluate((el) => {
     el.style.maxHeight = "10rem";
+    el.scrollTo(0, 0);
   });
   await frames(page);
-  const name = await call();
-  await away();
-  const before = await panels.boundingBox();
+  const read = async () => {
+    const name = await call();
+    await away();
+    return {
+      name,
+      list: await panels.boundingBox(),
+      excerpt: await excerpt.boundingBox(),
+      offset: await excerpt.evaluate((el) => [el.scrollLeft, el.scrollTop]),
+      peek: await peek.boundingBox(),
+      code: await page.locator(".code").evaluate((el) => el.scrollTop),
+    };
+  };
+  const before = await read();
   await excerpt.evaluate((el) => el.scrollTo(70, 15));
   await frames(page);
-  const after = await panels.boundingBox();
-  const box = await call();
-  assert.ok(await panels.getAttribute("data-arrow"));
-  assert.ok(Math.abs(before.y - after.y - 15) < 1, JSON.stringify({ before, after }));
-  assert.ok(Math.abs(before.x - after.x - (name.left - box.left)) < 1);
+  const after = await read();
+  const seen = JSON.stringify({ before, after });
+  assert.ok(await panels.getAttribute("data-arrow"), seen);
+  assert.ok(Math.abs(before.list.y - after.list.y - 15) < 1, seen);
+  assert.ok(Math.abs(before.name.y - after.name.y - 15) < 1, seen);
+  const across = before.name.left - after.name.left;
+  assert.ok(Math.abs(before.list.x - after.list.x - across) < 1, seen);
 
   // The list under the pointer closes first, even with a list pinned inside Peek.
   await open("print.ts");
