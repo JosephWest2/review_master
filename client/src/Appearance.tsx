@@ -1,7 +1,9 @@
 import { request } from "./api";
-import { cssColor } from "./ColorField";
+import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
-import { type Setting, settingsWindow } from "./Settings";
+import { applyLook } from "./look";
+import { Preview } from "./Preview";
+import { previewed, type Setting, settingsWindow } from "./Settings";
 
 export function appearance(notSaved: (text: string, key: string) => void) {
   const settings = settingsWindow(Preview, notSaved);
@@ -23,26 +25,21 @@ export function appearance(notSaved: (text: string, key: string) => void) {
       if (id !== version) return;
       current = new Map(
         rows
-          .filter((s) => s.group === "Appearance" && s.control)
+          .filter((s) => previewed.includes(s.group) && s.control)
           .map((s) => [s.key, s]),
       );
       const setting = (key: string) => current.get(key)?.value;
       const theme = setting("viewer.color_scheme");
       const root = document.documentElement;
-      const changed = typeof theme === "string" && root.dataset.theme !== theme;
-      if (changed) root.dataset.theme = theme;
+      const colors: Record<string, string | undefined> = {};
+      for (const s of current.values())
+        if (s.control === "color")
+          colors[(s.accepted as Colors).property] = cssColor(s);
+      const changed = applyLook({ theme: String(theme), colors });
       for (const side of ["added", "deleted"]) {
         const get = (suffix: string) => setting(`viewer.${side}_${suffix}`);
         const set = (suffix: string, value: string) =>
           root.style.setProperty(`--${side}${suffix}`, value);
-        function color(property: string, suffix: string) {
-          const css = cssColor(current.get(`viewer.${side}_${suffix}`));
-          if (css) set(property, css);
-          else root.style.removeProperty(`--${side}${property}`);
-        }
-        color("", "color");
-        color("-highlight", "highlight_color");
-        color("-underline", "underline");
         const tint = get("line_tint");
         set("-tint", tint === "Off" ? "0%" : tint === "Faint" ? "5%" : "10%");
         set("-strength", get("highlight") === "Faint" ? "14%" : "20%");
@@ -86,41 +83,4 @@ export function appearance(notSaved: (text: string, key: string) => void) {
     label: (key: string) => current.get(key)?.label ?? key,
     includes: (key: string) => !current.size || current.has(key),
   };
-}
-
-function Preview() {
-  return (
-    <div class="samples">
-      <pre class="appearancePreview">
-        <code>
-          <span class="t-comment">{"// Check the status"}</span>
-          {"\n"}
-          <span class="t-keyword">const</span>{" "}
-          <span class="t-function">ready</span>
-          {" = (status) "}
-          <span class="t-operator">{"=>"}</span>
-          {" {\n  "}
-          <span class="t-keyword">return</span>
-          {" status "}
-          <span class="t-operator">===</span>{" "}
-          <span class="t-string">"ready"</span>
-          {";\n};"}
-        </code>
-      </pre>
-      <pre class="appearancePreview diffSettings">
-        <code class="base">
-          <span class="sign">− </span>
-          <span class="t-keyword">return</span>{" "}
-          <span class="word t-string">{"'busy'"}</span>
-          {";"}
-        </code>
-        <code class="head">
-          <span class="sign">+ </span>
-          <span class="t-keyword">return</span>{" "}
-          <span class="word t-string">{"'ready'"}</span>
-          {";"}
-        </code>
-      </pre>
-    </div>
-  );
 }

@@ -390,6 +390,64 @@ fn diff_colors_and_strengths() {
     }
 }
 
+// The client paints a colour setting by the property it names, so a missing or
+// misspelt one is silent. Compare the settings with the styles both ways.
+#[test]
+fn each_color_of_the_client_has_one_setting() {
+    let client = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/src");
+    let mut themes = String::new();
+    let mut source = String::new();
+    let mut folders = vec![client];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.is_dir() {
+                folders.push(path);
+            } else if name == "themes.css" {
+                themes = std::fs::read_to_string(path).unwrap();
+            } else if name != "Preview.tsx" && name.contains('.') && !name.ends_with(".svg") {
+                source += &std::fs::read_to_string(path).unwrap();
+            }
+        }
+    }
+    let colors: std::collections::BTreeSet<&str> = themes
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("--")?.split_once(": "))
+        .filter(|(_, value)| {
+            ["#", "var(", "color-mix(", "light-dark(", "currentcolor"]
+                .iter()
+                .any(|start| value.starts_with(start))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let mut settings = std::collections::BTreeSet::new();
+    for d in REGISTRY.values().filter(|d| d.control == Some("color")) {
+        let property = d.accepted["property"].as_str().unwrap();
+        assert!(settings.insert(property), "{property} has two settings");
+        assert!(colors.contains(property), "{property} has no default");
+        assert!(
+            source.contains(&format!("var(--{property})"))
+                || source.contains(&format!("\"{property}\")")),
+            "{property} paints nothing"
+        );
+        if !d.key.starts_with("viewer.colors.") {
+            continue;
+        }
+        assert_eq!(d.default, "Scheme");
+        d.check(&json!("Scheme")).unwrap();
+        d.check(&json!("#abc")).unwrap();
+        // Names are literal here. One that stood for a scheme colour would let
+        // two of these settings follow each other.
+        assert_eq!(d.color_hex(&json!("Blue")).as_deref(), Some("#0000ffff"));
+        for refused in ["Amber", "Line", "Off", "var(--blue)"] {
+            assert!(d.check(&json!(refused)).is_err(), "{} {refused}", d.key);
+        }
+    }
+    let missing: Vec<_> = colors.difference(&settings).collect();
+    assert!(missing.is_empty(), "no setting for {missing:?}");
+}
+
 #[tokio::test]
 async fn reader_appearance_uses_global_defaults_and_undo() {
     let dir = tempfile::tempdir().unwrap();

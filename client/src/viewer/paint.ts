@@ -186,6 +186,12 @@ export function wheelPixels(e: WheelEvent, host: HTMLElement) {
       : 1;
 }
 
+// A canvas needs the colour a property comes to, not the property.
+export function color(canvas: HTMLElement, property: string) {
+  canvas.style.color = `var(--${property})`;
+  return getComputedStyle(canvas).color;
+}
+
 export function strip(
   root: HTMLElement,
   host: HTMLElement,
@@ -207,7 +213,6 @@ export function strip(
     canvas.height = root.clientHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx || !marks) return;
-    const colors = getComputedStyle(root);
     const ratio = canvas.height / total;
     function bars(
       intervals: Interval[],
@@ -216,7 +221,7 @@ export function strip(
       side?: Side,
     ) {
       if (!ctx) return;
-      ctx.fillStyle = colors.getPropertyValue(side ? "--amber" : "--green");
+      ctx.fillStyle = color(canvas, side ? "range" : "added");
       for (const [start, end] of intervals) {
         const top = Math.min(canvas.height - 3, Math.floor(start * ratio));
         const height = Math.max(
