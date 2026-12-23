@@ -3,13 +3,12 @@
 ## D12: Settings
 
 **Decision.** One registry of settings in the daemon. The command line, the MCP tools and the
-settings reference all come from it. Any caller, agents included, can change any setting, and the
+settings window all come from it. Any caller, agents included, can change any setting, and the
 change applies at once with no confirmation. The assistant is off until a connection is set up,
 nothing picks up a key or login found on the machine by itself, and the connection is a setting
 like any other.
 
-**Status.** Accepted 2026-12-11. One point is open (see the [roadmap](../roadmap.md)). A general
-settings page is not built; the window's appearance settings read the registry.
+**Status.** Accepted 2026-12-11. One point is open (see the [roadmap](../roadmap.md)).
 
 **Reason.** Settings read ad hoc end up reachable only from the UI or only from the file, and an
 agent cannot find them. One declaration with a description a model can match makes "ask for it"

@@ -6,6 +6,7 @@ export interface Notice {
   name: string;
   by: string;
   changes?: { key: string; scope: string; after: unknown }[];
+  file_diagnostics?: boolean;
   repo?: string;
   warnings?: unknown[];
 }

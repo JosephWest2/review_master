@@ -308,6 +308,10 @@ export function App() {
     },
   );
   function setting(event: Notice) {
+    if (event.file_diagnostics) {
+      void look.refresh();
+      return;
+    }
     const panes = sizes.filter((pane) =>
       event.changes?.some((c) => c.key === pane.key),
     );
@@ -319,6 +323,7 @@ export function App() {
     )
       return;
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
+    if (event.changes?.length) void look.refresh();
     if (event.changes?.some((c) => follow.keys.includes(c.key)))
       follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
@@ -470,7 +475,10 @@ export function App() {
       refresh().catch(fail);
     }
   }
-  const closePanel = () => setPanel(undefined);
+  function closePanel() {
+    document.querySelector<HTMLElement>(".reviewSettings :focus")?.blur();
+    setPanel(undefined);
+  }
   function modal(name: Panel) {
     setSummary(false);
     setPanel(name);
