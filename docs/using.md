@@ -196,8 +196,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files without a unique index.
-  When two saved manifests declare the same package name and version for the same
-  package manager, the parser answers for that package, including hover and *Where used*.
+  With current index files, when two readable manifests in the saved tree declare the same
+  package manager, name and version, the parser answers for that package, including hover
+  and *Where used*.
   Go modules, Python packages without a version and Cargo packages inheriting a workspace
   version can match any version of the same name.
   Definition jumps use only the index covering the calling file. A declaration or overload

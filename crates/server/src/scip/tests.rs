@@ -2683,6 +2683,7 @@ async fn same_version_in_two_packages_leaves_definitions_hover_and_uses_to_the_p
 fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()> {
     let names = [
         "a", "choose", "choose", "Choose", "e", "f", "g", "h", "i", "Choose", "Choose", "choose",
+        "choose", "choose", "choose",
     ];
     let f = Fixture::new(&[("main.ts", &names.join("\n"))]);
     let root = f.dir.path().join("source");
@@ -2695,11 +2696,30 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
                 "Cargo.toml",
                 "[package]\nname='example'\nversion.workspace=true",
             ),
-            ("pyproject.toml", "[project]\nname='demo'"),
-            ("go.mod", "module example.org/lib\n"),
+            (
+                "pyproject.toml",
+                "[project]\nname='demo'\n[tool.poetry]\nname='other'\nversion='2'",
+            ),
+            ("go.mod", "module example.org/lib// comment\n"),
         ] {
             fs::write(dir.join(file), body)?;
         }
+    }
+    let poetry = "[tool.poetry]\nname='verse'\nversion='1.2.3'";
+    let cargo = "[package]\nname='plain'";
+    for (dir, project, version) in [
+        ("c", "", ""),
+        ("d", "[project]\ndescription='example'", "version='1.2.3'"),
+        (
+            "e",
+            "[project]\nname='other'\nversion='2'",
+            "version='0.0.0'",
+        ),
+    ] {
+        let dir = root.join(dir);
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("pyproject.toml"), format!("{project}\n{poetry}"))?;
+        fs::write(dir.join("Cargo.toml"), format!("{cargo}\n{version}"))?;
     }
     let f = Fixture {
         snapshot: f.reader.snapshot("WORKTREE")?,
@@ -2718,6 +2738,9 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
         "scip-go gomod example.org/lib v1.2.3 `example.org/lib`/Choose().",
         "scip-go gomod example.org/other v1.2.3 `example.org/other`/Choose().",
         "scip-python python other 2 api/choose().",
+        "scip-python python verse 1.2.3 api/choose().",
+        "rust-analyzer cargo plain 0.0.0 lib/choose().",
+        "rust-analyzer cargo plain 1.2.3 lib/choose().",
     ];
     let sites = keys
         .iter()
@@ -2734,7 +2757,7 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
     let file = dbs[0].file("main.ts", None)?;
     assert_eq!(
         file.links().map(|l| l.span.line).collect::<Vec<_>>(),
-        [5, 6, 7, 8, 11, 12]
+        [5, 6, 7, 8, 11, 12, 15]
     );
     Ok(())
 }

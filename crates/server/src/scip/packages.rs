@@ -11,23 +11,25 @@ fn identity(path: &str, bytes: &[u8]) -> Option<(String, String)> {
     let text = std::str::from_utf8(bytes).ok()?;
     let (manager, package, default) = match path.rsplit('/').next()? {
         "package.json" => ("npm", serde_json::from_str::<Value>(text).ok()?, "HEAD"),
-        "Cargo.toml" => (
-            "cargo",
-            toml::from_str::<Value>(text).ok()?["package"].take(),
-            "",
-        ),
-        "pyproject.toml" => (
-            "python",
-            toml::from_str::<Value>(text).ok()?["project"].take(),
-            "",
-        ),
+        "Cargo.toml" => {
+            let package = toml::from_str::<Value>(text).ok()?["package"].take();
+            let inherited = package["version"]["workspace"] == true;
+            ("cargo", package, if inherited { "" } else { "0.0.0" })
+        }
+        "pyproject.toml" => {
+            let mut manifest = toml::from_str::<Value>(text).ok()?;
+            let table = if manifest["project"]["name"].is_string() {
+                "/project"
+            } else {
+                "/tool/poetry"
+            };
+            ("python", manifest.pointer_mut(table)?.take(), "")
+        }
         "go.mod" => {
             let mut lines = text.lines().map(str::split_whitespace);
             let mut module = lines.find(|line| line.clone().next() == Some("module"))?;
-            return Some((
-                format!("gomod {}", module.nth(1)?.trim_matches('"')),
-                String::new(),
-            ));
+            let name = module.nth(1)?.split("//").next()?.trim_matches('"');
+            return Some((format!("gomod {name}"), String::new()));
         }
         _ => return None,
     };
