@@ -9,6 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
+import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { closes } from "./commands";
 import { Heading } from "./Heading";
@@ -142,13 +143,13 @@ export function Explorer(props: {
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
-  const [expanded, setExpanded] = createSignal(true);
+  const [expanded, setExpanded] = starting("explorer.open");
   const [panel, setPanel] = createSignal(false);
   const [include, setInclude] = createSignal("");
   const [contains, setContains] = createSignal("");
   const [lacks, setLacks] = createSignal("");
   const [exclude, setExclude] = createSignal("");
-  const [changed, setChanged] = createSignal(false);
+  const [changed, setChanged] = starting("explorer.changed_only");
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [failure, setFailure] = createSignal("");
   const [scanNotice, setScanNotice] = createSignal("");
@@ -168,11 +169,12 @@ export function Explorer(props: {
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
   const flat = createMemo(() => {
     const result: Branch[] = [];
+    const join = behaviour("explorer.join_folders");
     function visit(first: Branch, depth: number) {
       // Keep the repository root separate. A later page may add siblings,
       // so fold only the displayed rows, leaving the source tree intact.
       let node = first;
-      while (depth && node.children.size === 1) {
+      while (join && depth && node.children.size === 1) {
         const child = node.children.values().next().value;
         if (!child || child.file) break;
         node = child;

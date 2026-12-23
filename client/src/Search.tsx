@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
+import { starting } from "./behaviour";
 import { type Command, closeKeys, closes } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
@@ -393,12 +394,12 @@ export function searchTools(
   const [refresh, setRefresh] = createSignal(0);
   const [text, setText] = createSignal("");
   const [directory, setDirectory] = createSignal("");
-  const [changed, setChanged] = createSignal(false);
-  const [sensitive, setSensitive] = createSignal(false);
-  const [word, setWord] = createSignal(false);
+  const [changed, setChanged] = starting("search.changed_only");
+  const [sensitive, setSensitive] = starting("search.match_case");
+  const [word, setWord] = starting("search.whole_word");
   // The query is a name `f` picked up, not text typed or selected.
   const [named, setNamed] = createSignal(false);
-  const [regex, setRegex] = createSignal(false);
+  const [regex, setRegex] = starting("search.regex");
   const [found, setFound] = createSignal<Hit[]>([]);
   // New only finds old text just in the removed lines that are open.
   const hits = createMemo(() => {

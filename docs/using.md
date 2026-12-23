@@ -45,7 +45,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
-  the browser already has permission.
+  the browser already has permission. The desktop window has none. `notify.blocking`,
+  `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about, also per repository.
 
 ## Reviewing
 
@@ -68,7 +69,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
   them. Tick each range as you read it. The last one checks the item off, and the item's own box
   ticks or clears them all. Going to a range does not tick it.
-- `x` checks the item off and moves to the next, and the eye hides checked items. A check means
+- `x` checks the item off and moves to the next (`review.after_check` can make the boxes do so
+  too, or stay), and the eye hides checked items. A check means
   "read", not a verdict. Agents see counts, and which ranges of an item
   you have ticked. They cannot change them.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
@@ -80,7 +82,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
-  the review during the undo window. If you undo, switch reviews or answer an older revision,
+  the review during the undo window. `review.after_answer` can open the next review instead, or stay. If you undo, switch reviews or answer an older revision,
   you stay in the reader.
 - *Revision* appears once the agent has sent a second version and chooses which one to read.
   A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
@@ -149,7 +151,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
-  can switch. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
+  can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
   the same way; links show their destination and images their description.
 - You can read without a mouse, and screen readers hear the active row's side, line and text.
 
@@ -331,9 +333,13 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Saved pane sizes, provider keys and repository overrides stay separate.
 - In a one-line text field, Enter saves and Shift+Enter adds a line. A change that was not saved
   stays listed at the top of the window. Closing the window repeats it as a notice.
+- *Reading*, *Explorer*, *Search* and *Launcher* decide how things open. An open window follows a
+  change until you choose otherwise in it. Your choice lasts until you reload, and in the launcher
+  until you close it.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
-  each part of the code view, such as line numbers or the `+` signs. *Colors* changes single colours of the scheme, of the code
-  and of the window around it. The sample at the top shows them as you change them.
+  each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
+  colours of the scheme, of the code and of the window around it. The sample at the top shows them
+  as you change them.
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
   scales both. In a code font whose letters differ in width, a file with long lines can scroll
   past their end.

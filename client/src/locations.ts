@@ -1,5 +1,6 @@
 import { batch, createEffect, createSignal, onCleanup } from "solid-js";
 import type { Comparison, Target } from "./api";
+import { behaviour } from "./behaviour";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
 import type { Preview, Source } from "./viewer/target";
@@ -142,7 +143,7 @@ export function locationLists(
     setEarlier((saved) => {
       const rest = saved.filter((x) => x !== next && x !== old);
       return old?.locations.length && !old.pending
-        ? [old, ...rest].slice(0, 8)
+        ? [old, ...rest].slice(0, behaviour("viewer.earlier_lists"))
         : rest;
     });
   }
