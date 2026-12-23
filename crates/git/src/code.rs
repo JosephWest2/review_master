@@ -509,8 +509,7 @@ impl Reader {
                 ])
                 .ok()
             });
-            let info = json!({"id":id,"summary":summary,"requested":snapshot["requested"]});
-            details[side] = info;
+            details[side] = json!({"id":id,"summary":summary,"requested":snapshot["requested"]});
         }
         details
     }

@@ -30,6 +30,7 @@
 .selector[aria-expanded="false"][data-tip]::after,
 .editorTip:enabled:is(:hover, :focus-visible)::after {
   content: attr(aria-description);
+  box-sizing: border-box;
   position: fixed;
   z-index: 9;
   top: var(--tip-y, auto);
