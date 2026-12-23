@@ -30,6 +30,7 @@ import { exploration } from "./exploration.mjs";
 import { flags, installation, mac } from "./installation.mjs";
 import {
   bundledReferences,
+  clickedNames,
   codeFixture,
   followExploration,
   followNames,
@@ -39,7 +40,6 @@ import {
   peekNames,
   pinnedLists,
   point,
-  primaryPaste,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
@@ -650,7 +650,7 @@ async function installed(t, phase) {
     assert.deepEqual(failures, []);
     return;
   }
-  if (process.env.RVW_TEST_XVFB === "1") await primaryPaste(page, app);
+  await page.clearPageErrors();
   await followNames(page);
   phase("desktop SCIP navigation");
   await attachedNavigation(page, code, cli, root);
@@ -661,6 +661,7 @@ async function installed(t, phase) {
   await peekNames(page, code.review);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
+  assert.deepEqual(await page.pageErrors(), []);
   phase("installed reference");
   await bundledReferences(page, code, window);
   phase("zoom with a filter or a source target");
@@ -1223,6 +1224,8 @@ async function installed(t, phase) {
   installMain(original);
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
+  await tab.clearPageErrors();
+  await clickedNames(tab, code.review);
   await tab.goto(code.review.items[0].url);
   await mouseNames(tab);
   await tab.reload();
@@ -1244,6 +1247,7 @@ async function installed(t, phase) {
   await pinnedLists(tab, code.review);
   phase("browser late answers");
   await lateAnswers(tab, code.review);
+  assert.deepEqual(await tab.pageErrors(), []);
   phase("browser reading-list placement");
   await readingContext(tab, code.repo, submission.agent);
   phase("browser file notes");

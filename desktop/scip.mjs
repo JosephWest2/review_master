@@ -497,11 +497,11 @@ async function staleActions(page, review, run, attach) {
       url === "/owner/events" ? new Promise(() => {}) : fetch(url, init);
   });
   try {
-    for (const action of ["g", "click", "w", "row", "peek"]) {
+    for (const action of ["g", "w", "row", "peek"]) {
       attach("HEAD", "more.ts");
       if (page.url() === review.items[0].url) await page.reload();
       else await page.goto(review.items[0].url);
-      const pos = await point(page, "obj.find", "find");
+      await point(page, "obj.find", "find");
       const card = page.locator(".signature");
       await card.filter({ hasText: "more.ts · 1" }).waitFor();
       const row = page.locator(".usagePanel button[data-index]").first();
@@ -521,8 +521,7 @@ async function staleActions(page, review, run, attach) {
           res.request().postDataJSON().action === "links" &&
           res.request().postDataJSON().side === "head",
       );
-      if (action === "click") await page.mouse.click(...pos);
-      else if (action === "row") await row.click();
+      if (action === "row") await row.click();
       else if (action === "peek") await open.click();
       else await page.keyboard.press(action);
       if (action === "w" || action === "row")

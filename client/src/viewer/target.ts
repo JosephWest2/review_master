@@ -16,6 +16,7 @@ export interface Selection {
   anchor: Point;
   focus: Point;
   whole: boolean;
+  clicked?: boolean;
   // A unified keyboard selection can start on a row still in flight.
   pendingSide?: Promise<Side>;
 }
@@ -38,7 +39,16 @@ export interface Source {
   line: number;
   columns: Interval;
 }
+export interface CommandTarget {
+  row?: HTMLElement;
+  selection?: Selection;
+  peek?: Range;
+  clicked?: boolean;
+  hiddenPeek?: boolean;
+}
 export interface Viewer {
+  commandTarget(rows?: boolean): CommandTarget;
+  selectPeek(range: Range): void;
   rows: Rows;
   restoreName(side: Side, line: number, column: number): boolean;
   takePreview(column: number): Preview | undefined;
@@ -56,7 +66,11 @@ export interface Viewer {
   commands(): Command[];
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;
-  referenceSelection(): { selection: Selection; highlighted: boolean };
+  referenceSelection(): {
+    selection: Selection;
+    highlighted: boolean;
+    peek?: Range;
+  };
   position(): Position | undefined;
   context(refresh: () => void): object;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;

@@ -25,8 +25,7 @@ import {
 import { Markdown } from "./Markdown";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
-import { nameClicks, wordAt } from "./viewer/mouse";
-import { codeRange } from "./viewer/selection";
+import { codeRange, wordAt } from "./viewer/selection";
 import { ordered, type Source, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
@@ -377,7 +376,7 @@ export function searchTools(
   compared: () => boolean,
   newOnly: () => boolean,
   locations: Lists,
-  { follow, anchor }: Pick<ReturnType<typeof followCode>, "follow" | "anchor">,
+  { anchor }: Pick<ReturnType<typeof followCode>, "anchor">,
   source: () => void,
   fail: (e: unknown) => void,
 ) {
@@ -408,11 +407,17 @@ export function searchTools(
   onCleanup(() => removeEventListener("pointermove", track));
   // Peek shows a plain excerpt. Read the name under the pointer there, and
   // its place when Peek shows the open file.
-  function peekWord() {
-    const caret =
-      pointer &&
-      document.querySelector(".peek .excerpt code:hover") &&
-      document.caretPositionFromPoint(...pointer);
+  function peekWord(target = viewer()?.commandTarget()) {
+    if (target?.row || target?.selection?.clicked) return;
+    const picked =
+      target?.peek?.startContainer.parentElement?.closest(
+        ".peek .excerpt code",
+      ) && target.peek;
+    const caret = picked
+      ? { offsetNode: picked.startContainer, offset: picked.startOffset }
+      : pointer &&
+        document.querySelector(".peek .excerpt code:hover") &&
+        document.caretPositionFromPoint(...pointer);
     const code = caret?.offsetNode.parentElement?.closest("code");
     if (!caret || !code) return;
     const range = document.createRange();
@@ -435,13 +440,11 @@ export function searchTools(
     if (!pathName || (side !== "base" && side !== "head") || !line || !pointer)
       return;
     const end = column + [...found.word].length;
-    const ink = codeRange(
-      code,
-      code.textContent ?? "",
-      column,
-      end,
-    ).getBoundingClientRect();
-    if (pointer[0] < ink.left || pointer[0] > ink.right) return;
+    const rangeOfName = codeRange(code, code.textContent ?? "", column, end);
+    if (!picked) {
+      const ink = rangeOfName.getBoundingClientRect();
+      if (pointer[0] < ink.left || pointer[0] > ink.right) return;
+    }
     const source: Source = {
       path: pathName,
       side,
@@ -457,31 +460,31 @@ export function searchTools(
         : head
           ? { side: "head", line: head, column }
           : { side, line, column };
-    return { word: found.word, at, source };
+    const selected =
+      picked && !target?.clicked && code.contains(picked.endContainer)
+        ? picked.toString()
+        : undefined;
+    return { word: found.word, selected, at, source, rangeOfName };
   }
-  const clicks = new AbortController();
-  onCleanup(() => clicks.abort());
-  nameClicks(document.body, clicks.signal, (e, action) => {
+  function selectName(e: MouseEvent) {
     if (
+      e.detail !== 1 ||
+      e.shiftKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
       !(e.target instanceof Element) ||
-      !e.target.closest(".peek .excerpt code") ||
-      !getSelection()?.isCollapsed
+      !e.target.closest(".peek .excerpt code")
     )
       return;
-    track(e);
-    const hit = peekWord();
-    if (hit)
-      return (up) => {
-        track(up);
-        if (
-          !sameSource(peekWord()?.source, hit.source) ||
-          !getSelection()?.isCollapsed
-        )
-          return;
-        if (action === "search") findName();
-        else follow(action, hit.source);
-      };
-  });
+    const text = getSelection();
+    if (!text?.isCollapsed) return;
+    pointer = [e.clientX, e.clientY];
+    const hit = peekWord({});
+    if (hit) viewer()?.selectPeek(hit.rangeOfName);
+  }
+  document.addEventListener("click", selectName);
+  onCleanup(() => document.removeEventListener("click", selectName));
   function pick() {
     const at = current;
     current = undefined;
@@ -498,11 +501,13 @@ export function searchTools(
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
-    const peeked = peekWord();
-    const pin = locations.command()?.list();
-    let name = peeked?.word ?? pin?.usage ?? pin?.definition;
+    const aim = viewer()?.commandTarget();
+    const peeked = peekWord(aim);
+    const pin = aim?.clicked ? undefined : locations.command()?.list();
+    let name =
+      peeked?.selected ?? peeked?.word ?? pin?.usage ?? pin?.definition;
     let at: typeof current = peeked?.at;
-    let picked = !!name;
+    let picked = !!name && !peeked?.selected;
     const target = name ? undefined : viewer()?.target();
     if (target) {
       const { cell, selection } = target;
@@ -967,7 +972,6 @@ export function searchTools(
   return {
     commands,
     peekWord,
-    findName,
     start,
     Bar,
     Panel,

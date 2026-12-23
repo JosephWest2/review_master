@@ -4,12 +4,12 @@ import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { markerLayer } from "./markers";
-import { type NameAction, nameClicks, wordAt } from "./mouse";
 import { element, Heights, paintRow, strip } from "./paint";
 import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
-import { copy, shade, sourceRange, word } from "./selection";
+import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import {
+  type CommandTarget,
   type Point,
   type Selection,
   type Source,
@@ -56,7 +56,7 @@ interface Options {
   snippet?: { side: Side; last: number };
   range?: Place["range"];
   checkedSide?: Side;
-  follow: (action: NameAction) => void;
+  follow: () => void;
   moved: () => void;
   beginJump: () => () => void;
   fail: (e: unknown) => void;
@@ -213,7 +213,7 @@ export function renderCode(
     if (!cell) return;
     // A selected name wins even if the pointer has moved to a different
     // visual line of this row. Use the same choice as the lookup.
-    const point = selection && target();
+    const point = selection && target(true);
     let span = columns ?? (point && rows.links.name(point).selected);
     if (
       !span &&
@@ -240,6 +240,22 @@ export function renderCode(
     return { cell, first: span[0], end: span[1] + 1 };
   }
   function rect(row: number, columns?: Interval) {
+    const chosen = clicked();
+    if (chosen?.row === row) {
+      const line = lines.get(row);
+      const cell = rows.data.get(row)?.[chosen.side];
+      const ink =
+        line &&
+        cell &&
+        sourceRange(
+          line,
+          chosen.side,
+          cell.text,
+          chosen.column,
+          selection?.focus.column,
+        )?.getBoundingClientRect();
+      if (ink?.height) return ink;
+    }
     // A followed name can be several visual lines into a wrapped row.
     if (row === active && wrap) {
       const ink = destinationBounds(columns);
@@ -263,8 +279,9 @@ export function renderCode(
     host.focus({ preventScroll: true });
   }
   function position() {
-    const current = visible(active) ? rows.data.get(active) : undefined;
-    const selected = current?.[side];
+    const at = clicked() ?? { row: active, side, column };
+    const current = visible(at.row) ? rows.data.get(at.row) : undefined;
+    const selected = current?.[at.side];
     const top = host.scrollTop;
     const bottom = top + host.clientHeight;
     // A page above the visible rows may still be in flight.
@@ -303,10 +320,10 @@ export function renderCode(
         left: host.scrollLeft,
         active: selected
           ? {
-              side,
+              side: at.side,
               line: selected.line,
-              column,
-              offset: top - heights.top(active),
+              column: at.column,
+              offset: top - heights.top(at.row),
               headLine: current?.head?.line,
               marker: pinned === "marker",
             }
@@ -372,33 +389,86 @@ export function renderCode(
     const { first, end } = selectionBounds(selection);
     if (row >= first.row && row <= end) return selection;
   }
+  // Native Peek selections and painted viewer selections share one priority
+  // order. Only a click is suspended while its text is outside the viewport.
+  let peekClick: Range | undefined;
+  function selectPeek(range: Range) {
+    const text = getSelection();
+    text?.removeAllRanges();
+    text?.addRange(range);
+    peekClick = range;
+  }
+  function onScreen(pane: HTMLElement, range: Range) {
+    const box = pane.getBoundingClientRect();
+    const ink = visibleInk(pane, range);
+    return (
+      ink.width > 0 &&
+      ink.bottom > Math.max(0, box.top) &&
+      ink.top < Math.min(innerHeight, box.top + pane.clientHeight)
+    );
+  }
+  function commandTarget(rows = false): CommandTarget {
+    if (rows) {
+      const row =
+        document.querySelector<HTMLElement>(
+          ".navigationResults [data-index]:hover",
+        ) ??
+        document.activeElement?.closest<HTMLElement>(
+          ".navigationResults [data-index]",
+        );
+      if (row) return { row };
+    }
+    const text = getSelection();
+    const range = text && !text.isCollapsed ? text.getRangeAt(0) : undefined;
+    const pane =
+      range?.startContainer.parentElement?.closest<HTMLElement>(
+        ".peek .excerpt",
+      );
+    if (pane && range && range === peekClick)
+      return onScreen(pane, range)
+        ? { peek: range, clicked: true }
+        : { hiddenPeek: true };
+    if (selection?.clicked) {
+      const ink = CSS.highlights.get("selection")?.values().next().value;
+      if (ink instanceof Range && onScreen(host, ink))
+        return { selection, clicked: true };
+    }
+    return {
+      selection: selection?.clicked ? undefined : selection,
+      peek: range,
+    };
+  }
+  function clicked() {
+    if (selection?.clicked) return commandTarget().selection?.anchor;
+  }
   function selected() {
+    if (clicked()) return selection;
     if ((pinned || pointer) && lines.has(active) && visible(active)) {
-      const current = selectionAt(active);
+      const current = !selection?.clicked ? selectionAt(active) : undefined;
       if (current?.anchor.side === side) return current;
     }
   }
-  function target() {
-    // A row can be cached before the new page has actually been drawn.
-    // Don't act on it until the active side has been chosen and painted.
-    if (selection?.pendingSide || !lines.has(active) || (!pinned && blank))
-      return;
-    const cell = rows.data.get(active)?.[side];
+  // Clicks use the ordinary text highlight, but only a clicked name keeps
+  // keyboard commands on its row while the pointer previews another one.
+  function target(hover = false) {
+    const chosen = !hover && clicked();
+    if (selection?.pendingSide || (!chosen && !pinned && blank)) return;
+    const at = chosen || { row: active, side, column };
+    const cell = lines.has(at.row) && rows.data.get(at.row)?.[at.side];
     if (cell)
       return {
-        row: active,
-        side,
-        column,
+        ...at,
         cell,
-        path: side === "base" ? (page.previous ?? page.path) : page.path,
-        selection: selected(),
+        path: at.side === "base" ? (page.previous ?? page.path) : page.path,
+        selection: hover && selection?.clicked ? undefined : selected(),
       };
   }
   function markName() {
-    // Keep the preview for a click to reuse. The first drag update clears it.
-    if (drag && !selection && click.pending()) return;
+    if (drag && !selection) return;
     const current =
-      !drag && (pinned || pointer) && visible(active) ? target() : undefined;
+      !drag && (pinned || pointer) && visible(active)
+        ? target(true)
+        : undefined;
     const sameLine = previous?.row === active && previous.side === side;
     if (!sameLine || previous?.column !== column) {
       // A slight move over the same name should not cancel an in-flight
@@ -415,8 +485,7 @@ export function renderCode(
         options.moved();
       previous = { row: active, side, column };
     }
-    // A selection owns its lines. Don't advertise a different name under
-    // the pointer, or a new hover on a redraw after scrolling or blur.
+    // Drag and line selections suppress previews on their own lines.
     hint.show(
       current && !current.selection && (pinned || dismissed !== "all")
         ? current
@@ -761,8 +830,7 @@ export function renderCode(
     side = p.side;
     column = p.column;
     if (drag) {
-      // Returning to the anchor clears the selection, but it was still a drag.
-      if (drag.row !== p.row || drag.column !== p.column) click.cancel();
+      if (!selection && drag.row === p.row && drag.column === p.column) return;
       selection = { anchor: drag, focus: p, whole: false };
       shade(rows, lines, selection);
     }
@@ -774,6 +842,31 @@ export function renderCode(
     if (text?.anchorNode?.parentElement?.closest(".peek"))
       text.removeAllRanges();
   }
+  // A press can become a drag or land on punctuation. End the old
+  // selection before either pane decides what the new gesture means.
+  function beginCodePress(e: PointerEvent) {
+    if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
+      return false;
+    // Chrome needs the native anchor to extend a selection in Peek.
+    if (!e.shiftKey || e.currentTarget === host) clearPeekSelection();
+    peekClick = undefined;
+    if (selection) {
+      selection = undefined;
+      shade(rows, lines);
+    }
+    return true;
+  }
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest(".peek .excerpt code")
+      )
+        beginCodePress(e);
+    },
+    { signal },
+  );
   function selectLines(anchor: Point, end: number) {
     clearPeekSelection();
     openingScroll = undefined;
@@ -1022,58 +1115,67 @@ export function renderCode(
     },
     { signal },
   );
-  const click = nameClicks(host, signal, (e, action) => {
-    if (!(e.target instanceof Element) || !e.target.closest(".source")) return;
-    const p = at(e.clientX, e.clientY);
-    const cell = p && rows.data.get(p.row)?.[p.side];
-    if (!p || !cell || selectionAt(p.row)?.anchor.side === p.side) return;
-    const hit =
-      action === "search"
-        ? wordAt(cell.text, units(cell.text, p.column))
-        : rows.links.occurrence({ ...p, cell, path: page.path });
-    if (!hit) return;
-    return (up) => {
-      if (selectionAt(p.row)?.anchor.side === p.side) return;
-      const end = at(up.clientX, up.clientY);
+  host.addEventListener(
+    "pointerup",
+    (e) => {
       if (
-        !end ||
-        end.row !== p.row ||
-        end.side !== p.side ||
-        end.column !== p.column
+        !drag ||
+        selection ||
+        e.shiftKey ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.metaKey
       )
         return;
-      drag = undefined;
-      cancelAnimationFrame(frame);
-      pinned = false;
-      pointer = pointerAt(up);
-      point(up.clientX, up.clientY);
-      options.follow(action);
-    };
-  });
+      const p = at(e.clientX, e.clientY);
+      const cell = p && rows.data.get(p.row)?.[p.side];
+      if (!p || !cell || p.row !== drag.row || p.side !== drag.side) return;
+      let span = rows.links.occurrence({
+        ...p,
+        cell,
+        path: page.path,
+      })?.columns;
+      if (!span) {
+        // Search also works before links arrive and on unindexed text.
+        const found = wordAt(cell.text, units(cell.text, p.column));
+        if (!found) return;
+        const first = [...cell.text.slice(0, found.index)].length + 1;
+        span = [first, first + [...found.word].length - 1];
+      }
+      selection = {
+        anchor: { ...p, column: span[0] },
+        focus: { ...p, column: span[1] + 1 },
+        whole: false,
+        clicked: true,
+      };
+      shade(rows, lines, selection);
+    },
+    { signal },
+  );
   host.addEventListener(
     "pointerdown",
     (e) => {
       covered = false;
-      if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
-        return;
+      if (e.target === host && e.offsetY >= host.clientHeight) return;
+      if (e.shiftKey && selection?.pendingSide) return;
+      const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
+      if (!beginCodePress(e)) return;
       if (e.metaKey || e.ctrlKey) {
         pinned = false;
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) options.follow("definition");
+        if (at(e.clientX, e.clientY)) {
+          options.follow();
+        }
         return;
       }
-      if (e.shiftKey && selection?.pendingSide) return;
-      const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
       const p = at(e.clientX, e.clientY, anchor?.side, true);
       if (!p) return;
       pinned = false;
       blank = false;
       e.preventDefault();
-      clearPeekSelection();
       focus();
-      // A custom source drag replaces any native selection left in Peek.
       window.getSelection()?.removeAllRanges();
       host.setPointerCapture(e.pointerId);
       active = p.row;
@@ -1208,6 +1310,7 @@ export function renderCode(
     } else if (split) jump(active, direction > 0 ? "head" : "base");
   }
   function commands() {
+    const copyTarget = commandTarget();
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
     function pageBy(direction: number) {
@@ -1282,9 +1385,10 @@ export function renderCode(
       {
         name: "Copy selection",
         key: "Ctrl-c",
-        enabled: !!selection,
+        enabled: !!copyTarget.selection || !!copyTarget.hiddenPeek,
         run: () => {
-          if (selection) copy(rows, selection, options.fail);
+          if (copyTarget.selection)
+            copy(rows, copyTarget.selection, options.fail);
         },
       },
       {
@@ -1309,6 +1413,7 @@ export function renderCode(
   host.addEventListener(
     "copy",
     (e) => {
+      const { selection } = commandTarget();
       if (selection) {
         e.preventDefault();
         copy(rows, selection, options.fail);
@@ -1586,10 +1691,13 @@ export function renderCode(
     focus,
     target,
     selected,
+    commandTarget,
+    selectPeek,
     referenceSelection() {
+      const { selection, peek } = commandTarget();
       // A highlight survives moving the pointer away from it.
       if (selection && highlighted(selection))
-        return { selection, highlighted: true };
+        return { selection, peek, highlighted: true };
       const row = visible(active) ? active : heights.row(host.scrollTop);
       const data = rows.data.get(row);
       const point: Point = {
@@ -1600,6 +1708,7 @@ export function renderCode(
       };
       return {
         selection: { anchor: point, focus: point, whole: true },
+        peek,
         highlighted: false,
       };
     },

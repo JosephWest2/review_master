@@ -175,7 +175,7 @@ async function sourceRangeForCopy(
 ) {
   const peek = document.querySelector<HTMLElement>(".peek");
   if (peek) {
-    const selected = selectedLines(peek, "[data-line] > code");
+    const selected = source?.peek && selectedLines(peek, "[data-line] > code");
     const line = Number(
       peek.querySelector<HTMLElement>("[data-line]:hover")?.dataset.line,
     );
@@ -253,4 +253,18 @@ export async function reference(
     ending: false,
   });
   return `${location}\n${text}`;
+}
+
+// The name around a UTF-16 offset, if the offset touches one. A name is
+// what Whole word treats as one: word characters (as the server's regex
+// \w) and `$`. A caret between characters also touches the name that
+// ends there.
+export function wordAt(text: string, offset: number, caret = false) {
+  const name = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}$]+/gu;
+  for (const match of text.matchAll(name)) {
+    const end = match.index + match[0].length;
+    if (match.index <= offset && (offset < end || (caret && offset === end)))
+      return { word: match[0], index: match.index };
+    if (match.index > offset) return;
+  }
 }

@@ -45,11 +45,9 @@ export function moved(t: Thread) {
 
 // Peek uses a browser selection over syntax spans, separate from the viewer.
 // Read both ends in source columns, excluding the line numbers.
-export function peekAnchor(): Anchor {
-  const selection = document.getSelection();
-  if (!selection || selection.isCollapsed) return null;
+export function peekAnchor(range?: Range): Anchor {
+  if (!range) return null;
   const peek = document.querySelector<HTMLElement>(".peek");
-  const range = selection.getRangeAt(0);
   if (!peek || !range.intersectsNode(peek)) return null;
   const { path, side } = peek.dataset;
   function edge(node: Node, offset: number) {

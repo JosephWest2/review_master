@@ -449,23 +449,6 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
-    for (key, action) in [
-        ("viewer.left_click", "definition"),
-        ("viewer.middle_click", "search"),
-        ("viewer.right_click", "references"),
-    ] {
-        add(
-            key,
-            "string",
-            json!(action),
-            json!(["definition", "references", "search", "none"]),
-            "Action when clicking a name in code.",
-            "mouse button go to definition where used find references search",
-            "global",
-            false,
-            false,
-        );
-    }
     add(
         "viewer.reference_format",
         "string",

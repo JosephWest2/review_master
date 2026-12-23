@@ -47,7 +47,6 @@ import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
-import { loadMouse, mouseKeys } from "./viewer/mouse";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -306,8 +305,6 @@ export function App() {
       event.by.startsWith("browser:")
     )
       return;
-    if (event.changes?.some((c) => mouseKeys.includes(c.key)))
-      loadMouse().catch(fail);
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.some((c) => follow.keys.includes(c.key)))
       follow.limits().catch(fail);
@@ -1201,14 +1198,20 @@ export function App() {
   function openEditor() {
     const v = viewer();
     const position = v?.position();
+    const aim = v?.commandTarget();
+    const excerpt =
+      aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
     const line =
+      excerpt?.line ??
       v?.target()?.cell.line ??
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
-      fail,
-    );
+    request("open_editor", {
+      ...snapshot(),
+      path: excerpt?.path ?? editorPath(),
+      line,
+    }).catch(fail);
   }
   function commands(): Command[] {
     const compareOn = compared();
@@ -1438,7 +1441,6 @@ export function App() {
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     follow.settings().catch(fail);
-    loadMouse().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -1934,11 +1936,7 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={(action) =>
-                    action === "search"
-                      ? search.findName()
-                      : follow.follow(action)
-                  }
+                  follow={() => follow.follow("definition", search.peekWord)}
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                   landed={() => {

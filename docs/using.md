@@ -135,23 +135,18 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Pointing and navigating
 
-- There is no text cursor: the token, line or function under the pointer is the target, and keys
-  act on it. A selection is the target while the pointer is on it. A pointer resting on a list
-  over the code stays inactive until it moves, even when a zoom uncovers code under it.
-- `g` goes to the definition; *Peek definition* opens it below the line and *Where used* lists
-  uses, changed files first. They work in a review and while exploring.
-- Click a name to follow it like `g`. The first click acts immediately, even in a double-click.
-  A missing definition leaves you in place. Drag to select instead.
-- Right-click a name for *Where used* (`w`), even if there are no uses. On a selection or
-  outside a name, the usual menu stays available. Clicking a selection clears it.
-- Middle-click a name to search this file (`f`) without pasting or starting autoscroll.
-  In Peek, click or press `g` to follow a name in the excerpt. Right-click or press `w` for
-  its uses. The list follows the name as you scroll the excerpt. `Esc` closes the list first.
-  Middle-click still searches the file open in the reader. Drag to select and copy as usual.
-- Modifiers keep their usual actions, including Shift to extend a selection and Ctrl or Cmd
-  to follow. Alt-double-click selects a word without following it.
-- Set `viewer.left_click`, `viewer.right_click` or `viewer.middle_click` to `definition`,
-  `references`, `search` or `none`. With left click off, double-click selects a word.
+- Point at a name or click it to select it. The selected name stays marked while you hover
+  over other names to read their documentation. Click another name in the viewer or
+  Peek to move the selection. While the name is out of view, keys use the pointer again.
+  Scroll back to resume using the name. Click outside a name or press Esc to clear the
+  selection. Esc closes open panels first. Drag to select text or double-click a word.
+  Copy with Ctrl or Cmd + C.
+- Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
+  or `f` to search the open file. In Peek you can select a name the same way. The list follows
+  the name as you scroll the excerpt. Right and middle clicks keep their browser actions.
+- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly.
+  Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
+  zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
@@ -176,8 +171,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   fewer if the space runs out. File headings don’t count as uses.
 - `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere.
   `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
-  step through it, `f` finds its name and `w` shows its uses. Over a row, `g` opens that row
-  and `v` shows it in Peek. On the code these keys still act on the name or selection there.
+  step through it. Over a row, `g` opens that row and `v` shows it in Peek, even with a name
+  selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - Click **Parser** or **SCIP** on the status line or press `Shift-i` for *Repository indexes*.

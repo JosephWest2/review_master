@@ -193,7 +193,7 @@ export function feedback(
     if (!v) return;
     const selection = v.selected();
     try {
-      const excerpt = peekAnchor();
+      const excerpt = peekAnchor(v.commandTarget().peek);
       if (excerpt) return create(excerpt, undefined, push);
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
