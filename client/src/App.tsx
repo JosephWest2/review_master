@@ -1220,7 +1220,8 @@ export function App() {
     advance = false,
     range?: ItemRange,
   ) {
-    if (checking) return;
+    // Ranges are ticked in quick succession, and each write names its own.
+    if (checking && !range) return;
     if (
       read &&
       (range ? range.side === "base" : item.target.base_lines?.length) &&
@@ -1232,7 +1233,7 @@ export function App() {
       return;
     }
     const here = place();
-    checking = true;
+    if (!range) checking = true;
     try {
       await checkItem(
         destination(),
@@ -1254,7 +1255,7 @@ export function App() {
       fail(e);
       await refresh().catch(fail);
     } finally {
-      checking = false;
+      if (!range) checking = false;
     }
   }
   async function remove(item: Item) {

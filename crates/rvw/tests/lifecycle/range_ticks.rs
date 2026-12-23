@@ -194,4 +194,31 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     revise();
     assert_eq!(at(4).state(), none);
     assert_eq!(at(2).state(), ticked);
+
+    // An item the reader removes and adds again starts unticked.
+    amend(4, &json!({"id":"other","path":"f"}));
+    home.rvw(&["reading-list", "remove"]);
+    agent.call(
+        "set_reading_list",
+        json!({"repo":repo,"title":"Explore","items":[]}),
+    );
+    for list in [at(4), list] {
+        let mut args = list.at.clone();
+        args["items"] = json!([item]);
+        args["item"] = json!("many");
+        for _ in 0..2 {
+            home.owner("add_items", args.clone());
+            assert_eq!(list.state(), none);
+            let mut tick = args.clone();
+            let items = list.view()["items"].take();
+            let added = items.as_array().unwrap().iter();
+            let added = added.clone().find(|i| i["id"] == "many").unwrap();
+            tick["target"] = added["target"].clone();
+            tick["range"] = json!({"side":"head","index":0});
+            tick["read"] = json!(true);
+            home.owner("check_range", tick);
+            assert_eq!(list.state(), ticked);
+            home.owner("remove_own_item", args.clone());
+        }
+    }
 }
