@@ -18,9 +18,11 @@ export function Overlay(props: {
   class?: string;
 }) {
   let dialog!: HTMLDialogElement;
-  // Focus can fall to the page when a control in the dialog goes away.
+  // The browser turns Escape into a cancel event, after a search field had
+  // the chance to clear itself. The letter has to be handled here, also when
+  // focus fell to the page because a control in the dialog went away.
   function key(e: KeyboardEvent) {
-    if (e.defaultPrevented || !closes(e)) return;
+    if (e.defaultPrevented || e.key === "Escape" || !closes(e)) return;
     e.preventDefault();
     props.close();
   }

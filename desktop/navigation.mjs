@@ -4045,7 +4045,7 @@ async function smallPins(page, review, window) {
 }
 
 // Each occurrence has its own card, cursor, request and attachment.
-export async function closingLetter(page, review) {
+export async function closingLetter(page, review, window) {
   const press = (key) => page.keyboard.press(key);
   const code = page.locator(".code");
   const selected = () =>
@@ -4073,7 +4073,10 @@ export async function closingLetter(page, review) {
   await press("Control+Alt+q");
   assert.equal(await peek.count(), 1);
   assert.equal(await list.count(), 1);
-  await closed(peek);
+  // Holding the letter closes one of them.
+  for (let i = 0; i < 3; i++) await page.keyboard.down("q");
+  await page.keyboard.up("q");
+  await peek.waitFor({ state: "hidden" });
   assert.equal(await list.count(), 1);
   await closed(list);
   assert.equal(await selected(), "twice");
@@ -4088,16 +4091,39 @@ export async function closingLetter(page, review) {
   assert.equal(await field.inputValue(), "q");
   await code.focus();
   await closed(field);
-  for (const [key, window] of [
+  // Some windows start in a text field. The last column moves the focus off it.
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const launcher = page.getByRole("region", { name: "Launcher" });
+  const filters = page.getByRole("group", { name: "File filters" });
+  const picker = page.locator(".picker");
+  const choice = picker.locator(".choices button").first();
+  for (const [key, opened, focus] of [
     ["i", page.getByRole("region", { name: "Review summary" })],
     ["Shift+i", page.getByRole("region", { name: "Repository indexes" })],
     ["t", page.locator(".feedbackMenu")],
-    // Settings starts on a list box, which does not take the letter.
-    ["Control+,", page.getByRole("dialog", { name: "Settings" })],
+    ["Control+,", settings, settings.locator(".cap button")],
+    ["Shift+l", launcher, launcher.getByRole("button", { name: /Back to code/ })],
+    ["Shift+e", filters, filters.getByRole("checkbox")],
+    [page.getByRole("button", { name: "At", exact: true }), picker, choice],
+    [page.getByRole("button", { name: "Compare with", exact: true }), picker, choice],
   ]) {
-    await press(key);
-    await closed(window);
+    await (typeof key === "string" ? press(key) : key.click());
+    await opened.waitFor();
+    await focus?.focus();
+    await closed(opened);
+    await code.focus();
   }
+  await page.mouse.click(...(await point(page, "obj.pick", "pick")));
+  await press("g");
+  await closed(page.locator(".definitionPanel"));
+  const size = await window.evaluate((w) => w.getContentSize());
+  await window.evaluate((w) => w.setContentSize(700, 700));
+  await page.waitForFunction(() => innerWidth === 700);
+  const side = page.locator("aside");
+  if (!(await side.isVisible())) await press("[");
+  await closed(side);
+  await window.evaluate((w, size) => w.setContentSize(...size), size);
+  await page.waitForFunction((width) => innerWidth === width, size[0]);
   await press("Control+p");
   const finder = page.getByLabel("Find a file", { exact: true }).locator("input");
   await finder.waitFor();
@@ -4111,10 +4137,16 @@ export async function closingLetter(page, review) {
   await press("q");
   // The dialog returns focus to the draft, which must not get the letter.
   await press("Control+Shift+p");
+  // Escape first clears the search, as the browser does it.
+  await press("q");
+  await press("Escape");
+  assert.equal(await palette.getByRole("searchbox").inputValue(), "");
   const close = palette.locator(".cap button");
   await palette.getByRole("button", { name: /^Keep draft and close\s*Escape \/ q$/ }).waitFor();
   await close.focus();
-  await closed(palette);
+  for (let i = 0; i < 3; i++) await page.keyboard.down("q");
+  await page.keyboard.up("q");
+  await palette.waitFor({ state: "hidden" });
   assert.equal(await text.inputValue(), "q");
   await comment.getByRole("button", { name: "Close", exact: true }).focus();
   await closed(comment);

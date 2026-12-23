@@ -31,6 +31,17 @@ export const closes = (e: KeyboardEvent) =>
           e.target.isContentEditable)
       )));
 
+// Holding the letter closes one thing. Its repeats would otherwise close the
+// next, or be typed in the field that gets the focus back.
+let holding = false;
+export function closeOnce(e: KeyboardEvent) {
+  if (!e.repeat) holding = e.key !== "Escape" && closes(e);
+  else if (holding && e.key.toLowerCase() === letter) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}
+
 export function dispatch(commands: Command[], event: KeyboardEvent) {
   if (
     event.defaultPrevented ||

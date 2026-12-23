@@ -661,7 +661,7 @@ async function installed(t, phase) {
   phase("desktop Peek names");
   await peekNames(page, code.review);
   phase("desktop closing letter");
-  await closingLetter(page, code.review);
+  await closingLetter(page, code.review, window);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
   assert.deepEqual(await page.pageErrors(), []);

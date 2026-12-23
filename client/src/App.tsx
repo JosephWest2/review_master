@@ -29,7 +29,7 @@ import {
   type View,
 } from "./api";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
-import { type Command, closes, dispatch } from "./commands";
+import { type Command, closeOnce, closes, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import {
   Divider,
@@ -1447,6 +1447,7 @@ export function App() {
     follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
+    window.addEventListener("keydown", closeOnce, true);
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
@@ -1475,6 +1476,7 @@ export function App() {
       narrow.removeEventListener("change", resize);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", resize, true);
+      window.removeEventListener("keydown", closeOnce, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
       window.removeEventListener("focus", seenLauncher);
