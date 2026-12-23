@@ -1198,14 +1198,20 @@ export function App() {
   function openEditor() {
     const v = viewer();
     const position = v?.position();
+    const aim = v?.commandTarget();
+    const excerpt =
+      aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
     const line =
+      excerpt?.line ??
       v?.target()?.cell.line ??
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
-      fail,
-    );
+    request("open_editor", {
+      ...snapshot(),
+      path: excerpt?.path ?? editorPath(),
+      line,
+    }).catch(fail);
   }
   function commands(): Command[] {
     const compareOn = compared();
@@ -1930,7 +1936,7 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={() => follow.follow()}
+                  follow={() => follow.follow("definition", search.peekWord)}
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                   landed={() => {

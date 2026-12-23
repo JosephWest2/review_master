@@ -407,14 +407,12 @@ export function searchTools(
   onCleanup(() => removeEventListener("pointermove", track));
   // Peek shows a plain excerpt. Read the name under the pointer there, and
   // its place when Peek shows the open file.
-  function peekWord(selected = true) {
-    const text = getSelection();
+  function peekWord(target = viewer()?.commandTarget()) {
+    if (target?.row || target?.selection?.clicked) return;
     const picked =
-      selected &&
-      text &&
-      !text.isCollapsed &&
-      text.anchorNode?.parentElement?.closest(".peek .excerpt code") &&
-      text.getRangeAt(0);
+      target?.peek?.startContainer.parentElement?.closest(
+        ".peek .excerpt code",
+      ) && target.peek;
     const caret = picked
       ? { offsetNode: picked.startContainer, offset: picked.startOffset }
       : pointer &&
@@ -478,11 +476,8 @@ export function searchTools(
     const text = getSelection();
     if (!text?.isCollapsed) return;
     pointer = [e.clientX, e.clientY];
-    const hit = peekWord(false);
-    if (hit) {
-      text.removeAllRanges();
-      text.addRange(hit.rangeOfName);
-    }
+    const hit = peekWord({});
+    if (hit) viewer()?.selectPeek(hit.rangeOfName);
   }
   document.addEventListener("click", selectName);
   onCleanup(() => document.removeEventListener("click", selectName));
@@ -502,8 +497,9 @@ export function searchTools(
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
-    const peeked = peekWord();
-    const pin = locations.command()?.list();
+    const aim = viewer()?.commandTarget();
+    const peeked = peekWord(aim);
+    const pin = aim?.clicked ? undefined : locations.command()?.list();
     let name = peeked?.word ?? pin?.usage ?? pin?.definition;
     let at: typeof current = peeked?.at;
     let picked = !!name;

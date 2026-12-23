@@ -9,6 +9,7 @@ import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import {
+  type CommandTarget,
   type Point,
   type Selection,
   type Source,
@@ -388,14 +389,64 @@ export function renderCode(
     const { first, end } = selectionBounds(selection);
     if (row >= first.row && row <= end) return selection;
   }
+  // Native Peek selections and painted viewer selections share one priority
+  // order. Only a click is suspended while its text is outside the viewport.
+  let peekClick: Range | undefined;
+  function selectPeek(range: Range) {
+    selection = undefined;
+    shade(rows, lines);
+    const text = getSelection();
+    text?.removeAllRanges();
+    text?.addRange(range);
+    peekClick = range;
+  }
+  function onScreen(pane: HTMLElement, range: Range) {
+    const box = pane.getBoundingClientRect();
+    const ink = visibleInk(pane, range);
+    return (
+      ink.width > 0 &&
+      ink.bottom > Math.max(0, box.top) &&
+      ink.top < Math.min(innerHeight, box.top + pane.clientHeight)
+    );
+  }
+  function commandTarget(rows = false): CommandTarget {
+    if (rows) {
+      const row =
+        document.querySelector<HTMLElement>(
+          ".navigationResults [data-index]:hover",
+        ) ??
+        document.activeElement?.closest<HTMLElement>(
+          ".navigationResults [data-index]",
+        );
+      if (row) return { row };
+    }
+    const text = getSelection();
+    const range = text && !text.isCollapsed ? text.getRangeAt(0) : undefined;
+    const pane =
+      range?.startContainer.parentElement?.closest<HTMLElement>(
+        ".peek .excerpt",
+      );
+    if (pane && range && range === peekClick)
+      return onScreen(pane, range)
+        ? { peek: range, clicked: true }
+        : { hiddenPeek: true };
+    if (selection?.clicked) {
+      const ink = CSS.highlights.get("selection")?.values().next().value;
+      if (ink instanceof Range && onScreen(host, ink))
+        return { selection, clicked: true };
+    }
+    return {
+      selection: selection?.clicked ? undefined : selection,
+      peek: range,
+    };
+  }
   function clicked() {
-    const a = selection?.clicked && selection.anchor;
-    if (a && lines.has(a.row) && visible(a.row)) return a;
+    if (selection?.clicked) return commandTarget().selection?.anchor;
   }
   function selected() {
     if (clicked()) return selection;
     if ((pinned || pointer) && lines.has(active) && visible(active)) {
-      const current = selectionAt(active);
+      const current = !selection?.clicked ? selectionAt(active) : undefined;
       if (current?.anchor.side === side) return current;
     }
   }
@@ -1090,8 +1141,6 @@ export function renderCode(
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
         if (at(e.clientX, e.clientY)) {
-          selection = undefined;
-          shade(rows, lines);
           options.follow();
         }
         return;
@@ -1244,6 +1293,7 @@ export function renderCode(
     } else if (split) jump(active, direction > 0 ? "head" : "base");
   }
   function commands() {
+    const copyTarget = commandTarget();
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
     function pageBy(direction: number) {
@@ -1318,9 +1368,10 @@ export function renderCode(
       {
         name: "Copy selection",
         key: "Ctrl-c",
-        enabled: !!selection,
+        enabled: !!copyTarget.selection || !!copyTarget.hiddenPeek,
         run: () => {
-          if (selection) copy(rows, selection, options.fail);
+          if (copyTarget.selection)
+            copy(rows, copyTarget.selection, options.fail);
         },
       },
       {
@@ -1345,6 +1396,7 @@ export function renderCode(
   host.addEventListener(
     "copy",
     (e) => {
+      const { selection } = commandTarget();
       if (selection) {
         e.preventDefault();
         copy(rows, selection, options.fail);
@@ -1622,10 +1674,13 @@ export function renderCode(
     focus,
     target,
     selected,
+    commandTarget,
+    selectPeek,
     referenceSelection() {
+      const { selection, peek } = commandTarget();
       // A highlight survives moving the pointer away from it.
       if (selection && highlighted(selection))
-        return { selection, highlighted: true };
+        return { selection, peek, highlighted: true };
       const row = visible(active) ? active : heights.row(host.scrollTop);
       const data = rows.data.get(row);
       const point: Point = {
@@ -1636,6 +1691,7 @@ export function renderCode(
       };
       return {
         selection: { anchor: point, focus: point, whole: true },
+        peek,
         highlighted: false,
       };
     },

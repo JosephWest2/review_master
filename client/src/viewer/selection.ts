@@ -175,7 +175,7 @@ async function sourceRangeForCopy(
 ) {
   const peek = document.querySelector<HTMLElement>(".peek");
   if (peek) {
-    const selected = selectedLines(peek, "[data-line] > code");
+    const selected = source?.peek && selectedLines(peek, "[data-line] > code");
     const line = Number(
       peek.querySelector<HTMLElement>("[data-line]:hover")?.dataset.line,
     );

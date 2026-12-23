@@ -554,6 +554,67 @@ export async function mouseNames(page) {
   await page.locator(".row.active").filter({ hasText: "function twice" }).waitFor();
 }
 
+// Exercise both kinds of selection with the browser's real copy command.
+export async function clickedNames(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const read = () => page.evaluate(() => navigator.clipboard.readText());
+  const clipboard = async (pattern) => {
+    let text = await read();
+    for (let i = 0; i < 60 && !pattern.test(text); i++) {
+      await frames(page);
+      text = await read();
+    }
+    assert.match(text, pattern);
+    return text;
+  };
+  const copy = async (expected) => {
+    await press("ControlOrMeta+c");
+    await clipboard(expected);
+  };
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  try {
+    for (const key of ["v", "g"]) {
+      await page.goto(review.items[0].url);
+      await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+      await press("v");
+      const line = page.locator(".peek .excerpt code").filter({ hasText: "twice(local)" });
+      const box = await textBox(line, "local");
+      await page.mouse.click((box.left + box.right) / 2, box.y);
+      await copy(/^local$/);
+      assert.equal(await page.evaluate(() => CSS.highlights.get("selection")?.size), 0);
+      await press("w");
+      const row = page.locator(".navigationResults .results button").first();
+      await row.hover();
+      assert.match(await row.textContent(), /math.compute/);
+      await press(key);
+      if (key === "v")
+        await page.locator(".peek .locationHeader").filter({ hasText: "line 5" }).waitFor();
+      else await page.locator(".code .row.active").filter({ hasText: "math.compute" }).waitFor();
+    }
+    await page.goto(review.items[0].url);
+    await page.locator(".code .source").first().waitFor();
+    await press("Control+p");
+    await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
+    await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
+    await page.mouse.click(...(await point(page, "lineTotal(12)", "lineTotal")));
+    await copy(/^lineTotal$/);
+    const code = page.locator(".code");
+    await code.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await frames(page);
+    await point(page, "invoice(order46)", "invoice");
+    await press("l");
+    const reference = await clipboard(/invoice\.ts:47 @/);
+    await press("ControlOrMeta+c");
+    await frames(page);
+    assert.equal(await read(), reference);
+    await code.evaluate((el) => el.scrollTo(0, 0));
+    await frames(page);
+    await copy(/^lineTotal$/);
+  } finally {
+    await page.context().clearPermissions();
+  }
+}
+
 // The box of the nth occurrence of text in an element's text.
 const textBox = (scope, text, nth = 0) =>
   scope.evaluate(

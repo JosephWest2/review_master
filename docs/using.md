@@ -136,9 +136,11 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 ## Pointing and navigating
 
 - Point at a name or click it to select it. The selected name stays marked while you hover
-  over other names to read their documentation. Click another name to move the selection.
-  Click outside a name or press Esc to clear it and use the pointer again. Esc closes open
-  panels first. Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
+  over other names to read their documentation. Click another name in the viewer or
+  Peek to move the selection. While the name is out of view, keys use the pointer again.
+  Scroll back to resume using the name. Click outside a name or press Esc to clear the
+  selection. Esc closes open panels first. Drag to select text or double-click a word.
+  Copy with Ctrl or Cmd + C.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. In Peek you can select a name the same way. The list follows
   the name as you scroll the excerpt. Right and middle clicks keep their browser actions.
@@ -169,8 +171,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   fewer if the space runs out. File headings don’t count as uses.
 - `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere.
   `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
-  step through it, `f` finds its name and `w` shows its uses. Over a row, `g` opens that row
-  and `v` shows it in Peek. On the code these keys still act on the name or selection there.
+  step through it. Over a row, `g` opens that row and `v` shows it in Peek, even with a name
+  selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - Click **Parser** or **SCIP** on the status line or press `Shift-i` for *Repository indexes*.

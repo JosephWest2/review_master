@@ -18,7 +18,12 @@ import {
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
-import { type Source, units, type Viewer } from "./viewer/target";
+import {
+  type CommandTarget,
+  type Source,
+  units,
+  type Viewer,
+} from "./viewer/target";
 import "./follow.css";
 
 // Parser references carry a position. Reuse text already in this viewer
@@ -77,6 +82,7 @@ interface Peek {
   // A base cell of an unchanged line carries its head line for Find.
   cells: (Cell & { head?: number })[];
 }
+type PeekWord = (target?: CommandTarget) => { source: Source } | undefined;
 type Action = "definition" | "peek" | "references";
 
 export function followCode(
@@ -214,14 +220,7 @@ export function followCode(
   }
 
   // A row under the pointer, or focused, is the place g and v act on.
-  function chosenRow() {
-    const row =
-      document.querySelector<HTMLElement>(
-        ".navigationResults [data-index]:hover",
-      ) ??
-      document.activeElement?.closest<HTMLElement>(
-        ".navigationResults [data-index]",
-      );
+  function chosenRow(row?: HTMLElement) {
     const pin = lists.command();
     if (!row || !pin?.panel?.contains(row)) return;
     const list = pin.list();
@@ -233,12 +232,11 @@ export function followCode(
 
   async function follow(
     action: Action = "definition",
-    excerpt?: Source,
+    pointed?: PeekWord,
     prior?: Omit<LocationList, "locations">,
   ): Promise<boolean | undefined> {
-    if (!excerpt && document.querySelector(".peek .excerpt:hover")) return;
-    const chosen =
-      !excerpt && action !== "references" ? chosenRow() : undefined;
+    const aim = viewer()?.commandTarget(!prior && action !== "references");
+    const chosen = chosenRow(aim?.row);
     if (chosen) {
       const { list, index, found } = chosen;
       if (action === "definition") return chosen.pin.select(index);
@@ -266,10 +264,17 @@ export function followCode(
       }
       return;
     }
+    let excerpt = prior?.source ?? pointed?.(aim)?.source;
+    if (
+      !excerpt &&
+      !aim?.clicked &&
+      document.querySelector(".peek .excerpt:hover")
+    )
+      return;
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
-    const list = excerpt ? undefined : lists.command()?.list();
+    const list = excerpt || aim?.clicked ? undefined : lists.command()?.list();
     if (list?.source?.excerpt) excerpt = list.source;
     else if (list?.source) {
       const { side, line, columns } = list.source;
@@ -421,7 +426,7 @@ export function followCode(
       const confirm =
         attachment && "badge" in answer && answer.badge.startsWith("scip")
           ? () =>
-              follow(uses ? "references" : "definition", description.source, {
+              follow(uses ? "references" : "definition", undefined, {
                 ...description,
                 attachment,
               })
@@ -582,26 +587,24 @@ export function followCode(
     }
   }
 
-  const commands = (
-    pointed: () => { source: Source } | undefined,
-  ): Command[] => [
+  const commands = (pointed: PeekWord): Command[] => [
     {
       name: "Go to definition",
       key: "g",
       enabled: !!viewer(),
-      run: () => follow("definition", pointed()?.source),
+      run: () => follow("definition", pointed),
     },
     {
       name: "Peek definition",
       key: "v",
       enabled: !!viewer(),
-      run: () => follow("peek", pointed()?.source),
+      run: () => follow("peek", pointed),
     },
     {
       name: "Where used",
       key: "w",
       enabled: !!viewer(),
-      run: () => follow("references", pointed()?.source),
+      run: () => follow("references", pointed),
     },
     {
       name: "Close definition",
