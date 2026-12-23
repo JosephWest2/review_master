@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { mac } from "./installation.mjs";
-import { point } from "./navigation.mjs";
+import { frames, point } from "./navigation.mjs";
 
 // A person's own stylesheet, edited in the settings window and in its file.
 // `openPlain` opens the launcher or a review with `rvw open --without-stylesheet`.
@@ -36,7 +36,8 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
   put(".review-master/style.css", theirs);
   for (let i = 0; i < 2500; i++) put(`${i}`, "");
   const lines = Array.from({ length: 5000 }, (_, i) => `const pear${i} = weigh(${i});`);
-  const code = (weigh) => put("pears.js", `${weigh}\n${lines.join("\n")}\n`);
+  const code = (weigh) =>
+    put("pears.js", `${weigh}\n${lines.join("\n")}\n// ${"long ".repeat(30)}\n`);
   code("function weigh(n) { return -n; }");
   put("steps.md", "# Steps\n\n```mermaid\nflowchart LR\nPick --> Weigh\n```\n");
   git("init", "-q", "-b", "main");
@@ -164,12 +165,14 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     // line under the pointer is the one that is copied and commented on.
     write(`:has(.code), .code { scale: 0.5; }
       .code .block, .code .row { transform: translateY(4lh) !important; }
-      .code { padding-top: 80px; }
+      .code { padding-top: 80px; pointer-events: none; }
+      @layer app { #source .row { margin-top: 60px !important; } }
       .code .row { margin-top: 45px; top: 45px !important; height: 3lh !important;
-        overflow: visible !important; pointer-events: none; }
+        overflow: visible !important; }
       .code .row::after { content: ""; position: absolute; inset: 0 0 -4lh; }
       .code.split [data-side="base"] { order: 1; }
-      .code .t-keyword { letter-spacing: 20px; }`);
+      .code .t-keyword { letter-spacing: 20px; }
+      .code .t-comment { letter-spacing: 3px; }`);
     const spaced = () => drawn(".code .t-keyword", "letter-spacing", "20px");
     await open();
     await pane.locator(".source").first().waitFor();
@@ -213,6 +216,18 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await page.locator(".code.split").waitFor();
     await point(page, `${name} `, name);
     if (unified) await page.keyboard.press("s");
+    // The end of a long line is in reach.
+    await pane.evaluate((code) => code.scrollTo(0, code.scrollHeight));
+    const long = pane.locator("[data-side=head] .source").filter({ hasText: "long long" });
+    await long.waitFor();
+    await frames(page);
+    const hidden = await long.evaluate((line) => {
+      const { right } = line.getBoundingClientRect();
+      const wheel = { deltaX: 9999, clientX: right - 1, bubbles: true, cancelable: true };
+      line.dispatchEvent(new WheelEvent("wheel", wheel));
+      return line.querySelector(".ink").getBoundingClientRect().right - right;
+    });
+    assert.ok(hidden <= 0, `${hidden} px of the longest line are out of reach`);
 
     // Edited in the settings window, with the notice and Undo of a setting.
     const dialog = area("settings");

@@ -29,7 +29,7 @@ function diagramPage() {
 }
 
 // Everything of the app's goes into a layer, so that any rule in a person's own
-// stylesheet, which is in none, wins over it.
+// stylesheet, which is in none, wins over it. See lines.css for its own.
 const appLayer: Postcss = {
   postcssPlugin: "app-layer",
   OnceExit(root, { AtRule }) {
@@ -38,7 +38,8 @@ const appLayer: Postcss = {
         node.type !== "atrule" ||
         !["charset", "import", "font-face", "property"].includes(node.name),
     );
-    const layer = new AtRule({ name: "layer", params: "app" });
+    const params = root.source?.input.file?.endsWith("/lines.css") ? "" : "app";
+    const layer = new AtRule({ name: "layer", params });
     root.append(layer);
     layer.append(rules);
   },

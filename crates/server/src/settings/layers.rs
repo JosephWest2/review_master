@@ -13,7 +13,7 @@ pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
 #[derive(Default, Clone, PartialEq)]
 pub struct User(pub BTreeMap<String, Values>);
 
-fn read(path: &Path) -> Result<String> {
+pub(super) fn read(path: &Path) -> Result<String> {
     let mut content = String::new();
     let file = fs::File::options()
         .read(true)

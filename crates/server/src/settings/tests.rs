@@ -2212,6 +2212,20 @@ async fn a_batch_with_the_stylesheet_applies_whole_or_not_at_all() {
         }
     }
 
+    // Undoing the first step leaves a file that is no longer the one it wrote.
+    let config_file = layers::CONFIG_FILE;
+    let undo = || edit::put_back(dir.path(), config_file, None, "ours".into());
+    fs::write(&config, "theirs").unwrap();
+    assert!(undo().is_err());
+    assert_eq!(read()[0].as_deref(), Some("theirs"));
+    let elsewhere = dir.path().join("elsewhere.toml");
+    fs::rename(&config, &elsewhere).unwrap();
+    fs::write(&elsewhere, "ours").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
+    assert!(undo().is_err());
+    assert_eq!(read()[0].as_deref(), Some("ours"));
+    fs::remove_file(&config).unwrap();
+
     // A refused key, and a file that changes while the keyring is asked.
     m.reload().await.unwrap();
     set(json!([{"key":STYLESHEET,"value":"a{}"},

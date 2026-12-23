@@ -1,10 +1,10 @@
+import "./lines.css";
 import { render } from "solid-js/web";
 import { App } from "./App";
 import "./autoscroll";
 import { lastLook, lastStylesheet, lastText } from "./look";
 import "./themes.css";
 import "./style.css";
-import "./lines.css";
 import "./settings.css";
 import "./preview.css";
 import "./parts.css";

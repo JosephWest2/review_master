@@ -1,8 +1,10 @@
 /* biome-ignore-all lint/complexity/noImportantStyles: a stylesheet of the
    person's own must not win here. */
-/* The viewer counts where each line of code is instead of looking. In the
-   app's layer `!important` wins over every rule outside it, so a line stays
-   where it is counted. render.ts sets the top and height of each line. */
+/* The viewer counts where each line of code is instead of looking. The first
+   layer's `!important` wins over every other rule, so a line stays where it is
+   counted. The build puts this file in that layer and gives it no name, as a
+   stylesheet can add to a layer that has one. render.ts sets the top and height
+   of each line. */
 :is(
   html,
   body,
@@ -24,6 +26,7 @@
   offset: none !important;
   zoom: 1 !important;
   transition: none !important;
+  pointer-events: auto !important;
 }
 #source {
   display: block !important;
@@ -58,4 +61,14 @@
 /* The heights of wrapped lines are measured once. */
 .block * {
   transition: none !important;
+}
+/* Decoration over a line does not hide its text from the pointer. */
+:where(#source, .block, .block *)::before,
+:where(#source, .block, .block *)::after {
+  pointer-events: none !important;
+}
+.block .removed.before::before,
+.block .removed.after::after,
+.block .marker::after {
+  pointer-events: auto !important;
 }

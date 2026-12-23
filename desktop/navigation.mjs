@@ -2687,7 +2687,7 @@ export async function visibleDestinations(page, review, phase, window) {
   }
 }
 
-const frames = (page) =>
+export const frames = (page) =>
   page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 // A list opened from a name sits beside it with one arrow at the name,

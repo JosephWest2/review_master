@@ -414,10 +414,19 @@ impl Staged {
     }
 }
 
-fn put_back(dir: &Path, name: &'static str, base: Option<String>, text: String) -> Result<()> {
+pub(super) fn put_back(
+    dir: &Path,
+    name: &'static str,
+    base: Option<String>,
+    text: String,
+) -> Result<()> {
     match base {
         Some(base) => Replacement::new(dir, name, Some(text), base)?.publish(dir),
-        None => Ok(fs::remove_file(layers::target(dir, name)?)?),
+        // Follows no link, so what goes is the file that was written here.
+        None if layers::read(&dir.join(name)).is_ok_and(|now| now == text) => {
+            Ok(fs::remove_file(dir.join(name))?)
+        }
+        None => Err(conflict(name)),
     }
 }
 
