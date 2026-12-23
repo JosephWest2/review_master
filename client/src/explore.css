@@ -281,14 +281,16 @@ button.none:where(.selector) {
   bottom: auto;
   z-index: 4;
 }
-/* Keep scrolling code and a following list on separate paint layers. */
-.popover.usagePanel {
-  contain: layout;
-  will-change: transform;
+/* At its name a list is part of the scrolled code, without its text style. */
+.locations.attached {
+  position: absolute;
+  font: 1rem / 1.45 var(--sans);
+  white-space: normal;
+  user-select: auto;
 }
-:where(.popover.usagePanel) > .usageDeclaration,
-.popover .usageResults > div {
-  will-change: transform;
+.attached,
+.attached .results {
+  overscroll-behavior: auto;
 }
 .popover .results {
   min-height: 0;

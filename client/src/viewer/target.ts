@@ -59,6 +59,10 @@ export interface Viewer {
   destination(): Source | undefined;
   // Where that name is now, also above or below the visible rows.
   nameRect(source: Source): DOMRect | undefined;
+  // Where its line is in the scrolled content, and its text while painted.
+  lineAt(
+    source: Source,
+  ): { top: number; bottom: number; text?: HTMLElement | null } | undefined;
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;

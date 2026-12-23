@@ -3,6 +3,7 @@ import type { Comparison, Target } from "./api";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
 import type { Preview, Source } from "./viewer/target";
+import type { Pinned } from "./viewer/usage";
 
 export interface Location {
   skipped?: boolean;
@@ -45,6 +46,7 @@ function single(
   const [list, update] = createSignal<LocationList>();
   const [cursor, setCursor] = createSignal(-1);
   let preview: Preview | undefined;
+  const pinned: Pinned = {};
   function takePreview() {
     const current = preview;
     preview = undefined;
@@ -65,6 +67,7 @@ function single(
     if (current.confirm && !(await current.confirm())) return;
     current.pending?.abort();
     setCursor(i);
+    pinned.wants = "row";
     visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
@@ -77,6 +80,7 @@ function single(
   }
   return {
     panel: undefined as HTMLElement | undefined,
+    pinned,
     list,
     update,
     index,
@@ -85,6 +89,7 @@ function single(
     select,
     load(next?: LocationList, card?: Preview) {
       preview = card;
+      pinned.wants = "list";
       setCursor(-1);
       update(next);
     },

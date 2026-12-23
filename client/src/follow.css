@@ -245,15 +245,23 @@
   flex-direction: column;
 }
 .excerpt {
+  position: relative;
   overflow: auto;
   white-space: pre;
   tab-size: 4;
   padding-block: 0.5rem;
 }
-.excerpt div:first-child {
+/* A short excerpt makes room for a list open at one of its names. */
+.peek:has(.locations) {
+  max-height: max(34vh, 16rem);
+}
+.excerpt:has(.locations) {
+  min-height: 13rem;
+}
+.excerpt > [data-line]:first-child {
   background: var(--highlight);
 }
-.excerpt div > span {
+.excerpt > [data-line] > span {
   display: inline-block;
   text-align: right;
   min-width: 5rem;

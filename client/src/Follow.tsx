@@ -261,6 +261,8 @@ export function followCode(
           controller.signal,
           list.confirm,
         );
+        // Peek takes its room from the code and can push the name out.
+        chosen.pin.pinned.wants = "row";
       } catch (e) {
         if (!controller.signal.aborted) fail(e);
       } finally {
@@ -272,6 +274,7 @@ export function followCode(
     if (
       !excerpt &&
       !aim?.clicked &&
+      !lists.pointed() &&
       document.querySelector(".peek .excerpt:hover")
     )
       return;
