@@ -284,7 +284,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
   agent to listen on the repository when exploring or on this review when reviewing.
-  If none is listening, the next listener can still see the push.
+  With **Push** on, the box says whether an agent is listening: one whose wait would receive
+  this push, or whose last wait ended in the past 15 seconds. If none is, the next listener gets it.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
 - **Feedback** (`t`) lists the discussions in this review or repository, oldest first.

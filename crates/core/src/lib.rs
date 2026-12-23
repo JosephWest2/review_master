@@ -8,6 +8,8 @@ pub use browsers::*;
 mod effects;
 mod kind;
 mod legacy;
+mod listeners;
+pub use listeners::*;
 mod lists;
 mod model;
 mod owner;
@@ -411,6 +413,7 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
 pub struct Store {
     jobs: Arc<mpsc::Sender<Job>>,
     changed: watch::Receiver<u64>,
+    listeners: Arc<Listeners>,
 }
 
 struct Db {
@@ -528,7 +531,12 @@ impl Store {
                 db.serve(rx);
             })?;
         let restored = start.await.map_err(|_| Error::Stopped)??;
-        Ok((Self { jobs, changed }, restored))
+        let store = Self {
+            jobs,
+            changed,
+            listeners: Default::default(),
+        };
+        Ok((store, restored))
     }
 
     async fn dispatch<T: Send + 'static>(

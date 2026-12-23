@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
@@ -54,24 +54,30 @@ export function fixture(root, env, rvw) {
   }
   commit("base", removed);
   const paths = commit("head", "new value");
-  const agent = (op, body) =>
+  const agent = (op, body, session = "author") =>
     JSON.parse(
       execFileSync(rvw, [op, "--json", "--input", "-"], {
         ...cwd,
-        env: { ...env, RVW_SESSION: "author" },
+        env: { ...env, RVW_SESSION: session },
         input: JSON.stringify(body),
       }),
     );
-  const review = agent("submit", {
-    repo,
-    head: "HEAD",
-    base: "HEAD~1",
-    title: "Read labels",
-    summary: "Check the new label.",
-    mode: "non_blocking",
-    items: [path, ...paths].map((path) => ({ path })),
-  });
-  return { agent, review, path, common, removed };
+  const review = agent(
+    "submit",
+    {
+      repo,
+      head: "HEAD",
+      base: "HEAD~1",
+      title: "Read labels",
+      summary: "Check the new label.",
+      mode: "non_blocking",
+      items: [path, ...paths].map((path) => ({ path })),
+    },
+    "labels",
+  );
+  const wait = { ...cwd, env: { ...env, RVW_SESSION: "listener" } };
+  const listens = (page, ...watches) => listeningLine(page, rvw, wait, ...watches);
+  return { agent, review, path, common, removed, listens };
 }
 
 export async function desktopComment(page) {
@@ -118,7 +124,54 @@ export async function desktopComment(page) {
   await close();
 }
 
-export async function browserComments(page, { agent, review, path, common, removed }) {
+// With a push editor open, the line follows a wait that starts and one that stops.
+export async function listeningLine(page, rvw, options, deaf, ...watches) {
+  const box = page.locator(".blurb");
+  const yes = box.getByText("An agent is listening.");
+  const no = box.getByText("No agent is listening. The next one will get this.");
+  await no.waitFor();
+  // Narrow enough for the longer line to wrap.
+  const width = (value) =>
+    box.evaluate((el, w) => {
+      el.style.width = w;
+      return new Promise(requestAnimationFrame);
+    }, value);
+  await width("14rem");
+  const size = await box.boundingBox();
+  const start = (watch) =>
+    spawn(rvw, ["wait", "--until", "push", ...watch], { ...options, stdio: "ignore" });
+  // The window hears of waits on something else and still says no.
+  const told = page.waitForResponse(
+    async (r) =>
+      r.url().endsWith("/owner/events") && (await r.json()).listening.length === deaf.length,
+  );
+  const others = deaf.map(start);
+  try {
+    await told;
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await no.isVisible());
+  } finally {
+    for (const other of others) other.kill();
+  }
+  for (const watch of watches) {
+    const wait = start(watch);
+    try {
+      await yes.waitFor();
+      assert.equal(await no.isVisible(), false);
+      assert.deepEqual(await box.boundingBox(), size);
+    } finally {
+      wait.kill();
+    }
+    await no.waitFor();
+    assert.equal(await yes.isVisible(), false);
+  }
+  await width("");
+  await box.getByRole("checkbox", { name: "Push" }).uncheck();
+  assert.equal(await box.locator(".listening").count(), 0);
+  await box.getByRole("checkbox", { name: "Push" }).check();
+}
+
+export async function browserComments(page, { agent, review, path, common, removed, listens }) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(review.items[0].url);
@@ -381,6 +434,10 @@ export async function browserComments(page, { agent, review, path, common, remov
   await push.uncheck();
   await page.getByRole("button", { name: /^Hold / }).waitFor();
   await push.check();
+  const other = agent("submit", { repo: ".", head: "HEAD", mode: "non_blocking" });
+  const deaf = [[other.review_id], ["--watch-session", "nobody"], ["--repo", "."]];
+  await listens(page, deaf, [review.review_id], ["--watch-session", "labels"]);
+  agent("withdraw", { review_id: other.review_id });
   await field.press("Control+Enter");
   await page.getByText("You · Push").waitFor();
   const { events: pushes } = agent("wait", { reviews: [review.review_id], until: "push" });

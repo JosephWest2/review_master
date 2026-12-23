@@ -332,7 +332,10 @@ impl Api {
         let windows = &self.viewer.actions;
         let mut wake = windows.wake.subscribe();
         let mut indexes = self.viewer.indexes.subscribe();
+        let mut listeners = self.store.listening_changes();
         let ready = windows.pending(id, browser).is_some()
+            || v.get("listening")
+                .is_some_and(|l| *l != json!(self.store.listening()))
             || v["annotations"] != *wake.borrow()
             || v.get("indexes").is_some_and(|n| n != indexes.borrow().0);
         let mut data = if ready {
@@ -343,6 +346,7 @@ impl Api {
             tokio::select! {
                 data=self.store.owner_events(version,after,hold.min(Duration::from_secs(2)))=>data?,
                 _=wake.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
+                _=listeners.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
                 _=indexes.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
             }
         };
@@ -359,6 +363,7 @@ impl Api {
             data["index_repo"] = json!(current.1);
         }
         data["show"] = json!(windows.pending(id, browser));
+        data["listening"] = json!(self.store.listening());
         Ok(data)
     }
 }
@@ -405,6 +410,45 @@ mod tests {
                 .publish(selected, false, Some(json!({})), shot, json!({}))
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn an_agent_starting_to_listen_ends_a_held_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let first = api.viewer_events(1, json!({"view":"vw_1"})).await.unwrap();
+        assert_eq!(first["listening"], json!([]));
+        let poll = |heard: Value| {
+            let mut input = json!({"view":"vw_1","version":first["version"],"after":first["after"],
+                "annotations":first["annotations"],"indexes":first["indexes"],"listening":heard});
+            if input["listening"].is_null() {
+                input.as_object_mut().unwrap().remove("listening");
+            }
+            // An unchanged poll is held for two seconds.
+            tokio::time::timeout(Duration::from_secs(1), api.viewer_events(1, input))
+        };
+        let wait = async {
+            tokio::task::yield_now().await;
+            let watch = rvw_core::Watch::Scope("/repo".into());
+            let hold = Duration::from_secs(30);
+            api.store
+                .wait("s".into(), watch, None, rvw_core::Until::Push, hold)
+                .await
+        };
+        tokio::pin!(wait);
+        let heard = json!([["repo", "/repo"]]);
+        let held = tokio::select! {
+            biased;
+            data = poll(json!([])) => data.expect("woken").unwrap(),
+            _ = &mut wait => panic!("wait ended"),
+        };
+        assert_eq!(held["listening"], heard);
+        // A change between two polls answers the next one at once.
+        let next = poll(json!([])).await.expect("stale").unwrap();
+        assert_eq!(next["listening"], heard);
+        // So is a page from before an update, which does not send the field.
+        let (same, old) = tokio::join!(poll(heard), poll(Value::Null));
+        assert!(same.is_err() && old.is_err(), "nothing changed");
     }
 
     #[tokio::test(start_paused = true)]
