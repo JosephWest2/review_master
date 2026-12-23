@@ -4529,6 +4529,9 @@ export async function peekNames(page, review) {
   await aimed("order.deduct", "deduct");
   await press("Escape");
   await panel.waitFor({ state: "hidden" });
+  // Showing the last list whole may have scrolled this line out of view.
+  await peek.locator(".excerpt").evaluate((el) => el.scrollTo(0, 0));
+  await frames(page);
   await page.mouse.click(...center(await word(line, "subtotal")));
   await press("w");
   await aimed(line, "subtotal");
