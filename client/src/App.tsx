@@ -475,7 +475,10 @@ export function App() {
       refresh().catch(fail);
     }
   }
-  const closePanel = () => setPanel(undefined);
+  function closePanel() {
+    document.querySelector<HTMLElement>(".reviewSettings :focus")?.blur();
+    setPanel(undefined);
+  }
   function modal(name: Panel) {
     setSummary(false);
     setPanel(name);

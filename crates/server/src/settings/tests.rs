@@ -290,7 +290,10 @@ async fn write_only_replacement_undo_and_address_binding() {
     // Bulk resets are built from the public rows, including after a save.
     call(
         Action::Change,
-        json!({"changes":[{"key":"assistant.model","value":"small"}]}),
+        json!({"changes":[
+            {"key":"assistant.provider","value":"local"},
+            {"key":"assistant.model","value":"small"}
+        ]}),
     )
     .await
     .unwrap();
@@ -305,6 +308,7 @@ async fn write_only_replacement_undo_and_address_binding() {
     call(Action::Change, json!({"changes":batch}))
         .await
         .unwrap();
+    assert_eq!(manager.snapshot().text("assistant.provider"), "local");
     call(Action::Undo, json!({})).await.unwrap();
     assert!(vault.credential.lock().unwrap().is_some());
     call(Action::Unset, json!({"setting":ADDRESS}))

@@ -777,16 +777,18 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
+    const CONNECTION: Placement<'static> =
+        SeparateReset("Keeps the assistant connection and provider key.");
     for (key, description, placement) in [
         (
             "assistant.provider",
             "Assistant provider. Empty keeps the assistant off.",
-            Auto,
+            CONNECTION,
         ),
         (
             ADDRESS,
             "Provider address. Changing or resetting this address removes the provider key, even if you undo.",
-            SeparateReset("Keeps the assistant connection and provider key."),
+            CONNECTION,
         ),
         ("assistant.model", "Model for the assistant.", Auto),
         ("assistant.fast_model", "Model for short requests.", Auto),

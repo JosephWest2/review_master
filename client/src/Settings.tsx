@@ -91,8 +91,6 @@ export function settingsWindow(Preview: Component) {
   }
 
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
-  const baseFor = (s: Setting) =>
-    edits()[s.key]?.base ?? { revision: s.revision };
   function discard(key: string) {
     const next = { ...edits() };
     delete next[key];
@@ -101,12 +99,16 @@ export function settingsWindow(Preview: Component) {
   // Consecutive edits share their starting revision. Only a successful
   // write from this window advances it, never a refresh from outside.
   let writes = Promise.resolve();
-  function save(changes: Change[], draft?: Draft) {
+  function save(changes: Change[], draft?: Draft, base?: Edit["base"]) {
     const submitted = { ...edits() };
     for (const change of changes) {
       const s = byKey().get(change.key);
       if (!s) return;
-      submitted[s.key] = { base: baseFor(s), pending: change, draft };
+      submitted[s.key] = {
+        base: base ?? { revision: s.revision },
+        pending: change,
+        draft,
+      };
     }
     setEdits(submitted);
     writes = writes.then(async () => {
@@ -186,24 +188,20 @@ export function settingsWindow(Preview: Component) {
   }
 
   function Field(s: Setting) {
-    const edit = createMemo(() => edits()[s.key]);
+    // Only a change replaces a submitted edit. Typing and undoing it
+    // leaves the pending save or its eventual error intact.
+    const [typing, setTyping] = createSignal<Edit>();
+    const edit = createMemo(() => typing() ?? edits()[s.key]);
+    const base = () => edit()?.base ?? { revision: s.revision };
     const value = createMemo(() => {
       const pending = edit()?.pending ?? edit()?.conflict;
       return pending ? (pending.value ?? s.default) : s.value;
     });
     const colors = s.accepted as Colors;
     const change = (value: unknown, draft?: Draft) =>
-      save([{ key: s.key, value }], draft);
+      save([{ key: s.key, value }], draft, base());
     const draft = () => edit()?.draft as string | undefined;
-    const setDraft = (draft: Draft, error?: string) =>
-      setEdits({
-        ...edits(),
-        [s.key]: {
-          base: baseFor(s),
-          draft,
-          error,
-        },
-      });
+    const setDraft = (draft: Draft) => setTyping({ base: base(), draft });
     const description = `hint-${s.key}`;
     const range = s.accepted as { minimum: number; maximum: number };
     const list = () => (edit()?.draft ?? value()) as string[];
@@ -215,7 +213,6 @@ export function settingsWindow(Preview: Component) {
     function retry() {
       const current = edit();
       if (!current?.conflict) return;
-      discard(s.key);
       save([current.conflict], current.draft);
     }
     function commit(field: HTMLInputElement | HTMLTextAreaElement) {
@@ -230,18 +227,14 @@ export function settingsWindow(Preview: Component) {
         if (parsed === null) throw Error("Enter a JSON object.");
         change(parsed, field.value);
       } catch (e) {
-        setDraft(field.value, message(e));
+        setEdits({
+          ...edits(),
+          [s.key]: { base: base(), draft: field.value, error: message(e) },
+        });
       }
     }
     return (
-      <fieldset
-        class="setting"
-        onFocusOut={() => {
-          // Returning to the original input fires no change event on blur.
-          const current = edit();
-          if (current && !current.pending && !current.error) discard(s.key);
-        }}
-      >
+      <fieldset class="setting" onFocusOut={() => setTyping()}>
         <legend>{s.label}</legend>
         <div class="flex">
           <strong aria-hidden="true">{s.label}</strong>

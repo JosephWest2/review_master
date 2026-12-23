@@ -146,6 +146,12 @@ async function generatedSettings(page) {
     await search.fill("EXAMPLE special unfamiliar");
     assert.equal(await dialog.locator(".setting").count(), declarations.length);
     await dialog.getByText(/Rejected 999.*3–9 px/).waitFor();
+    async function reopen() {
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      await page.locator(".top .settingsButton").click();
+      await search.fill("unfamiliar");
+    }
     for (const [i, [kind]] of declarations.entries()) {
       const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
       const control = row.getByLabel(`Example ${i}`, { exact: true });
@@ -162,11 +168,11 @@ async function generatedSettings(page) {
         await input.fill(
           refuse ? refused : kind === "json" ? JSON.stringify(value) : String(value),
         );
-        await page.keyboard.press("Tab");
+        await reopen();
       }
       if (kind === "number") {
         await control.fill("10");
-        await control.press("Tab");
+        await reopen();
         await row.getByRole("alert").waitFor();
         await row.getByRole("button", { name: "Reset" }).click();
       }
@@ -241,6 +247,12 @@ async function outsideEdits(page, env, config) {
   config("set", "assistant.model=outside");
   await dialog.getByText("Modified").waitFor();
   assert.equal(await model.inputValue(), "outside");
+  const revert = async () => {
+    await model.press("End");
+    await model.press("x");
+    await model.press("Backspace");
+    await model.press("Tab");
+  };
   const submit = async (text) => {
     await model.fill(text);
     await model.press("Tab");
@@ -268,12 +280,14 @@ async function outsideEdits(page, env, config) {
       await saved.promise;
       await submit("second");
       await submit("third");
+      await revert();
       if (outside) config("set", "assistant.model=newer");
     } finally {
       release.resolve();
     }
     if (outside) {
       await dialog.getByRole("alert").filter({ hasText: "newer" }).waitFor();
+      await revert();
       assert.equal(await model.inputValue(), "third");
       await dialog.getByRole("button", { name: "Use mine" }).click();
       await dialog.getByRole("alert").waitFor({ state: "detached" });
