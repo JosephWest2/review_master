@@ -86,6 +86,7 @@ export function Respond(props: {
   view: View;
   option?: Choice;
   close: () => void;
+  saved: () => Promise<unknown>;
   sent: (submitted: View) => void;
 }) {
   const [choice, setChoice] = createSignal(props.option);
@@ -119,6 +120,8 @@ export function Respond(props: {
     setBusy(true);
     try {
       const submitted = props.view;
+      // Required reading is judged on the checks the reader sees.
+      await props.saved();
       await request("respond", {
         review_id: submitted.entry.review.id,
         revision: submitted.revision.revision,

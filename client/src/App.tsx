@@ -2301,6 +2301,7 @@ export function App() {
                   view={data() as View}
                   option={choice()}
                   close={closePanel}
+                  saved={() => saving}
                   sent={(submitted) => {
                     if (
                       submitted.entry.review.id !== review()?.id ||

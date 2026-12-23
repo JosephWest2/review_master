@@ -2032,22 +2032,51 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   }
   agent("withdraw", { review_id });
 
+  // A response waits for the checks made before it, so required reading sees them.
+  const policy = (command, value) =>
+    execFileSync(rvw, ["config", command, "--repo", ".", value], { env, cwd: repo });
+  policy("set", "review.require_read=true");
+  try {
+    const one = { ...item, base_lines: [], lines: [...item.lines, [300, 300]] };
+    const input = { repo, base: "HEAD", head: "WORKTREE", mode: "blocking", items: [one] };
+    const required = agent("submit", input);
+    await page.goto(required.url);
+    const saved = Promise.withResolvers();
+    const hold = async (route) => {
+      const response = await route.fetch();
+      await saved.promise;
+      await route.fulfill({ response });
+    };
+    await page.route("**/owner/check_item", hold, { times: 1 });
+    await whole(page).click();
+    await box(page, "1").click();
+    await page.locator(".progress").filter({ hasText: "0/1" }).waitFor();
+    await page.locator(".top .answer").filter({ hasText: "Approve" }).click();
+    await page.getByRole("button", { name: "Record response" }).click();
+    saved.resolve();
+    await page.locator("dialog").getByText("Read all listed items before answering").waitFor();
+    await page.keyboard.press("Escape");
+    agent("withdraw", { review_id: required.review_id });
+  } finally {
+    policy("unset", "review.require_read");
+  }
+
   // A repository's list resumes the same way, whatever its items are called.
   const names = ["constructor", "__proto__"];
   const lines = [...item.lines, [300, 300]];
   const input = { repo, title: "Explore", items: names.map((id) => ({ id, path, lines })) };
-  const list = (command, value) =>
-    execFileSync(rvw, ["reading-list", command, "--input", "-", "--json"], {
+  const list = (value) =>
+    execFileSync(rvw, ["reading-list", "set", "--input", "-", "--json"], {
       env: { ...env, RVW_SESSION: "author" },
       cwd: repo,
       input: JSON.stringify(value),
     });
   const open = async () => {
     await page.goto(new URL("/", url).href);
-    await page.locator(".launcher").getByText("thread-test", { exact: true }).click();
+    await page.locator(".launcher").getByTitle(repo, { exact: true }).click();
     await page.getByRole("button", { name: "Explore thread-test" }).click();
   };
-  list("set", input);
+  list(input);
   await open();
   await row(page, "300").waitFor();
   assert.equal(await page.locator(".items .rangeRow").count(), 3);
@@ -2059,5 +2088,5 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await open();
   await at(page, "Range 2 of 3");
   await page.locator('[data-item="__proto__"].current').waitFor();
-  list("remove", { repo });
+  list({ ...input, items: [] });
 }
