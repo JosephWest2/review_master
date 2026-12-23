@@ -3,7 +3,9 @@
 mod display;
 mod import;
 mod inputs;
+mod packages;
 pub(crate) use inputs::{Built, Inputs, repositories};
+pub(crate) use packages::navigation;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -239,6 +241,7 @@ pub(crate) struct Database {
 struct ReaderState {
     conn: Connection,
     descriptions: String,
+    ambiguous: std::collections::HashSet<usize>,
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -378,6 +381,7 @@ impl Database {
             reader: Mutex::new(ReaderState {
                 conn,
                 descriptions,
+                ambiguous: Default::default(),
                 last: None,
             }),
             paths,
@@ -498,6 +502,10 @@ impl ReaderState {
                 continue;
             }
             overlap = (line, end);
+            // Leave the entire occurrence to the parser, including hover and uses.
+            if self.ambiguous.contains(&site.sym) {
+                continue;
+            }
             if let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(site.sym) {
                 let mut definitions: Vec<_> = definitions
                     .query_map([site.sym], |row| {

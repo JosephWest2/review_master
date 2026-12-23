@@ -204,11 +204,15 @@ impl Subject {
                 let Ok((head, base)) = self.reader.saved(&self.revision) else {
                     return Arc::default();
                 };
+                let indexes = |snapshot, other| {
+                    let all = scip::Database::all(&self.directory, &self.scope, snapshot, other);
+                    scip::navigation(all, &self.reader, snapshot)
+                };
                 Arc::new(Attached {
-                    head: scip::Database::all(&self.directory, &self.scope, &head, base.as_ref()),
-                    base: base.as_ref().map_or_else(Vec::new, |b| {
-                        scip::Database::all(&self.directory, &self.scope, b, Some(&head))
-                    }),
+                    head: indexes(&head, base.as_ref()),
+                    base: base
+                        .as_ref()
+                        .map_or_else(Vec::new, |b| indexes(b, Some(&head))),
                 })
             })
             .clone()

@@ -42,6 +42,16 @@ pub(super) fn package(symbol: &str) -> Option<(&str, &str)> {
     Some((&symbol[..start], &symbol[start..symbol.len() - rest.len()]))
 }
 
+// Manifests identify a package independently of the producer's scheme.
+pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
+    component(&mut symbol)?;
+    let start = symbol;
+    component(&mut symbol)?;
+    component(&mut symbol)?;
+    let name = &start[..start.len() - symbol.len() - 1];
+    Some((name, component(&mut symbol)?))
+}
+
 fn simple(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"_$+-".contains(&b)
 }
