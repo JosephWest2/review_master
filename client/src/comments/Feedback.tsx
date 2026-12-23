@@ -12,6 +12,7 @@ import { type Comparison, request, type View } from "../api";
 import { type Command, closeKeys } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import { interfaceScale, rowsInView } from "../look";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
@@ -444,8 +445,13 @@ export function feedback(
   const [selected, setSelected] = createSignal(0);
   const [start, setStart] = createSignal(0);
   // Seven visible rows and a small margin on either side.
-  const height = 62;
+  const height = () => 62 * interfaceScale();
   let list!: HTMLDivElement;
+  const scroll = rowsInView(
+    () => list,
+    height,
+    (row) => setStart(Math.max(0, row - 2)),
+  );
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
@@ -471,10 +477,10 @@ export function feedback(
     e.preventDefault();
     const i = Math.max(0, Math.min(threads().length - 1, selected() + step));
     setSelected(i);
-    const top = i * height;
+    const top = i * height();
     if (top < list.scrollTop) list.scrollTop = top;
-    else if (top + height > list.scrollTop + list.clientHeight)
-      list.scrollTop = top + height - list.clientHeight;
+    else if (top + height() > list.scrollTop + list.clientHeight)
+      list.scrollTop = top + height() - list.clientHeight;
   }
   const commands = (): Command[] => [
     { name: "Feedback", key: "t", run: toggleMenu },
@@ -575,11 +581,9 @@ export function feedback(
             ref={list}
             aria-activedescendant={threads()[selected()]?.id}
             onKeyDown={listKey}
-            onScroll={() =>
-              setStart(Math.max(0, Math.floor(list.scrollTop / height) - 2))
-            }
+            onScroll={scroll}
           >
-            <div style={{ height: `${threads().length * height}px` }}>
+            <div style={{ height: `${threads().length * height()}px` }}>
               <Index each={threads().slice(start(), start() + 12)}>
                 {(t, i) => {
                   const first = () => t().comments[0];
@@ -599,8 +603,8 @@ export function feedback(
                         answered: answered(),
                       }}
                       style={{
-                        height: `${height}px`,
-                        top: `${(start() + i) * height}px`,
+                        height: `${height()}px`,
+                        top: `${(start() + i) * height()}px`,
                       }}
                       onClick={() => select(t())}
                     >

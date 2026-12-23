@@ -10,23 +10,27 @@ const looks = {
   smallest: { interface_scale: 75, code_scale: 50, line_spacing: 75, tab_width: 1 },
   largest: { interface_scale: 150, code_scale: 300, line_spacing: 200, tab_width: 8 },
   proportional: { code_font: "System", interface_font: "System", code_scale: 130 },
-  missing: { code_font: 'No "such" font', interface_font: "No such font", tab_width: 16 },
+  // An object has the second of these names as well.
+  missing: { code_font: 'No "such" font', interface_font: "constructor", tab_width: 16 },
   around: { interface_scale: 130 },
 };
 
 // Sizes, fonts and hidden parts change while the code is open. Whatever
 // belongs to a place in it stays there, and pointing still finds its text.
 export async function textAndParts(page, { dir, git, agent, cli, copied }) {
+  // The largest code needs this much room for the names pointed at.
+  await page.setViewportSize({ width: 1440, height: 900 });
   mkdirSync(dir);
   const write = (version) => {
     const lines = Array.from({ length: 300 }, (_, i) => `const keep${i} = tally(${i});`);
     lines[0] = "function tally(n, ...rest) { return n; }";
     lines[60] = `\ttally(60);\t// été ${version}`;
     lines[61] = "iiiiii(tally(61));";
+    lines[64] = `x${"\tx;".repeat(24)}`;
     lines[62] = `\tconst long = "${"WIDE MMM ".repeat(60)}${version}"; // comment`;
     writeFileSync(join(dir, "sizes.ts"), `${lines.join("\n")}\n`);
   };
-  for (const name of ["a", "b", "c"]) writeFileSync(join(dir, name), "");
+  for (let i = 100; i < 200; i++) writeFileSync(join(dir, `${i}`), "");
   write("old");
   git("-C", dir, "init", "-q", "-b", "main");
   git("-C", dir, "add", ".");
@@ -84,6 +88,15 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         if (y >= top && y < bottom) return [row.id, (y - top) / line];
       }
     }, y);
+  async function centre(text) {
+    await code.evaluate((el, text) => {
+      const row = [...el.querySelectorAll(".row")].find((row) => row.textContent.includes(text));
+      const { top, bottom } = row.getBoundingClientRect();
+      const pane = el.getBoundingClientRect();
+      el.scrollTop += (top + bottom - pane.top - pane.bottom) / 2;
+    }, text);
+    await frames();
+  }
 
   const problems = [];
   const check = (ok, ...what) => {
@@ -106,12 +119,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     for (const [look, settings] of Object.entries(looks)) {
       const at = [look, split ? "split" : "unified", wrap ? "wrap" : "scroll"];
       // The pointer stays on its row, away from the edges of a low window.
-      await code.evaluate((el) => {
-        const row = [...el.querySelectorAll(".row")].find((row) => row.textContent.includes("été"));
-        const pane = el.getBoundingClientRect();
-        el.scrollTop += row.getBoundingClientRect().top - pane.top - pane.height / 2;
-      });
-      await frames();
+      await centre("été");
       const [, y] = await point(page, "été", "tally");
       const before = await rowAt(y);
       await wear(settings);
@@ -190,12 +198,32 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
             scroll(1e6);
             await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
             const ink = el.querySelector(".ink").getBoundingClientRect().right;
-            const room = right - ink - parseFloat(getComputedStyle(el).paddingRight);
             scroll(-1e6);
-            return [room, parseFloat(getComputedStyle(el).fontSize)];
+            return [right - ink, parseFloat(getComputedStyle(el).fontSize)];
           });
-        check(room[0] > -1 && room[0] < 3 * room[1], ...at, "end", room);
+        // Where letters differ in width, how much is left depends on the font.
+        const most = look === "proportional" ? Infinity : 4 * room[1];
+        check(room[0] >= 0 && room[0] < most, ...at, "end", room);
       }
+      await wear({});
+    }
+    // A wrapped line that needs fewer rows still ends under the pointer.
+    for (const [text, before, after] of [
+      ["WIDE", {}, { code_scale: 60 }],
+      ["x;", { tab_width: 16 }, { tab_width: 1 }],
+    ]) {
+      if (!wrap) break;
+      await wear(before);
+      await centre(text);
+      const { x, y, width, height } = await code
+        .locator("[data-side=head] .source")
+        .filter({ hasText: text })
+        .boundingBox();
+      const end = y + height - 5;
+      await page.mouse.move(x + width / 2, end);
+      const [row] = await rowAt(end);
+      await wear(after);
+      check((await rowAt(end))?.[0] === row, text, "end of a wrapped line", row, await rowAt(end));
       await wear({});
     }
   }
@@ -251,10 +279,69 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     const { original } = threads.find((t) => t.comments[0].body === body);
     assert.deepEqual(original.data.lines, lines, body);
   }
-  const [mark, sign] = await Promise.all(
-    [code.locator(".marker").first(), code.locator(".sign").first()].map((el) => el.boundingBox()),
-  );
-  assert.ok(mark.x + mark.width <= sign.x, JSON.stringify([mark, sign]));
+  // The marks are drawn again whenever a comment arrives.
+  await page.waitForFunction(() => {
+    const mark = document.querySelector(".code .marker")?.getBoundingClientRect();
+    const sign = document.querySelector(".code .sign")?.getBoundingClientRect();
+    return mark?.width && sign?.width && mark.right <= sign.left;
+  });
+
+  // Lists that draw only the rows in view keep them there, one below the other.
+  const files = page.getByRole("button", { name: "Toggle left panel" });
+  if ((await files.getAttribute("aria-pressed")) === "false") await files.click();
+  const tree = page.getByRole("tree", { name: "Files" });
+  const second = (list) =>
+    list.evaluate((el) => {
+      const { left, top } = el.getBoundingClientRect();
+      const { height } = el.querySelector("button").getBoundingClientRect();
+      const row = document.elementFromPoint(left + 60, top + 1.5 * height)?.closest("button");
+      return row && (row.title || row.dataset.path || row.textContent);
+    });
+  for (const [list, open] of [
+    [tree, () => tree.locator("[data-path]").first().waitFor()],
+    [
+      panel.locator(".results"),
+      async () => {
+        await point(page, "été", "tally");
+        await press("w");
+      },
+    ],
+    [
+      page.locator(".locations .results"),
+      async () => {
+        await press("Control+Shift+f");
+        const search = page.getByLabel("Search in all files", { exact: true });
+        await search.fill("tally");
+        await search.press("Enter");
+      },
+    ],
+    [
+      page.locator(".feedbackRows"),
+      async () => {
+        await press("Escape");
+        await press("t");
+      },
+    ],
+  ]) {
+    await wear({ interface_scale: 75 });
+    await open();
+    const rows = list.locator("button");
+    await rows.nth(1).waitFor();
+    await list.evaluate((el) => {
+      el.scrollTop = 1000;
+    });
+    await frames();
+    const before = await second(list);
+    const height = () => rows.first().evaluate((el) => el.getBoundingClientRect().height);
+    const small = await height();
+    await wear({ interface_scale: 150 });
+    assert.ok(before);
+    assert.equal(await second(list), before);
+    assert.ok(await rowsMeet(rows));
+    assert.ok(Math.abs((await height()) - 2 * small) < 1);
+    await press("Escape");
+  }
+  await wear({});
 
   // A repository's own tab width counts in its window only.
   const tabs = () => code.evaluate((el) => getComputedStyle(el).tabSize);
@@ -326,10 +413,18 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   assert.ok(await list.isVisible());
   await wear({ interface_scale: 105 });
   assert.ok(await rowsMeet(list.locator("[data-path]")));
+  await wear({});
+  await tree.evaluate((el) => {
+    el.scrollTop = 1000;
+  });
+  await frames();
+  const kept = await second(tree);
   await wear({ interface_scale: 120 });
   await list.waitFor({ state: "hidden" });
   await wear({});
   await list.waitFor();
+  assert.ok(kept);
+  assert.equal(await second(tree), kept);
 
   // So does the row under the pointer when wider letters wrap the buttons
   // above the code and leave its width as it was.

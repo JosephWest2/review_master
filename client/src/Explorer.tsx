@@ -13,6 +13,7 @@ import { Count } from "./Count";
 import { closes } from "./commands";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
+import { rowsInView } from "./look";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
 import type { FileInfo } from "./viewer/rows";
@@ -187,13 +188,14 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
+  const scrolled = rowsInView(() => tree, size, setStart);
   function scroll(i: number) {
     if (i < 0 || i >= flat().length) return;
     setCursor(i);
     const y = i * size();
     if (y < tree.scrollTop || y + size() > tree.scrollTop + tree.clientHeight)
       tree.scrollTop = Math.max(0, y - tree.clientHeight / 2);
-    setStart(Math.floor(tree.scrollTop / size()));
+    scrolled();
   }
   function toggle(node: Branch) {
     if (node.file) {
@@ -581,7 +583,7 @@ export function Explorer(props: {
         hidden={!expanded()}
         onKeyDown={key}
         aria-activedescendant={`file-${cursor()}`}
-        onScroll={() => setStart(Math.floor(tree.scrollTop / size()))}
+        onScroll={scrolled}
       >
         <div
           style={{

@@ -5,10 +5,10 @@ import { applyLook, applyText } from "./look";
 import { Preview } from "./Preview";
 import { previewed, type Setting, settingsWindow } from "./Settings";
 
-const systemFonts: Record<string, string> = {
-  System: "system-ui",
-  "System monospace": "ui-monospace",
-};
+const systemFonts = new Map([
+  ["System", "system-ui"],
+  ["System monospace", "ui-monospace"],
+]);
 const parts = "viewer.show.";
 
 export function appearance(
@@ -80,7 +80,7 @@ export function appearance(
       if (typeof wrapped === "boolean") wrap(wrapped);
       const font = (key: string) => {
         const name = String(setting(key));
-        return systemFonts[name] ?? JSON.stringify(name);
+        return systemFonts.get(name) ?? JSON.stringify(name);
       };
       const share = (key: string) => String(Number(setting(key)) / 100);
       const text = {

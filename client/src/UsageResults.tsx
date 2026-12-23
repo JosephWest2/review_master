@@ -9,7 +9,7 @@ import {
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
-import { interfaceScale } from "./look";
+import { interfaceScale, rowsInView } from "./look";
 import "./usage-results.css";
 
 // The same as --usage-height in usage-results.css.
@@ -87,9 +87,11 @@ export function UsageResults(props: { locations: Locations }) {
   const visible = createMemo(() =>
     Array.from(new Set(rows().slots.slice(first(), end()))),
   );
-  function scroll() {
-    setFirst(Math.max(0, Math.floor(scroller.scrollTop / height()) - overscan));
-  }
+  const scroll = rowsInView(
+    () => scroller,
+    height,
+    (row) => setFirst(Math.max(0, row - overscan)),
+  );
   function reveal() {
     const index = locations.index();
     if (!room()) return;

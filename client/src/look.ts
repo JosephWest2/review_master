@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, on } from "solid-js";
 
 // The scheme and the colours that replace some of its own, by custom property.
 // Kept in the browser as well, so that the next window starts in them.
@@ -116,4 +116,27 @@ export function compactWindow() {
   const root = document.documentElement;
   const rem = Number.parseFloat(getComputedStyle(root).fontSize);
   return root.getBoundingClientRect().width <= 70.16 * rem;
+}
+
+// The rows of a list that draws only those in view, from the first one shown.
+// They can change height while it is open, and the same row stays first.
+export function rowsInView(
+  list: () => HTMLElement | undefined,
+  height: () => number,
+  show: (first: number) => void,
+) {
+  let at = 0;
+  function scroll() {
+    at = (list()?.scrollTop ?? 0) / height();
+    show(Math.floor(at));
+  }
+  function place() {
+    const el = list();
+    // A hidden one goes back there when it is shown.
+    if (!el?.clientHeight) return;
+    el.scrollTop = at * height();
+    scroll();
+  }
+  createEffect(on(height, place, { defer: true }));
+  return scroll;
 }

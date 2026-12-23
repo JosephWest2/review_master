@@ -1678,8 +1678,8 @@ export function renderCode(
             : heights.row(host.scrollTop + delta);
       let offset = host.scrollTop - heights.top(index);
       // Keep the pointer as far down the same row, in its new height.
-      if (fontChanged && pointer && !staying)
-        offset = ((offset + delta) * line) / heights.line - (pointer.y - edge);
+      const under = fontChanged && pointer && !staying ? pointer.y - edge : 0;
+      if (under) offset = ((offset + delta) * line) / heights.line - under;
       // The new heights are estimates until draw measures the wrapped rows,
       // so a row found from them is not the one the reader was looking at.
       // Keep this row where it was, or under the mouse.
@@ -1688,7 +1688,7 @@ export function renderCode(
         place =
           looking !== undefined && reading
             ? { into: reading.into, y: looking }
-            : { into: offset, y: 0 };
+            : { into: offset + under, y: under };
       heights = new Heights(total, line, wrap);
       block.replaceChildren();
       lines.clear();
@@ -1715,13 +1715,17 @@ export function renderCode(
         if (dragging) {
           readingRow = heights.row(y);
           place = { into: y - heights.top(readingRow), y: 0 };
-        } else
+        } else {
           readingRow =
             y > 0 && y + height >= heights.top(total) - 1
               ? total
               : pinned && visible(active)
                 ? active
                 : heights.row(y + delta);
+          // It can end above the pointer when its text needs fewer lines.
+          if (fontChanged && pointer && !pinned && readingRow < total)
+            place = { into: y + delta - heights.top(readingRow), y: delta };
+        }
       }
       // The scroll container may have the same dimensions even when
       // glyph advances change. Rebuild hit geometry without moving rows.

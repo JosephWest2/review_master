@@ -219,7 +219,7 @@
 }
 .feedbackRows {
   grid-column: 1 / -1;
-  max-height: min(434px, 52vh);
+  max-height: min(434px * var(--interface-scale, 1), 52vh);
   overflow: auto;
   background: var(--panel);
   border-radius: 0.45rem;
