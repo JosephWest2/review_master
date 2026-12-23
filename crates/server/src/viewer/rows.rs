@@ -366,10 +366,10 @@ impl Cache {
                 let (a, b) = selected(row);
                 // New only shows old lines in open runs.
                 if let Some(v) = row.left.filter(|_| !new_only || row.right.is_none()) {
-                    marks.columns.base = marks.columns.base.max(columns(&v.text));
+                    widen(&mut marks.columns.base, &v.text);
                 }
                 if let Some(v) = row.right {
-                    marks.columns.head = marks.columns.head.max(columns(&v.text));
+                    widen(&mut marks.columns.head, &v.text);
                 }
                 let count = removed_before.get(&i).copied().unwrap_or(0)
                     + removed_after.map_or(0, |(row, run)| if row == i { run } else { 0 });
@@ -544,20 +544,43 @@ struct Marks {
     sign: usize,
 }
 
+// For each tab width a person can choose, from 1.
+type Widths = [usize; 16];
+
 #[derive(Serialize, Default)]
 struct Columns {
-    base: usize,
-    head: usize,
+    base: Widths,
+    head: Widths,
 }
 
 /// The width of a line in a fixed-width font. The viewer measures the text
 /// that this can only estimate when it shows the line.
-fn columns(text: &str) -> usize {
-    if text.bytes().all(|b| b.is_ascii() && b != b'\t') {
+fn columns(text: &str) -> Widths {
+    let mut widths = Widths::default();
+    for (i, part) in text.split('\t').enumerate() {
+        let part = part_columns(part);
+        for (tab, n) in (1..).zip(&mut widths) {
+            if i > 0 {
+                *n += tab - *n % tab;
+            }
+            *n += part;
+        }
+    }
+    widths
+}
+
+fn widen(widest: &mut Widths, text: &str) {
+    for (n, width) in widest.iter_mut().zip(columns(text)) {
+        *n = width.max(*n);
+    }
+}
+
+// The width of text without tabs.
+fn part_columns(text: &str) -> usize {
+    if text.is_ascii() {
         return text.len();
     }
     text.chars().fold(0, |n, c| match c as u32 {
-        0x9 => n + 4 - n % 4,
         0x300..=0x36f => n,
         0x1100..=0x115f
         | 0x2e80..=0xa4cf
@@ -647,6 +670,9 @@ struct Page<'a> {
 mod tests {
     #[test]
     fn columns_count_tabs_and_wide_text() {
+        // The same line at each tab width from 1.
+        let widths = super::columns("a\tbc\td");
+        assert_eq!(widths[..5], [6, 7, 7, 9, 11]);
         for (text, width) in [
             ("plain", 5),
             ("\ta\tb", 9),
@@ -654,7 +680,7 @@ mod tests {
             ("e\u{301}é", 2),
             ("", 0),
         ] {
-            assert_eq!(super::columns(text), width, "{text:?}");
+            assert_eq!(super::columns(text)[3], width, "{text:?}");
         }
     }
 }

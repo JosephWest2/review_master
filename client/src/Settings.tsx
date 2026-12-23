@@ -31,11 +31,17 @@ export interface Setting {
     | "list"
     | "json"
     | "color"
+    | "font"
     | null;
   description: string;
   aliases: string;
   unit: string;
-  accepted: string[] | string | Colors | { minimum: number; maximum: number };
+  accepted:
+    | string[]
+    | string
+    | Colors
+    | { font: string; choices: string[] }
+    | { minimum: number; maximum: number };
   value: unknown;
   color_hex?: string;
   default: unknown;
@@ -338,6 +344,9 @@ export function settingsWindow(
         if (item && (edit() || !same(value())(item))) change(item.value);
       });
     }
+    const fonts = () => (s.accepted as { choices: string[] }).choices;
+    const otherFont = () =>
+      typed() || !!edit()?.draft || !fonts().includes(String(value()));
     const attributes = {
       "aria-label": s.label,
       "aria-describedby": description,
@@ -509,6 +518,44 @@ export function settingsWindow(
                 onChange={(e) => commit(e.currentTarget)}
                 onKeyDown={step}
               />
+            </div>
+          </Match>
+          <Match when={s.control === "font"}>
+            <div class="settingList">
+              <select
+                {...attributes}
+                onChange={(e) => {
+                  const { value: name } = e.currentTarget;
+                  setTyped(!name);
+                  if (name) change(name);
+                }}
+              >
+                <For each={fonts()}>
+                  {(name) => (
+                    <option selected={!otherFont() && value() === name}>
+                      {name}
+                    </option>
+                  )}
+                </For>
+                <option value="" selected={otherFont()}>
+                  Another font
+                </option>
+              </select>
+              <Show when={otherFont()}>
+                <textarea
+                  {...attributes}
+                  {...line}
+                  aria-label={`${s.label} name`}
+                  placeholder="Name of an installed font"
+                  aria-invalid={!!edit()?.error}
+                  value={
+                    draft() ??
+                    (fonts().includes(String(value())) ? "" : String(value()))
+                  }
+                  onInput={(e) => setDraft(e.currentTarget.value)}
+                  onChange={(e) => commit(e.currentTarget)}
+                />
+              </Show>
             </div>
           </Match>
           <Match when={s.control === "text"}>

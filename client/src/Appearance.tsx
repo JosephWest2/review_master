@@ -1,26 +1,52 @@
 import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
-import { applyLook } from "./look";
+import { applyLook, applyText } from "./look";
 import { Preview } from "./Preview";
 import { previewed, type Setting, settingsWindow } from "./Settings";
 
-export function appearance(notSaved: (text: string, key: string) => void) {
+const systemFonts: Record<string, string> = {
+  System: "system-ui",
+  "System monospace": "ui-monospace",
+};
+const parts = "viewer.show.";
+
+export function appearance(
+  notSaved: (text: string, key: string) => void,
+  repo: () => string,
+  wrap: (on: boolean) => void,
+) {
   const settings = settingsWindow(Preview, notSaved);
   let current = new Map<string, Setting>();
   let version = 0;
-  let font = "";
-  let ligatures: boolean | undefined;
+  let loaded = "";
+
+  // A repository can have its own. Without one, or if it is gone, the
+  // window's value counts.
+  async function ownTabWidth(repo: string) {
+    if (!repo) return;
+    try {
+      const { settings } = await request<{ settings: { value: number }[] }>(
+        "get_setting",
+        { setting: "viewer.tab_width", repo },
+      );
+      return settings[0].value;
+    } catch {
+      return;
+    }
+  }
 
   // A file edit, another reader or Undo can supersede a pending font load.
   async function load() {
     const id = ++version;
     const initial = id === 1 ? readSizes() : undefined;
     try {
-      const { settings: rows } = await request<{ settings: Setting[] }>(
-        "find_settings",
-        { query: "appearance" },
-      );
+      const [{ settings: rows }, tab] = await Promise.all([
+        request<{ settings: Setting[] }>("find_settings", {
+          query: "appearance",
+        }),
+        ownTabWidth(repo()),
+      ]);
       initial?.(rows);
       if (id !== version) return;
       current = new Map(
@@ -49,27 +75,39 @@ export function appearance(notSaved: (text: string, key: string) => void) {
           get("keep_syntax") === true,
         );
       }
-      root.dataset.diffSigns =
-        setting("viewer.diff_signs") === false ? "off" : "on";
       if (changed) document.dispatchEvent(new Event("rvw-theme"));
-      const value = setting("viewer.code_font");
-      const enabled = setting("viewer.code_ligatures") === true;
-      if (
-        typeof value !== "string" ||
-        (value === font && enabled === ligatures)
-      )
-        return;
-      const system = value === "System monospace";
-      const family = system ? "ui-monospace" : JSON.stringify(value);
-      if (!system && value !== font)
-        await document.fonts.load(`13px ${family}`);
+      const wrapped = setting("viewer.wrap_lines");
+      if (typeof wrapped === "boolean") wrap(wrapped);
+      const font = (key: string) => {
+        const name = String(setting(key));
+        return systemFonts[name] ?? JSON.stringify(name);
+      };
+      const share = (key: string) => String(Number(setting(key)) / 100);
+      const text = {
+        css: {
+          "interface-scale": share("viewer.interface_scale"),
+          "code-scale": share("viewer.code_scale"),
+          "line-spacing": share("viewer.line_spacing"),
+          "tab-width": String(tab ?? setting("viewer.tab_width")),
+          "interface-font": font("viewer.interface_font"),
+          "code-font": font("viewer.code_font"),
+        },
+        data: {
+          font: String(setting("viewer.code_font")),
+          ligatures: setting("viewer.code_ligatures") === true ? "on" : "off",
+          hide: [...current.values()]
+            .filter((s) => s.key.startsWith(parts) && s.value === false)
+            .map((s) => s.key.slice(parts.length))
+            .join(" "),
+        },
+      };
+      // Nothing is measured in a bundled font before it has arrived.
+      const fonts = `${text.css["code-font"]}, ${text.css["interface-font"]}`;
+      const arrived = fonts !== loaded;
+      if (arrived) await document.fonts.load(`13px ${fonts}`);
       if (id !== version) return;
-      font = value;
-      ligatures = enabled;
-      root.dataset.font = font;
-      root.dataset.ligatures = enabled ? "on" : "off";
-      root.style.setProperty("--code-font", family);
-      document.dispatchEvent(new Event("rvw-font"));
+      loaded = fonts;
+      applyText(text, arrived);
     } catch (e) {
       if (id === version) settings.fail(e);
     }

@@ -331,9 +331,12 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Saved pane sizes, provider keys and repository overrides stay separate.
 - In a one-line text field, Enter saves and Shift+Enter adds a line. A change that was not saved
   stays listed at the top of the window. Closing the window repeats it as a notice.
-- *Appearance* sets the code font, ligatures and colour scheme in every open window, and shows
-  or hides the `+` and `−` signs. *Colors* changes single colours of the scheme, of the code
+- *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
+  each part of the code view, such as line numbers or the `+` signs. *Colors* changes single colours of the scheme, of the code
   and of the window around it. The sample at the top shows them as you change them.
+- *Interface size* scales everything except code and *Code size* only code. Zooming the window
+  scales both. In a code font whose letters differ in width, a file with long lines can scroll
+  past their end.
 - Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Your
   colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
   start from another: search matches from *Warning*, added lines from *Success*, the current

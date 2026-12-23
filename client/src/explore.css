@@ -193,7 +193,7 @@ button.none:where(.selector) {
   overscroll-behavior: contain;
 }
 .results:has(button) {
-  min-height: 28px;
+  min-height: calc(28px * var(--interface-scale, 1));
 }
 .results > div {
   position: relative;
@@ -205,7 +205,7 @@ button.none:where(.selector) {
   text-align: left;
   padding-inline: 1rem;
   width: 100%;
-  height: 28px;
+  height: calc(28px * var(--interface-scale, 1));
 }
 .results :where(button:not(.candidateRow)) span:first-child {
   color: var(--blue);
@@ -415,7 +415,7 @@ button.none:where(.selector) {
   background-color: var(--match-current);
   color: var(--match-current-ink);
 }
-@media (max-width: 700px) {
+@container window (max-width: 53.85rem) {
   .results button {
     padding-inline: 0.4rem;
     grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr) auto;

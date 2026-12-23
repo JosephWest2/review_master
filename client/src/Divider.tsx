@@ -1,5 +1,6 @@
 import { createSignal, onCleanup } from "solid-js";
 import { request } from "./api";
+import { compactWindow } from "./look";
 
 function size(key: string, initial: number, min: number, max: number) {
   const [saved, set] = createSignal(initial);
@@ -113,7 +114,7 @@ export function Divider(props: {
       : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
     let { min, max } = pane;
     if (panel) {
-      const fraction = matchMedia("(max-width: 57rem)").matches ? 0.94 : 0.65;
+      const fraction = compactWindow() ? 0.94 : 0.65;
       max = Math.min(max, Math.floor(box.width * fraction));
     } else if (pane === splitWidth) {
       const floor = parseFloat(

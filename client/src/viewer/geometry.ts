@@ -10,11 +10,11 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function geometry(
   source: Element,
   text: string,
-  wrap: boolean,
+  counted: boolean,
   height: number,
 ) {
   const range = document.createRange();
-  if (!wrap && /^[ -~]*$/.test(text)) {
+  if (counted && /^[ -~]*$/.test(text)) {
     const width = source.getBoundingClientRect().width / text.length;
     return (x: number, _y: number, _box: DOMRect, boundary: boolean) => {
       const { left } = source.getBoundingClientRect();
@@ -99,7 +99,8 @@ export function rowHit(
   row: Row,
   index: number,
   split: boolean,
-  wrap: boolean,
+  // Whether a column follows from the distance, unwrapped in a fixed-width font.
+  counted: boolean,
   height: number,
 ) {
   function bind(side: Side) {
@@ -118,7 +119,7 @@ export function rowHit(
         end ??= Array.from(cell.text).length + 1;
         return end;
       }
-      measure ??= geometry(ink, cell.text, wrap, height);
+      measure ??= geometry(ink, cell.text, counted, height);
       return measure(x, y, box, boundary);
     };
   }

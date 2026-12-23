@@ -1,8 +1,9 @@
 import { For, type JSX } from "solid-js";
 
-// One small reader showing every colour that has a setting, so that a change
-// is seen beside everything it touches. It uses the reader's own classes, and
-// paints directly what only a pointer, a keyboard or Find would bring out.
+// One small reader showing every colour that has a setting, and the text and
+// parts of the code view, so that a change is seen beside everything it
+// touches. It uses the reader's own classes, and paints directly what only a
+// pointer, a keyboard or Find would bring out.
 export function Preview() {
   // Called, because a literal style lands in the template, where the page's
   // content policy refuses it.

@@ -11,8 +11,8 @@
 }
 .code .marker {
   left: 0.14rem;
-  top: 0.26rem;
-  height: 0.96rem;
+  top: max(0px, var(--code-line) / 2 - 0.52rem);
+  height: min(0.96rem, var(--code-line));
   min-width: 1.06rem;
   border-radius: 0.3rem 0.3rem 0.3rem 0;
 }

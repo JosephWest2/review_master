@@ -463,7 +463,9 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         "viewer.panel_width",
         "viewer.list_height",
         "viewer.split_width",
-        "viewer.diff_signs",
+        "viewer.show.added_sign",
+        "viewer.wrap_lines",
+        "viewer.tab_width",
         "viewer.code_ligatures",
     ] {
         assert!(
@@ -475,18 +477,27 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         );
     }
     for (key, default) in [
-        ("viewer.code_font", json!("Commit Mono")),
         ("viewer.color_scheme", json!("One Dark")),
         ("viewer.code_ligatures", json!(true)),
         ("viewer.added_color", json!("Green")),
         ("viewer.deleted_color", json!("Red")),
-        ("viewer.diff_signs", json!(true)),
+        ("viewer.interface_scale", json!(100)),
+        ("viewer.code_scale", json!(100)),
+        ("viewer.show.added_sign", json!(true)),
     ] {
         let d = &REGISTRY[key];
         assert_eq!(d.default, default);
         assert_eq!(d.scope, "global");
         assert!(!d.repository_file && !d.restart);
         assert!(d.check(&json!("unknown")).is_err());
+    }
+    // Any installed font by name, and nothing that a style sheet could misread.
+    for font in ["viewer.code_font", "viewer.interface_font"] {
+        let d = &REGISTRY[font];
+        assert!(d.check(&json!("Iosevka \"Term\"")).is_ok());
+        for refused in [json!(" "), json!("a\nb"), json!(4)] {
+            assert!(d.check(&refused).is_err(), "{refused}");
+        }
     }
     let changed = call(
         Action::Change,
@@ -1930,7 +1941,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         [viewer]
         aaa = 1
         usage_rows = 99
-        code_font = "not a font"
+        code_font = " "
         [repo."/example".review]
         require_read = 2
     "#,
@@ -1952,10 +1963,10 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     .await
     .unwrap();
     let font = &rows["settings"][0];
-    assert_eq!(font["rejected"][0]["value"], "not a font");
+    assert_eq!(font["rejected"][0]["value"], " ");
     assert_eq!(font["value"], font["default"]);
     assert!(
-        font["accepted"]
+        font["accepted"]["choices"]
             .as_array()
             .unwrap()
             .contains(&font["default"])

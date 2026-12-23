@@ -1,0 +1,346 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { nameBox, point } from "./navigation.mjs";
+
+// Every size at both ends, letters of unequal width, a font nobody has, and
+// text around the code that grows alone. The code without anything beside it
+// comes from the registry.
+const looks = {
+  smallest: { interface_scale: 75, code_scale: 50, line_spacing: 75, tab_width: 1 },
+  largest: { interface_scale: 150, code_scale: 300, line_spacing: 200, tab_width: 8 },
+  proportional: { code_font: "System", interface_font: "System", code_scale: 130 },
+  missing: { code_font: 'No "such" font', interface_font: "No such font", tab_width: 16 },
+  around: { interface_scale: 130 },
+};
+
+// Sizes, fonts and hidden parts change while the code is open. Whatever
+// belongs to a place in it stays there, and pointing still finds its text.
+export async function textAndParts(page, { dir, git, agent, cli, copied }) {
+  mkdirSync(dir);
+  const write = (version) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `const keep${i} = tally(${i});`);
+    lines[0] = "function tally(n, ...rest) { return n; }";
+    lines[60] = `\ttally(60);\t// été ${version}`;
+    lines[61] = "iiiiii(tally(61));";
+    lines[62] = `\tconst long = "${"WIDE MMM ".repeat(60)}${version}"; // comment`;
+    writeFileSync(join(dir, "sizes.ts"), `${lines.join("\n")}\n`);
+  };
+  for (const name of ["a", "b", "c"]) writeFileSync(join(dir, name), "");
+  write("old");
+  git("-C", dir, "init", "-q", "-b", "main");
+  git("-C", dir, "add", ".");
+  git("-C", dir, "commit", "-qm", "Before");
+  write("new");
+  const review = agent("submit", {
+    repo: dir,
+    head: "WORKTREE",
+    base: "HEAD",
+    mode: "non_blocking",
+    items: [{ path: "sizes.ts", lines: [[61, 62]] }],
+  });
+  const press = (key) => page.keyboard.press(key);
+  const code = page.locator('.code[aria-label="sizes.ts"]');
+  const panel = page.locator(".usagePanel");
+  const field = page.locator(".blurb textarea");
+  const name = (line, text) => nameBox(code, line, text, "head");
+  const frames = () =>
+    page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // One change from outside the window, awaited until it is on the root.
+  let worn = {};
+  async function wear(look) {
+    const changes = Object.keys({ ...worn, ...look }).map((name) => ({
+      key: `viewer.${name}`,
+      value: look[name],
+    }));
+    worn = look;
+    if (!changes.length) return;
+    await page.evaluate(async (changes) => {
+      const drawn = new Promise((r) => document.addEventListener("rvw-font", r, { once: true }));
+      const { owner } = await import("/session.js");
+      const answer = await owner("change_settings", { changes });
+      if (!answer.ok) throw Error(await answer.text());
+      await drawn;
+    }, changes);
+    await frames();
+  }
+  const parts = JSON.parse(cli("config", "list", "--json"))
+    .settings.map(({ key }) => key.replace("viewer.", ""))
+    .filter((key) => key.startsWith("show."));
+  assert.ok(parts.length > 9);
+  looks.bare = Object.fromEntries(parts.map((part) => [part, false]));
+  // Whether the rows of a list are as far apart as they are high.
+  const rowsMeet = (rows) =>
+    rows.evaluateAll((rows) => {
+      const [first, second] = rows.map((row) => row.getBoundingClientRect());
+      return Math.abs(first.bottom - second.top) < 1;
+    });
+  // The row at a height on the screen, and how many lines down it that is.
+  const rowAt = (y) =>
+    code.evaluate((el, y) => {
+      for (const row of el.querySelectorAll(".row")) {
+        const { top, bottom } = row.getBoundingClientRect();
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        if (y >= top && y < bottom) return [row.id, (y - top) / line];
+      }
+    }, y);
+
+  const problems = [];
+  const check = (ok, ...what) => {
+    if (!ok) problems.push(JSON.stringify(what));
+  };
+  for (const [split, wrap] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ]) {
+    await page.goto(review.items[0].url);
+    await code.locator(".source").first().waitFor();
+    // The largest code needs the room.
+    const files = page.getByRole("button", { name: "Toggle left panel" });
+    if ((await files.getAttribute("aria-pressed")) === "true") await files.click();
+    if ((await page.locator(".code.split").count()) !== Number(split)) await press("s");
+    if ((await page.locator(".code.wrap").count()) !== Number(wrap)) await press("y");
+    await page.locator(`.code${split ? ".split" : ":not(.split)"}${wrap ? ".wrap" : ""}`).waitFor();
+    await frames();
+    for (const [look, settings] of Object.entries(looks)) {
+      const at = [look, split ? "split" : "unified", wrap ? "wrap" : "scroll"];
+      // The pointer stays on its row, away from the edges of a low window.
+      await code.evaluate((el) => {
+        const row = [...el.querySelectorAll(".row")].find((row) => row.textContent.includes("été"));
+        const pane = el.getBoundingClientRect();
+        el.scrollTop += row.getBoundingClientRect().top - pane.top - pane.height / 2;
+      });
+      await frames();
+      const [, y] = await point(page, "été", "tally");
+      const before = await rowAt(y);
+      await wear(settings);
+      const after = await rowAt(y);
+      check(
+        before[0] === after?.[0] && Math.abs(before[1] - after[1]) < 0.1,
+        ...at,
+        "pointer",
+        before,
+        after,
+      );
+      // So does a list, on its name.
+      await wear({});
+      await point(page, "été", "tally");
+      await press("w");
+      await panel.locator(".results button").first().waitFor();
+      await wear(settings);
+      const tip = await panel.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const { content, top, left, width, height } = getComputedStyle(el, "::before");
+        const middle = (start, size) => parseFloat(start) + parseFloat(size) / 2;
+        return {
+          side: content !== "none" && el.dataset.arrow,
+          x: box.left + el.clientLeft + middle(left, width),
+          y: box.top + el.clientTop + middle(top, height),
+          box: { left: box.left, right: box.right, top: box.top, bottom: box.bottom },
+        };
+      });
+      const target = await name("été", "tally");
+      check(
+        tip.side === "left"
+          ? tip.y >= target.top - 1 && tip.y <= target.bottom + 1
+          : tip.x >= target.left - 1 && tip.x <= target.right + 1,
+        ...at,
+        "list",
+        tip,
+        target,
+      );
+      check(await rowsMeet(panel.locator(".results button")), ...at, "rows");
+      await press("Escape");
+      await panel.waitFor({ state: "detached" });
+      // Pointing finds the name in plain letters and after a tab, and a drag
+      // takes what it was drawn over.
+      for (const [line, number] of [
+        ["iiiiii", "61"],
+        ["été", "60"],
+      ]) {
+        await point(page, line, "tally").catch(() => check(false, ...at, "point", line));
+        const [from, to] = [await name(line, "tally"), await name(line, number)];
+        await page.mouse.move(from.left + 0.5, (from.top + from.bottom) / 2);
+        await page.mouse.down();
+        await page.mouse.move(to.right - 0.5, (to.top + to.bottom) / 2, { steps: 3 });
+        await page.mouse.up();
+        await copied(`tally(${number}`).catch(async () =>
+          check(false, ...at, "copy", await page.evaluate(() => window.copied)),
+        );
+        await press("Escape");
+      }
+      // The longest line can be reached to its end.
+      if (!wrap) {
+        const room = await code
+          .locator("[data-side=head] .source")
+          .filter({ hasText: "WIDE" })
+          .first()
+          .evaluate(async (el) => {
+            const { left, right } = el.getBoundingClientRect();
+            const scroll = (deltaX) =>
+              el.dispatchEvent(
+                new WheelEvent("wheel", {
+                  deltaX,
+                  clientX: left + 1,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+            scroll(1e6);
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const ink = el.querySelector(".ink").getBoundingClientRect().right;
+            const room = right - ink - parseFloat(getComputedStyle(el).paddingRight);
+            scroll(-1e6);
+            return [room, parseFloat(getComputedStyle(el).fontSize)];
+          });
+        check(room[0] > -1 && room[0] < 3 * room[1], ...at, "end", room);
+      }
+      await wear({});
+    }
+  }
+
+  assert.deepEqual(problems, []);
+
+  await page.goto(review.items[0].url);
+  await code.locator(".source").first().waitFor();
+  if (await page.locator(".code.split").count()) await press("s");
+  if (await page.locator(".code.wrap").count()) await press("y");
+  await page.locator(".code:not(.split, .wrap)").waitFor();
+
+  // Each part goes when its own setting is off, and only then.
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(".messages { visibility: hidden; }");
+    document.adoptedStyleSheets.push(sheet);
+  });
+  await point(page, "été", "tally");
+  const canvas = page.locator(".canvas");
+  const whole = await canvas.screenshot();
+  for (const part of parts) {
+    await wear({ [part]: false });
+    assert.ok(!whole.equals(await canvas.screenshot()), `${part} is still drawn`);
+  }
+  await wear({});
+  assert.ok(whole.equals(await canvas.screenshot()), "a part did not come back");
+
+  // Without anything beside the code, keys and the mouse still choose lines
+  // to comment on, and the marks of the comments stay clear of the code.
+  await wear(looks.bare);
+  const at = await name("keep55 ", "keep55");
+  const to = await name("keep57 ", "keep57");
+  for (const [body, lines, choose] of [
+    ["by key", [61, 62], () => press("Shift+ArrowDown")],
+    [
+      "by mouse",
+      [56, 58],
+      async () => {
+        await page.mouse.move(at.left + 1, (at.top + at.bottom) / 2);
+        await page.mouse.down();
+        await page.mouse.move(to.right - 1, (to.top + to.bottom) / 2, { steps: 3 });
+        await page.mouse.up();
+      },
+    ],
+  ]) {
+    await choose();
+    await press("c");
+    await field.fill(body);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    const { threads } = agent("status", { review_id: review.review_id });
+    const { original } = threads.find((t) => t.comments[0].body === body);
+    assert.deepEqual(original.data.lines, lines, body);
+  }
+  const [mark, sign] = await Promise.all(
+    [code.locator(".marker").first(), code.locator(".sign").first()].map((el) => el.boundingBox()),
+  );
+  assert.ok(mark.x + mark.width <= sign.x, JSON.stringify([mark, sign]));
+
+  // A repository's own tab width counts in its window only.
+  const tabs = () => code.evaluate((el) => getComputedStyle(el).tabSize);
+  await wear({ tab_width: 6 });
+  assert.equal(await tabs(), "6");
+  cli("config", "set", "--repo", dir, "viewer.tab_width=2");
+  await page.waitForFunction(
+    () => getComputedStyle(document.querySelector(".code")).tabSize === "2",
+  );
+  await page.reload();
+  await page.waitForFunction(() => {
+    const code = document.querySelector(".code");
+    return code && getComputedStyle(code).tabSize === "2";
+  });
+  cli("config", "unset", "--repo", dir, "viewer.tab_width");
+  await page.waitForFunction(
+    () => getComputedStyle(document.querySelector(".code")).tabSize === "6",
+  );
+
+  // The key chooses over the setting, until the setting changes. That also
+  // counts for a change while the window was closed.
+  const wrapped = (on) => page.locator(on ? ".code.wrap" : ".code:not(.wrap)").waitFor();
+  const heard = (value) =>
+    page.waitForFunction((v) => localStorage.getItem("rvw.wrap.setting") === v, value);
+  cli("config", "set", "viewer.wrap_lines=true");
+  await wrapped(true);
+  await press("y");
+  await wrapped(false);
+  await page.reload();
+  await code.locator(".source").first().waitFor();
+  await frames();
+  await wrapped(false);
+  cli("config", "unset", "viewer.wrap_lines");
+  await heard("false");
+  await frames();
+  await wrapped(false);
+  await page.goto("about:blank");
+  cli("config", "set", "viewer.wrap_lines=true");
+  await page.goto(review.items[0].url);
+  await wrapped(true);
+  cli("config", "unset", "viewer.wrap_lines");
+  await wrapped(false);
+
+  // The next window starts in the kept sizes before it has read any setting,
+  // and skips a kept value it did not write.
+  await wear({ code_scale: 200, line_spacing: 150 });
+  await page.route("**/owner/find_settings", (route) => route.abort());
+  await page.evaluate(() => {
+    const kept = JSON.parse(localStorage.getItem("rvw.text"));
+    kept.css["line-spacing"] = "1; color: red";
+    kept.css["code-font"] = "url(//example.invalid/x)";
+    localStorage.setItem("rvw.text", JSON.stringify(kept));
+  });
+  await page.reload();
+  await code.locator(".source").first().waitFor();
+  const root = await page.evaluate(() =>
+    ["code-scale", "line-spacing", "code-font"].map((name) =>
+      document.documentElement.style.getPropertyValue(`--${name}`),
+    ),
+  );
+  assert.deepEqual(root, ["2", "", ""]);
+  await page.unroute("**/owner/find_settings");
+
+  // The window takes its compact form when the interface needs the room.
+  await page.setViewportSize({ width: 1024, height: 677 });
+  await page.reload();
+  await code.locator(".source").first().waitFor();
+  const list = page.locator(".workspace > aside");
+  assert.ok(await list.isVisible());
+  await wear({ interface_scale: 105 });
+  assert.ok(await rowsMeet(list.locator("[data-path]")));
+  await wear({ interface_scale: 120 });
+  await list.waitFor({ state: "hidden" });
+  await wear({});
+  await list.waitFor();
+
+  // So does the row under the pointer when wider letters wrap the buttons
+  // above the code and leave its width as it was.
+  for (const width of [900, 1220, 1260]) {
+    await page.setViewportSize({ width, height: 677 });
+    await frames();
+    const [, y] = await point(page, "été", "tally");
+    const [row] = await rowAt(y);
+    await wear({ interface_font: "Commit Mono" });
+    assert.equal((await rowAt(y))?.[0], row, `${width} px`);
+    await wear({});
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+}

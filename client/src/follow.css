@@ -35,8 +35,8 @@
 .removedLines {
   min-height: 0;
   overflow: hidden;
-  font: 0.98rem / 1.56rem var(--mono);
-  tab-size: 4;
+  font: var(--code-size) / var(--code-line) var(--mono);
+  tab-size: var(--tab-width, 4);
 }
 .removedLines .row {
   position: static;
@@ -147,7 +147,7 @@
 }
 .symbolCard .declaration {
   white-space: pre-wrap;
-  tab-size: 4;
+  tab-size: var(--tab-width, 4);
   user-select: text;
 }
 .signature .declaration {
@@ -187,7 +187,7 @@
   padding-inline: 0.55rem;
   border-block: 0.4rem solid var(--panel);
   overflow: clip;
-  tab-size: 4;
+  tab-size: var(--tab-width, 4);
   background: var(--panel);
 }
 .documentation ul,
@@ -239,7 +239,7 @@
 }
 .symbolCard .declaration,
 .excerpt {
-  font: 0.98rem / 1.6 var(--mono);
+  font: var(--code-size) / calc(1.6 * var(--line-spacing, 1)) var(--mono);
 }
 .provenance {
   flex: none;
@@ -266,7 +266,7 @@
   position: relative;
   overflow: auto;
   white-space: pre;
-  tab-size: 4;
+  tab-size: var(--tab-width, 4);
   padding-block: 0.5rem;
 }
 /* Keep the bar in sight where the system would hide it. */
@@ -306,7 +306,7 @@
   background: inherit;
   display: inline-block;
   text-align: right;
-  min-width: 5rem;
-  padding-right: 1.5rem;
+  min-width: calc(5 * var(--code-unit));
+  padding-right: calc(1.5 * var(--code-unit));
   color: var(--muted);
 }

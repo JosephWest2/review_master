@@ -49,6 +49,7 @@ import { capture, type Exploration, loadView, type Workspace } from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
+import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
 import "./explore.css";
@@ -138,14 +139,13 @@ export function App() {
     setArrivals(0);
   }
   createEffect(seenLauncher);
-  const narrow = window.matchMedia("(max-width: 57rem)");
-  let compact = narrow.matches;
+  let compact = compactWindow();
   const [sidebar, setSidebar] = createSignal(!compact);
   const resize = () => {
-    // A key can arrive at the new zoom before the media query change
-    // event. Apply the breakpoint before the viewer tests the pointer.
-    if (narrow.matches === compact) return;
-    compact = narrow.matches;
+    // A key can arrive at the new zoom before the resize event. Apply the
+    // breakpoint before the viewer tests the pointer.
+    if (compactWindow() === compact) return;
+    compact = !compact;
     // Keep a focused filter visible when zoom turns the sidebar into
     // an overlay. Hiding it would send the next letter to the reader.
     if (compact && document.activeElement?.closest(".workspace > aside"))
@@ -153,7 +153,7 @@ export function App() {
     setSidebar(!compact);
   };
   const dismissSidebar = () => {
-    if (narrow.matches) setSidebar(false);
+    if (compactWindow()) setSidebar(false);
   };
   const [hidden, setHidden] = createSignal(false);
   const [summary, setSummary] = createSignal(false);
@@ -322,13 +322,26 @@ export function App() {
     notices.scrollTop = 0;
     if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
   }
-  const look = appearance((text, key) => {
-    setMessages((messages) => messages.filter((m) => m.text !== text));
-    notify(text, "Show", () => {
-      look.find(key);
-      modal("settings");
-    });
-  });
+  // The key and the button choose for this browser, until the setting changes.
+  let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
+  const look = appearance(
+    (text, key) => {
+      setMessages((messages) => messages.filter((m) => m.text !== text));
+      notify(text, "Show", () => {
+        look.find(key);
+        modal("settings");
+      });
+    },
+    scope,
+    (on) => {
+      if (String(on) === wrapSetting) return;
+      wrapSetting = String(on);
+      localStorage.setItem("rvw.wrap.setting", wrapSetting);
+      if (wrap() !== on) toggleWrap();
+    },
+  );
+  createEffect(on(scope, () => void look.load(), { defer: true }));
+  createEffect(on(interfaceScale, resize, { defer: true }));
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
@@ -1343,7 +1356,9 @@ export function App() {
     else explorer()?.reveal();
   }
   function toggleWrap() {
-    preserve(() => setWrap(!wrap()));
+    const change = () => setWrap(!wrap());
+    if (place()) preserve(change);
+    else change();
     localStorage.setItem("rvw.wrap", String(wrap()));
   }
   function toggleDocument() {
@@ -1672,7 +1687,7 @@ export function App() {
         close();
         return;
       }
-      const covered = narrow.matches && sidebar();
+      const covered = compactWindow() && sidebar();
       dismissSidebar();
       // Only Escape leaves a field when nothing is open.
       if (
@@ -1693,7 +1708,6 @@ export function App() {
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
-    narrow.addEventListener("change", resize);
     void look.load();
     follow.limits().catch(fail);
     window.addEventListener("resize", resize);
@@ -1724,7 +1738,6 @@ export function App() {
     onCleanup(() => {
       navigation++;
       controller.abort();
-      narrow.removeEventListener("change", resize);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", resize, true);
       window.removeEventListener("keydown", closeOnce, true);
