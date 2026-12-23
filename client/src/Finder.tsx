@@ -1,30 +1,26 @@
-import { createMemo, createSignal, For, onCleanup, onMount } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
 import { type Comparison, request } from "./api";
+import { candidate, find } from "./fuzzy";
 import { Overlay } from "./Overlay";
 import type { FileInfo } from "./viewer/rows";
 
-function score(path: string, query: string) {
-  const name = path.toLowerCase();
-  let at = -1,
-    total = 0;
-  for (const ch of query) {
-    const next = name.indexOf(ch, at + 1);
-    if (next < 0) return -1;
-    total += next === at + 1 ? 8 : 1;
-    if (next === 0 || "/_.-".includes(name[next - 1])) total += 10;
-    at = next;
-  }
-  return (
-    total + (name.slice(name.lastIndexOf("/") + 1).includes(query) ? 30 : 0)
-  );
-}
 export function Finder(props: {
   snapshot: Comparison;
   open: (path: string) => void;
   close: () => void;
 }) {
-  const [files, setFiles] = createSignal<FileInfo[]>([]);
-  const [text, setText] = createSignal("");
+  const files: ReturnType<typeof candidate>[] = [];
+  const [matches, setMatches] = createSignal<ReturnType<typeof find>>([]);
+  let query = "",
+    moved = false;
+  let list!: HTMLDivElement;
+  createEffect(() => {
+    matches();
+    index();
+    queueMicrotask(() =>
+      list.querySelector(".chosen")?.scrollIntoView({ block: "nearest" }),
+    );
+  });
   const [message, setMessage] = createSignal("Loading…");
   const [index, setIndex] = createSignal(0);
   const stop = new AbortController();
@@ -38,29 +34,26 @@ export function Finder(props: {
           { ...props.snapshot, limit: 4096, offset },
           stop.signal,
         );
-        setFiles((items) =>
-          items.concat(
-            page.files.filter((f) => f.after && f.after.mode !== 40960),
-          ),
+        const added = page.files
+          .filter((f) => f.after && f.after.mode !== 40960)
+          .map(candidate);
+        files.push(...added);
+        const selected = moved ? matches()[index()]?.file : undefined;
+        // Only the current leaders can survive another page.
+        const next = find(
+          matches()
+            .map((m) => m.file)
+            .concat(added),
+          query,
+          selected,
         );
+        setMatches(next);
+        if (selected) setIndex(next.findIndex((m) => m.file === selected));
         offset = page.next;
       }
       setMessage("No matching files");
     }
     load().catch((e) => setMessage(e.message));
-  });
-  const matches = createMemo(() => {
-    const query = text().toLowerCase();
-    return files()
-      .map((file) => ({ file, rank: score(file.path, query) }))
-      .filter((m) => m.rank >= 0)
-      .sort(
-        (a, b) =>
-          Number(!!b.file.status) - Number(!!a.file.status) ||
-          b.rank - a.rank ||
-          a.file.path.length - b.file.path.length,
-      )
-      .slice(0, 100);
   });
   function choose(i: number) {
     const match = matches()[i];
@@ -76,7 +69,9 @@ export function Finder(props: {
         aria-label="Find a file"
         placeholder="Type part of a file name or path"
         onInput={(e) => {
-          setText(e.currentTarget.value);
+          query = e.currentTarget.value;
+          moved = false;
+          setMatches(find(files, query));
           setIndex(0);
         }}
         onKeyDown={(e) => {
@@ -84,6 +79,7 @@ export function Finder(props: {
           if (e.key === "Enter") choose(index());
           if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
+            moved = true;
             setIndex((i) =>
               Math.max(
                 0,
@@ -93,22 +89,23 @@ export function Finder(props: {
                 ),
               ),
             );
-            e.currentTarget.parentElement
-              ?.querySelector(".chosen")
-              ?.scrollIntoView({ block: "nearest" });
           }
         }}
       />
-      <div class="finder">
+      <div class="finder" ref={list}>
         <For each={matches()} fallback={<div class="hint">{message()}</div>}>
           {(match, i) => (
             <button
               type="button"
               class="option"
+              aria-label={[match.file.path, match.file.status].join(" ").trim()}
+              title={match.file.path}
               classList={{ chosen: index() === i() }}
               onClick={() => choose(i())}
             >
-              <span class="cut">{match.file.path}</span>
+              <span class="cut" dir="rtl">
+                <bdi dir="ltr">{marked(match.file.path, match.marks)}</bdi>
+              </span>
               <small>{match.file.status}</small>
             </button>
           )}
@@ -116,4 +113,20 @@ export function Finder(props: {
       </div>
     </Overlay>
   );
+}
+
+function marked(path: string, marks: Set<number>) {
+  const parts = [];
+  let start = 0;
+  for (let i = 1; i <= path.length; i++) {
+    if (
+      i < path.length &&
+      (marks.has(i) === marks.has(start) || /[\uDC00-\uDFFF]/.test(path[i]))
+    )
+      continue;
+    const part = path.slice(start, i);
+    parts.push(marks.has(start) ? <mark>{part}</mark> : part);
+    start = i;
+  }
+  return parts;
 }
