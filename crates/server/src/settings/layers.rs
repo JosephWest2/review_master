@@ -37,8 +37,7 @@ fn flatten(
     rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let mut failure = None;
-    for (name, mut v) in raw {
+    let mut visit = |name: String, mut v: Value| {
         let key = if prefix.is_empty() {
             name
         } else {
@@ -46,7 +45,7 @@ fn flatten(
         };
         if RETIRED.contains(&key.as_str()) {
             retired.insert(key);
-            continue;
+            return Ok(());
         }
         if let Ok(d) = declaration(&key) {
             if d.secret || (!scope.is_empty() && d.scope == "global") {
@@ -76,8 +75,7 @@ fn flatten(
                     .entry(key)
                     .or_default()
                     .push(json!({"scope":scope, "value":v}));
-                failure = Some(error);
-                continue;
+                return Err(error);
             }
             if values.insert(key, v).is_some() {
                 return Err(invalid("Duplicate setting"));
@@ -88,7 +86,7 @@ fn flatten(
                     .keys()
                     .any(|name| name.starts_with(&format!("{key}."))))
         {
-            if let Err(error) = flatten(
+            flatten(
                 &key,
                 serde_json::from_value(v)?,
                 values,
@@ -96,14 +94,17 @@ fn flatten(
                 scope,
                 rejected,
                 retired,
-            ) {
-                failure = Some(error);
-            }
+            )?;
         } else {
             return Err(invalid("Unknown setting. See config schema."));
         }
+        Ok(())
+    };
+    let mut result = Ok(());
+    for (name, v) in raw {
+        result = result.and(visit(name, v));
     }
-    failure.map_or(Ok(()), Err)
+    result
 }
 
 pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
@@ -172,17 +173,22 @@ impl User {
                 ));
             }
         }
-        result?;
         user.0.retain(|_, values| !values.is_empty());
-        user.validate()?;
+        result.and(user.validate_noting(rejected))?;
         Ok((user, retired))
     }
     pub fn validate(&self) -> Result<()> {
-        for scope in self.0.keys().map(String::as_str).chain([""]) {
+        self.validate_noting(&mut Rejected::new())
+    }
+    fn validate_noting(&self, rejected: &mut Rejected) -> Result<()> {
+        let mut result = Ok(());
+        for scope in self.0.keys() {
             let view = View::new(self, scope);
-            view.options()?;
+            if let Err(error) = view.options_noting(rejected) {
+                result = Err(error);
+            }
         }
-        Ok(())
+        result
     }
 }
 
@@ -698,8 +704,11 @@ impl<'a> View<'a> {
         (own, project)
     }
     fn options(&self) -> Result<OptionSets> {
+        self.options_noting(&mut Rejected::new())
+    }
+    fn options_noting(&self, rejected: &mut Rejected) -> Result<OptionSets> {
         let (own, project) = self.sets();
-        let default = |key: &str| {
+        let mut default = |key: &str| {
             let (name, layer) = self.resolve(key);
             let name = name.as_str().unwrap();
             let qualified = format!("repository:{name}");
@@ -708,11 +717,18 @@ impl<'a> View<'a> {
             } else if own.contains_key(name) {
                 Ok(name.to_owned())
             } else {
+                if self.scope.is_empty() || layer == "repository_override" {
+                    rejected
+                        .entry(key.into())
+                        .or_default()
+                        .push(json!({"scope":self.scope,"value":name}));
+                }
                 Err(invalid(format!("{key} needs an available option set")))
             }
         };
-        let blocking = default("options.default.blocking")?;
+        let blocking = default("options.default.blocking");
         let non_blocking = default("options.default.non_blocking")?;
+        let blocking = blocking?;
         let sets = own
             .into_iter()
             .chain(project)

@@ -125,7 +125,7 @@ async function generatedSettings(page) {
       if (row.control === "color") row.color_hex = `${row.value}ff`;
       row.modified = value !== undefined;
     }
-    return route.fulfill({ json: {} });
+    return route.fulfill({ json: { id: 1, changes: route.request().postDataJSON().changes } });
   };
   await page.route(find, read);
   await page.route(change, write);
@@ -223,28 +223,86 @@ async function outsideEdits(page, env, config) {
   await search.fill("editor.command");
   const argument = dialog.getByLabel("Command 2");
   await argument.fill("draft");
-  config("unset", "editor.command");
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
-  assert.equal(await argument.inputValue(), "draft");
+  config("set", 'editor.command=["different-editor","new","extra"]');
   await argument.press("Tab");
-  await dialog.getByText("Modified").waitFor();
+  await dialog.getByRole("alert").filter({ hasText: "different-editor" }).waitFor();
+  assert.equal(await argument.inputValue(), "draft");
+  await dialog.getByRole("button", { name: "Use current" }).click();
+  assert.equal(await argument.inputValue(), "new");
+  assert.equal(await dialog.getByLabel("Command 3").inputValue(), "extra");
   await dialog.getByRole("button", { name: "Reset editor", exact: true }).click();
   await dialog.getByText("Modified").waitFor({ state: "detached" });
 
+  await search.fill("assistant.model");
+  const model = dialog.getByLabel("Model", { exact: true });
+  await model.fill("x");
+  await model.fill("");
+  await model.press("Tab");
+  config("set", "assistant.model=outside");
+  await dialog.getByText("Modified").waitFor();
+  assert.equal(await model.inputValue(), "outside");
+  const submit = async (text) => {
+    await model.fill(text);
+    await model.press("Tab");
+  };
+  const reset = dialog.getByRole("button", {
+    name: "Reset assistant",
+    exact: true,
+  });
+  for (const outside of [false, true]) {
+    const saved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const sent = [];
+    const change = "**/owner/change_settings";
+    const delayFirst = async (route) => {
+      sent.push(route.request().postDataJSON().changes[0].value);
+      if (sent.length > 1) return route.continue();
+      const response = await route.fetch();
+      saved.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    };
+    await page.route(change, delayFirst);
+    try {
+      await submit("first");
+      await saved.promise;
+      await submit("second");
+      await submit("third");
+      if (outside) config("set", "assistant.model=newer");
+    } finally {
+      release.resolve();
+    }
+    if (outside) {
+      await dialog.getByRole("alert").filter({ hasText: "newer" }).waitFor();
+      assert.equal(await model.inputValue(), "third");
+      await dialog.getByRole("button", { name: "Use mine" }).click();
+      await dialog.getByRole("alert").waitFor({ state: "detached" });
+    }
+    await reset.click({ trial: true });
+    await page.unroute(change, delayFirst);
+    assert.deepEqual(sent, outside ? ["first", "third", "third"] : ["first", "third"]);
+    assert.equal(await model.inputValue(), "third");
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    await reset.click();
+    await dialog.getByText("Modified").waitFor({ state: "detached" });
+  }
   await search.fill("viewer.usage_rows");
+  // The pinned-list phases already saved the default in this file.
+  config("set", "viewer.usage_rows=16");
+  await dialog.getByText("Modified").waitFor();
   const original = readFileSync(file, "utf8");
-  const write = (n) => writeFileSync(file, `viewer.usage_rows = ${n}\n${original}`);
+  const invalid = original.replace(/(usage_rows\s*=\s*)16/, (_, key) => `${key}99`);
+  assert.notEqual(invalid, original);
   try {
-    write(16);
-    await dialog.getByText("Modified").waitFor();
     const warning = dialog.getByText(/Rejected 99.*2–30/);
-    write(99);
+    writeFileSync(file, invalid);
     await warning.waitFor();
     assert.equal(await dialog.getByLabel("Usage rows").inputValue(), "16");
-    write(16);
+    writeFileSync(file, original);
     await warning.waitFor({ state: "detached" });
   } finally {
     writeFileSync(file, original);
+    config("unset", "viewer.usage_rows");
   }
   await dialog.getByText("Modified").waitFor({ state: "detached" });
   await dialog.getByRole("button", { name: /Close/ }).click();

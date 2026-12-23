@@ -44,6 +44,13 @@ impl Snapshot {
                 .insert(key.into(), id);
         }
     }
+    fn revision(&self, key: &str) -> i64 {
+        self.1
+            .get("")
+            .and_then(|m| m.get(key))
+            .copied()
+            .unwrap_or(0)
+    }
     fn view(&self) -> View<'_> {
         View::new(&self.0, "")
     }
@@ -885,6 +892,7 @@ impl Manager {
                     .as_array_mut()
                     .filter(|a| !a.is_empty())
                     .ok_or_else(|| invalid("Supply a nonempty changes array"))?;
+                let mut expected = BTreeMap::new();
                 let mut batch = BTreeMap::new();
                 let mut secret = None;
                 for c in changes {
@@ -892,11 +900,18 @@ impl Manager {
                         .as_object_mut()
                         .ok_or_else(|| invalid("Expected a change object"))?;
                     let value = fields.remove("value").unwrap_or_default();
+                    let revision = fields.remove("if_revision");
                     let key = fields
                         .get("key")
                         .and_then(Value::as_str)
                         .ok_or_else(|| invalid("Expected a setting key"))?;
                     let d = declaration(key)?;
+                    if let Some(revision) = revision {
+                        let Some(id) = revision.as_i64().filter(|_| scope.is_empty()) else {
+                            return Err(invalid("if_revision needs a global setting revision"));
+                        };
+                        expected.insert(key, id);
+                    }
                     if fields.len() != 1 || batch.contains_key(key) {
                         return Err(invalid("Use each key once with an optional value"));
                     }
@@ -939,6 +954,12 @@ impl Manager {
                     }
                 }
                 let lock = self.refresh(self.writer.lock().await).await?;
+                let current = self.snapshot();
+                for (key, id) in expected {
+                    if current.revision(key) != id {
+                        return Err(Error::SettingsConflict(format!("{key} changed meanwhile.")));
+                    }
+                }
                 // A detached key can still be in a previously unavailable vault.
                 // An explicit unset retries deletion even after a restart.
                 if batch.len() == 1
@@ -948,7 +969,7 @@ impl Manager {
                     self.cleanup_detached_key(lock).await?;
                     return Ok(json!({"id":0,"changes":[],"restart":false}));
                 }
-                let current = self.snapshot().0;
+                let current = current.0;
                 let previous = branch(&current);
                 let next = apply(current);
                 let projects = project
@@ -1007,6 +1028,9 @@ impl Manager {
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);
+                    }
+                    if scope.is_empty() {
+                        row["revision"] = json!(snapshot.revision(key));
                     }
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {

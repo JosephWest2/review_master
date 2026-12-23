@@ -449,7 +449,20 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
     call(Action::Undo, json!({"id":changed["id"]}))
         .await
         .unwrap();
-    assert_eq!(call(Action::Find, keys).await.unwrap(), original);
+    let restored = call(Action::Find, keys).await.unwrap();
+    for (i, row) in restored["settings"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["value"], original["settings"][i]["value"]);
+        assert_ne!(row["revision"], changed["id"]);
+    }
+    let stale = json!({"changes":[
+        {"key":"viewer.code_font","value":"Fira Code"},
+        {"key":"viewer.color_scheme","value":"Nord","if_revision":changed["id"]}
+    ]});
+    assert!(matches!(
+        call(Action::Change, stale).await,
+        Err(Error::SettingsConflict(_))
+    ));
+    assert_eq!(manager.snapshot().text("viewer.code_font"), "Commit Mono");
 }
 
 #[test]
@@ -1851,7 +1864,9 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         &file,
         r#"
         review.require_read = 1
+        options.default.blocking = "does-not-exist"
         [viewer]
+        aaa = 1
         usage_rows = 99
         code_font = "not a font"
         [repo."/example".review]
@@ -1880,6 +1895,13 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             .as_array()
             .unwrap()
             .contains(&font["default"])
+    );
+    let rows = call(Action::Find, json!({"keys":["options.default.blocking"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows["settings"][0]["rejected"][0]["value"],
+        "does-not-exist"
     );
     let rows = call(Action::Find, json!({"keys":["viewer.usage_rows"]}))
         .await

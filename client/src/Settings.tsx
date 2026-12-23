@@ -11,7 +11,7 @@ import {
   Switch,
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
-import { request } from "./api";
+import { OwnerError, request } from "./api";
 import { ColorField, type Colors } from "./ColorField";
 
 export interface Setting {
@@ -36,13 +36,20 @@ export interface Setting {
   default: unknown;
   layer: string;
   modified: boolean;
+  revision: number;
   separate_reset?: string | null;
   rejected?: { scope: string; value: unknown }[];
 }
 
 type Change = { key: string; value?: unknown };
 type Draft = string | string[];
-type Edit = { draft?: Draft; pending?: Change; error?: string };
+type Edit = {
+  base: { revision: number };
+  draft?: Draft;
+  pending?: Change;
+  error?: string;
+  conflict?: Change;
+};
 
 function message(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -83,28 +90,59 @@ export function settingsWindow(Preview: Component) {
     }
   }
 
-  // Every keystroke replaces the edit. A queued save can only clear or
-  // report an error on the edit it submitted, even across close and reopen.
+  const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  const baseFor = (s: Setting) =>
+    edits()[s.key]?.base ?? { revision: s.revision };
+  function discard(key: string) {
+    const next = { ...edits() };
+    delete next[key];
+    setEdits(next);
+  }
+  // Consecutive edits share their starting revision. Only a successful
+  // write from this window advances it, never a refresh from outside.
   let writes = Promise.resolve();
   function save(changes: Change[], draft?: Draft) {
     const submitted = { ...edits() };
     for (const change of changes) {
-      submitted[change.key] = { pending: change, draft };
+      const s = byKey().get(change.key);
+      if (!s) return;
+      submitted[s.key] = { base: baseFor(s), pending: change, draft };
     }
     setEdits(submitted);
     writes = writes.then(async () => {
-      let failure: string | undefined;
+      const [first] = changes;
+      if (changes.length === 1 && edits()[first.key]?.pending !== first) return;
+      let failure: Edit | undefined;
       try {
-        await request("change_settings", { changes });
+        const result = await request<{ id: number; changes: Change[] }>(
+          "change_settings",
+          {
+            changes: changes.map((c) => ({
+              ...c,
+              if_revision: submitted[c.key].base.revision,
+            })),
+          },
+        );
+        for (const { key } of result.changes) {
+          if (submitted[key]) submitted[key].base.revision = result.id;
+        }
         await refresh();
       } catch (e) {
-        if (changes.length === 1) failure = message(e);
-        else fail(e);
+        const conflict = e instanceof OwnerError && e.status === 409;
+        if (conflict) await refresh();
+        if (changes.length > 1) fail(e);
+        else
+          failure = {
+            base: submitted[first.key].base,
+            draft,
+            error: message(e),
+            conflict: conflict ? first : undefined,
+          };
       }
       const next = { ...edits() };
       for (const { key } of changes) {
         if (next[key] !== submitted[key]) continue;
-        if (failure) next[key] = { draft, error: failure };
+        if (failure) next[key] = failure;
         else delete next[key];
       }
       setEdits(next);
@@ -147,11 +185,10 @@ export function settingsWindow(Preview: Component) {
     );
   }
 
-  const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
   function Field(s: Setting) {
     const edit = createMemo(() => edits()[s.key]);
     const value = createMemo(() => {
-      const pending = edit()?.pending;
+      const pending = edit()?.pending ?? edit()?.conflict;
       return pending ? (pending.value ?? s.default) : s.value;
     });
     const colors = s.accepted as Colors;
@@ -159,7 +196,14 @@ export function settingsWindow(Preview: Component) {
       save([{ key: s.key, value }], draft);
     const draft = () => edit()?.draft as string | undefined;
     const setDraft = (draft: Draft, error?: string) =>
-      setEdits({ ...edits(), [s.key]: { draft, error } });
+      setEdits({
+        ...edits(),
+        [s.key]: {
+          base: baseFor(s),
+          draft,
+          error,
+        },
+      });
     const description = `hint-${s.key}`;
     const range = s.accepted as { minimum: number; maximum: number };
     const list = () => (edit()?.draft ?? value()) as string[];
@@ -168,6 +212,12 @@ export function settingsWindow(Preview: Component) {
       "aria-label": s.label,
       "aria-describedby": description,
     };
+    function retry() {
+      const current = edit();
+      if (!current?.conflict) return;
+      discard(s.key);
+      save([current.conflict], current.draft);
+    }
     function commit(field: HTMLInputElement | HTMLTextAreaElement) {
       try {
         if (!field.validity.valid) throw Error(field.validationMessage);
@@ -184,7 +234,14 @@ export function settingsWindow(Preview: Component) {
       }
     }
     return (
-      <fieldset class="setting">
+      <fieldset
+        class="setting"
+        onFocusOut={() => {
+          // Returning to the original input fires no change event on blur.
+          const current = edit();
+          if (current && !current.pending && !current.error) discard(s.key);
+        }}
+      >
         <legend>{s.label}</legend>
         <div class="flex">
           <strong aria-hidden="true">{s.label}</strong>
@@ -213,6 +270,16 @@ export function settingsWindow(Preview: Component) {
           <Show when={edit()?.error}>
             <div class="warning" role="alert">
               {edit()?.error}
+              <Show when={edit()?.conflict}>
+                {" "}
+                Current value: {JSON.stringify(s.value)}
+                <button type="button" onClick={() => discard(s.key)}>
+                  Use current
+                </button>
+                <button type="button" onClick={retry}>
+                  Use mine
+                </button>
+              </Show>
             </div>
           </Show>
         </div>

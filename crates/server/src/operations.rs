@@ -211,7 +211,7 @@ fn field(name: &str) -> Value {
             json!({"type":"string","description":"Absolute path inside the working tree or exploration directory."})
         }
         "changes" => {
-            json!({"type":"array","minItems":1,"items":{"type":"object","required":["key"],"additionalProperties":false,"properties":{"key":{"type":"string"},"value":{}}}})
+            json!({"type":"array","minItems":1,"items":{"type":"object","required":["key"],"additionalProperties":false,"properties":{"key":{"type":"string"},"value":{},"if_revision":{"type":"integer","description":"Only change this global setting if its revision still matches."}}}})
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
         "language" => {
