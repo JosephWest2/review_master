@@ -314,9 +314,9 @@ impl Api {
                 obj.remove("manifest");
             }
         }
-        Ok(
-            json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"threads":threads}),
-        )
+        let mut view = json!({"repo":shot.repo,"git":shot.git,"target":shot.target,"revision":revision,"list_title":title,"checks":checks,"threads":threads});
+        note_events(&mut view["revision"]["items"]);
+        Ok(view)
     }
 }
 

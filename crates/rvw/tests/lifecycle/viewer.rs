@@ -466,11 +466,12 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
     h.owner("comment",json!({"exploration_id":id,"anchor":{"path":"file","side":"head","lines":[1,1]},"body":"Check me"}));
     h.owner(
         "add_items",
-        json!({"repo":dir,"exploration_id":id,"items":[{"path":"file","id":"first"}]}),
+        json!({"repo":dir,"exploration_id":id,"items":[{"path":"file","id":"first","note":"Look"}]}),
     );
     let view = h.owner("get_exploration", json!({"exploration_id":id}));
     assert_eq!(view["git"], false);
     let item = &view["revision"]["items"][0];
+    assert_eq!(item["note_events"][1]["text"], "Look");
     assert_eq!(item["added_by"]["by"], "human");
     h.owner(
         "check_item",

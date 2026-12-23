@@ -51,6 +51,7 @@ import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
+import { readNotes } from "./Markdown";
 import { itemPlace, link, type Place, remember } from "./navigation";
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
@@ -1123,6 +1124,21 @@ export function App() {
       onCleanup(() => clearTimeout(timer));
     }
   });
+  createEffect(() => {
+    const list = items();
+    const at = list.findIndex((i) => i.id === selectedItem()?.id);
+    if (!ready() || at < 0) return;
+    const nearby = [
+      ...list.slice(at + 1, at + 4),
+      ...list.slice(Math.max(0, at - 3), at),
+    ];
+    const abort = new AbortController();
+    onCleanup(() => abort.abort());
+    void readNotes(
+      nearby.filter((i) => !i.note_events).map((i) => i.note),
+      abort.signal,
+    );
+  });
   function reveal(filter = false) {
     setSidebar(true);
     if (filter) explorer()?.filter();
@@ -1869,6 +1885,7 @@ export function App() {
                   <Show when={current()?.note} keyed>
                     <Note
                       text={current()?.note ?? ""}
+                      events={current()?.note_events}
                       expanded={expanded()}
                       expand={setExpanded}
                     />
