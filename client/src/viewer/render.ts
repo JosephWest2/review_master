@@ -847,7 +847,8 @@ export function renderCode(
   function beginCodePress(e: PointerEvent) {
     if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
       return false;
-    clearPeekSelection();
+    // Chrome needs the native anchor to extend a selection in Peek.
+    if (!e.shiftKey || e.currentTarget === host) clearPeekSelection();
     peekClick = undefined;
     if (selection) {
       selection = undefined;

@@ -602,6 +602,25 @@ export async function clickedNames(page, review) {
     await field.waitFor();
     assert.equal(await field.inputValue(), "local");
 
+    // Shift-click extends the native drag across syntax spans in Peek.
+    const excerptLine = await peekTwice();
+    const first = await textBox(excerptLine, "twice");
+    const last = await textBox(excerptLine, "local");
+    await page.mouse.move(first.left + 1, first.y);
+    await page.mouse.down();
+    await page.mouse.move(first.right - 1, first.y, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.down("Shift");
+    try {
+      await page.mouse.click(last.right - 1, last.y);
+    } finally {
+      await page.keyboard.up("Shift");
+    }
+    assert.equal(await page.evaluate(() => String(getSelection())), "twice(local");
+    await press("f");
+    await field.waitFor();
+    assert.equal(await field.inputValue(), "twice(local");
+
     // Scrolling suspends a click, but a native drag is still copyable.
     const scrollAndCopy = async (clicked) => {
       const excerpt = page.locator(".peek .excerpt");

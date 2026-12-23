@@ -460,7 +460,11 @@ export function searchTools(
         : head
           ? { side: "head", line: head, column }
           : { side, line, column };
-    return { word: found.word, at, source, rangeOfName };
+    const selected =
+      picked && !target?.clicked && code.contains(picked.endContainer)
+        ? picked.toString()
+        : undefined;
+    return { word: found.word, selected, at, source, rangeOfName };
   }
   function selectName(e: MouseEvent) {
     if (
@@ -500,9 +504,10 @@ export function searchTools(
     const aim = viewer()?.commandTarget();
     const peeked = peekWord(aim);
     const pin = aim?.clicked ? undefined : locations.command()?.list();
-    let name = peeked?.word ?? pin?.usage ?? pin?.definition;
+    let name =
+      peeked?.selected ?? peeked?.word ?? pin?.usage ?? pin?.definition;
     let at: typeof current = peeked?.at;
-    let picked = !!name;
+    let picked = !!name && !peeked?.selected;
     const target = name ? undefined : viewer()?.target();
     if (target) {
       const { cell, selection } = target;
