@@ -1009,8 +1009,8 @@ impl Manager {
                         row["color_hex"] = json!(hex);
                     }
                     row["modified"] = json!(modified);
-                    if let Some(problem) = rejected.get(key) {
-                        row["rejected"] = problem.clone();
+                    if let Some(problems) = rejected.get(key) {
+                        row["rejected"] = Value::Array(problems.clone());
                     }
                     row["value"] = value;
                     row["layer"] = json!(layer);
