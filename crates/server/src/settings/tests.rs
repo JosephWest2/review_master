@@ -329,6 +329,12 @@ fn diff_colors_and_strengths() {
             ] {
                 assert!(d.check(&json!(invalid)).is_err());
             }
+            assert_eq!(
+                d.color_hex(&json!("rgb(100%, 0, 0)")).as_deref(),
+                Some("#ff0000ff")
+            );
+            assert_eq!(d.color_hex(&json!("#abcd")).as_deref(), Some("#aabbccdd"));
+            assert_eq!(d.color_hex(&json!("Red")), None);
             assert_eq!(d.check(&json!("Line")).is_ok(), suffix != "color");
             assert_eq!(d.check(&json!("Off")).is_ok(), suffix == "underline");
         }

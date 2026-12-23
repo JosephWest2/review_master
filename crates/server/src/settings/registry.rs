@@ -798,16 +798,27 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     Err(invalid("Unknown setting. See config schema."))
 }
 
-fn is_css_color(value: &str) -> bool {
-    color::parse_color(value).is_ok()
-}
-
 impl Declaration {
+    // Keep the spelling in the settings file and editor. Every reader paints
+    // the same parsed value, even when its CSS parser has different rules.
+    pub(super) fn color_hex(&self, value: &Value) -> Option<String> {
+        self.accepted.get("color")?;
+        if self.accepted["choices"].as_array()?.contains(value) {
+            return None;
+        }
+        let rgba = color::parse_color(value.as_str()?)
+            .ok()?
+            .to_alpha_color::<color::Srgb>()
+            .to_rgba8();
+        let [r, g, b, a] = rgba.to_u8_array();
+        Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+    }
+
     pub fn check(&self, v: &Value) -> Result<()> {
         if let Some(example) = self.accepted["color"].as_str() {
             let choices = &self.accepted["choices"];
             if choices.as_array().is_some_and(|values| values.contains(v))
-                || v.as_str().is_some_and(is_css_color)
+                || self.color_hex(v).is_some()
             {
                 return Ok(());
             }

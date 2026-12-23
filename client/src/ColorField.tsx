@@ -7,20 +7,6 @@ export function cssColor(value: string) {
     : value;
 }
 
-// Native pickers take opaque sRGB hex even for a wide-gamut or translucent input.
-function swatch(css: string) {
-  const context = document.createElement("canvas").getContext("2d");
-  if (!context) return "#000000";
-  context.fillStyle = css;
-  context.fillRect(0, 0, 1, 1);
-  return (
-    "#" +
-    Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3), (n) =>
-      n.toString(16).padStart(2, "0"),
-    ).join("")
-  );
-}
-
 export function ColorField(props: {
   name: string;
   title: string;
@@ -49,7 +35,7 @@ export function ColorField(props: {
         <input
           type="color"
           aria-label={`Pick ${props.name}`}
-          value={swatch(props.resolved)}
+          value={props.resolved.trim().slice(0, 7)}
           onChange={(e) => props.save(e.currentTarget.value)}
         />
       </div>

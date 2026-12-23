@@ -103,6 +103,29 @@ async function diffAppearance(page) {
   await dialog.getByRole("button", { name: "Reset appearance" }).click();
   await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
   assert.deepEqual(await read(), original);
+  await added.fill("rgb(100%, 0, 0)");
+  await added.press("Enter");
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Pick Added lines"]').value === "#ff0000",
+  );
+  assert.equal(await added.inputValue(), "rgb(100%, 0, 0)");
+  const red = await read();
+  assert.notEqual(red[0][0], "rgba(0, 0, 0, 0)");
+  await dialog.getByLabel("added line tint").selectOption("Off");
+  await dialog.getByLabel("deleted line tint").selectOption("Faint");
+  await page.waitForFunction(
+    ([head, base]) => {
+      const bg = (side) =>
+        getComputedStyle(document.querySelector(`.code .${side} .word`).closest(".cell"))
+          .backgroundColor;
+      return bg("head") !== head && bg("base") !== base;
+    },
+    red.map((side) => side[0]),
+  );
+  await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Added lines"]').value === "Green",
+  );
   await page.keyboard.press("Escape");
   const layout = (name) => page.getByRole("button", { name, exact: true }).click();
   const word = ".code .head .word";
@@ -120,6 +143,10 @@ async function diffAppearance(page) {
     const before = await readWord(word);
     await page.locator(".top .settingsButton").click();
     await dialog.getByLabel("added word highlight").selectOption("Faint");
+    await page.waitForFunction(
+      ([selector, bg]) => getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
+      [word, before.backgroundColor],
+    );
     await dialog.getByLabel("added keep syntax colors").check();
     const hex = dialog.getByLabel("Pick added underline");
     await hex.fill("#123abc");
@@ -132,7 +159,7 @@ async function diffAppearance(page) {
     const after = await readWord(word);
     const sample = await readWord(".diffSettings .head .word");
     assert.notEqual(before.color, after.color);
-    assert.notEqual(before.backgroundColor, after.backgroundColor);
+
     assert.equal(after.backgroundColor, sample.backgroundColor);
     assert.equal(after.boxShadow, sample.boxShadow);
     if (mode === "Unified") {
@@ -238,6 +265,8 @@ async function appearance(page, dialog) {
   await font.selectOption({ label: "JetBrains Mono" });
   await scheme.selectOption({ label: "GitHub Light" });
   await custom();
+  assert.equal(await dialog.getByLabel("Pick Added lines").inputValue(), "#116329");
+  assert.equal(await dialog.getByLabel("Pick Deleted lines").inputValue(), "#cf222e");
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");

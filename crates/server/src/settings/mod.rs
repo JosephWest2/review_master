@@ -980,7 +980,10 @@ impl Manager {
                         continue;
                     }
                     let (value, layer) = view.public_value(key);
-                    let mut row = serde_json::to_value(d)?;
+                    let mut row = serde_json::to_value(&d)?;
+                    if let Some(hex) = d.color_hex(&value) {
+                        row["color_hex"] = json!(hex);
+                    }
                     row["value"] = value;
                     row["layer"] = json!(layer);
                     values.push(row);

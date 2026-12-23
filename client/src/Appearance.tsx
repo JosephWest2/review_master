@@ -43,6 +43,7 @@ interface Setting {
   accepted: string[] | { choices: string[] };
   value: string | boolean;
   layer: string;
+  color_hex?: string;
 }
 
 export function appearance() {
@@ -77,7 +78,8 @@ export function appearance() {
         const set = (suffix: string, value: string) =>
           root.style.setProperty(`--${side}${suffix}`, value);
         function color(property: string, suffix: string) {
-          const value = get(suffix);
+          const field = setting(`viewer.${side}_${suffix}`);
+          const value = field?.color_hex ?? field?.value;
           if (typeof value !== "string") return;
           if (value === "Line")
             root.style.removeProperty(`--${side}${property}`);
@@ -166,11 +168,9 @@ export function appearance() {
     const value = createMemo(() => String(setting(key)?.value ?? ""));
     const line = key.startsWith("viewer.added_") ? addedKey : deletedKey;
     function resolved() {
-      const color = cssColor(
-        ["Line", "Off"].includes(value())
-          ? String(setting(line)?.value)
-          : value(),
-      );
+      // Read the settings snapshot even when only the scheme changed.
+      const field = setting(["Line", "Off"].includes(value()) ? line : key);
+      const color = field?.color_hex ?? cssColor(String(field?.value));
       return color.startsWith("var(")
         ? getComputedStyle(document.documentElement).getPropertyValue(
             color.slice(4, -1),
