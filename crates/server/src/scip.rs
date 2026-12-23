@@ -251,7 +251,9 @@ pub(crate) struct Database {
     extra: Option<HashMap<String, String>>,
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
-    paths: Vec<(String, bool, bool)>,
+    /// The path, whether it changed, whether it was too large to index and
+    /// whether it is left to the parser because of its configuration.
+    paths: Vec<(String, bool, bool, bool)>,
     /// It does not say which configurations it used, and that matters here.
     outdated: bool,
 }
@@ -366,16 +368,16 @@ impl Database {
                 })
         };
         let mut last: Option<(String, bool)> = None;
-        for (path, _, skipped) in &mut self.paths {
+        for (path, _, _, yielded) in &mut self.paths {
             let directory = parent(path).unwrap_or(".");
             if last.as_ref().is_none_or(|(d, _)| d != directory) {
                 last = Some((directory.into(), other(directory)));
             }
             if last.as_ref().is_some_and(|(_, other)| *other) {
-                *skipped = true;
+                *yielded = true;
                 self.outdated |= used.configured.is_none();
             } else if !used.elsewhere.is_empty() && used.elsewhere.contains(&scope.join(&*path)) {
-                *skipped = true;
+                *yielded = true;
             }
         }
     }
@@ -393,7 +395,7 @@ impl Database {
     pub(crate) fn holds(&self, directory: &str) -> usize {
         let paths = self.paths.iter();
         paths
-            .filter(|(p, _, skipped)| !skipped && inside(p, directory))
+            .filter(|(p, _, skipped, yielded)| !skipped && !yielded && inside(p, directory))
             .count()
     }
 
@@ -425,7 +427,8 @@ impl Database {
                 let changed =
                     other.is_some_and(|b| b.files().get(&name) != snapshot.files().get(&name));
                 // Older attachments have no skipped column.
-                Ok((name, changed, row.get("skipped").unwrap_or(false)))
+                let skipped = row.get("skipped").unwrap_or(false);
+                Ok((name, changed, skipped, false))
             })
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -488,7 +491,7 @@ impl Database {
     pub(crate) fn covers(&self, path: &str) -> bool {
         self.paths
             .binary_search_by(|(p, ..)| p.as_str().cmp(path))
-            .is_ok_and(|i| !self.paths[i].2)
+            .is_ok_and(|i| !self.paths[i].2 && !self.paths[i].3)
     }
 
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
@@ -647,7 +650,7 @@ impl ReaderState {
 
 impl Database {
     fn location(&self, (id, span): (usize, Span)) -> Location<'_> {
-        let (path, changed, skipped) = &self.paths[id];
+        let (path, changed, skipped, _) = &self.paths[id];
         Location {
             path,
             span,

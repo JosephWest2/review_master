@@ -1505,7 +1505,8 @@ impl Fake {
             let script = format!(
                 "#!/bin/sh\nset -e\ntest ! -f fail\nfor last; do :; done\n\
                  if test -d site; then found=; while read -r line || test \"$line\"; do\n\
-                 case $line in */web/app/site*) case $line in */web/tsconfig.json*) found=1 ;; esac ;; esac; done < \"$last\"; test \"$found\"; fi\n\
+                 case $line in */web/app/site*) case $line in */web/tsconfig.json*) found=1 ;; esac ;; esac; done < \"$last\"; test \"$found\"\n\
+                 case $RVW_CONFIG in */web/tsconfig.json) ;; *) exit 1 ;; esac; fi\n\
                  if test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
                  echo '{{}}' > \"${{RVW_CONFIGS-/dev/null}}\"\n/bin/cp index \"${arg}\"\n"
             );
@@ -1739,6 +1740,36 @@ async fn a_failed_project_makes_room_for_those_inside_it() -> anyhow::Result<()>
         ["python b/in", "python a", "python b"]
     );
     fake.settled().await;
+    // Those that failed take turns, so a repaired one is built.
+    std::fs::remove_file(root.join("b/fail"))?;
+    fake_index(&root, "b", &["a.py", "in/a.py"])?;
+    fake.limit(3).await;
+    let third = fake.build(json!({})).await?;
+    let builds = ["python a/in", "python b/in", "python a"];
+    assert_eq!(names(&third["builds"]), builds);
+    fake.settled().await;
+    fake.limit(1).await;
+    let fourth = fake.build(json!({})).await?;
+    assert_eq!(names(&fourth["left_out"]), ["python a"], "{fourth}");
+    fake.settled().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_request_builds_what_is_inside_the_last_project_to_fail() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("setup.py", ""),
+        ("fail", ""),
+        ("a.py", ""),
+        ("in/setup.py", ""),
+        ("in/a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, "in", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    assert_eq!(names(&list["builds"]), ["python . failed", "python in"]);
     fake.api.shutdown().await;
     Ok(())
 }

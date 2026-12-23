@@ -1547,13 +1547,15 @@ fn typescript_inputs(f: &Fixture, root: &Path, project: &str, report: &Path) -> 
     resolution.capture(root, &root.join(project), "typescript", &[])?;
     let script = f.dir.path().join("script.cjs");
     fs::write(&script, "")?;
+    let config = ["tsconfig.json", "jsconfig.json"].map(|f| root.join(f));
+    let config = config.iter().find(|f| f.is_file()).unwrap();
     // Use the same TypeScript API from make client, without downloading an indexer.
     let server = Path::new(env!("CARGO_MANIFEST_DIR"));
     let result = std::process::Command::new("node")
         .current_dir(root.join(project))
         .env("NODE_PATH", server.join("../../client/node_modules"))
         .env("RVW_CONFIGS", report)
-        .env("RVW_CONFIG", root.join("tsconfig.json"))
+        .env("RVW_CONFIG", config)
         .arg("--require")
         .arg(server.join("src/indexing/configs.cjs"))
         .arg(&script)
@@ -1574,7 +1576,8 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     let f = Fixture::new(&[
         (
             "tsconfig.json",
-            r#"{"include":["*","*/*"],"references":[{"path":"linked"},{"path":"both"},{"path":"broken"},{"path":"nested/tsconfig.build.json"}]}"#,
+            r#"{"include":["*","*/*"],"references":[{"path":"linked"},{"path":"both"},{"path":"broken"},{"path":"nested/tsconfig.build.json"},
+                {"path":"twice/tsconfig.build.json"},{"path":"twice"},{"path":"mixed/jsconfig.json"},{"path":"js/jsconfig.json"},{"path":"split"}]}"#,
         ),
         ("main.ts", "find()\n"),
         ("nested/tsconfig.json", config),
@@ -1586,7 +1589,10 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
             r#"{"include":[".","../both/a.ts"]}"#,
         ),
         ("linked/a.ts", "find()\n"),
-        ("both/tsconfig.json", config),
+        (
+            "both/tsconfig.json",
+            r#"{"compilerOptions":{"composite":true},"include":["b.ts"],"references":[{"path":"."}]}"#,
+        ),
         ("both/a.ts", "find()\n"),
         ("both/b.ts", "find()\n"),
         (
@@ -1594,6 +1600,25 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
             r#"{"compilerOptions":{"module":"none such"}}"#,
         ),
         ("broken/a.ts", "find()\n"),
+        ("twice/tsconfig.build.json", config),
+        (
+            "twice/tsconfig.json",
+            r#"{"references":[{"path":"tsconfig.build.json"}]}"#,
+        ),
+        ("twice/a.ts", "find()\n"),
+        ("mixed/tsconfig.json", config),
+        ("mixed/jsconfig.json", config),
+        ("mixed/a.ts", "find()\n"),
+        ("js/jsconfig.json", config),
+        ("js/a.ts", "find()\n"),
+        ("loose/jsconfig.json", config),
+        ("loose/a.ts", "find()\n"),
+        (
+            "split/tsconfig.json",
+            r#"{"files":[],"references":[{"path":"tsconfig.app.json"}]}"#,
+        ),
+        ("split/tsconfig.app.json", config),
+        ("split/a.ts", "find()\n"),
         ("plain/a.ts", "find()\n"),
     ]);
     let dir = f.dir.path().canonicalize()?;
@@ -1607,6 +1632,11 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
         used("both/a.ts"),
         used("both/b.ts"),
         used("broken/a.ts"),
+        used("twice/a.ts"),
+        used("mixed/a.ts"),
+        used("js/a.ts"),
+        used("loose/a.ts"),
+        used("split/a.ts"),
         doc(
             "nested/a.ts",
             vec![
@@ -1617,13 +1647,24 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     ];
     let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
     let inputs = typescript_inputs(&f, &root, "", &dir.join("inputs"))?;
+    // Files of a configuration that was not used need no mention.
+    let elsewhere = ["both/a.ts", "twice/a.ts"].map(|p| root.join(p));
+    assert_eq!(inputs.built.resolution.elsewhere, elsewhere.into());
     let api = crate::Api::open(&dir, 0, "a".repeat(64)).await?;
     api.attach_built(scope.into(), file, inputs).await?;
     let all = Database::all(&dir, scope, &f.snapshot, None);
-    let answers = ["main.ts", "linked/a.ts", "both/b.ts"].map(|p| all[0].covers(p));
-    assert_eq!(answers, [true; 3]);
-    let left = ["both/a.ts", "nested/a.ts", "broken/a.ts"].map(|p| all[0].covers(p));
-    assert_eq!(left, [false; 3]);
+    for path in [
+        "main.ts",
+        "linked/a.ts",
+        "both/b.ts",
+        "js/a.ts",
+        "split/a.ts",
+    ] {
+        assert!(all[0].covers(path), "{path}");
+    }
+    for directory in ["both", "nested", "broken", "twice", "mixed", "loose"] {
+        assert!(!all[0].covers(&format!("{directory}/a.ts")), "{directory}");
+    }
     // So the nested project is due.
     assert_eq!(["nested", "both"].map(|d| all[0].holds(d)), [0, 1]);
     let shot = api.explore(json!({"repo":root})).await?;
@@ -1637,9 +1678,11 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     let call = nav.point("head", "definition", 1, 1).await?;
     assert_eq!(call["answer"]["badge"], "scip", "{call}");
     assert_eq!(call["answer"]["target"]["path"], "nested/a.ts");
+    // Peek calls a skipped file too large to index.
+    assert!(call["answer"]["target"]["skipped"].is_null(), "{call}");
     let uses = nav.point("head", "references", 1, 1).await?;
     let targets = uses["answer"]["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 3, "{uses}");
+    assert_eq!(targets.len(), 5, "{uses}");
     assert!(targets.iter().all(|t| t["path"] != "nested/a.ts"));
     nav.path = "nested/a.ts".into();
     assert_eq!(nav.refreshed("head").await?["scip"], false);
@@ -1659,6 +1702,11 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     old.yield_files(scope, &configs);
     let reason = old.changed(scope, &mut Default::default()).unwrap();
     assert!(reason.contains("nested TypeScript"), "{reason}");
+    // The indexer gets options that extend a jsconfig.json at the root, and
+    // references are not inherited.
+    fs::rename(root.join("tsconfig.json"), root.join("jsconfig.json"))?;
+    let inputs = typescript_inputs(&f, &root, "", &dir.join("inputs"))?;
+    assert_eq!(inputs.built.resolution.configured, Some([root].into()));
     nav.api.shutdown().await;
     Ok(())
 }

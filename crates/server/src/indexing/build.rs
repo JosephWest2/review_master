@@ -222,10 +222,11 @@ impl Builds {
         Ok(reused.map(Build::key).collect())
     }
 
-    pub(super) fn failed(&self, repo: &str) -> std::collections::HashSet<super::Key> {
+    /// Failed projects. A higher number was tried later.
+    pub(super) fn failed(&self, repo: &str) -> std::collections::HashMap<super::Key, u64> {
         let builds = self.list(Some(repo)).unwrap_or_default();
         let failed = builds.iter().filter(|b| b.state == "failed");
-        failed.map(Build::key).collect()
+        failed.map(|b| (b.key(), b.id)).collect()
     }
 
     pub(crate) fn clear_reuse(&self, repo: &str, language: Option<&str>, project: Option<&str>) {

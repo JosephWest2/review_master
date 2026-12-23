@@ -17,7 +17,7 @@ pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, projects};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -359,13 +359,13 @@ fn covered(
     project: &Project,
     found: &[Project],
     current: &[Option<&crate::scip::Database>],
-    failed: &HashSet<Key>,
+    failed: &HashMap<Key, u64>,
 ) -> bool {
     found.iter().zip(current).any(|(outer, db)| {
         outer.covers(project)
             && match db {
                 Some(db) => db.holds(&project.directory) * 2 >= project.sources,
-                None => !failed.contains(&outer.key()),
+                None => !failed.contains_key(&outer.key()),
             }
     })
 }
@@ -622,9 +622,11 @@ impl crate::Api {
             found.push(Project::new(recipe, selected.unwrap_or(".")));
         }
         // Rust may create Cargo.lock, so it goes before the others. What
-        // failed last time goes after what has not had its turn.
-        let failed = self.builds.failed(scope);
-        found.sort_by_cached_key(|p| (failed.contains(&p.key()), p.recipe.language != "rust"));
+        // failed goes after what has not had its turn, longest ago first.
+        let mut failed = self.builds.failed(scope);
+        found.sort_by_cached_key(|p| (failed.get(&p.key()).copied(), p.recipe.language != "rust"));
+        // The last job of a request is settled before its failure is listed.
+        failed.extend(settled.into_iter().flatten().map(|k| (k.clone(), 0)));
         let all = crate::scip::Database::all(&self.directory, scope, &snapshot, None);
         let seen = &mut Seen::default();
         let current: Vec<_> = found

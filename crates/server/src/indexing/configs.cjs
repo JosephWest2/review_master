@@ -20,19 +20,21 @@ const host = {
   },
 };
 const seen = new Set();
-// Directories whose own configuration is compiled, and the configuration
-// directory each file is compiled with.
-const own = new Set();
+// The configurations the indexer compiles, and the one it takes each file with.
+const used = new Map();
 const claimed = new Map();
 const nearest = new Map();
-function configured(dir) {
+function closest(dir) {
   if (!nearest.has(dir)) {
-    const found = ["tsconfig.json", "jsconfig.json"].some((f) => fs.existsSync(path.join(dir, f)));
+    const names = ["tsconfig.json", "jsconfig.json"].map((f) => path.join(dir, f));
     const up = path.dirname(dir);
-    nearest.set(dir, found ? dir : up === dir ? undefined : configured(up));
+    nearest.set(dir, names.find((f) => fs.existsSync(f)) ?? (up === dir ? undefined : closest(up)));
   }
   return nearest.get(dir);
 }
+// Any other configuration reaches the indexer through extends, which leaves
+// its references behind.
+const given = process.env.RVW_CONFIG === path.join(process.cwd(), "tsconfig.json");
 function visit(name) {
   if (seen.has(name)) return;
   seen.add(name);
@@ -46,21 +48,29 @@ function visit(name) {
   // The indexer passes over a configuration with errors other than having
   // no files. It takes references first, and each file once.
   if (!config || config.errors.some((e) => e.code !== 18003)) return;
-  for (const ref of config.projectReferences ?? []) visit(ts.resolveProjectReferencePath(ref));
-  const dir = path.dirname(name);
-  if (["tsconfig.json", "jsconfig.json"].includes(path.basename(name))) own.add(dir);
-  for (const file of config.fileNames) if (!claimed.has(file)) claimed.set(file, dir);
+  const refs = given ? (config.projectReferences ?? []).map(ts.resolveProjectReferencePath) : [];
+  refs.forEach(visit);
+  used.set(name, { files: new Set(config.fileNames), refs });
+  for (const file of config.fileNames) if (!claimed.has(file)) claimed.set(file, name);
 }
 visit(process.env.RVW_CONFIG);
-// With options from above, the indexer does not follow the references there.
-const followed = path.dirname(process.env.RVW_CONFIG) === process.cwd();
+function reaches(from, to, tried = new Set()) {
+  if (from === to) return true;
+  if (tried.has(from)) return false;
+  tried.add(from);
+  return used.get(from)?.refs.some((ref) => reaches(ref, to, tried)) ?? false;
+}
 const report = { files: inputs, configured: [], elsewhere: [] };
-if (followed) {
-  report.configured = [...own];
-  // Such as tests that a package leaves out and the root takes in.
-  for (const [file, dir] of claimed) {
-    const at = configured(path.dirname(path.resolve(file)));
-    if (at !== dir && own.has(at)) report.elsewhere.push(path.resolve(file));
-  }
+for (const name of used.keys()) {
+  const dir = path.dirname(name);
+  if (closest(dir) === name) report.configured.push(dir);
+}
+// A file belongs to the closest configuration, or to one that references
+// when it leaves the file out. Tests that a package leaves out and the
+// root takes in belong to neither.
+for (const [file, name] of claimed) {
+  const own = closest(path.dirname(file));
+  if (own !== name && used.has(own) && (used.get(own).files.has(file) || !reaches(own, name)))
+    report.elsewhere.push(file);
 }
 configIO(process.env.RVW_CONFIGS, (file) => fs.writeFileSync(file, JSON.stringify(report)));
