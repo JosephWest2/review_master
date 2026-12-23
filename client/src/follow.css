@@ -145,13 +145,11 @@
   grid-row: 2;
   line-height: 1.45;
   border-top: 1px solid var(--edge);
-  padding-top: 0.45rem;
+  padding-top: 0.1rem;
 }
+/* No `* + *`: it would restyle the whole file on each new row beside an open list. */
 .documentation > * {
-  margin: 0;
-}
-.documentation > * + * {
-  margin-top: 0.35rem;
+  margin: 0.35rem 0 0;
 }
 .documentation > .docTag + .docTag {
   margin-top: 0.18rem;
