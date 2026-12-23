@@ -40,7 +40,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   You can also reopen a review or close one yourself.
 - Select *Flag this review* when answering to mark it for later. The flag appears on delivery
   and stays through new revisions. Choose *Flagged* in the launcher to see only marked reviews.
-  Click a review’s flag to remove it. Agents cannot see your flags.
+  In the launcher, click the flag beside any open or resolved review to mark or unmark it
+  immediately. You can also clear a flag when recording a response. Agents cannot see your flags.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
@@ -85,7 +86,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Reading code
 
-- Two header pickers choose what you look at and what it is compared with; *None* means no diff.
+- The heavier outline marks **Reading (new side)**. The other picker shows **Compared against
+  (old side)**. Hover or focus either for the commit, date, subject and which commit is checked
+  out in the working tree. A merge base is the common ancestor used for the comparison.
+  *None* means no comparison.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
   from submission, or type a tag, commit or `HEAD~1`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
@@ -108,14 +112,14 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Changed words have a highlight and underline by default, red for removals and green for
   additions. Change either in *Settings → Appearance*.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the
-  divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
-  keys to move it. Double-click to restore the default for that divider.
+  divider in a split comparison. The panes resize as you drag. Escape cancels the drag.
+  Tab to a divider and use the arrow keys to move it. Double-click to restore the default for that divider.
 - Sizes apply across windows and repositories. `viewer.panel_width` is in pixels (0 uses the
   usual width), `viewer.list_height` is a percentage of the panel (0 fits the list up to 49%),
   and `viewer.split_width` is the left side’s percentage of the code area (50 by default).
   The window limits the sizes to keep both panes visible. Moving a divider updates open
   windows quietly. Changes made with `rvw config` still show an Undo notice.
-- **Open in editor** (`o`) opens the working-tree file at the displayed path, even when reading
+- **Open in editor** (`o`) opens the file from the working tree at the displayed path, even when reading
   a commit. Renames use the new path. Contents and line numbers may differ. The button needs a
   regular file at that path with no symlinks. The system opener gets just the path.
   To jump to the line under the pointer or the active line, set an editor command, for example
@@ -246,7 +250,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   files or one directory. Both ignore case by default and offer whole word and regular expressions.
 - `f` on a name (or a one-line selection) searches the open file for it, whole word and with its
   case, starting from that occurrence, without moving the code.
-- Find a file by fuzzy name, changed files first, or go to a line.
+- Find a file with Ctrl+P by typing words in any order, skipping letters as needed.
+  A capital makes that word case-sensitive, `'word` matches consecutive letters,
+  `^word` and `word$` anchor the path and `!word` excludes it.
+- Go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
 - A chain of single directories such as `main/java/org/messaging` opens and closes as one row.

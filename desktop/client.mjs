@@ -1575,7 +1575,7 @@ Count all three.`,
   const finished = find(".entry").filter({ hasText: "Final inventory" });
   await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
   assert.equal(await finished.locator(".resolve").count(), 0);
-  await finished.getByRole("button").click();
+  await entry("Final inventory").click();
   await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
   // Revisions submitted before settings existed have no saved rules.
   const legacy = agent("submit", {
@@ -1601,7 +1601,7 @@ Count all three.`,
     assert.doesNotMatch(await settings.textContent(), /require_read|Rules at submission/);
     await press("Escape");
     await button("Keep left").click();
-    await page.getByLabel("Flag this review").check();
+    await button("Flag this review").click();
     await button("Record response").click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();

@@ -15,6 +15,7 @@ import {
   request,
   type View,
 } from "./api";
+import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { Overlay } from "./Overlay";
 
@@ -98,7 +99,8 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
-  const [flag, setFlag] = createSignal(false);
+  const [flag, setFlag] = createSignal<boolean>();
+  const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
     if (e.isComposing || e.target === note || !/^\d$/.test(e.key)) return;
     const option = props.view.revision.options[Number(e.key) - 1];
@@ -180,15 +182,11 @@ export function Respond(props: {
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
         </label>
-        <label class="flex">
-          <input
-            type="checkbox"
-            checked={flag() || props.view.entry.flagged}
-            onChange={(e) => setFlag(e.currentTarget.checked)}
-            disabled={props.view.entry.flagged}
-          />
-          Flag this review
-        </label>
+        <Flag
+          label="Flag this review"
+          pressed={flagged()}
+          toggle={() => setFlag(!flagged())}
+        />
         <Show when={props.view.held_comments > 0}>
           <small>
             Agents can read your {props.view.held_comments} held{" "}
@@ -411,5 +409,25 @@ export function ReviewPolicy(props: { revision: Revision; first: boolean }) {
         <pre>{JSON.stringify(rev().payload.head.untracked, null, 2)}</pre>
       </Show>
     </section>
+  );
+}
+export function Flag(props: {
+  pressed: boolean;
+  toggle: () => void;
+  label: string;
+  compact?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      class="reviewFlag"
+      aria-pressed={props.pressed}
+      title={props.label}
+      aria-label={props.label}
+      onClick={props.toggle}
+    >
+      <Icon name="flag" />
+      {!props.compact && props.label}
+    </button>
   );
 }

@@ -103,6 +103,59 @@ export async function latePage(page, { repo, put, agent }) {
   const previous = await scroll(-180, 10);
   assert.ok(previous > 480 && previous < 11000 - 128);
   await jump(previous);
+  await cancelWrappedResize(page, { repo, put, agent });
+}
+
+async function cancelWrappedResize(page, { repo, put, agent }) {
+  const path = "keep";
+  put(
+    path,
+    Array.from({ length: 300 }, (_, i) => `${i} ${"word ".repeat(10 + (i % 12))}\n`).join(""),
+  );
+  const review = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    base: "HEAD",
+    mode: "non_blocking",
+    items: [{ path }],
+  });
+  put(path, "Keep\n");
+  await page.goto(review.url);
+  const code = page.locator(".code");
+  await code.locator("#row-0").waitFor();
+  await code.focus();
+  await page.keyboard.press("s");
+  await page.locator(".code.split #row-0").waitFor();
+  await page.keyboard.press("y");
+  await page.locator(".code.split.wrap #row-0").waitFor();
+  await code.evaluate((el) => {
+    el.scrollTop = 150 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await code.hover({ position: { x: 80, y: 250 } });
+  const first = await page.waitForFunction(() => {
+    const el = document.querySelector(".code");
+    const y = el.getBoundingClientRect().top;
+    return [...el.querySelectorAll(".row")].find((r) => r.getBoundingClientRect().bottom > y + 1)
+      ?.id;
+  });
+  const row = code.locator(`#${await first.jsonValue()}`);
+  const top = async () => row.evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  const edge = page.getByRole("separator", { name: "Side panel width" });
+  const { x, y, width, height } = await edge.boundingBox();
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + 120, y + height / 2);
+  await page.waitForFunction((x) => document.querySelector("aside").clientWidth > x + 100, x);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  assert.ok(Math.abs((await top()) - before) <= 1, "cancel moved the wrapped row");
+  await code.focus();
+  await page.keyboard.press("y");
+  await page.locator(".code:not(.wrap) .row").first().waitFor();
 }
 
 // Compare actual glyph positions, including both sides of a split and both

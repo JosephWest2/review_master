@@ -1866,9 +1866,14 @@ export function App() {
                     <button
                       type="button"
                       aria-label="Open in editor"
-                      title={
-                        editorReason() || "Open working-tree file in editor (O)"
+                      title={editorReason() || undefined}
+                      aria-description={
+                        editorReason() ||
+                        (payload()?.head.live && !pending()
+                          ? "Open the file from the working tree (O)"
+                          : "Open the file from the working tree (O). You’re reading a snapshot. The file may differ.")
                       }
+                      class="editorTip"
                       disabled={!!editorReason()}
                       onClick={openEditor}
                     >
@@ -2153,7 +2158,9 @@ export function App() {
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
-          unflag={(review_id) => act("unflag", { review_id })}
+          setFlag={(review_id, flagged) =>
+            act("set_flag", { review_id, flagged })
+          }
           undo={undo}
         />
       </Show>
