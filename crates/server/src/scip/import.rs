@@ -1,6 +1,7 @@
 //! Translate SCIP to private lookup tables once, against saved Git blobs.
 //! An export may come from a different checkout and often omits source text.
 use super::{Limit, display, wire};
+use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
@@ -353,8 +354,27 @@ pub(super) fn read_index(file: impl Read, size: u64, limit: Limit) -> Result<Byt
     Ok(bytes.into())
 }
 
+/// An indexer names files from the directory it ran in, and can reach
+/// siblings of it. None is a file outside the repository.
+fn rebase(project: &str, mut path: &str) -> Option<String> {
+    if project == "." {
+        return Some(path.to_owned());
+    }
+    let mut base = project;
+    while let Some(rest) = path.strip_prefix("../") {
+        path = rest;
+        base = (base != ".").then(|| parent(base))??;
+    }
+    Some(if base == "." {
+        path.to_owned()
+    } else {
+        format!("{base}/{path}")
+    })
+}
+
 pub(super) fn compile(
     path: &Path,
+    project: &str,
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
@@ -375,12 +395,12 @@ pub(super) fn compile(
     let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
     let mut input = BTreeMap::new();
     let mut skipped = Vec::new();
-    let paths = index
-        .documents
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
+    let mut paths = Vec::new();
     for (path, data) in index.documents {
+        let Some(path) = rebase(project, &path) else {
+            skipped.push(format!("{path}: outside the repository"));
+            continue;
+        };
         ensure!(
             !path.is_empty()
                 && path.len() <= 4096
@@ -388,6 +408,7 @@ pub(super) fn compile(
                 && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
             "Invalid relative path in SCIP"
         );
+        paths.push(path.clone());
         // Indexers also export generated files, such as C# obj/ sources.
         // The reader cannot show what the snapshot does not hold.
         let Some(entry) = snapshot
@@ -471,7 +492,9 @@ pub(super) fn compile(
                 continue;
             };
             let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
-            match import.document(&transaction, id, wire::Document::decode(record)?, text) {
+            let mut doc = wire::Document::decode(record)?;
+            doc.relative_path.clone_from(&name);
+            match import.document(&transaction, id, doc, text) {
                 Ok(()) => id += 1,
                 Err(e) if e.downcast_ref::<Mismatch>().is_some() => {
                     // The reader numbers files by position, so the next

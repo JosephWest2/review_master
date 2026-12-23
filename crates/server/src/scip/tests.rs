@@ -16,6 +16,7 @@ impl Fixture {
         let source = dir.path().join("source");
         fs::create_dir(&source).unwrap();
         for (path, body) in files {
+            fs::create_dir_all(source.join(path).parent().unwrap()).unwrap();
             fs::write(source.join(path), body).unwrap();
         }
         let reader =
@@ -40,7 +41,7 @@ impl Fixture {
             &self.snapshot,
             Some(&file),
             None,
-            None,
+            (None, None),
             &Default::default(),
         )
     }
@@ -680,7 +681,7 @@ impl Navigation {
                 repo.to_str().unwrap().into(),
                 at.into(),
                 Some(index.clone()),
-                None,
+                (None, None),
             )
             .await?;
         }
@@ -1271,7 +1272,7 @@ fn built_index_requires_the_original_sources_and_manifests() {
             snapshot,
             Some(&file),
             Some(inputs),
-            None,
+            (None, None),
             &Default::default(),
         )
     };
@@ -1297,7 +1298,7 @@ fn built_index_requires_the_original_sources_and_manifests() {
     let cached = open();
     assert!(cached.reusable(scope, &f.snapshot));
     fs::remove_file(root.join("generated.rs")).unwrap();
-    assert!(!cached.current(scope));
+    assert!(cached.changed(scope, &mut Default::default()).is_some());
     assert!(!open().reusable(scope, &f.snapshot));
 }
 
@@ -1327,7 +1328,7 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
         &after,
         Some(&file),
         Some(&inputs),
-        None,
+        (None, None),
         &Default::default(),
     )
     .unwrap();
@@ -1373,7 +1374,7 @@ async fn shallow_attachment_explains_the_worktree_alternative() -> Result<()> {
             root.to_str().unwrap().into(),
             at.into(),
             Some(index.clone()),
-            None,
+            (None, None),
         )
     };
     let message = attach("HEAD").await.unwrap_err().to_string();
@@ -1482,7 +1483,7 @@ fn restored_during_indexing(ignored: bool) {
         &after,
         Some(&file),
         Some(&inputs),
-        None,
+        (None, None),
         &Default::default(),
     );
     let open = || Database::open(f.dir.path(), scope, &after, None);
@@ -1532,12 +1533,194 @@ fn changed_ignored_inputs_invalidate_script_and_go_exports() {
             &f.snapshot,
             Some(&file),
             Some(&before),
-            None,
+            (None, None),
             &Default::default(),
         )
         .unwrap_err();
         assert!(error.to_string().contains("Build again"), "{error}");
     }
+}
+
+fn typescript_inputs(f: &Fixture, root: &Path, project: &str, report: &Path) -> Result<Inputs> {
+    let mut inputs = Inputs::capture(root, f.snapshot.clone(), Default::default(), "typescript")?;
+    let resolution = &mut inputs.built.resolution;
+    resolution.capture(root, &root.join(project), "typescript", &[])?;
+    let script = f.dir.path().join("script.cjs");
+    fs::write(&script, "")?;
+    let config = ["tsconfig.json", "jsconfig.json"].map(|f| root.join(f));
+    let config = config.iter().find(|f| f.is_file()).unwrap();
+    // Use the same TypeScript API from make client, without downloading an indexer.
+    let server = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = std::process::Command::new("node")
+        .current_dir(root.join(project))
+        .env("NODE_PATH", server.join("../../client/node_modules"))
+        .env("RVW_CONFIGS", report)
+        .env("RVW_CONFIG", config)
+        .arg("--require")
+        .arg(server.join("src/indexing/configs.cjs"))
+        .arg(&script)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    resolution.include(serde_json::from_slice(&fs::read(report)?)?);
+    Ok(inputs)
+}
+
+#[tokio::test]
+async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_with_it()
+-> Result<()> {
+    let config = r#"{"compilerOptions":{"composite":true}}"#;
+    let f = Fixture::new(&[
+        (
+            "tsconfig.json",
+            r#"{"include":["*","*/*"],"references":[{"path":"linked"},{"path":"both"},{"path":"broken"},{"path":"nested/tsconfig.build.json"},
+                {"path":"twice/tsconfig.build.json"},{"path":"twice"},{"path":"mixed/jsconfig.json"},{"path":"js/jsconfig.json"},{"path":"split"},
+                {"path":"order/tsconfig.node.json"},{"path":"order"}]}"#,
+        ),
+        ("main.ts", "find()\n"),
+        ("nested/tsconfig.json", config),
+        ("nested/tsconfig.build.json", config),
+        ("nested/a.ts", "export function find() {}\nfind()\n"),
+        // The indexer takes this one first, with a file of the next.
+        (
+            "linked/tsconfig.json",
+            r#"{"include":[".","../both/a.ts"]}"#,
+        ),
+        ("linked/a.ts", "find()\n"),
+        (
+            "both/tsconfig.json",
+            r#"{"compilerOptions":{"composite":true},"include":["b.ts"],"references":[{"path":"."}]}"#,
+        ),
+        ("both/a.ts", "find()\n"),
+        ("both/b.ts", "find()\n"),
+        (
+            "broken/tsconfig.json",
+            r#"{"compilerOptions":{"module":"none such"}}"#,
+        ),
+        ("broken/a.ts", "find()\n"),
+        ("twice/tsconfig.build.json", config),
+        (
+            "twice/tsconfig.json",
+            r#"{"references":[{"path":"tsconfig.build.json"}]}"#,
+        ),
+        ("twice/a.ts", "find()\n"),
+        ("mixed/tsconfig.json", config),
+        ("mixed/jsconfig.json", config),
+        ("mixed/a.ts", "find()\n"),
+        ("js/jsconfig.json", config),
+        ("js/a.ts", "find()\n"),
+        ("loose/jsconfig.json", config),
+        ("loose/a.ts", "find()\n"),
+        (
+            "split/tsconfig.json",
+            r#"{"files":[],"references":[{"path":"tsconfig.app.json"}]}"#,
+        ),
+        ("split/tsconfig.app.json", config),
+        ("split/a.ts", "find()\n"),
+        // An editor takes the first that the closest one references.
+        (
+            "order/tsconfig.json",
+            r#"{"files":[],"references":[{"path":"../broken"},{"path":"tsconfig.app.json"},{"path":"tsconfig.node.json"}]}"#,
+        ),
+        ("order/tsconfig.app.json", config),
+        ("order/tsconfig.node.json", config),
+        ("order/a.ts", "find()\n"),
+        ("plain/a.ts", "find()\n"),
+    ]);
+    let dir = f.dir.path().canonicalize()?;
+    let root = dir.join("source");
+    let scope = root.to_str().unwrap();
+    let key = "scip-typescript npm example 1.0 nested/`a.ts`/find().";
+    let used = |path: &str| doc(path, vec![record(key, false, &[0, 0, 4])]);
+    let docs = [
+        used("main.ts"),
+        used("linked/a.ts"),
+        used("both/a.ts"),
+        used("both/b.ts"),
+        used("broken/a.ts"),
+        used("twice/a.ts"),
+        used("mixed/a.ts"),
+        used("js/a.ts"),
+        used("loose/a.ts"),
+        used("split/a.ts"),
+        used("order/a.ts"),
+        doc(
+            "nested/a.ts",
+            vec![
+                record(key, true, &[0, 16, 20]),
+                record(key, false, &[1, 0, 4]),
+            ],
+        ),
+    ];
+    let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
+    let inputs = typescript_inputs(&f, &root, "", &dir.join("inputs"))?;
+    // Files of a configuration that was not used need no mention.
+    let elsewhere = ["both/a.ts", "order/a.ts", "twice/a.ts"].map(|p| root.join(p));
+    assert_eq!(inputs.built.resolution.elsewhere, elsewhere.into());
+    let api = crate::Api::open(&dir, 0, "a".repeat(64)).await?;
+    api.attach_built(scope.into(), file, inputs).await?;
+    let all = Database::all(&dir, scope, &f.snapshot, None);
+    for path in [
+        "main.ts",
+        "linked/a.ts",
+        "both/b.ts",
+        "js/a.ts",
+        "split/a.ts",
+    ] {
+        assert!(all[0].covers(path), "{path}");
+    }
+    for directory in [
+        "both", "nested", "broken", "twice", "mixed", "loose", "order",
+    ] {
+        assert!(!all[0].covers(&format!("{directory}/a.ts")), "{directory}");
+    }
+    // So the nested project is due.
+    assert_eq!(["nested", "both"].map(|d| all[0].holds(d)), [0, 1]);
+    let shot = api.explore(json!({"repo":root})).await?;
+    let mut nav = Navigation {
+        api,
+        exploration: shot["exploration_id"].clone(),
+        path: "main.ts".into(),
+    };
+    // The jump into the nested project was resolved with main.ts's options.
+    nav.refreshed("head").await?;
+    let call = nav.point("head", "definition", 1, 1).await?;
+    assert_eq!(call["answer"]["badge"], "scip", "{call}");
+    assert_eq!(call["answer"]["target"]["path"], "nested/a.ts");
+    // Peek calls a skipped file too large to index.
+    assert!(call["answer"]["target"]["skipped"].is_null(), "{call}");
+    let uses = nav.point("head", "references", 1, 1).await?;
+    let targets = uses["answer"]["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 5, "{uses}");
+    assert!(targets.iter().all(|t| t["path"] != "nested/a.ts"));
+    nav.path = "nested/a.ts".into();
+    assert_eq!(nav.refreshed("head").await?["scip"], false);
+    // Built in plain, with the configuration above but not its references.
+    let below = typescript_inputs(&f, &root, "plain", &dir.join("inputs"))?;
+    let configs = Configs::new(&f.snapshot);
+    let plain = &mut Database::all(&dir, scope, &f.snapshot, None)[0];
+    let built = plain.built.as_mut().unwrap();
+    built.project = "plain".into();
+    built.resolution = below.built.resolution;
+    plain.yield_files(scope, &configs);
+    let answers = ["main.ts", "linked/a.ts"].map(|p| plain.covers(p));
+    assert_eq!(answers, [true, false]);
+    // An index from before this was recorded cannot tell.
+    let old = &mut Database::all(&dir, scope, &f.snapshot, None)[0];
+    old.built.as_mut().unwrap().resolution.configured = None;
+    old.yield_files(scope, &configs);
+    let reason = old.changed(scope, &mut Default::default()).unwrap();
+    assert!(reason.contains("nested TypeScript"), "{reason}");
+    // The indexer gets options that extend a jsconfig.json at the root, and
+    // references are not inherited.
+    fs::rename(root.join("tsconfig.json"), root.join("jsconfig.json"))?;
+    let inputs = typescript_inputs(&f, &root, "", &dir.join("inputs"))?;
+    assert_eq!(inputs.built.resolution.configured, Some([root].into()));
+    nav.api.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test]
@@ -1566,31 +1749,8 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
     fs::write(&base, mapping("left"))?;
     fs::write(&reference, r#"{"extends":"../base.json"}"#)?;
     fs::write(&external, "{}")?;
-    let script = dir.join("script.cjs");
-    fs::write(&script, "")?;
     let report = dir.join("inputs");
-    // Use the same TypeScript API from make client, without downloading an indexer.
-    let server = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let capture = || -> Result<Inputs> {
-        let mut inputs =
-            Inputs::capture(&root, f.snapshot.clone(), Default::default(), "typescript")?;
-        inputs.built.resolution.capture(&root, "typescript", &[])?;
-        let result = std::process::Command::new("node")
-            .current_dir(&root)
-            .env("NODE_PATH", server.join("../../client/node_modules"))
-            .env("RVW_CONFIGS", &report)
-            .arg("--require")
-            .arg(server.join("src/indexing/configs.cjs"))
-            .arg(&script)
-            .output()?;
-        ensure!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        inputs.built.resolution.files = serde_json::from_slice(&fs::read(&report)?)?;
-        Ok(inputs)
-    };
+    let capture = || typescript_inputs(&f, &root, "", &report);
     fs::create_dir(&report)?;
     let blocked = capture().err().unwrap().to_string();
     assert!(
@@ -1642,7 +1802,7 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
         .environment
         .clear();
     assert_eq!(
-        legacy.changed(scope).unwrap(),
+        legacy.changed(scope, &mut Default::default()).unwrap(),
         "Index out of date. It has no record of the dependencies it was built with."
     );
     let shot = api.explore(json!({"repo":root})).await?;
@@ -1673,7 +1833,11 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
     assert_eq!(changed["indexes"], version + 1);
     assert!(nav.refreshed("head").await?["attachment"].is_null());
     assert_eq!(event(version + 1).await?["indexes"], version + 1);
-    assert!(db.changed(scope).unwrap().contains("base.json"));
+    assert!(
+        db.changed(scope, &mut Default::default())
+            .unwrap()
+            .contains("base.json")
+    );
     let opened = nav.api.explore(json!({"path":root})).await?;
     assert_eq!(opened["navigation"][0]["attached"], false, "{opened}");
     assert!(
@@ -1711,7 +1875,7 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
         let saved = f.reader.snapshot("WORKTREE")?;
         let mut inputs = Inputs::capture(&root, saved.clone(), Default::default(), "go")?;
         let resolution = &mut inputs.built.resolution;
-        resolution.capture(&root, "go", &[("GOFLAGS".into(), tag.into())])?;
+        resolution.capture(&root, &root, "go", &[("GOFLAGS".into(), tag.into())])?;
         resolution.settings = json!({"GOFLAGS":tag});
         let symbol = "scip-go gomod example.org/demo v1 choose().";
         let docs = [
@@ -1794,7 +1958,10 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
     // A replacement interrupted at the final publication step leaves A in force.
     let transfer = Arc::new(crate::indexing::Transfer::default());
     let mut replacement = Inputs::capture(&root, a.clone(), transfer.clone(), "go")?;
-    replacement.built.resolution.capture(&root, "go", &[])?;
+    replacement
+        .built
+        .resolution
+        .capture(&root, &root, "go", &[])?;
     replacement.built.resolution.settings = json!({"GOFLAGS":""});
     assert!(transfer.cancel());
     let error = restarted
@@ -1804,7 +1971,7 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
     assert!(error.to_string().contains("cancelled"), "{error}");
     check(&restarted).await?;
     let detached = restarted
-        .change_index(scope.into(), "WORKTREE".into(), None, None)
+        .change_index(scope.into(), "WORKTREE".into(), None, (None, None))
         .await?;
     assert_eq!(detached["removed"], true);
     no_build(&restarted).await?;
@@ -1826,7 +1993,7 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
             scope.into(),
             "WORKTREE".into(),
             Some(data.join("prebuilt.scip")),
-            None,
+            (None, None),
         )
         .await?;
     let manual = restarted
@@ -1924,7 +2091,7 @@ async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> R
     ];
     let file = f.write_index(&other, Some("scip-python"), &[])?;
     nav.api
-        .change_index(repo.into(), "WORKTREE".into(), Some(file), None)
+        .change_index(repo.into(), "WORKTREE".into(), Some(file), (None, None))
         .await?;
     let page = nav.refreshed("head").await?;
     assert_ne!(page["attachment"], before["attachment"]);
@@ -1970,13 +2137,93 @@ async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> R
         "scip"
     );
     nav.api
-        .change_index(repo.into(), "WORKTREE".into(), None, Some("python"))
+        .change_index(repo.into(), "WORKTREE".into(), None, (Some("python"), None))
         .await?;
     assert_eq!(nav.refreshed("head").await?["scip"], true);
     assert_eq!(
         nav.point("head", "definition", 1, 1).await?["answer"]["target"]["path"],
         "main.ts"
     );
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_index_built_closest_around_a_file_answers_for_it() -> Result<()> {
+    let source = "find()\nmake()\nimport { build as make } from \"./b\";\n";
+    let f = Fixture::new(&[
+        ("main.ts", "export function find() {}\nfind()\n"),
+        ("web/a.ts", source),
+        ("web/b.ts", "export function build() {}\n"),
+        ("web-old/b.ts", "find()\n"),
+    ]);
+    let key = "test npm example 1.0 find().";
+    let used = |path: &str| doc(path, vec![record(key, false, &[0, 0, 4])]);
+    let main = |path: &str| {
+        let at = [
+            record(key, true, &[0, 16, 20]),
+            record(key, false, &[1, 0, 4]),
+        ];
+        doc(path, at.into())
+    };
+    let docs = [main("main.ts"), used("web/a.ts"), used("web-old/b.ts")];
+    let mut nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    let root = f.dir.path().canonicalize()?.join("source");
+    let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "typescript")?;
+    inputs
+        .built
+        .resolution
+        .capture(&root, &root, "typescript", &[])?;
+    inputs.built.project = "web".into();
+    // Paths start at the project. One leaves the repository.
+    let mut a = used("a.ts");
+    a.text = source.into();
+    let build = "scip-typescript npm web 1 `b.ts`/build().";
+    let made = "scip-typescript npm web 1 `a.ts`/make.";
+    a.occurrences.push(record(build, false, &[1, 0, 4]));
+    a.occurrences.push(record(made, true, &[2, 18, 22]));
+    let docs = [a, main("../main.ts"), used("../../a.ts")];
+    let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
+    let scope = root.to_str().unwrap();
+    let report = nav.api.attach_built(scope.into(), file, inputs).await?;
+    assert_eq!(report["project"], "web");
+    assert_eq!(report["documents"], 2);
+    assert_eq!(
+        report["skipped_files"],
+        json!(["../../a.ts: outside the repository"])
+    );
+    let owners = |snapshot| {
+        let all = Database::all(&nav.api.directory, scope, snapshot, None);
+        let all: Vec<_> = all.iter().collect();
+        ["main.ts", "web/a.ts", "web-old/b.ts"]
+            .map(|p| owner(&all, p).unwrap().project().to_owned())
+    };
+    assert_eq!(owners(&f.snapshot), [".", "web", "."]);
+    // Both indexes hold every use. Each is listed once.
+    for path in ["main.ts", "web/a.ts"] {
+        nav.path = path.into();
+        let line = if path == "main.ts" { 2 } else { 1 };
+        let uses = nav.point("head", "references", line, 1).await?;
+        assert_eq!(uses["answer"]["badge"], "scip_uses", "{uses}");
+        let mut paths: Vec<_> = uses["answer"]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["path"].as_str().unwrap())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(paths, ["main.ts", "main.ts", "web-old/b.ts", "web/a.ts"]);
+    }
+    // A symbol names its file from the project too.
+    let page = nav.refreshed("head").await?;
+    let call = &link(&page, 2, 1)["answer"];
+    assert_eq!(call["target"]["path"], "web/b.ts", "{call}");
+    // A lock file above a TypeScript project says what it resolves to.
+    let mut resolution = crate::indexing::Resolution::default();
+    resolution.capture(&root, &root.join("web"), "typescript", &[])?;
+    assert!(resolution.changed(&mut Default::default()).is_none());
+    fs::write(root.join("yarn.lock"), "")?;
+    assert!(resolution.changed(&mut Default::default()).is_some());
     nav.api.shutdown().await;
     Ok(())
 }
@@ -2015,6 +2262,7 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
     let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
     inputs.built.resolution.capture(
         &root,
+        &root,
         "python",
         &[("VIRTUAL_ENV".into(), env.display().to_string())],
     )?;
@@ -2042,12 +2290,15 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
     assert_eq!(list["builds"][0]["language"], "typescript");
     assert_eq!(list["builds"][1]["state"], "stale");
     assert_eq!(list["builds"][1]["attached"]["tree"], f.snapshot.tree());
-    assert_eq!(list["parser"], json!([{"repo":scope,"language":"python"}]));
+    assert_eq!(
+        list["parser"],
+        json!([{"repo":scope,"language":"python","project":"."}])
+    );
     fs::write(&pth, "original")?;
     nav.path = "b.py".into();
     assert_eq!(nav.refreshed("head").await?["scip"], true);
     nav.api
-        .change_index(scope.into(), "WORKTREE".into(), None, None)
+        .change_index(scope.into(), "WORKTREE".into(), None, (None, None))
         .await?;
     assert!(nav.refreshed("head").await?["attachment"].is_null());
     nav.api.shutdown().await;
@@ -2267,7 +2518,7 @@ fn import_limits_count_across_documents_and_external_records_before_filtering() 
             &f.snapshot,
             Some(&file),
             None,
-            None,
+            (None, None),
             &settings,
         )
     };
@@ -2373,7 +2624,7 @@ fn import_limits_bound_pages_even_for_small_exports_with_large_excerpts() -> Res
     let file = f.write_index(&[d], None, &[])?;
     assert!(fs::metadata(&file)?.len() < 10_000);
     let e = output(&mut conn, reserve + page * 16, |db| {
-        import::compile(&file, &f.reader, &f.snapshot, db, limits()).map(|_| ())
+        import::compile(&file, ".", &f.reader, &f.snapshot, db, limits()).map(|_| ())
     })
     .unwrap_err();
     assert!(e.to_string().contains("16 pages"), "{e:#}");
@@ -2400,7 +2651,7 @@ fn import_limits_skip_a_large_saved_source_and_verify_the_rest() -> Result<()> {
         &f.snapshot,
         Some(&file),
         Some(&inputs),
-        None,
+        (None, None),
         &Default::default(),
     )?;
     assert_eq!(result["documents"], 1);
@@ -2554,7 +2805,7 @@ async fn window_indexes_use_the_saved_exploration_and_detach_one_slot() -> Resul
         repo.to_str().unwrap().into(),
         "WORKTREE".into(),
         Some(file),
-        None,
+        (None, None),
     )
     .await?;
     let id = api.store.pair_browser([1; 32]).await?;
@@ -2647,11 +2898,16 @@ async fn same_version_in_two_packages_leaves_definitions_hover_and_uses_to_the_p
             let other =
                 f.write_index(&[declaration("b/api.d.ts")], Some("scip-typescript"), &[])?;
             nav.api
-                .change_index(scope.into(), "WORKTREE".into(), Some(other), Some("go"))
+                .change_index(
+                    scope.into(),
+                    "WORKTREE".into(),
+                    Some(other),
+                    (Some("go"), None),
+                )
                 .await?;
         } else if phase == "parser" {
             nav.api
-                .change_index(scope.into(), "WORKTREE".into(), None, None)
+                .change_index(scope.into(), "WORKTREE".into(), None, (None, None))
                 .await?;
         }
         let links = nav.refreshed("head").await?;

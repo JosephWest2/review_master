@@ -1575,6 +1575,9 @@ dialog.leaving {
   border-top: 1px solid var(--line);
   padding-top: 0.55rem;
 }
+.indexes .project {
+  overflow-wrap: anywhere;
+}
 .indexes [role="status"] {
   color: var(--blue);
 }

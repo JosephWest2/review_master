@@ -105,10 +105,11 @@ struct State {
 impl Transfer {
     pub(crate) fn cancel(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // An attached index stays, but nothing may follow from this build.
+        state.cancelled = true;
         if state.attached {
             return false;
         }
-        state.cancelled = true;
         self.notify.notify_one();
         if let Some(agent) = state.agent.take() {
             drop(state);

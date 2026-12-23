@@ -629,6 +629,10 @@ export async function repositoryIndexes(page, fixture) {
     put("Cargo.lock", "before");
     put("mode", "wait");
     put("order.py", "def add(): pass\n");
+    mkdirSync(join(repo, "lib"));
+    put("lib/setup.py", "");
+    put("lib/util.py", "def add(): pass\n");
+    put("lib/python.scip", Buffer.from(file("util.py", occurrence(0, 4, 7, "local 1", true))));
     put("order.rs", "fn add() {}\nfn total() { add() }\n");
     put("other.rs", `//${"x".repeat(2 ** 21)}`);
     const base = commit();
@@ -725,7 +729,7 @@ export async function repositoryIndexes(page, fixture) {
     await reopen();
     await show(panel, "Installing…");
     assert.ok(await button(rust, "Install").isDisabled());
-    assert.ok(await button(panel, "Build all recognized languages").isDisabled());
+    assert.ok(await button(panel, "Build all projects").isDisabled());
     assert.ok(await button(python, "Build").isDisabled());
     assert.ok(await button(python, "Install").isDisabled());
     download.resolve();
@@ -858,24 +862,31 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "No index");
     await source("Parser").waitFor();
     put("mode", "wait");
-    await button(panel, "Build all recognized languages").click();
+    await button(panel, "Build all projects").click();
     await show(python, "queued");
     await show(rust, "reading crates");
     await button(panel, "Cancel build").click();
     await show(python, "cancelled");
     put("mode", "ok");
-    await button(panel, "Build all recognized languages").click();
+    await button(panel, "Build all projects").click();
     await show(python, "Attached · current");
     await show(python, "No active Python virtual environment");
     await show(rust, "Attached · current");
-    assert.equal(list().length, 2);
+    // A project below the root keeps an index beside the root's.
+    const lib = python.getByRole("region", { name: "lib" });
+    await show(lib, "Attached · current");
+    assert.equal(list().length, 3);
     await button(rust, "Detach").click();
     await show(rust, "No index");
-    await button(panel, "Build all recognized languages").click();
+    await button(panel, "Build all projects").click();
     await show(python, reused);
     await show(rust, "Attached · current");
     assert.equal(await rust.getByText(reused).count(), 0);
+    await show(lib, reused);
+    await button(lib, "Detach").click();
+    await show(lib, "No index");
     assert.ok(await button(python, "Rebuild").isEnabled());
+    await show(python, "Attached · current");
 
     await page.route(
       "**/owner/remove_indexer",

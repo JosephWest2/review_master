@@ -28,8 +28,8 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
-| Attach a SCIP file or detach one language or all | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
-| Build one or all root languages, list or cancel builds | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
+| Attach a SCIP file; detach by language, project or all | `attach_index`, `detach_index` | `rvw index attach`, `rvw index detach` |
+| Build every project or one, list or cancel builds | `build_index`, `list_indexers`, `cancel_index_build` | `rvw index build`, `list`, `cancel` |
 | Fetch or delete a language's indexer | `install_indexer`, `remove_indexer` | `rvw index install`, `remove` |
 | Find settings; change or unset several in one batch | `find_settings`, `change_settings` | `rvw config search`, `set` |
 | Get one setting, list settings, unset one | none: use `find_settings` with `keys` or `modified`, and `change_settings` with no value | `rvw config get`, `list`, `unset` |
@@ -43,20 +43,23 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
 the browser after that, and nothing waits for pairing.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
-interfaces. Each entry names a language with an indexer and says whether an index is attached
-to the displayed snapshot. Without one, `guidance.navigation` explains the working-tree
-build and its cost. A tool missing from the caller's path and its usual install directory
+interfaces. Each entry names a project with an indexer by language and directory, and says
+whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
+explains the working-tree build and its cost, once for all of them. A tool missing from the caller's path and its usual install directory
 appears in `missing` with its remedy in `supply`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
-A build runs each project it recognizes at the root in that order. One failure leaves
-the others running or queued. `builds` reports each language and `build` gives the first.
-Wait with `list_indexers` or `rvw index list --wait`. The list names root languages still
-using the parser in `parser`. Cancelling stops the remaining work for the repository.
+A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
+after another, Rust first and then the largest first. One failure leaves the others running or
+queued. `builds` reports each project and `build` gives the first. A request builds up to
+`index.max_projects`; `left_out` names the rest, and building again continues with them.
+Wait with `list_indexers` or `rvw index list --wait`. Its `parser` names the projects without
+an index. Cancelling stops the remaining work for the repository.
 
-Set `language` (`--language` on the command line) to build, attach or detach just one.
+Set `language` (`--language` on the command line) to build, attach or detach just one, and
+`project` to build or detach the index of one directory, such as `web`, or `.` for the root.
 Attach infers the language from a known producer. Other exports share a single prebuilt
-slot unless you name the language. Detach without a language removes all indexes for
+slot unless you name the language. Detach with neither removes all indexes for
 the specified snapshot. Removing an indexer leaves its indexes attached.
 
 Each import checks the [SCIP limits](using.md#precise-index-limits) separately.

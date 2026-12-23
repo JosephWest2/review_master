@@ -1302,6 +1302,15 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         number!(key, default, 1, ceiling, description, false);
     }
     number!(
+        "index.max_projects",
+        8,
+        1,
+        64,
+        "Projects one index build request may build, largest first. Building again continues with the rest.",
+        false,
+        Named("Projects per build")
+    );
+    number!(
         "index.memory_mb",
         8192,
         256,

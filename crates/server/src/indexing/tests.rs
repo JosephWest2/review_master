@@ -43,6 +43,10 @@ fn recipe(format: Format, needs: &'static [Need]) -> &'static Recipe {
 
 /// Serve one body per request: the bytes, and the length to announce.
 fn serve(body: Vec<u8>, announce: usize) -> String {
+    serve_after(body, announce, || {})
+}
+
+fn serve_after(body: Vec<u8>, announce: usize, before: impl Fn() + Send + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -50,6 +54,7 @@ fn serve(body: Vec<u8>, announce: usize) -> String {
             let mut stream = stream.unwrap();
             let mut request = [0; 4096];
             let _ = stream.read(&mut request);
+            before();
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {announce}\r\nConnection: close\r\n\r\n"
             );
@@ -200,6 +205,8 @@ impl Run {
     fn plan(&self, memory: u64, time: Duration) -> Plan {
         Plan {
             recheck: false,
+            allowed: true,
+            project: ".".into(),
             reader: rvw_git::Reader::new(
                 self.data.path(),
                 Arc::new(rvw_git::DirectoryStore::new(self.data.path()).unwrap()),
@@ -384,7 +391,10 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     cached.state = "attached";
     builds.start(std::slice::from_mut(&mut cached)).unwrap();
     assert_eq!(cached.state, "attached");
-    assert_eq!(builds.reused("repo").unwrap(), [cached.language]);
+    assert_eq!(
+        builds.reused("repo").unwrap(),
+        [(cached.language, ".".into())]
+    );
     let (joined, cancel) = builds.start_one(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -581,7 +591,7 @@ async fn cancellation_and_shutdown_before_publication_discard_the_import() {
                     &snapshot,
                     Some(&file),
                     Some(&inputs),
-                    None,
+                    (None, None),
                     &Default::default(),
                 )
                 .map_err(|e| e.to_string())
@@ -636,32 +646,16 @@ fn script_releases_check_each_part_and_verify_the_installed_tree() {
 }
 
 #[test]
-fn repository_markers_and_unsupported_platforms() {
-    let root = tempfile::tempdir().unwrap();
-    for (file, expected) in [
-        ("go.mod", "go"),
-        ("pyproject.toml", "python"),
-        ("package.json", "typescript"),
-        ("Cargo.toml", "rust"),
-    ] {
-        std::fs::write(root.path().join(file), "").unwrap();
-        assert_eq!(
-            RECIPES
-                .iter()
-                .find(|r| r.present(root.path()))
-                .unwrap()
-                .language,
-            expected
-        );
-    }
+fn an_unsupported_platform_is_reported() {
+    let data = tempfile::tempdir().unwrap();
     let r = Recipe {
         platforms: &[],
         ..languages::GO
     };
     let pin = r.release();
-    assert_eq!(describe(&r, &pin, root.path())["available"], false);
+    assert_eq!(describe(&r, &pin, data.path())["available"], false);
     assert!(
-        install(&r, &pin, root.path(), &[])
+        install(&r, &pin, data.path(), &[])
             .unwrap_err()
             .to_string()
             .contains("publishes no build")
@@ -678,6 +672,7 @@ async fn a_script_build_uses_private_node_for_each_root_language() {
     std::fs::write(root.join(".gitignore"), "base.json\n").unwrap();
     std::fs::write(root.join("package.json"), "{}").unwrap();
     std::fs::write(root.join("pyproject.toml"), "").unwrap();
+    std::fs::write(root.join("a.py"), "").unwrap();
     std::fs::write(root.join("a.js"), "fn add() {}\nfn go() { add() }\n").unwrap();
     std::fs::write(root.join("fixture"),b"\x12\x28\x0a\x04a.js\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1").unwrap();
     let api = crate::Api::open(data.path(), 0, "a".repeat(64))
@@ -696,7 +691,7 @@ async fn a_script_build_uses_private_node_for_each_root_language() {
 set -e
 if [ "$1" = --require ]; then
     test -s "$2"
-    printf '{"%s/base.json":""}' "$PWD" > "$RVW_CONFIGS"
+    printf '{"files":{"%s/base.json":""}}' "$PWD" > "$RVW_CONFIGS"
     shift 2
 fi
 test -f "$1"
@@ -738,11 +733,12 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
     assert_eq!(result["builds"][1]["state"], "attached", "{result}");
     assert_eq!(
         result["parser"],
-        json!([{"repo":scope,"language":"typescript"}])
+        json!([{"repo":scope,"language":"typescript","project":"."}])
     );
     std::fs::remove_dir(root.join("base.json")).unwrap();
+    // Reused, and listed ahead of what failed.
     let batch = build(json!({})).await;
-    assert_eq!(batch["builds"][1]["state"], "attached", "{batch}");
+    assert_eq!(batch["builds"][0]["state"], "attached", "{batch}");
     let result = list().await;
     for (i, marker) in ["node_modules", "virtual environment"].iter().enumerate() {
         let built = &result["builds"][i];
@@ -765,9 +761,14 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
             .contains("base.json")
     );
     assert_eq!(stale["builds"][1]["state"], "attached");
-    api.change_index(scope.clone(), "WORKTREE".into(), None, Some("typescript"))
-        .await
-        .unwrap();
+    api.change_index(
+        scope.clone(),
+        "WORKTREE".into(),
+        None,
+        (Some("typescript"), None),
+    )
+    .await
+    .unwrap();
     assert_eq!(list().await["builds"].as_array().unwrap().len(), 1);
     std::fs::remove_file(root.join("base.json")).unwrap();
     let env = json!({"VIRTUAL_ENV":data.path().join("other")});
@@ -837,6 +838,7 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path().canonicalize().unwrap();
     std::fs::write(root.join("go.mod"), "module example").unwrap();
+    std::fs::write(root.join("a.go"), "package example").unwrap();
     let scope = root.to_str().unwrap().to_owned();
     let api = crate::Api::open(data.path(), 0, "a".repeat(64))
         .await
@@ -895,7 +897,7 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     ];
     fs::create_dir(root.join("tsconfig.json"))?;
     let error = Resolution::default()
-        .capture(root, "typescript", &env)
+        .capture(root, root, "typescript", &env)
         .unwrap_err()
         .to_string();
     assert!(
@@ -905,7 +907,7 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     fs::remove_dir(root.join("tsconfig.json"))?;
     fs::create_dir(packages.join("broken.pth"))?;
     let error = Resolution::default()
-        .capture(root, "python", &env)
+        .capture(root, root, "python", &env)
         .unwrap_err()
         .to_string();
     assert!(
@@ -931,20 +933,25 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     ] {
         fs::write(root.join(path), "before")?;
         let mut inputs = Resolution::default();
-        inputs.capture(root, language, &env)?;
-        assert_eq!(inputs.changed(), None);
+        inputs.capture(root, root, language, &env)?;
+        assert_eq!(inputs.changed(&mut Seen::new()), None);
         fs::write(root.join(path), "updated")?;
-        assert!(inputs.changed().is_some(), "{path}");
+        assert!(inputs.changed(&mut Seen::new()).is_some(), "{path}");
     }
     let mut python = Resolution::default();
-    python.capture(root, "python", &env)?;
+    python.capture(root, root, "python", &env)?;
     fs::rename(
         packages.join("sample-1.0.dist-info"),
         packages.join("sample-1.1.dist-info"),
     )?;
-    assert!(python.changed().unwrap().contains("site-packages"));
+    assert!(
+        python
+            .changed(&mut Seen::new())
+            .unwrap()
+            .contains("site-packages")
+    );
     let mut go = Resolution::default();
-    go.capture(root, "go", &env)?;
+    go.capture(root, root, "go", &env)?;
     for name in ["GOOS", "GOARCH", "GOFLAGS", "GOWORK"] {
         let mut other = env.clone();
         other.push((name.into(), "-tags=other".into()));
@@ -1367,7 +1374,7 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
     }
     // A Rust rebuild on an unchanged tree must still reuse the other three.
     restarted
-        .change_index(scope.clone(), "WORKTREE".into(), None, Some("rust"))
+        .change_index(scope.clone(), "WORKTREE".into(), None, (Some("rust"), None))
         .await?;
     restarted
         .indexing(BuildIndex, scope.clone(), json!({"environment":env}))
@@ -1376,7 +1383,7 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
     assert_eq!(repeated["builds"][0]["state"], "attached", "{repeated}");
     assert_eq!(
         restarted.builds.reused(&scope)?,
-        ["typescript", "python", "go"]
+        ["typescript", "python", "go"].map(|l| (l, ".".into()))
     );
     for i in 1..4 {
         assert_eq!(
@@ -1386,4 +1393,584 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
     }
     restarted.shutdown().await;
     Ok(())
+}
+
+fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("repo");
+    for (path, body) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+    }
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status();
+    assert!(git.unwrap().success());
+    (dir, root)
+}
+
+#[test]
+fn projects_are_saved_directories_with_source_of_their_own_largest_first() -> anyhow::Result<()> {
+    let (dir, root) = repository(&[
+        // Options from a package.json are only for files no config claims.
+        ("package.json", "{}"),
+        ("setup.js", ""),
+        ("web/tsconfig.json", "{}"),
+        ("web/a.ts", ""),
+        ("web/lib/package.json", "{}"),
+        ("web/lib/a.ts", ""),
+        ("web/lib/b.ts", ""),
+        ("tools/package.json", "{}"),
+        ("tools/a.js", ""),
+        // Go does not reach into nested modules.
+        ("api/go.mod", ""),
+        ("api/a.go", ""),
+        ("api/sub/go.mod", ""),
+        ("api/sub/a.go", ""),
+        ("Cargo.toml", ""),
+        ("crates/a/Cargo.toml", ""),
+        ("crates/a/a.rs", ""),
+        ("docs/requirements.txt", ""),
+        ("tests/py/setup.py", ""),
+        ("tests/py/a.py", ""),
+        (".github/setup.py", ""),
+        (".github/a.py", ""),
+        (".gitignore", "out/\n"),
+        ("out/go.mod", ""),
+        ("out/a.go", ""),
+        ("outside/a.py", ""),
+        ("../elsewhere/setup.py", ""),
+        ("../elsewhere/a.py", ""),
+    ]);
+    let elsewhere = dir.path().canonicalize()?.join("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, root.join("link"))?;
+    std::os::unix::fs::symlink(elsewhere.join("setup.py"), root.join("outside/setup.py"))?;
+    let store = Arc::new(rvw_git::DirectoryStore::new(dir.path())?);
+    let snapshot = rvw_git::Reader::new(&root, store)?.snapshot("WORKTREE")?;
+    let list = |selected| -> Vec<_> {
+        let found = projects(&snapshot, selected).into_iter();
+        found
+            .map(|p| (p.recipe.language, p.directory, p.sources))
+            .collect()
+    };
+    let expected = [
+        ("typescript", "web", 3),
+        ("typescript", ".", 2),
+        ("typescript", "web/lib", 2),
+        ("rust", ".", 1),
+        ("go", "api", 1),
+        ("go", "api/sub", 1),
+        ("rust", "crates/a", 1),
+        ("typescript", "tools", 1),
+    ]
+    .map(|(l, d, n)| (l, d.to_owned(), n));
+    assert_eq!(list(None), expected);
+    assert_eq!(list(Some("tests/py")), [("python", "tests/py".into(), 2)]);
+    assert_eq!(
+        super::projects::separate(&snapshot, "."),
+        ["web", "web/lib"]
+    );
+    let found = projects(&snapshot, None);
+    let covers = |outer: usize, inner: usize| found[outer].covers(&found[inner]);
+    assert!(covers(0, 2) && covers(1, 7) && covers(3, 6));
+    assert!(!covers(1, 0) && !covers(1, 2) && !covers(4, 5) && !covers(6, 3));
+    Ok(())
+}
+
+/// Indexers that copy the file named index in their project, or fail there.
+struct Fake {
+    data: tempfile::TempDir,
+    api: crate::Api,
+    scope: String,
+}
+
+impl Fake {
+    async fn new(root: &Path) -> anyhow::Result<Self> {
+        use std::fs;
+        let data = tempfile::tempdir()?;
+        let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
+        let executable = |file: &Path, script: &str| -> std::io::Result<()> {
+            fs::write(file, script)?;
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+        };
+        executable(&data.path().join("cargo"), "#!/bin/sh\nexit 0\n")?;
+        executable(&data.path().join("go"), "#!/bin/sh\necho '{}'\n")?;
+        for (lang, arg) in [("rust", 4), ("typescript", 6), ("python", 4), ("go", 3)] {
+            let r = super::recipe(lang).unwrap();
+            let dir = install::target(r, data.path(), &api.settings().value(&r.setting()));
+            fs::create_dir_all(&dir)?;
+            let program = dir.join(r.program);
+            let script = format!(
+                "#!/bin/sh\nset -e\ntest ! -f fail\nwhile test -f wait; do /bin/sleep 0.05; done\nfor last; do :; done\n\
+                 if test -d site; then found=; while read -r line || test \"$line\"; do\n\
+                 case $line in */web/app/site*) case $line in */web/tsconfig.json*) found=1 ;; esac ;; esac; done < \"$last\"; test \"$found\"\n\
+                 case $RVW_CONFIG in */web/tsconfig.json) ;; *) exit 1 ;; esac; fi\n\
+                 if test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
+                 echo '{{}}' > \"${{RVW_CONFIGS-/dev/null}}\"\n/bin/cp index \"${arg}\"\n"
+            );
+            executable(&program, &script)?;
+            fs::write(
+                program.with_extension("hash"),
+                blake3::hash(script.as_bytes()).to_string(),
+            )?;
+        }
+        let scope = root.to_str().unwrap().to_owned();
+        Ok(Self { data, api, scope })
+    }
+    async fn build(&self, mut args: Value) -> rvw_core::Result<Value> {
+        args["environment"] = json!({"PATH":self.data.path()});
+        let action = crate::operations::Action::BuildIndex;
+        self.api.indexing(action, self.scope.clone(), args).await
+    }
+    async fn settled(&self) -> Value {
+        let action = crate::operations::Action::ListIndexers;
+        let wait = json!({"wait":true});
+        let list = self.api.indexing(action, self.scope.clone(), wait).await;
+        list.unwrap()
+    }
+    async fn limit(&self, projects: usize) {
+        let change = json!({"changes":[{"key":"index.max_projects","value":projects}]});
+        let action = crate::operations::Action::Change;
+        let settings = &self.api.settings;
+        let saved = settings.execute(action, "test".into(), None, change);
+        saved.await.unwrap();
+    }
+}
+
+fn fake_index(root: &Path, project: &str, files: &[&str]) -> std::io::Result<()> {
+    let docs = files.iter().map(|file| {
+        let (doc, name) = (file.len() + 20, file.len());
+        format!(
+            "\x12{}\x0a{}{file}\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01",
+            doc as u8 as char, name as u8 as char
+        )
+    });
+    std::fs::write(root.join(project).join("index"), docs.collect::<String>())
+}
+
+/// Each project and, unless it was built, what became of it.
+fn names(rows: &Value) -> Vec<String> {
+    let rows = rows.as_array().unwrap().iter();
+    rows.map(|r| {
+        let state = match r["state"].as_str() {
+            Some(state @ ("failed" | "cancelled")) => format!(" {state}"),
+            _ => String::new(),
+        };
+        let [language, project] = ["language", "project"].map(|k| r[k].as_str().unwrap());
+        format!("{language} {project}{state}")
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> {
+    use std::fs;
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        // The root index holds lib but not tools.
+        ("pyproject.toml", ""),
+        ("a.py", add),
+        ("lib/setup.py", ""),
+        ("lib/b.py", add),
+        ("tools/setup.py", ""),
+        ("tools/c.py", add),
+        // The second Cargo project changes the tree the first was built for.
+        ("agent/Cargo.toml", ""),
+        ("agent/a.rs", add),
+        ("agent/b.rs", add),
+        ("native/Cargo.toml", ""),
+        ("native/a.rs", add),
+        ("native/lock", ""),
+        ("web/tsconfig.json", "{}"),
+        ("web/fail", ""),
+        ("web/a.ts", add),
+        ("web/app/package.json", "{}"),
+        ("web/app/a.ts", add),
+        ("web/app/site/tsconfig.json", "{}"),
+        ("web/app/site/a.ts", add),
+        ("api/go.mod", ""),
+        ("api/a.go", add),
+    ]);
+    let scope = root.to_str().unwrap().to_owned();
+    let write = |project: &str, files: &[&str]| fake_index(&root, project, files);
+    write(".", &["a.py", "lib/b.py"])?;
+    write("lib", &["b.py"])?;
+    write("tools", &["c.py"])?;
+    write("agent", &["a.rs", "b.rs"])?;
+    write("native", &["a.rs"])?;
+    write("web", &["a.ts"])?;
+    write("web/app", &["a.ts"])?;
+    write("web/app/site", &["a.ts"])?;
+    // Packages installed at the root serve every project.
+    fs::create_dir(root.join("node_modules"))?;
+    write("api", &["a.go"])?;
+    let fake = Fake::new(&root).await?;
+    let api = &fake.api;
+    let build = async |args: Value| fake.build(args).await;
+    let settled = async || fake.settled().await;
+    let open = api.explore(json!({"path":root})).await?;
+    let rows = open["navigation"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.iter().filter(|r| r["guidance"].is_string()).count(), 1);
+    let started = build(json!({})).await?;
+    assert_eq!(
+        names(&started["builds"]),
+        [
+            "rust agent",
+            "rust native",
+            "python .",
+            "typescript web",
+            "go api"
+        ]
+    );
+    assert_eq!(started["left_out"], json!([]));
+    let list = settled().await;
+    // web failed, so web/app got an index of its own. Its default options
+    // leave web/app/site out, which is one more than the default limit.
+    assert_eq!(
+        names(&list["builds"]),
+        [
+            "typescript web failed",
+            "rust agent",
+            "rust native",
+            "typescript web/app",
+            "python .",
+            "python tools",
+            "go api"
+        ],
+        "{list}"
+    );
+    assert_eq!(
+        names(&list["parser"]),
+        ["typescript web", "typescript web/app/site"]
+    );
+    assert!(!list.to_string().contains("No node_modules"), "{list}");
+
+    // A named project is built where another index already holds it.
+    let named = build(json!({"project":"./lib/"})).await?;
+    assert_eq!(names(&named["builds"]), ["python lib"]);
+    assert!(names(&settled().await["builds"]).contains(&"python lib".into()));
+    let only = (Some("python"), Some("lib".to_owned()));
+    api.change_index(scope.clone(), "WORKTREE".into(), None, only)
+        .await?;
+    let list = settled().await;
+    assert!(names(&list["builds"]).contains(&"python .".into()));
+    assert!(!names(&list["builds"]).contains(&"python lib".into()));
+    for project in ["..", "web/../lib", "a.py", "missing"] {
+        assert!(
+            build(json!({"language":"python","project":project}))
+                .await
+                .is_err(),
+            "{project}"
+        );
+    }
+
+    // The limit counts what has to be built. Asking again continues.
+    api.change_index(scope.clone(), "WORKTREE".into(), None, (None, None))
+        .await?;
+    fs::remove_file(root.join("web/fail"))?;
+    fake.limit(3).await;
+    let first = build(json!({})).await?;
+    assert_eq!(
+        names(&first["left_out"]),
+        [
+            "go api",
+            "typescript web/app",
+            "typescript web/app/site",
+            "typescript web"
+        ]
+    );
+    // The limit also holds for what a finished index left out.
+    let list = settled().await;
+    assert!(names(&list["parser"]).contains(&"python tools".into()));
+    let second = build(json!({})).await?;
+    assert_eq!(
+        names(&second["left_out"]),
+        ["typescript web/app/site", "typescript web"],
+        "{second}"
+    );
+    assert_eq!(names(&second["builds"]).len(), 6);
+    settled().await;
+    assert_eq!(build(json!({})).await?["left_out"], json!([]));
+    assert_eq!(settled().await["parser"], json!([]));
+    // Detaching one project leaves the others and what is said about them.
+    api.change_index(
+        scope.clone(),
+        "WORKTREE".into(),
+        None,
+        (None, Some(".".into())),
+    )
+    .await?;
+    let reused = api.builds.reused(&scope)?;
+    assert!(reused.contains(&("rust", "native".into())));
+    assert!(!reused.contains(&("python", ".".into())));
+    assert!(crate::scip::repositories(fake.data.path()).contains(&scope));
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_project_makes_room_for_those_inside_it() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("a/setup.py", ""),
+        ("a/fail", ""),
+        ("a/a.py", ""),
+        ("a/in/setup.py", ""),
+        ("a/in/a.py", "fn add() {}\n"),
+        ("b/setup.py", ""),
+        ("b/fail", ""),
+        ("b/a.py", ""),
+        ("b/in/setup.py", ""),
+        ("b/in/a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, "a/in", &["a.py"])?;
+    fake_index(&root, "b/in", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    fake.limit(2).await;
+    let first = fake.build(json!({})).await?;
+    assert_eq!(names(&first["builds"]), ["python a", "python b"]);
+    fake.settled().await;
+    fake.limit(1).await;
+    let second = fake.build(json!({})).await?;
+    assert_eq!(names(&second["builds"]), ["python a/in"]);
+    assert_eq!(
+        names(&second["left_out"]),
+        ["python b/in", "python a", "python b"]
+    );
+    fake.settled().await;
+    // Those that failed take turns, so a repaired one is built.
+    std::fs::remove_file(root.join("b/fail"))?;
+    fake_index(&root, "b", &["a.py", "in/a.py"])?;
+    fake.limit(3).await;
+    let third = fake.build(json!({})).await?;
+    let builds = ["python a/in", "python b/in", "python a"];
+    assert_eq!(names(&third["builds"]), builds);
+    fake.settled().await;
+    fake.limit(1).await;
+    let fourth = fake.build(json!({})).await?;
+    assert_eq!(names(&fourth["left_out"]), ["python a"], "{fourth}");
+    fake.settled().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_build_that_attached_its_index_is_listed_once() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[("setup.py", ""), ("a.py", "fn add() {}\n")]);
+    fake_index(&root, ".", &["a.py"])?;
+    let Fake { data, api, scope } = Fake::new(&root).await?;
+    let request = Build::new(scope.clone(), super::recipe("python").unwrap(), "1".into());
+    let (mut build, _) = api.builds.start_one(request)?;
+    let snapshot = api.code.reader(&scope)?.snapshot("WORKTREE")?;
+    let mut inputs = crate::scip::Inputs::capture(&root, snapshot, Default::default(), "python")?;
+    inputs.built.id = build.id;
+    inputs.built.resolution.environment = "test".into();
+    let index = data.path().join("index");
+    std::fs::copy(root.join("index"), &index)?;
+    api.attach_built(scope.clone(), index, inputs).await?;
+    let states = async || -> anyhow::Result<Vec<Value>> {
+        let action = crate::operations::Action::ListIndexers;
+        let list = api.indexing(action, scope.clone(), json!({})).await?;
+        let builds = list["builds"].as_array().unwrap().iter();
+        Ok(builds.map(|b| b["state"].clone()).collect())
+    };
+    assert_eq!(states().await?, [json!(build.state)]);
+    build.state = "attached";
+    api.builds.finish(build, vec![]);
+    assert_eq!(states().await?, ["attached"]);
+    api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn every_index_attached_by_hand_is_listed() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("go.mod", "module example\n"),
+        ("a.go", "package a\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    let fake = Fake::new(&root).await?;
+    for (language, file) in [("go", "a.go"), ("python", "a.py")] {
+        fake_index(&root, "..", &[file])?;
+        let (scope, index) = (fake.scope.clone(), root.join("../index"));
+        let only = (Some(language), None);
+        let change = fake
+            .api
+            .change_index(scope, "WORKTREE".into(), Some(index), only);
+        change.await?;
+    }
+    let list = fake.settled().await;
+    let mut listed = names(&list["builds"]);
+    listed.sort();
+    assert_eq!(listed, ["go .", "python ."], "{list}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_detached_during_a_request_is_not_built_again() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    // Each index leaves out what is below it, which follows from it. The
+    // project with the most files goes first.
+    let (_dir, root) = repository(&[
+        (".gitignore", "wait\n"),
+        ("setup.py", ""),
+        ("a.py", add),
+        ("a/setup.py", ""),
+        ("a/a.py", add),
+        ("a/b.py", add),
+        ("a/c.py", add),
+        ("b/setup.py", ""),
+        ("b/a.py", add),
+        ("b/c/setup.py", ""),
+        ("b/c/a.py", add),
+    ]);
+    for project in [".", "a", "b", "b/c"] {
+        fake_index(&root, project, &["a.py"])?;
+    }
+    std::fs::write(root.join("b/wait"), "")?;
+    let fake = Fake::new(&root).await?;
+    let detach = async |project: Option<&str>| {
+        let only = (Some("python"), project.map(str::to_owned));
+        let scope = fake.scope.clone();
+        let change = fake.api.change_index(scope, "WORKTREE".into(), None, only);
+        change.await.is_ok_and(|v| v["removed"] == true)
+    };
+    fake.build(json!({})).await?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !detach(Some("a")).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    // Neither this nor these stop the others.
+    fake.api.builds.detach("another", None, None);
+    fake.api.builds.detach(&fake.scope, Some("rust"), None);
+    std::fs::remove_file(root.join("b/wait"))?;
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["builds"]),
+        ["python .", "python b", "python b/c"],
+        "{list}"
+    );
+    // That does not outlast the request.
+    assert!(detach(None).await);
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    let all = ["python .", "python a", "python b", "python b/c"];
+    assert_eq!(names(&list["builds"]), all, "{list}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_request_builds_what_is_inside_the_last_project_to_fail() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("setup.py", ""),
+        ("fail", ""),
+        ("a.py", ""),
+        ("in/setup.py", ""),
+        ("in/a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, "in", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    assert_eq!(names(&list["builds"]), ["python . failed", "python in"]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_index_outdated_by_an_earlier_build_counts_towards_the_limit() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("a/tsconfig.json", "{}"),
+        ("a/a.ts", "fn add() {}\n"),
+        ("b/tsconfig.json", "{}"),
+        ("b/a.ts", "fn add() {}\n"),
+        ("native/a.rs", "fn add() {}\n"),
+        ("native/lock", ""),
+    ]);
+    for (project, file) in [("a", "a.ts"), ("b", "a.ts"), ("native", "a.rs")] {
+        fake_index(&root, project, &[file])?;
+    }
+    let fake = Fake::new(&root).await?;
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    std::fs::write(root.join("native/Cargo.toml"), "")?;
+    fake.build(json!({"language":"typescript"})).await?;
+    fake.settled().await;
+    // The Rust build writes Cargo.lock, so neither index can be reused.
+    fake.limit(2).await;
+    let started = fake.build(json!({})).await?;
+    assert_eq!(started["left_out"], json!([]));
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["builds"]),
+        ["typescript b cancelled", "rust native", "typescript a"],
+        "{list}"
+    );
+    let error = list["builds"][0]["error"].as_str().unwrap();
+    assert!(error.contains("index.max_projects"), "{error}");
+    assert_eq!(names(&list["parser"]), ["typescript b"]);
+    // Those that can be reused leave room for what a failure makes due.
+    std::fs::create_dir_all(root.join("c/in"))?;
+    for file in ["setup.py", "fail", "a.py", "in/setup.py", "in/a.py"] {
+        std::fs::write(root.join("c").join(file), "fn add() {}\n")?;
+    }
+    fake_index(&root, "c/in", &["a.py"])?;
+    fake.build(json!({"language":"typescript"})).await?;
+    fake.settled().await;
+    fake.limit(3).await;
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    let builds = names(&list["builds"]);
+    assert!(builds.contains(&"python c/in".into()), "{list}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_directory_replaced_during_the_install_is_not_built() {
+    let run = Run::new("exit 1", &[]);
+    let outside = tempfile::tempdir().unwrap();
+    let web = run.data.path().join("web");
+    std::fs::create_dir(&web).unwrap();
+    let ran = outside.path().join("ran");
+    let body = gzip(format!("#!/bin/sh\necho > '{}'\n", ran.display()).as_bytes());
+    let (link, target) = (web.clone(), outside.path().to_owned());
+    let url = serve_after(body.clone(), body.len(), move || {
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::os::unix::fs::symlink(&target, &link);
+    });
+    let start = Build::new("repo".into(), run.recipe, "1".into());
+    let (build, cancel) = run.builds.start_one(start).ok().unwrap();
+    let mut plan = run.plan(GIB, MINUTE);
+    plan.project = "web".into();
+    plan.release = release(&url, &body);
+    let attach = async |_, _| Ok(Value::Null);
+    let done = run
+        .builds
+        .attempt(build.id, &cancel.unwrap(), plan, attach)
+        .await
+        .unwrap();
+    assert!(web.is_symlink());
+    let error = done.error.unwrap_or_default();
+    assert!(error.contains("no longer a directory"), "{error}");
+    assert!(!ran.exists());
+}
+
+#[test]
+fn cancelling_an_attached_build_still_ends_what_would_follow() {
+    let builds = Builds::default();
+    let new = || Build::new("repo".into(), &RECIPES[0], "1".into());
+    let jobs = builds.start(&mut [new()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    jobs[0].1.attach(file, &dir.path().join("index")).unwrap();
+    builds.cancel("repo").unwrap();
+    assert!(builds.finish(jobs[0].0.clone(), vec![new()]).is_empty());
 }

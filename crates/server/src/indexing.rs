@@ -5,15 +5,19 @@
 mod build;
 mod install;
 mod languages;
+mod projects;
 mod resolution;
-pub(crate) use resolution::Resolution;
+pub(crate) use projects::{Configs, inside, parent};
+pub(crate) use resolution::{Resolution, Seen};
 #[cfg(test)]
 mod tests;
 
 pub(crate) use build::Builds;
 pub(crate) use install::{Transfer, install, installed, remove};
+use projects::{Project, projects};
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -86,7 +90,7 @@ pub(crate) struct Cause {
 pub(crate) struct Recipe {
     pub language: &'static str,
     pub indexer: &'static str,
-    /// Any of these at the repository root marks the language as present.
+    /// Any of these in a directory marks a project of this language.
     pub markers: &'static [&'static str],
     pub program: &'static str,
     pub format: Format,
@@ -225,9 +229,6 @@ impl Recipe {
             .find(|(o, a, _)| *o == os && *a == arch)
             .map(|(_, _, name)| *name)
     }
-    pub(crate) fn present(&self, root: &Path) -> bool {
-        self.markers.iter().any(|m| root.join(m).exists())
-    }
     /// Where each version is unpacked, under the daemon's data directory.
     pub(crate) fn home(&self, data: &Path) -> PathBuf {
         data.join("indexers").join(self.language)
@@ -326,6 +327,49 @@ fn python_environment(environment: &[(String, String)]) -> Option<String> {
         .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
 }
 
+/// A language and a directory name one index of a snapshot.
+type Key = (&'static str, String);
+
+struct Request {
+    scope: String,
+    named: Option<&'static Recipe>,
+    project: Option<String>,
+    environment: Vec<(String, String)>,
+    settings: crate::settings::Snapshot,
+}
+
+/// What to build now, and what the limit leaves for another request.
+struct Chosen {
+    builds: Vec<build::Build>,
+    left_out: Vec<Value>,
+    budget: usize,
+}
+
+fn index_of<'a>(
+    all: &'a [crate::scip::Database],
+    project: &Project,
+) -> Option<&'a crate::scip::Database> {
+    all.iter()
+        .find(|db| db.language == project.recipe.language && db.project() == project.directory)
+}
+
+/// Whether an enclosing project answers for this one: its index holds most
+/// of the files here, or it has yet to be tried.
+fn covered(
+    project: &Project,
+    found: &[Project],
+    current: &[Option<&crate::scip::Database>],
+    failed: &HashMap<Key, u64>,
+) -> bool {
+    found.iter().zip(current).any(|(outer, db)| {
+        outer.covers(project)
+            && match db {
+                Some(db) => db.holds(&project.directory) * 2 >= project.sources,
+                None => !failed.contains_key(&outer.key()),
+            }
+    })
+}
+
 impl crate::Api {
     // Match the snapshot the reader sees, even when the checkout has moved.
     pub(crate) fn navigation_status(
@@ -340,11 +384,15 @@ impl crate::Api {
             ..Default::default()
         };
         if let Ok((head, _)) = reader.saved(&revision) {
-            for row in self.indexes(repo, &head, payload["head"]["live"] == true) {
+            let mut guided = false;
+            for row in self.indexes(repo, &head) {
                 let attached = row["state"] == "attached";
-                let mut entry = json!({"language":row["language"],"tree":head.tree(),"attached":attached,"settings":row["settings"]});
+                let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":attached,"settings":row["settings"]});
                 if !attached {
-                    entry["guidance"] = self.settings().value("guidance.navigation");
+                    // One build request covers them all. Say it once.
+                    if !std::mem::replace(&mut guided, true) {
+                        entry["guidance"] = self.settings().value("guidance.navigation");
+                    }
                     entry["reason"] = row["error"]
                         .as_str()
                         .unwrap_or("The parser answers for this language.")
@@ -395,6 +443,7 @@ impl crate::Api {
                         Some(repo) => [repo.to_owned()].into(),
                         None => crate::scip::repositories(&data),
                     };
+                    let builds = entries.len();
                     let mut parser = vec![];
                     for repo in repos {
                         let path = Path::new(&repo);
@@ -407,11 +456,15 @@ impl crate::Api {
                         let Ok(snapshot) = reader.snapshot("WORKTREE") else {
                             continue;
                         };
-                        for row in api.indexes(&repo, &snapshot, true) {
+                        for row in api.indexes(&repo, &snapshot) {
                             if row["state"] != "attached" {
-                                parser.push(json!({"repo":repo,"language":row["language"]}));
+                                parser.push(json!({"repo":repo,"language":row["language"],"project":row["project"]}));
                             }
-                            if row["state"] != "parser" {
+                            // A build keeps running after it attaches its index,
+                            // until what follows from it is chosen.
+                            if row["state"] != "parser"
+                                && !entries[..builds].iter().any(|b| b["id"] == row["id"])
+                            {
                                 entries.push(row)
                             }
                         }
@@ -453,8 +506,21 @@ impl crate::Api {
                 }
             },
             BuildIndex => {
-                let builds = self.build(scope, named, environment).await?;
-                json!({"build":builds[0],"builds":builds})
+                let project = v["project"].as_str().map(|p| {
+                    match p.trim_start_matches("./").trim_end_matches('/') {
+                        "" => ".".to_owned(),
+                        p => p.to_owned(),
+                    }
+                });
+                let request = Request {
+                    scope,
+                    named,
+                    project,
+                    environment,
+                    settings,
+                };
+                let (builds, left_out) = self.build(request).await?;
+                json!({"build":builds[0],"builds":builds,"left_out":left_out})
             }
             _ => unreachable!(),
         })
@@ -468,8 +534,8 @@ impl crate::Api {
             .collect()
     }
 
-    fn indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot, live: bool) -> Vec<Value> {
-        let entries = self.snapshot_indexes(repo, snapshot, live);
+    fn indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot) -> Vec<Value> {
+        let entries = self.snapshot_indexes(repo, snapshot);
         if entries.iter().any(|e| e["state"] == "stale") {
             self.viewer.index_changed(repo);
         }
@@ -478,27 +544,31 @@ impl crate::Api {
 
     // The window also reads this in response to an index change. Don't
     // announce stale entries back to the same listener on every read.
-    pub(crate) fn snapshot_indexes(
-        &self,
-        repo: &str,
-        snapshot: &rvw_git::Snapshot,
-        live: bool,
-    ) -> Vec<Value> {
-        let mut entries = vec![];
-        let mut all = crate::scip::Database::all(&self.directory, repo, snapshot, None);
-        for r in RECIPES {
-            if let Some(i) = all.iter().position(|db| db.language == r.language) {
-                entries.push(self.describe_index(repo, snapshot, all.remove(i)));
-            } else if r.markers.iter().any(|m| snapshot.files().contains_key(*m))
-                || live && r.present(Path::new(repo))
-            {
-                entries.push(json!({"language":r.language,"state":"parser"}));
-            }
-        }
+    pub(crate) fn snapshot_indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot) -> Vec<Value> {
+        let all = crate::scip::Database::all(&self.directory, repo, snapshot, None);
+        let found = projects(snapshot, None);
+        let failed = self.builds.failed(repo);
+        let seen = &mut Seen::default();
+        let stale: Vec<_> = all.iter().map(|db| db.changed(repo, seen)).collect();
+        let current: Vec<_> = found
+            .iter()
+            .map(|p| index_of(&all, p).filter(|db| db.changed(repo, seen).is_none()))
+            .collect();
+        let mut entries: Vec<_> = found
+            .iter()
+            .filter(|p| index_of(&all, p).is_none() && !covered(p, &found, &current, &failed))
+            .map(|p| json!({"language":p.recipe.language,"project":p.directory,"state":"parser"}))
+            .collect();
         entries.extend(
             all.into_iter()
-                .map(|db| self.describe_index(repo, snapshot, db)),
+                .zip(stale)
+                .map(|(db, stale)| self.describe_index(repo, snapshot, db, stale)),
         );
+        entries.sort_by_cached_key(|e| {
+            let language = RECIPES.iter().position(|r| e["language"] == r.language);
+            let project = e["project"].as_str().unwrap_or_default().to_owned();
+            (language.unwrap_or(RECIPES.len()), project)
+        });
         entries
     }
 
@@ -507,15 +577,17 @@ impl crate::Api {
         repo: &str,
         snapshot: &rvw_git::Snapshot,
         db: crate::scip::Database,
+        stale: Option<String>,
     ) -> Value {
-        let stale = db.changed(repo);
+        let project = db.project().to_owned();
         let report = db
             .report()
             .unwrap_or_else(|| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
         let Some((built, r)) = db.built.zip(recipe(&db.language)) else {
-            return json!({"repo":repo, "language":db.language,"state":"attached", "indexer":report["tool"], "attached":report});
+            return json!({"repo":repo, "language":db.language,"project":project,"state":"attached", "indexer":report["tool"], "attached":report});
         };
         let mut b = build::Build::new(repo.into(), r, built.version);
+        b.project = project;
         b.id = built.id;
         b.seconds = built.seconds;
         b.resolution = built.resolution;
@@ -530,106 +602,184 @@ impl crate::Api {
         json!(b)
     }
 
-    async fn build(
+    /// Choose from the working tree as it is now. Projects a request has
+    /// settled are not tried again. The first choice has settled none.
+    fn choose(
         &self,
-        scope: String,
-        named: Option<&'static Recipe>,
-        environment: Vec<(String, String)>,
-    ) -> rvw_core::Result<Vec<build::Build>> {
-        use rvw_core::Error;
-        let root = PathBuf::from(&scope);
-        let recipes: Vec<_> = RECIPES
+        reader: &rvw_git::Reader,
+        request: &Request,
+        mut budget: usize,
+        settled: Option<&HashSet<Key>>,
+    ) -> anyhow::Result<Chosen> {
+        let Request { scope, named, .. } = request;
+        let snapshot = reader.snapshot("WORKTREE")?;
+        let selected = request.project.as_deref();
+        if let Some(directory) = selected.filter(|p| *p != ".") {
+            let prefix = format!("{directory}/");
+            anyhow::ensure!(
+                snapshot.files().keys().any(|f| f.starts_with(&prefix)),
+                "{directory:?} is not a directory in the saved tree. Give a path relative to the repository."
+            );
+        }
+        let mut found = projects(&snapshot, selected);
+        found.retain(|p| named.is_none_or(|r| r.language == p.recipe.language));
+        if let Some(recipe) = named.filter(|_| found.is_empty()) {
+            found.push(Project::new(recipe, selected.unwrap_or(".")));
+        }
+        // Rust may create Cargo.lock, so it goes before the others. What
+        // failed goes after what has not had its turn, longest ago first.
+        let mut failed = self.builds.failed(scope);
+        found.sort_by_cached_key(|p| (failed.get(&p.key()).copied(), p.recipe.language != "rust"));
+        // The last job of a request is settled before its failure is listed.
+        failed.extend(settled.into_iter().flatten().map(|k| (k.clone(), 0)));
+        let all = crate::scip::Database::all(&self.directory, scope, &snapshot, None);
+        let seen = &mut Seen::default();
+        let current: Vec<_> = found
             .iter()
-            .filter(|r| named.map_or_else(|| r.present(&root), |n| n.language == r.language))
+            .map(|p| index_of(&all, p).filter(|db| db.changed(scope, seen).is_none()))
             .collect();
-        if recipes.is_empty() {
+        let mut builds = vec![];
+        let mut left_out = vec![];
+        // Decide reuse on the tree a Rust build leaves behind.
+        let mut defer = false;
+        for (p, db) in found.iter().zip(&current) {
+            if settled.is_some_and(|s| {
+                db.is_some() || s.contains(&p.key()) || self.builds.detached(scope, &p.key())
+            }) || covered(p, &found, &current, &failed)
+            {
+                continue;
+            }
+            let release = request.settings.value(&p.recipe.setting());
+            let version = release["version"].as_str().unwrap_or_default().into();
+            let mut b = build::Build::new(scope.clone(), p.recipe, version);
+            b.project.clone_from(&p.directory);
+            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
+            if let Some(built) = reuse.filter(|_| !defer) {
+                b.id = built.id;
+                b.resolution = built.resolution.clone();
+                b.version = built.version.clone();
+                b.warnings = built.warnings.clone();
+                b.state = "attached";
+                b.attached = Some(json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+            } else if reuse.is_none() {
+                if budget == 0 {
+                    left_out.push(json!({"language":p.recipe.language,"project":p.directory}));
+                    continue;
+                }
+                budget -= 1;
+                b.counted = true;
+                defer |= p.recipe.language == "rust";
+            }
+            builds.push(b);
+        }
+        Ok(Chosen {
+            builds,
+            left_out,
+            budget,
+        })
+    }
+
+    async fn build(&self, request: Request) -> rvw_core::Result<(Vec<build::Build>, Vec<Value>)> {
+        use rvw_core::Error;
+        let request = std::sync::Arc::new(request);
+        let choose = {
+            let (api, request) = (self.clone(), request.clone());
+            move |budget, settled: Option<HashSet<Key>>| {
+                let (api, request) = (api.clone(), request.clone());
+                tokio::task::spawn_blocking(move || {
+                    let reader = api.code.reader(&request.scope)?;
+                    let chosen = api.choose(&reader, &request, budget, settled.as_ref())?;
+                    anyhow::Ok((reader, chosen))
+                })
+            }
+        };
+        let limit = request.settings.number("index.max_projects");
+        let (reader, chosen) = choose(limit, None)
+            .await
+            .map_err(|_| Error::Panic)?
+            .map_err(|e| Error::Invalid(format!("Cannot read the working tree: {e:#}")))?;
+        let Chosen {
+            mut builds,
+            left_out,
+            mut budget,
+        } = chosen;
+        if builds.is_empty() {
             let markers: Vec<_> = RECIPES
                 .iter()
                 .map(|r| format!("{} for {}", r.markers[0], r.language))
                 .collect();
             return Err(Error::Invalid(format!(
-                "No language with an indexer found at the repository root (looked for {})",
+                "No project with an indexer found in {} (looked for {}). Name a language to build without one.",
+                request.project.as_deref().unwrap_or("the saved tree"),
                 markers.join(", ")
             )));
         }
-        let api = self.clone();
-        let (reader, mut builds, environment, settings) = tokio::task::spawn_blocking(move || {
-            let reader = api.code.reader(&scope)?;
-            let snapshot = reader.snapshot("WORKTREE")?;
-            let all = crate::scip::Database::all(&api.directory, &scope, &snapshot, None);
-            let settings = api.settings();
-            let mut builds = vec![];
-            // Rust runs first and may create Cargo.lock. Decide reuse for
-            // the remaining languages on the tree Rust leaves behind.
-            let mut defer = false;
-            for r in recipes {
-                let release = settings.value(&r.setting());
-                let mut b = build::Build::new(
-                    scope.clone(),
-                    r,
-                    release["version"].as_str().unwrap_or_default().into(),
-                );
-                if !defer
-                    && let Some(built) = reusable(&all, &scope, &snapshot, r.language, &environment)
-                {
-                    b.id = built.id;
-                    b.resolution = built.resolution.clone();
-                    b.version = built.version.clone();
-                    b.warnings = built.warnings.clone();
-                    b.state = "attached";
-                    b.attached = Some(json!({"commit":"WORKTREE","tree":snapshot.tree()}));
-                } else if r.language == "rust" {
-                    defer = true;
-                }
-                builds.push(b);
-            }
-            anyhow::Ok((reader, builds, environment, settings))
-        })
-        .await
-        .map_err(|_| Error::Panic)?
-        .map_err(|e| Error::Invalid(format!("Cannot read the working tree: {e:#}")))?;
-        let jobs = self.builds.start(&mut builds)?;
+        let mut jobs = VecDeque::from(self.builds.start(&mut builds)?);
         // Wake open panels even for builds started outside the window.
-        self.viewer.index_changed(&builds[0].repo);
+        self.viewer.index_changed(&request.scope);
         let api = self.clone();
         tokio::spawn(async move {
-            let rust_first = jobs.first().is_some_and(|(b, _)| b.language == "rust");
-            for (b, cancel) in jobs {
+            let settings = &request.settings;
+            let mut settled = HashSet::new();
+            while let Some((b, cancel)) = jobs.pop_front() {
                 let recipe = recipe(b.language).unwrap();
+                let (counted, recheck) = (b.counted, b.state == "queued");
                 let plan = build::Plan {
-                    recheck: rust_first && b.state == "queued",
+                    recheck,
+                    allowed: counted || budget > 0,
+                    project: b.project.clone(),
                     reader: reader.clone(),
                     recipe,
                     release: settings.value(&recipe.setting()),
                     data: api.directory.clone(),
-                    root: root.clone(),
-                    environment: environment.clone(),
+                    root: request.scope.clone().into(),
+                    environment: request.environment.clone(),
                     memory: (settings.number("index.memory_mb") as u64) << 20,
                     time: Duration::from_secs(settings.number("index.timeout_minutes") as u64 * 60),
                 };
-                api.builds
-                    .clone()
-                    .run(b.id, cancel, plan, |file, inputs| async {
-                        api.attach_built(b.repo.clone(), file, inputs)
-                            .await
-                            .map_err(|e| e.to_string())
-                    })
-                    .await;
+                let attach = |file, inputs| async {
+                    api.attach_built(b.repo.clone(), file, inputs)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
+                    return;
+                };
+                // An index to reuse was out of date after an earlier build.
+                if !counted && done.state != "reused" {
+                    budget = budget.saturating_sub(1);
+                }
+                if done.state == "failed" {
+                    settled.insert(b.key());
+                }
+                // An enclosing project may have failed or left projects out,
+                // and a build that changes the tree detaches earlier ones.
+                // Look again before the last job ends, so waiters see no gap.
+                let mut more = vec![];
+                if jobs.is_empty()
+                    && budget > 0
+                    && request.project.is_none()
+                    && done.state != "cancelled"
+                    && let Ok(Ok((_, next))) = choose(budget, Some(settled.clone())).await
+                {
+                    more = next.builds;
+                    budget = next.budget;
+                }
+                jobs.extend(api.builds.finish(done, more));
             }
         });
-        Ok(builds)
+        Ok((builds, left_out))
     }
 }
 
 fn reusable<'a>(
-    all: &'a [crate::scip::Database],
+    db: &'a crate::scip::Database,
     scope: &str,
     snapshot: &rvw_git::Snapshot,
-    language: &str,
     env: &[(String, String)],
 ) -> Option<&'a crate::scip::Built> {
-    let db = all.iter().find(|db| db.language == language)?;
     let built = db.built.as_ref()?;
+    let language = db.language.as_str();
     ((language == "rust" || built.resolution.environment == resolution::identity(language, env))
         && db.reusable(scope, snapshot))
     .then_some(built)

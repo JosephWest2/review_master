@@ -534,11 +534,25 @@ async fn run() -> Result<ExitCode> {
         }
         for entry in value["navigation"].as_array().into_iter().flatten() {
             let language = entry["language"].as_str().unwrap_or_default();
+            // These can quote a file name. On one line, that cannot pass for
+            // text of ours or the person's.
+            let [project, reason] = ["project", "reason"].map(|key| {
+                entry[key].as_str().map(|text| {
+                    text.replace(
+                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                        " ",
+                    )
+                })
+            });
+            let place = match project.as_deref() {
+                None | Some(".") => String::new(),
+                Some(project) => format!(" in {project}"),
+            };
             println!(
-                "{language} navigation: {}",
+                "{language} navigation{place}: {}",
                 entry["guidance"]
                     .as_str()
-                    .or_else(|| entry["reason"].as_str())
+                    .or(reason.as_deref())
                     .unwrap_or("Precise index attached.")
             );
             if let Some(tree) = entry["tree"].as_str() {
@@ -548,17 +562,9 @@ async fn run() -> Result<ExitCode> {
                 println!("Built with {}", json!(settings));
             }
             if entry["guidance"].is_string()
-                && let Some(reason) = entry["reason"].as_str()
+                && let Some(reason) = reason
             {
-                // It can quote a file name. On one line, that cannot pass for
-                // text of ours or the person's.
-                println!(
-                    "{}",
-                    reason.replace(
-                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-                        " "
-                    )
-                );
+                println!("{reason}");
             }
             if let Some(missing) = entry["missing"].as_str() {
                 println!(
