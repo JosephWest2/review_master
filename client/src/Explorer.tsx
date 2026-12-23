@@ -9,7 +9,8 @@ import {
   untrack,
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
-import { Count, Heading } from "./Heading";
+import { Count } from "./Count";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";

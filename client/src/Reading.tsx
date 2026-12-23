@@ -16,8 +16,9 @@ import {
   type ListDestination,
   request,
 } from "./api";
+import { Count } from "./Count";
 import type { Thread } from "./comments/model";
-import { Count, Heading } from "./Heading";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { nameTip } from "./nameTip";
