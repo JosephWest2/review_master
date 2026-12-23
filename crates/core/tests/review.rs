@@ -579,11 +579,14 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     let clock = Clock::default();
     let db = clock.memory().await;
     let id = submit(&db, "flag").await;
+    db.set_flag(id, true).await.unwrap();
+    assert!(db.inbox().await.unwrap().0[0].flagged);
+    db.set_flag(id, false).await.unwrap();
     let answer = || ReaderAnswer {
         option: "approve".into(),
         displayed: None,
         note: None,
-        flag: true,
+        flag: Some(true),
     };
     db.respond_from(None, id, 1, answer(), Value::Null)
         .await
@@ -605,8 +608,15 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     assert!(snapshot["response"].get("flag").is_none());
     db.revise("s".into(), None, next(id)).await.unwrap();
     assert!(db.inbox().await.unwrap().0[0].flagged);
-    db.unflag(id).await.unwrap();
+    let mut clear = answer();
+    clear.flag = Some(false);
+    db.respond_from(None, id, 3, clear, Value::Null)
+        .await
+        .unwrap();
     assert!(!db.view(id, None).await.unwrap().entry.flagged);
+    db.set_flag(id, true).await.unwrap();
+    db.undo(id).await.unwrap();
+    assert!(db.view(id, None).await.unwrap().entry.flagged);
 }
 
 #[tokio::test]
@@ -2379,7 +2389,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        6
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
@@ -2387,7 +2397,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:5 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:6 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(

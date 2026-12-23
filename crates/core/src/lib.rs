@@ -195,7 +195,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 6;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -347,6 +347,18 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
+    if found < 6 {
+        // A launcher flag belongs to the review even before its first response.
+        tx.execute_batch(
+            "ALTER TABLE review_flags RENAME TO response_flags;
+             CREATE TABLE review_flags(
+               review INTEGER PRIMARY KEY REFERENCES reviews ON DELETE CASCADE, revision INTEGER,
+               FOREIGN KEY(review,revision) REFERENCES responses ON DELETE CASCADE);
+             INSERT INTO review_flags SELECT review,revision FROM response_flags;
+             DROP TABLE response_flags;
+             PRAGMA user_version=6;",
+        )?;
+    }
     // The first pairing survives revocation and expiry. Backfill its public
     // identifier for stores paired before pairing events included a nonce.
     tx.execute(

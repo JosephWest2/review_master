@@ -304,7 +304,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const respond = async (label, note, flag = false) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
-    if (flag) await page.getByLabel("Flag this review").check();
+    if (flag) await button("Flag this review").click();
     await button("Record response").click();
   };
   const delivered = (cursor, revision, id, note) => {
@@ -376,10 +376,15 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // 7. Reopen the resolved entry and inspect the earlier code and check-offs.
   await find(".queue").getByText("No pending reviews").waitFor();
   await button("Flagged").click();
-  await button(`Remove flag from ${submission.title}`).click();
+  const flagButton = button(`Flag ${submission.title}`);
+  await flagButton.click();
   await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
   await button("Flagged").click();
   await find(".resolved").filter({ hasText: "Resolved · 1" }).waitFor();
+  await flagButton.click();
+  await page.getByRole("button", { name: `Flag ${submission.title}`, pressed: true }).waitFor();
+  await flagButton.click();
+  await page.getByRole("button", { name: `Flag ${submission.title}`, pressed: false }).waitFor();
   const mode = page.getByLabel("Blocking filter");
   await mode.selectOption({ label: "Non-blocking" });
   await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
