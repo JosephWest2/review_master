@@ -3617,6 +3617,8 @@ async function fixedLists(page, review) {
     await frames(page);
     assert.equal(await panels.getAttribute("data-arrow"), "");
     await scroll(top);
+    // Its rows can have to load again.
+    await nameBox(file, "countCalls(36)", "countCalls", "head");
     const [back] = await read([36]);
     assert.ok(
       back.arrow && back.by.every((v, i) => Math.abs(v - by[i]) <= 1),
