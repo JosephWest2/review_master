@@ -109,6 +109,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
   target switches to **Split** for that visit without changing the default.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
+- Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
+  and `→`. In split view each side has its own bar.
 - Changed words have a highlight and underline by default, red for removals and green for
   additions. Change either in *Settings → Appearance*.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the

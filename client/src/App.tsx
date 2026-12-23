@@ -1460,6 +1460,13 @@ export function App() {
       )
         viewer()?.focus();
     }
+    // The arrow keys scroll a focused Peek, not the reader under it.
+    if (
+      e.key.startsWith("Arrow") &&
+      e.target instanceof Element &&
+      e.target.matches(".excerpt")
+    )
+      return;
     if (!launcher() && view()) dispatch(commands(), e);
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");

@@ -5,32 +5,30 @@ import type { Point } from "./target";
 type Boundary = { node: Node; offset: number; column: number; index: number };
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-// Measure shaping only for visible text. Cache offsets relative to the
-// source, so scrolling changes the origin but never the measured advances.
+// Measure shaping only for visible text. Scrolling changes the origin of
+// a line's ink but never the measured advances.
 function geometry(
-  source: HTMLElement,
+  source: Element,
   text: string,
   wrap: boolean,
   height: number,
 ) {
   const range = document.createRange();
   if (!wrap && /^[ -~]*$/.test(text)) {
-    range.selectNodeContents(source);
-    const rect = range.getBoundingClientRect();
-    const left =
-      rect.left - source.getBoundingClientRect().left + source.scrollLeft;
-    const width = rect.width / text.length;
-    return (x: number, _y: number, _box: DOMRect, boundary: boolean) =>
-      width
+    const width = source.getBoundingClientRect().width / text.length;
+    return (x: number, _y: number, _box: DOMRect, boundary: boolean) => {
+      const { left } = source.getBoundingClientRect();
+      return width
         ? 1 +
-          Math.max(
-            0,
-            Math.min(
-              text.length,
-              (boundary ? Math.round : Math.floor)((x - left) / width),
-            ),
-          )
+            Math.max(
+              0,
+              Math.min(
+                text.length,
+                (boundary ? Math.round : Math.floor)((x - left) / width),
+              ),
+            )
         : 1;
+    };
   }
 
   // A grapheme can span several scalar columns and several syntax runs.
@@ -52,16 +50,19 @@ function geometry(
   }
   // Let the shaper locate the nearest caret. Visual x can run backwards
   // within a line. Only the logical offsets are ordered.
-  return (x: number, y: number, box: DOMRect, boundary: boolean) => {
-    const clientX = box.left + x - source.scrollLeft;
-    const clientY = box.top + y;
+  return (
+    clientX: number,
+    clientY: number,
+    box: DOMRect,
+    boundary: boolean,
+  ) => {
     const caret = document.caretPositionFromPoint(
       Math.max(box.left + 1, Math.min(clientX, box.right - 1)),
       Math.max(box.top + 1, Math.min(clientY, box.bottom - 1)),
     );
-    if (!caret) return x <= 0 ? 1 : column;
+    if (!caret) return clientX <= box.left ? 1 : column;
     const start = starts.get(caret.offsetNode);
-    if (start === undefined) return x <= 0 ? 1 : column;
+    if (start === undefined) return clientX <= box.left ? 1 : column;
     const offset = start + caret.offset;
     let lo = 0,
       hi = points.length;
@@ -105,7 +106,8 @@ export function rowHit(
     const cell = row[side];
     const source =
       line.children[Number(split && side === "head")]?.querySelector("code");
-    if (!cell || !source) return;
+    const ink = source?.firstElementChild;
+    if (!cell || !source || !ink) return;
     let measure: ReturnType<typeof geometry> | undefined;
     let end: number | undefined;
     return (x: number, y: number, boundary: boolean) => {
@@ -116,13 +118,8 @@ export function rowHit(
         end ??= Array.from(cell.text).length + 1;
         return end;
       }
-      measure ??= geometry(source, cell.text, wrap, height);
-      return measure(
-        x - box.left + source.scrollLeft,
-        y - box.top,
-        box,
-        boundary,
-      );
+      measure ??= geometry(ink, cell.text, wrap, height);
+      return measure(x, y, box, boundary);
     };
   }
   const cells = { head: bind("head"), base: bind("base") };

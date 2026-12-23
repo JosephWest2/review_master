@@ -61,21 +61,18 @@ export function paneOf(code: HTMLElement, side: string): Pane {
 }
 
 // Clip both the hover and the pinned list to the same horizontal viewport.
-// In split view each unwrapped source line scrolls inside its own gutter.
+// Unwrapped lines move under the line numbers, in a pane or in Peek.
 export function visibleInk(host: HTMLElement, range: Range) {
   const ink = range.getBoundingClientRect();
   if (host.classList.contains("wrap")) return ink;
   const view = host.getBoundingClientRect();
-  const line = host.classList.contains("split")
-    ? range.startContainer.parentElement
-        ?.closest(".source")
-        ?.getBoundingClientRect()
-    : undefined;
-  const left = Math.max(ink.left, view.left, line?.left ?? 0);
+  const line = range.startContainer.parentElement?.closest("code");
+  const gutter = line?.previousElementSibling?.getBoundingClientRect();
+  const left = Math.max(ink.left, view.left, gutter?.right ?? 0);
   const right = Math.min(
     ink.right,
     view.left + host.clientWidth,
-    line?.right ?? innerWidth,
+    line?.matches(".source") ? line.getBoundingClientRect().right : innerWidth,
     innerWidth,
   );
   return new DOMRect(left, ink.top, Math.max(0, right - left), ink.height);

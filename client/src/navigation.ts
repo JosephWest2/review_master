@@ -6,7 +6,7 @@ export interface Position {
   side: Side;
   line: number;
   offset?: number;
-  left?: number;
+  left?: Partial<Record<Side, number>>;
   passive?: boolean;
   baseId?: string;
   headAnchor?: number;
