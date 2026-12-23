@@ -204,11 +204,8 @@ pub(crate) fn change(
             )?;
             if let Some(inputs) = inputs {
                 let now = reader.snapshot("WORKTREE")?;
-                ensure!(
-                    now.tree() == snapshot.tree() && now.checkout() == snapshot.checkout(),
-                    "Files changed while the index was building. Build again."
-                );
-                inputs.verify(Path::new(scope), snapshot, &stats.paths, conn)?;
+                inputs::same_checkout(snapshot, &now)?;
+                inputs.verify(Path::new(scope), reader, snapshot, &stats.paths, conn)?;
             }
             Ok(target)
         })?;

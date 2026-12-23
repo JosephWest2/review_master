@@ -1,5 +1,6 @@
 //! Batch loader for a review side or a standalone snapshot. Never materialize a checkout.
 mod rust_sources;
+pub(crate) use rust_sources::{link_texts, through_links};
 use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::{
     Grammar, Limit,

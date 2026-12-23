@@ -228,8 +228,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Install the project's JavaScript packages or activate its Python environment for names
   from dependencies. The result says what was missing and how to retry. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
-- If the checkout or an input differs at the end, the build discards the result and asks you
-  to build again. An edit to an ignored source that is undone during indexing can still leave
+- If the checkout or an input differs at the end, the build discards the result, names a file
+  that differs and asks you to build again. A file the indexer reached through a link to a
+  directory is checked where it really is, and the parser answers for it. A project that reads
+  sources through a link out of the repository gets no index, because nothing can show whether
+  those stayed the same. An edit to an ignored source that is undone during indexing can still leave
   a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
   later, the reader falls back to the parser.
 - Cargo can create `Cargo.lock` and leave build files in its target directory (usually

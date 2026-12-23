@@ -81,6 +81,37 @@ fn source<'a>(
     Some(Saved::Directory)
 }
 
+/// The text of every saved link short enough to be a path.
+pub(crate) fn link_texts<'a>(
+    reader: &Reader,
+    snapshot: &'a Snapshot,
+) -> anyhow::Result<HashMap<&'a str, String>> {
+    let links = snapshot.files().iter();
+    let links: Vec<_> = links
+        .filter(|(_, e)| e.mode == 0o120000 && e.size <= 4096)
+        .map(|(p, _)| p.as_str())
+        .collect();
+    let texts = reader.link_texts(snapshot, &links)?;
+    let texts = links.into_iter().zip(texts);
+    Ok(texts
+        .filter_map(|(p, text)| Some((p, String::from_utf8(text?.to_vec()).ok()?)))
+        .collect())
+}
+
+/// Where a path leads once saved links are followed. None when that is
+/// outside the repository or cannot be told. The result may be unsaved.
+pub(crate) fn through_links(
+    snapshot: &Snapshot,
+    links: &HashMap<&str, String>,
+    path: &str,
+) -> Option<String> {
+    let (mut target, mut budget) = (String::new(), PATH_BYTES);
+    match source(snapshot, links, &mut target, path, &mut budget, &mut false)? {
+        Saved::File(_, saved) => Some(saved.to_owned()),
+        Saved::Directory => Some(target),
+    }
+}
+
 // Apply the same target rules at the link as at an ordinary directory.
 // Only a possible target directory can lead to another scan, so the
 // depth is bounded by the target layout, even for a link back to a parent.

@@ -3,10 +3,45 @@
 use super::*;
 use crate::indexing::{Seen, Transfer};
 use anyhow::Context;
-use std::io::Read;
+use std::{collections::BTreeMap, io::Read};
 
-const CHANGED: &str = "Files changed while the index was building. Build again.";
+const CHANGED: &str = "Files changed while the index was building.";
 type Hashes = HashMap<String, String>;
+
+fn changed(name: &str, how: &str) -> anyhow::Error {
+    anyhow::anyhow!("{CHANGED} {name} {how}. Build again.")
+}
+
+/// Fails with the name of a file that only one side has, or that differs.
+fn same<'a, V: PartialEq + 'a>(
+    before: impl IntoIterator<Item = (&'a String, &'a V)>,
+    after: impl IntoIterator<Item = (&'a String, &'a V)>,
+) -> Result<()> {
+    let mut before: BTreeMap<_, _> = before.into_iter().collect();
+    for (name, value) in after {
+        match before.remove(name) {
+            None => return Err(changed(name, "was added")),
+            Some(old) if old != value => return Err(changed(name, "changed")),
+            _ => {}
+        }
+    }
+    match before.pop_first() {
+        Some((name, _)) => Err(changed(name, "was removed")),
+        None => Ok(()),
+    }
+}
+
+/// The indexer read the checkout, not a saved copy, so nothing there may move.
+pub(super) fn same_checkout(before: &Snapshot, after: &Snapshot) -> Result<()> {
+    if before.tree() != after.tree() {
+        same(before.files(), after.files())?;
+    }
+    ensure!(
+        before.tree() == after.tree() && before.checkout() == after.checkout(),
+        "Another commit was checked out while the index was building. Build again."
+    );
+    Ok(())
+}
 
 fn digest(root: &Path, name: &str) -> Result<String> {
     let mut hash = blake3::Hasher::new();
@@ -101,7 +136,7 @@ impl Inputs {
         language: &'static str,
     ) -> Result<Self> {
         let ignored = ignored_files(root, &saved, language)?;
-        let stamps = Reader::index_stamps(root, &saved).context(CHANGED)?;
+        let stamps = Reader::index_stamps(root, &saved)?;
         Ok(Self {
             saved,
             stamps,
@@ -116,38 +151,67 @@ impl Inputs {
     }
 
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
+        let mut sources = self.saved.files().iter();
+        let differs = sources.find(|(p, e)| {
+            (manifest(p) || p.ends_with(".rs")) && snapshot.files().get(*p) != Some(*e)
+        });
+        if let Some((name, _)) = differs {
+            return Err(changed(name, "changed"));
+        }
         ensure!(
-            self.saved.checkout() == snapshot.checkout()
-                && self
-                    .saved
-                    .files()
-                    .iter()
-                    .filter(|(p, _)| manifest(p) || p.ends_with(".rs"))
-                    .all(|(p, e)| snapshot.files().get(p) == Some(e)),
-            CHANGED
+            self.saved.checkout() == snapshot.checkout(),
+            "Another commit was checked out while the index was building. Build again."
         );
         Ok(())
+    }
+
+    /// The recorded file behind a name the indexer reached through a link.
+    /// Only saved links are followed, by their saved text, so the answer is
+    /// inside the repository and every step to it is compared as well.
+    fn target<'a>(
+        &'a self,
+        root: &Path,
+        reader: &Reader,
+        links: &mut Option<HashMap<&'a str, String>>,
+        name: &str,
+    ) -> Result<String> {
+        if links.is_none() {
+            *links = Some(crate::navigation::link_texts(reader, &self.saved)?);
+        }
+        let links = links.as_ref().unwrap();
+        let target = crate::navigation::through_links(&self.saved, links, name);
+        let target = target.as_deref().unwrap_or(name);
+        if self.saved.files().contains_key(target) || self.ignored.contains_key(target) {
+            return Ok(target.to_owned());
+        }
+        if relevant(&self.built.language, target) && Reader::index_input(root, target).is_ok() {
+            return Err(changed(target, "was added"));
+        }
+        anyhow::bail!(
+            "Cannot check that {name} stayed the same while the index was building. It is \
+             neither a saved file nor an ignored source, and no saved link leads from it to \
+             one. Leave it out in the project's configuration and build again."
+        );
     }
 
     pub(super) fn verify(
         &self,
         root: &Path,
+        reader: &Reader,
         snapshot: &Snapshot,
         docs: &[String],
         conn: &Connection,
     ) -> Result<()> {
         if let Some(reason) = self.built.resolution.changed(&mut Seen::new()) {
-            anyhow::bail!("{CHANGED} {reason}");
+            anyhow::bail!("{CHANGED} {reason} Build again.");
         }
         if self.built.language != "rust" {
-            ensure!(
-                self.saved.tree() == snapshot.tree()
-                    && ignored_files(root, snapshot, &self.built.language).context(CHANGED)?
-                        == self.ignored,
-                CHANGED
-            );
+            same_checkout(&self.saved, snapshot)?;
+            let ignored = ignored_files(root, snapshot, &self.built.language)?;
+            same(&self.ignored, &ignored)?;
         }
         let mut extra = Hashes::new();
+        let mut links = None;
         for name in docs.iter().chain(
             self.saved
                 .files()
@@ -155,14 +219,22 @@ impl Inputs {
                 .chain(self.ignored.keys())
                 .filter(|p| manifest(p)),
         ) {
-            if let Some(entry) = self.saved.files().get(name) {
-                ensure!(
-                    !entry.unavailable() && snapshot.files().get(name) == Some(entry),
-                    CHANGED
-                );
+            let target;
+            let name = if self.saved.files().contains_key(name) || self.ignored.contains_key(name) {
+                name
             } else {
-                let before = self.ignored.get(name).context(CHANGED)?;
-                ensure!(digest(root, name).as_ref().ok() == Some(before), CHANGED);
+                target = self.target(root, reader, &mut links, name)?;
+                &target
+            };
+            if let Some(entry) = self.saved.files().get(name) {
+                if snapshot.files().get(name) != Some(entry) {
+                    return Err(changed(name, "changed"));
+                }
+            } else {
+                let before = &self.ignored[name];
+                if digest(root, name).as_ref().ok() != Some(before) {
+                    return Err(changed(name, "changed"));
+                }
                 extra.insert(name.clone(), before.clone());
             }
         }
@@ -179,10 +251,10 @@ impl Inputs {
                 extra.entry(lock.clone()).or_insert(digest(root, &lock)?);
             }
         }
-        ensure!(
-            Reader::index_stamps(root, &self.saved).context(CHANGED)? == self.stamps,
-            CHANGED
-        );
+        let stamps = Reader::index_stamps(root, &self.saved)?;
+        if let Some(name) = stamps.difference(&self.stamps, &self.saved) {
+            return Err(changed(name, "was written or replaced"));
+        }
         conn.execute(
             "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT, repo TEXT, tree TEXT)",
             [],
