@@ -63,6 +63,7 @@ fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
         v = json!(text);
     }
     rvw_core::normalize_saved_option_set(&d.key, &mut v);
+    shortcuts::tidy(&d.key, &mut v)?;
     d.check(&v)?;
     Ok(v)
 }

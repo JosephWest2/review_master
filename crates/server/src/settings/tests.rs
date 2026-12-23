@@ -2081,6 +2081,70 @@ fn a_new_list_does_not_inherit_path_restrictions() {
 }
 
 #[tokio::test]
+async fn shortcuts_are_written_one_way_and_a_wrong_key_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let name = "shortcuts.next_item";
+    let set = |value: Value| {
+        m.execute(
+            Action::Change,
+            "command_line".into(),
+            None,
+            json!({"changes":[{"key":name,"value":value}]}),
+        )
+    };
+    for (written, saved) in [
+        (json!([]), json!([])),
+        (json!(["n", "N", "Shift-n"]), json!(["n", "Shift-n"])),
+        (json!(["cmd+shift+ALT+K"]), json!(["Alt-Ctrl-Shift-k"])),
+        (
+            json!(["Ctrl--", "ctrl++", "-"]),
+            json!(["Ctrl--", "Ctrl-+", "-"]),
+        ),
+        (
+            json!(["shift-space", "Esc", "f12"]),
+            json!(["Shift-Space", "Escape", "F12"]),
+        ),
+        (
+            json!(["Alt-↑", "pgdn", "é"]),
+            json!(["Alt-ArrowUp", "PageDown", "é"]),
+        ),
+    ] {
+        set(written).await.unwrap();
+        assert_eq!(m.snapshot().value(name), saved);
+    }
+    for (value, why) in [
+        (json!("n"), "a list of keys"),
+        (json!([1]), "a list of keys"),
+        (json!([""]), "no key to press"),
+        (json!(["Ctrl-"]), "no key to press"),
+        (json!(["Ctrl-Shift"]), "no key to press"),
+        (json!(["Tab"]), "Tab moves between controls"),
+        (json!(["Shift-/"]), "the character that Shift types"),
+        (json!(["Ctrl-Foo"]), "\"Ctrl-Foo\" is not a key"),
+        (json!(["F25"]), "is not a key"),
+        (json!(["j k"]), "is not a key"),
+    ] {
+        let error = set(value).await.unwrap_err().to_string();
+        assert!(error.contains(why) && error.contains(name), "{error}");
+    }
+    for d in REGISTRY.values().filter(|d| d.control == Some("shortcut")) {
+        let mut value = d.default.clone();
+        shortcuts::tidy(&d.key, &mut value).unwrap();
+        assert_eq!(value, d.default, "{}", d.key);
+        assert!(d.scope == "global" && !d.repository_file);
+    }
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, "shortcuts.next_item = ['ctrl+n']\n").unwrap();
+    m.reload().await.unwrap();
+    assert_eq!(m.snapshot().value(name), json!(["Ctrl-n"]));
+    std::fs::write(&file, "shortcuts.next_item = ['Tab']\n").unwrap();
+    let error = m.reload().await.unwrap_err().to_string();
+    assert!(error.contains("Tab moves"), "{error}");
+    assert_eq!(m.snapshot().value(name), json!(["Ctrl-n"]));
+}
+
+#[tokio::test]
 async fn the_stylesheet_is_a_file_of_its_own() {
     use std::{fs, os::unix::fs::symlink};
     let dir = tempfile::tempdir().unwrap();

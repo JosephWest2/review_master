@@ -1,12 +1,13 @@
 import { For, type JSX, onCleanup, onMount } from "solid-js";
-import { closeKeys, closes } from "./commands";
+import { closes, keepOpen, keys, type Shortcut, shown } from "./commands";
 import { fadeOut } from "./motion";
 
-export const CloseKeys = () => (
-  <For each={closeKeys}>
+// The keys in use for a command, each followed by a space.
+export const Keys = (props: { id: Shortcut; first?: boolean }) => (
+  <For each={keys(props.id).slice(0, props.first ? 1 : undefined)}>
     {(key) => (
       <>
-        <kbd>{key === "Escape" ? "Esc" : key}</kbd>{" "}
+        <kbd>{shown(key)}</kbd>{" "}
       </>
     )}
   </For>
@@ -21,10 +22,12 @@ export function Overlay(props: {
   area?: string;
 }) {
   let dialog!: HTMLDialogElement;
-  // The browser turns Escape into a cancel event, after a search field had
-  // the chance to clear itself. The letter has to be handled here, also when
+  // The browser turns Escape into a cancel event for the dialog on top, after a
+  // search field had the chance to clear itself. `keepOpen` stops it when the
+  // key does not close. Any other key has to be handled here, also when
   // focus fell to the page because a control in the dialog went away.
   function key(e: KeyboardEvent) {
+    keepOpen(e);
     if (e.defaultPrevented || e.key === "Escape" || !closes(e)) return;
     e.preventDefault();
     props.close();
@@ -53,7 +56,7 @@ export function Overlay(props: {
       <div class="cap bar">
         <span>{props.title}</span>
         <button type="button" onClick={props.close}>
-          <CloseKeys />
+          <Keys id="close" />
           Close
         </button>
       </div>

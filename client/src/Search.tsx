@@ -14,7 +14,7 @@ import {
 import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import { starting } from "./behaviour";
-import { type Command, closeKeys, closes } from "./commands";
+import { type Command, choice, closes, is } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
@@ -25,6 +25,7 @@ import {
 } from "./locations";
 import { interfaceScale, rowsInView } from "./look";
 import { Markdown } from "./Markdown";
+import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
 import { codeRange, wordAt } from "./viewer/selection";
@@ -112,7 +113,7 @@ function LocationControls(props: Pick<PanelProps, "locations" | "close">) {
         aria-label="Next location"
         onClick={() => l.step(1)}
       >
-        ↓ <kbd>F8</kbd>
+        ↓ <Keys id="next_location" first />
       </button>
       <button type="button" aria-label="Close locations" onClick={props.close}>
         ×
@@ -758,17 +759,14 @@ export function searchTools(
     });
   });
   function key(e: KeyboardEvent) {
+    const up = is(e, "pointed_up");
     if (
-      (e.key === "ArrowDown" || e.key === "ArrowUp") &&
-      !e.shiftKey &&
-      !e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
+      (up || is(e, "pointed_down")) &&
       locations.command() &&
       !document.activeElement?.matches("input,select,textarea")
     ) {
       e.preventDefault();
-      locations.step(e.key === "ArrowUp" ? -1 : 1);
+      locations.step(up ? -1 : 1);
       return true;
     }
     if (closes(e) && e.target !== field) {
@@ -783,9 +781,10 @@ export function searchTools(
         return true;
       }
     }
-    if (e.key === "F8" && locations.list()) {
+    const location = choice(e, "next_location", "previous_location");
+    if (location && locations.list()) {
       e.preventDefault();
-      stepLocation(e.shiftKey ? -1 : 1);
+      stepLocation(location === "next_location" ? 1 : -1);
       return true;
     }
     if (
@@ -797,8 +796,9 @@ export function searchTools(
       close();
       return true;
     }
+    const match = choice(e, "next_match", "previous_match");
     if (
-      e.key === "Enter" &&
+      match &&
       mode() &&
       (e.target === field ||
         (mode() === "file" &&
@@ -806,54 +806,59 @@ export function searchTools(
           e.target.matches(".code")))
     ) {
       e.preventDefault();
-      step(e.shiftKey ? -1 : 1).catch(fail);
+      step(match === "next_match" ? 1 : -1).catch(fail);
       return true;
     }
     return false;
   }
   const commands = (): Command[] => [
     {
+      id: "close",
       name: "Close locations",
-      key: closeKeys,
       enabled: !!locations.list()?.origin,
       run: dismiss,
     },
     {
-      name: "Search in the file",
-      key: "Ctrl-f",
+      id: "find",
       enabled: !!path(),
       run: () => start("file"),
     },
     {
-      name: "Find the name in the file",
-      key: "f",
+      id: "find_name",
       enabled: !!path(),
       run: findName,
     },
     {
-      name: "Search in all files",
-      key: "Ctrl-Shift-f",
+      id: "find_all",
       run: () => start("all"),
     },
     {
-      name: "Next location",
-      key: "F8",
+      id: "next_location",
       enabled: !!locations.list(),
       run: () => locations.step(1),
     },
     {
-      name: "Previous location",
-      key: "Shift-F8",
+      id: "previous_location",
       enabled: !!locations.list(),
       run: () => locations.step(-1),
     },
     {
-      name: "Recall last location list",
+      id: "recall_list",
       enabled: !!locations.earlier().length,
       run: () => {
         close();
         locations.show(locations.earlier()[0]);
       },
+    },
+    {
+      id: "next_match",
+      enabled: !!mode(),
+      run: () => step(1).catch(fail),
+    },
+    {
+      id: "previous_match",
+      enabled: !!mode(),
+      run: () => step(-1).catch(fail),
     },
   ];
   // The bar takes its height from the top of the code. Scroll by the same

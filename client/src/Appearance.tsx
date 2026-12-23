@@ -126,6 +126,7 @@ export function appearance(
     Controls: settings.Controls,
     refresh: settings.refresh,
     find: settings.find,
+    choose: settings.choose,
     label: (key: string) => current.get(key)?.label ?? key,
     includes: (key: string) => !current.size || current.has(key),
   };

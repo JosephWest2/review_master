@@ -15,8 +15,11 @@ import {
 } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { OwnerError, request } from "./api";
+import { shortcutOf } from "./behaviour";
 import { ColorField, type Colors } from "./ColorField";
+import { shown as shownKey } from "./commands";
 import { withoutStylesheet } from "./look";
+import { ShortcutField } from "./ShortcutField";
 
 export interface Setting {
   key: string;
@@ -34,6 +37,7 @@ export interface Setting {
     | "json"
     | "color"
     | "font"
+    | "shortcut"
     | null;
   description: string;
   aliases: string;
@@ -68,8 +72,9 @@ export interface Setting {
 
 type Change = { key: string; value?: unknown };
 type Draft = string | string[];
+export type Base = { revision: number };
 type Edit = {
-  base: { revision: number };
+  base: Base;
   draft?: Draft;
   pending?: Change;
   error?: string;
@@ -87,6 +92,7 @@ function message(e: unknown) {
 
 function hint(s: Setting) {
   const a = s.accepted;
+  if (s.control === "shortcut") return "";
   if (typeof a === "string") return a === "text" ? "" : `Accepts ${a}.`;
   if (!("minimum" in a)) return "";
   return `Accepts ${a.minimum.toLocaleString()}–${a.maximum.toLocaleString()}${s.unit && ` ${s.unit}`}.`;
@@ -116,13 +122,13 @@ function words(value: string) {
 function leave(button: HTMLElement) {
   button
     .closest("fieldset, dialog")
-    ?.querySelector<HTMLElement>("input, select, textarea")
+    ?.querySelector<HTMLElement>("input, select, textarea, .shortcut button")
     ?.focus();
 }
 
 // A one-line field that can hold line breaks, which an input would drop.
 // Enter submits it, as it does an input.
-const line = {
+export const line = {
   rows: 1,
   class: "line",
   onKeyDown(e: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
@@ -143,6 +149,7 @@ export function settingsWindow(
   const [query, setQuery] = createSignal("");
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
+  const [selected, setSelected] = createSignal("Appearance");
   const fail = (e: unknown) => setError(message(e));
   let open = false;
   let version = 0;
@@ -200,7 +207,7 @@ export function settingsWindow(
   // Consecutive edits share their starting revision. Only a successful
   // write from this window advances it, never a refresh from outside.
   let writes = Promise.resolve();
-  function save(changes: Change[], draft?: Draft, base?: Edit["base"]) {
+  function save(changes: Change[], draft?: Draft, base?: Base) {
     const submitted = { ...edits() };
     let label = "";
     for (const change of changes) {
@@ -328,8 +335,8 @@ export function settingsWindow(
       setTyping();
       if (typingIn() === s.key) setTypingIn("");
     }
-    function change(value: unknown, draft?: Draft) {
-      save([{ key: s.key, value }], draft, base());
+    function change(value: unknown, draft?: Draft, from = base()) {
+      save([{ key: s.key, value }], draft, from);
       submitted();
     }
     const draft = () => edit()?.draft as string | undefined;
@@ -412,6 +419,7 @@ export function settingsWindow(
         );
       return n;
     }
+    // The arrows edit a number here, as in the browser's own number field.
     function step(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
       const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
       const n = whole(e.currentTarget.value);
@@ -670,6 +678,23 @@ export function settingsWindow(
               </Show>
             </div>
           </Match>
+          <Match when={shortcutOf(s.key)}>
+            {(id) => (
+              <ShortcutField
+                id={id()}
+                setting={s}
+                description={description}
+                value={list()}
+                base={base()}
+                save={(value, base) => change(value, undefined, base)}
+                give={(id, edit) => {
+                  const key = `shortcuts.${id}`;
+                  const keys = byKey().get(key)?.value as string[];
+                  save([{ key, value: edit(keys) }]);
+                }}
+              />
+            )}
+          </Match>
           <Match when={s.control === "color"}>
             <ColorField
               setting={s}
@@ -713,9 +738,9 @@ export function settingsWindow(
       version++;
       setAll([]);
       setQuery("");
+      setSelected("Appearance");
       setTypingIn("");
     });
-    const [selected, setSelected] = createSignal("Appearance");
     // While searching, one group's matches or all of them.
     const [within, setWithin] = createSignal(ALL);
     const search = createMemo(() =>
@@ -735,8 +760,20 @@ export function settingsWindow(
       if (searching()) setWithin(name);
       if (name !== ALL) setSelected(name);
     }
-    const matches = createMemo(() =>
-      shown().filter((s) => {
+    const keysOf = (s: Setting) =>
+      s.control === "shortcut"
+        ? (s.value as string[]).flatMap((key) => [key, shownKey(key)])
+        : [];
+    type Found = { key: string; rows: Setting[] };
+    const found = createMemo<Found>((last) => {
+      const key = query().trim();
+      // A change can take away what the search found. The row stays, so that
+      // its error or clash can be settled.
+      const stays = (s: Setting) => last?.key === key && last.rows.includes(s);
+      // One character finds the commands on exactly that key.
+      const exact = shown().filter((s) => stays(s) || keysOf(s).includes(key));
+      if (key.length === 1 && exact.length) return { key, rows: exact };
+      const rows = shown().filter((s) => {
         const text = [
           s.key,
           s.group,
@@ -744,12 +781,20 @@ export function settingsWindow(
           s.label,
           s.description,
           s.aliases,
+          ...keysOf(s),
         ]
           .join(" ")
           .toLowerCase();
-        return search().every((word) => text.includes(word));
-      }),
-    );
+        return (
+          stays(s) ||
+          search().every((word) =>
+            text.includes(word.replace(/(?<=\w)\+(?=.)/g, "-")),
+          )
+        );
+      });
+      return { key, rows };
+    });
+    const matches = () => found().rows;
     const count = (name: string) =>
       name === ALL
         ? matches().length
@@ -901,5 +946,5 @@ export function settingsWindow(
       </>
     );
   }
-  return { Controls, refresh, fail, find: setQuery };
+  return { Controls, refresh, fail, find: setQuery, choose: setSelected };
 }

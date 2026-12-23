@@ -9,11 +9,12 @@ import {
   untrack,
 } from "solid-js";
 import { type Comparison, request, type View } from "../api";
-import { type Command, closeKeys } from "../commands";
+import { type Command, control } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
 import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
+import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
@@ -461,21 +462,15 @@ export function feedback(
     setMenu(true);
     list.focus({ preventScroll: true });
   }
-  function listKey(e: KeyboardEvent) {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === "Enter" && threads()[selected()]) {
-      e.preventDefault();
-      select(threads()[selected()]);
-      return;
-    }
-    const step =
-      e.key === "ArrowDown" || e.key === "j"
-        ? 1
-        : e.key === "ArrowUp" || e.key === "k"
-          ? -1
-          : 0;
-    if (!step || !threads().length) return;
-    e.preventDefault();
+  const listKey = control(
+    {
+      choose_next: () => choose(1),
+      choose_previous: () => choose(-1),
+      open: () => select(threads()[selected()]),
+    },
+    () => !!threads()[selected()],
+  );
+  function choose(step: number) {
     const i = Math.max(0, Math.min(threads().length - 1, selected() + step));
     setSelected(i);
     const top = i * height();
@@ -484,16 +479,15 @@ export function feedback(
       list.scrollTop = top + height() - list.clientHeight;
   }
   const commands = (): Command[] => [
-    { name: "Feedback", key: "t", run: toggleMenu },
+    { id: "feedback", run: toggleMenu },
     {
+      id: "close",
       name: "Keep draft and close",
-      key: closeKeys,
       enabled: !!open(),
       run: () => close(),
     },
     {
-      name: "Post comment, push or reply",
-      key: "Ctrl-Enter",
+      id: "post",
       enabled: active() && !!open(),
       run: () => {
         const d = open();
@@ -501,39 +495,38 @@ export function feedback(
       },
     },
     {
-      name: "Comment on target",
-      key: "c",
+      id: "comment",
       enabled: active() && !!viewer(),
       run: () => comment(),
     },
     {
-      name: "Push target to agent",
-      key: "p",
+      id: "push",
       enabled: active() && !!viewer(),
       run: () => comment(true),
     },
-    { name: "Comment on file", enabled: active() && !!source(), run: file },
+    { id: "comment_file", enabled: active() && !!source(), run: file },
     {
-      name: "Comment on review",
+      id: "comment_review",
       enabled: active() && !!view()?.entry,
       run: () => create(null),
     },
     {
-      name: "Open thread or draft at target",
+      id: "open_thread",
       enabled: !!marks().length,
       run: atTarget,
     },
-    { name: "Next thread", enabled: !!threads().length, run: next },
+    { id: "next_thread", enabled: !!threads().length, run: next },
     {
+      id: "hold",
       name: hold()
         ? "Send future comments immediately"
         : "Hold until I publish",
       enabled: active() && !!view()?.entry,
       run: toggle,
     },
-    { name: "Publish held comments", enabled: canPublish(), run: publish },
+    { id: "publish", enabled: canPublish(), run: publish },
     {
-      name: "Resolve thread",
+      id: "resolve",
       enabled:
         active() &&
         !!current()?.comments.some((c) => !c.draft) &&
@@ -541,7 +534,7 @@ export function feedback(
       run: () => changeState(true),
     },
     {
-      name: "Reopen thread",
+      id: "reopen",
       enabled:
         active() &&
         !!current()?.comments.some((c) => !c.draft) &&
@@ -556,7 +549,8 @@ export function feedback(
         disabled={!active() || !viewer()}
         onClick={() => comment()}
       >
-        <kbd>c</kbd> Comment
+        <Keys id="comment" first />
+        Comment
       </button>
       <button
         type="button"
@@ -572,7 +566,13 @@ export function feedback(
         <div class="feedbackMenu" data-area="comments" ref={fades}>
           <div class="feedbackHeading">
             <b>Feedback · {threads().length}</b>
-            <small>↑ ↓ Choose · Enter Open · Esc or q Close</small>
+            <small>
+              <Keys id="choose_previous" first />
+              <Keys id="choose_next" first />
+              Choose · <Keys id="open" first />
+              Open · <Keys id="close" />
+              Close
+            </small>
           </div>
           <div
             class="feedbackRows"

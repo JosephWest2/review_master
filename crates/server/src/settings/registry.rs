@@ -219,6 +219,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "string" => Some("text"),
             "boolean" => Some("switch"),
             "integer" => Some("number"),
+            "array" if prefix == "shortcuts" => Some("shortcut"),
             "array" => Some("list"),
             "object" => Some("json"),
             _ => unreachable!(),
@@ -923,6 +924,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 scheme_color(property),
                 description,
                 &format!("appearance colour theme {words}"),
+                "global",
+                false,
+                false,
+            );
+        }
+    }
+    for (section, rows) in &*shortcuts::TABLE {
+        for (id, (label, places, keys, words)) in rows {
+            add(
+                &format!("{}{id}", shortcuts::PREFIX),
+                In(&format!("Shortcuts / {section}"), label),
+                LIST,
+                json!(keys),
+                json!(shortcuts::ACCEPTED),
+                &shortcuts::description(places),
+                &format!("keyboard keys hotkey binding {words}"),
                 "global",
                 false,
                 false,

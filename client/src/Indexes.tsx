@@ -8,7 +8,7 @@ import {
 } from "solid-js";
 import { type Comparison, request, type Side } from "./api";
 import { fades } from "./motion";
-import { CloseKeys } from "./Overlay";
+import { Keys } from "./Overlay";
 
 interface Indexer {
   language: string;
@@ -217,7 +217,7 @@ export function Indexes(props: {
       <div class="cap bar">
         <span>Indexes</span>
         <button type="button" ref={close} onClick={props.close}>
-          <CloseKeys />
+          <Keys id="close" />
           Close
         </button>
       </div>

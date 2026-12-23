@@ -1,4 +1,6 @@
+import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
+import { type Command, choice, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
@@ -887,6 +889,21 @@ export function renderCode(
       load(end, Math.min(total, end + 193));
     }
   }
+  // Rows with removed lines name the key that shows them.
+  createRoot((dispose) => {
+    signal.addEventListener("abort", dispose);
+    const named = createMemo(() => tip("", "removed_lines"));
+    const rename = () => {
+      for (const [i, node] of lines) {
+        if (!node.querySelector(".removed")) continue;
+        node.remove();
+        lines.delete(i);
+        hits.delete(i);
+      }
+      draw();
+    };
+    createEffect(on(named, rename, { defer: true }));
+  });
   // A person's stylesheet can place the two sides of a line differently.
   function inHead(row: number, x: number) {
     const cells = Array.from(lines.get(row)?.children ?? []);
@@ -1151,12 +1168,7 @@ export function renderCode(
       // the preview on screen while deciding whether to click it.
       // Follow commands take the actual card before dismissing the
       // passive preview. Keep it through the command dispatch below.
-      const followKey =
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        ["g", "v", "w"].includes(e.key.toLowerCase());
+      const followKey = choice(e, "definition", "peek", "uses");
       if (!followKey && !["Control", "Meta", "Alt", "Shift"].includes(e.key))
         dismiss(true);
       // A command can arrive before the first frame at the new zoom or
@@ -1449,7 +1461,7 @@ export function renderCode(
       });
     } else if (split) jump(active, direction > 0 ? "head" : "base");
   }
-  function commands() {
+  function commands(): Command[] {
     const copyTarget = commandTarget();
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
@@ -1460,77 +1472,64 @@ export function renderCode(
       else moveToRow(active + rows);
     }
     return [
-      { name: "Move up", key: "ArrowUp", run: () => moveLine(-1, false) },
-      { name: "Move down", key: "ArrowDown", run: () => moveLine(1, false) },
+      { id: "move_up", run: () => moveLine(-1, false) },
+      { id: "move_down", run: () => moveLine(1, false) },
       {
-        name: "Previous name or scroll left",
-        key: "ArrowLeft",
+        id: "move_left",
         run: () => moveName(-1),
       },
       {
-        name: "Next name or scroll right",
-        key: "ArrowRight",
+        id: "move_right",
         run: () => moveName(1),
       },
       {
-        name: "Select line above",
-        key: "Shift-ArrowUp",
+        id: "select_up",
         run: () => moveLine(-1, true),
       },
       {
-        name: "Select line below",
-        key: "Shift-ArrowDown",
+        id: "select_down",
         run: () => moveLine(1, true),
       },
       {
-        name: "Select to start",
-        key: "Shift-Home",
+        id: "select_start",
         run: () => jump(0, side, 1, "extend"),
       },
       {
-        name: "Select to end",
-        key: "Shift-End",
+        id: "select_end",
         run: () => jump(total - 1, side, 1, "extend"),
       },
       {
-        name: "Select page above",
-        key: "Shift-PageUp",
+        id: "select_page_up",
         run: () => jump(active - pageSize(), side, 1, "extend"),
       },
       {
-        name: "Select page below",
-        key: "Shift-PageDown",
+        id: "select_page_down",
         run: () => jump(active + pageSize(), side, 1, "extend"),
       },
-      { name: "First line", key: "Home", run: () => moveToRow(0) },
-      { name: "Last line", key: "End", run: () => moveToRow(total - 1) },
+      { id: "first_line", run: () => moveToRow(0) },
+      { id: "last_line", run: () => moveToRow(total - 1) },
       {
-        name: "Page up",
-        key: "PageUp",
+        id: "page_up",
         run: () => pageBy(-1),
       },
       {
-        name: "Page down",
-        key: "PageDown",
+        id: "page_down",
         run: () => pageBy(1),
       },
       {
-        name: "Select all source",
-        key: "Ctrl-a",
+        id: "select_all",
         run: () => {
           selectLines({ row: 0, side, column: 1 }, total - 1);
           shade(rows, lines, selection);
         },
       },
       {
-        name: "Show or fold removed lines",
-        key: "Shift-u",
+        id: "removed_lines",
         enabled: visible(active) && rows.runs(active).length > 0,
         run: () => toggleRemoved(active),
       },
       {
-        name: "Copy selection",
-        key: "Ctrl-c",
+        id: "copy",
         enabled: !!copyTarget.selection || !!copyTarget.hiddenPeek,
         run: () => {
           if (copyTarget.selection)
@@ -1538,8 +1537,7 @@ export function renderCode(
         },
       },
       {
-        name: "Clear selection",
-        key: "Escape",
+        id: "clear_selection",
         enabled: !!selection,
         run: () => {
           selection = undefined;
@@ -1550,7 +1548,7 @@ export function renderCode(
       },
       ...(split
         ? ["head", "base"].map((which) => ({
-            name: `Target ${which} side`,
+            id: `${which as Side}_side` as const,
             run: () => jump(active, which as Side),
           }))
         : []),

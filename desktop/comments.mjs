@@ -809,7 +809,7 @@ async function zoomBackBeforeNextFrame(page, zoom) {
   try {
     await zoom("=", 1.1);
     // Zoom back only once the viewer has laid out the zoomed page.
-    await page.waitForFunction(() => window.heldFrames.length > 0);
+    await page.waitForFunction(() => window.heldFrames.length > 0, null, { polling: 20 });
     await zoom("-", 1);
   } finally {
     await page.evaluate(() => window.releaseFrames());

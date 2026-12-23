@@ -350,15 +350,12 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   const line = await y("keep19");
   const active = (name) => code.locator(".row.active").filter({ hasText: `const ${name} =` });
   await row("keep20").locator(".source").click();
-  assert.match(
-    await row("keep20").getAttribute("aria-label"),
-    /15 lines removed.*Shift\+U to show/,
-  );
+  assert.match(await row("keep20").getAttribute("aria-label"), /15 lines removed.*Shift-u to show/);
   await page.mouse.move(0, 0);
   await press("Shift+U");
   await active("old1").waitFor();
   near(await y("keep19"), line, "opened with a key");
-  assert.match(await row("old1").getAttribute("aria-label"), /Shift\+U to fold/);
+  assert.match(await row("old1").getAttribute("aria-label"), /Shift-u to fold/);
   await press("Shift+U");
   await active("keep20").waitFor();
   assert.equal(await row("old1").count(), 0);

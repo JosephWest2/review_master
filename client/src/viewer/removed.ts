@@ -1,3 +1,4 @@
+import { tip } from "../commands";
 import { element, paintRow } from "./paint";
 import { inkEdge, paneOf, placeCard } from "./popover";
 import type { Rows } from "./rows";
@@ -55,7 +56,11 @@ export function removedMarks(
       node.removeAttribute("id");
       code.append(node);
     }
-    const hint = element("p", "hint", "Click or Shift+U to show in place");
+    const hint = element(
+      "p",
+      "hint",
+      `${tip("Click", "removed_lines", " or ", "")} to show in place`,
+    );
     card.append(code, hint);
     document.body.append(card);
     placeCard(
