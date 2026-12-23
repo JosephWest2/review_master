@@ -89,6 +89,19 @@ function leave(button: HTMLElement) {
     ?.focus();
 }
 
+// A one-line field that can hold line breaks, which an input would drop.
+// Enter submits it, as it does an input.
+const line = {
+  rows: 1,
+  class: "line",
+  onKeyDown(e: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    e.currentTarget.blur();
+    e.currentTarget.focus();
+  },
+};
+
 export function settingsWindow(
   Preview: Component,
   notSaved: (text: string, key: string) => void,
@@ -137,6 +150,10 @@ export function settingsWindow(
     all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
   );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  const failed = () => shown().filter((s) => edits()[s.key]?.error);
+  function report(key: string, label: string, error: string) {
+    notSaved(`${label} was not saved. ${error}`, key);
+  }
   function discard(key: string) {
     const next = { ...edits() };
     delete next[key];
@@ -210,7 +227,7 @@ export function settingsWindow(
         if (next[key] !== submitted[key]) continue;
         if (failure) {
           next[key] = failure;
-          if (!open) notSaved(`${label} was not saved. ${failure.error}`, key);
+          if (!open) report(key, label, failure.error ?? "");
         } else delete next[key];
       }
       setEdits(next);
@@ -303,10 +320,9 @@ export function settingsWindow(
     }
     function commit(field: HTMLInputElement | HTMLTextAreaElement) {
       try {
-        if (!field.validity.valid) throw Error(field.validationMessage);
         const parsed =
           s.control === "number"
-            ? Number(field.value)
+            ? number(field.value)
             : s.control === "json"
               ? JSON.parse(field.value)
               : field.value;
@@ -319,6 +335,27 @@ export function settingsWindow(
         });
         submitted();
       }
+    }
+    function number(text: string) {
+      const n = Number(text);
+      if (
+        !text.trim() ||
+        !Number.isInteger(n) ||
+        n < range.minimum ||
+        n > range.maximum
+      )
+        throw Error(
+          `Enter a whole number from ${range.minimum} to ${range.maximum}.`,
+        );
+      return n;
+    }
+    function step(e: KeyboardEvent & { currentTarget: HTMLInputElement }) {
+      const by = { ArrowUp: 1, ArrowDown: -1 }[e.key];
+      const n = Number(e.currentTarget.value);
+      if (!by || !Number.isInteger(n)) return;
+      e.preventDefault();
+      const next = Math.min(range.maximum, Math.max(range.minimum, n + by));
+      change(next, String(next));
     }
     return (
       <fieldset
@@ -425,21 +462,24 @@ export function settingsWindow(
             <div class="amount" data-unit={s.unit}>
               <input
                 {...attributes}
-                type="number"
-                min={range.minimum}
-                max={range.maximum}
-                required
+                type="text"
+                inputmode="numeric"
+                role="spinbutton"
+                aria-valuemin={range.minimum}
+                aria-valuemax={range.maximum}
+                aria-valuenow={Number(value())}
                 aria-invalid={!!edit()?.error}
                 value={draft() ?? String(value())}
                 onInput={(e) => setDraft(e.currentTarget.value)}
                 onChange={(e) => commit(e.currentTarget)}
+                onKeyDown={step}
               />
             </div>
           </Match>
           <Match when={s.control === "text"}>
-            <input
+            <textarea
               {...attributes}
-              type="text"
+              {...line}
               aria-invalid={!!edit()?.error}
               value={draft() ?? String(value())}
               onInput={(e) => setDraft(e.currentTarget.value)}
@@ -451,8 +491,8 @@ export function settingsWindow(
               <Index each={adding() ? [...list(), ""] : list()}>
                 {(item, i) => (
                   <div class="flex">
-                    <input
-                      type="text"
+                    <textarea
+                      {...line}
                       aria-label={`${s.label} ${i + 1}`}
                       aria-describedby={description}
                       value={item()}
@@ -489,7 +529,7 @@ export function settingsWindow(
                 onClick={(e) => {
                   setAdding(true);
                   e.currentTarget.parentElement
-                    ?.querySelector<HTMLInputElement>("div:last-of-type input")
+                    ?.querySelector<HTMLElement>("div:last-of-type textarea")
                     ?.focus();
                 }}
               >
@@ -533,6 +573,8 @@ export function settingsWindow(
     void refresh();
     onCleanup(() => {
       open = false;
+      for (const s of failed())
+        report(s.key, s.label, edits()[s.key].error ?? "");
       version++;
       setAll([]);
       setQuery("");
@@ -587,8 +629,6 @@ export function settingsWindow(
     );
     const names = (rows: Setting[], key: "group" | "section") =>
       [...new Set(rows.map((s) => s[key]))].sort();
-    const hidden = () =>
-      shown().filter((s) => edits()[s.key]?.error && !results().includes(s));
     return (
       <>
         <div class="settingsSide">
@@ -635,85 +675,93 @@ export function settingsWindow(
           </select>
           <Reset always rows={all} label="Reset all settings" />
         </div>
-        <div class="settings" ref={main}>
-          <Show when={error()}>
-            <div class="warning" role="alert">
-              {error()}{" "}
-              <For each={all.filter((s) => s.rejected)}>
-                {(s) => (
-                  <button
-                    type="button"
-                    class="link"
-                    onClick={() => setQuery(s.key)}
-                  >
-                    {s.key}
-                  </button>
-                )}
-              </For>
-              <button type="button" class="link" onClick={refresh}>
-                Retry
-              </button>
-            </div>
-          </Show>
-          <Show when={hidden().length}>
-            <div class="warning" role="alert">
-              Not saved:{" "}
-              <For each={hidden()}>
-                {(s) => (
-                  <button
-                    type="button"
-                    class="link"
-                    onClick={(e) => {
-                      leave(e.currentTarget);
-                      setQuery(s.key);
-                    }}
-                  >
-                    {s.label}
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-          <div role="status">
-            <Show when={searching()}>
-              {results().length} matching{" "}
-              {results().length === 1 ? "setting" : "settings"}
+        <div class="settingsMain">
+          <div class="settingsNotes">
+            <Show when={error()}>
+              <div class="warning" role="alert">
+                {error()}{" "}
+                <For each={all.filter((s) => s.rejected)}>
+                  {(s) => (
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() => setQuery(s.key)}
+                    >
+                      {s.key}
+                    </button>
+                  )}
+                </For>
+                <button type="button" class="link" onClick={refresh}>
+                  Retry
+                </button>
+              </div>
             </Show>
-          </div>
-          <For each={names(results(), "group")}>
-            {(name) => {
-              const rows = createMemo(() =>
-                results().filter((s) => s.group === name),
-              );
-              return (
-                <section aria-label={name}>
-                  <div class="settingsHead">
-                    <h2>{name}</h2>
-                    <Reset
-                      rows={all.filter((s) => s.group === name)}
-                      label={`Reset ${name.toLowerCase()}`}
-                    />
-                  </div>
-                  <Show when={name === "Appearance"}>
-                    <Preview />
-                  </Show>
-                  <For each={names(rows(), "section")}>
-                    {(section) => (
-                      <>
-                        <Show when={section}>
-                          <h3>{section}</h3>
-                        </Show>
-                        <For each={rows().filter((s) => s.section === section)}>
-                          {Field}
-                        </For>
-                      </>
+            <div role="status">
+              <Show when={failed().length}>
+                <div class="warning">
+                  Not saved:{" "}
+                  <For each={failed()}>
+                    {(s) => (
+                      <button
+                        type="button"
+                        class="link"
+                        onClick={(e) => {
+                          leave(e.currentTarget);
+                          setQuery(s.key);
+                        }}
+                      >
+                        {s.label}
+                      </button>
                     )}
                   </For>
-                </section>
-              );
-            }}
-          </For>
-          {props.children}
+                </div>
+              </Show>
+            </div>
+          </div>
+          <div class="settings" ref={main}>
+            <div role="status">
+              <Show when={searching()}>
+                {results().length} matching{" "}
+                {results().length === 1 ? "setting" : "settings"}
+              </Show>
+            </div>
+            <For each={names(results(), "group")}>
+              {(name) => {
+                const rows = createMemo(() =>
+                  results().filter((s) => s.group === name),
+                );
+                return (
+                  <section aria-label={name}>
+                    <div class="settingsHead">
+                      <h2>{name}</h2>
+                      <Reset
+                        rows={all.filter((s) => s.group === name)}
+                        label={`Reset ${name.toLowerCase()}`}
+                      />
+                    </div>
+                    <Show when={name === "Appearance"}>
+                      <Preview />
+                    </Show>
+                    <For each={names(rows(), "section")}>
+                      {(section) => (
+                        <>
+                          <Show when={section}>
+                            <h3>{section}</h3>
+                          </Show>
+                          <For
+                            each={rows().filter((s) => s.section === section)}
+                          >
+                            {Field}
+                          </For>
+                        </>
+                      )}
+                    </For>
+                  </section>
+                );
+              }}
+            </For>
+            {props.children}
+          </div>
         </div>
       </>
     );

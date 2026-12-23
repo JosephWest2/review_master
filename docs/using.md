@@ -319,6 +319,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   setting, a whole group or all settings in the window. Search leaves the scope of each reset
   unchanged.
   Saved pane sizes, provider keys and repository overrides stay separate.
+- In a one-line text field, Enter saves and Shift+Enter adds a line. A change that was not saved
+  stays listed at the top of the window. Closing the window repeats it as a notice.
 - *Appearance* sets the code font, ligatures and colour scheme in every open window.
   Choose colours for added and deleted lines and their changed words, and show or
   hide the `+` and `−` signs. Use the picker or type a CSS colour such as `#329acb`, `coral`

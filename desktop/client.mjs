@@ -71,9 +71,9 @@ async function generatedSettings(page) {
   const declarations = [
     ["switch", false, true, [true, false]],
     ["choice", "First", "Second", ["First", "Second"]],
-    ["number", 5, 7, { minimum: 3, maximum: 9 }],
+    ["number", 5, 7, { minimum: 0, maximum: 9 }],
     ["text", "", "g?", "text"],
-    ["list", [], ["a b"], "strings"],
+    ["list", [], ["a\nb"], "strings"],
     ["json", {}, { hello: "world" }, "object"],
     [
       "color",
@@ -99,9 +99,9 @@ async function generatedSettings(page) {
     aliases: "unfamiliar",
   }));
   settings[6].color_hex = "#101010ff";
-  settings[2].rejected = [{ scope: "", value: 999, reason: "Example 2 accepts 3–9" }];
+  settings[2].rejected = [{ scope: "", value: 999, reason: "Example 2 accepts 0–9" }];
   settings[2].overrides = 1;
-  settings[1].separate_reset = "Keeps the connection.";
+  settings[1].separate_reset = "Keeps the assistant connection and provider key.";
   const extra = Array.from({ length: 300 }, (_, i) => ({
     ...settings[0],
     key: `extra.${i}`,
@@ -157,6 +157,24 @@ async function generatedSettings(page) {
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     assert.ok(await group("More 299").isChecked());
+    // Only the settings scroll. The dialog has nothing below its frame.
+    assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight));
+    const size = page.viewportSize();
+    for (const width of [390, 427]) {
+      await page.setViewportSize({ width, height: 600 });
+      const crowded = await dialog.locator(".settingsSide").evaluate((side) => {
+        const items = [...side.children].filter((el) => el.clientWidth);
+        const boxes = items.map((el) => el.getBoundingClientRect());
+        return (
+          side.querySelector("select").clientWidth < 100 ||
+          items.some((el) => el.scrollWidth > el.clientWidth) ||
+          boxes.some((a, i) => boxes.slice(i + 1).some((b) => a.bottom > b.top && a.right > b.left))
+        );
+      });
+      assert.ok(!crowded, `Settings at ${width} px`);
+    }
+    await page.setViewportSize(size);
+    await page.locator('[name="settings-group"]:checked').focus();
     await page.keyboard.press("ArrowDown");
     await dialog.getByRole("heading", { name: "Other" }).waitFor();
     assert.equal(await dialog.locator(".setting").count(), 1);
@@ -170,7 +188,7 @@ async function generatedSettings(page) {
     assert.equal(await dialog.locator(".setting").count(), 0);
     await search.fill("EXAMPLE special unfamiliar");
     assert.equal(await dialog.locator(".setting").count(), declarations.length);
-    await dialog.getByText(/Rejected 999.*accepts 3–9/).waitFor();
+    await dialog.getByText(/Rejected 999.*accepts 0–9/).waitFor();
     await dialog.getByText("1 repository overrides this.").waitFor();
     // A group narrows the matches, and the next search starts from all of them.
     await group("Other 1").check();
@@ -191,7 +209,14 @@ async function generatedSettings(page) {
     await dialog.getByRole("alert").filter({ hasText: "Refused" }).waitFor();
     assert.equal(await text.inputValue(), "late");
     await search.fill("future.0");
-    const unsaved = dialog.getByRole("alert").filter({ hasText: "Not saved: Example 3" });
+    const unsaved = dialog.getByRole("status").filter({ hasText: "Not saved: Example 3" });
+    await unsaved.waitFor();
+    // It stays in sight, also when the failed row is a scroll away.
+    await search.fill("special");
+    await dialog.locator(".setting").nth(200).waitFor();
+    await dialog.locator(".setting").last().scrollIntoViewIfNeeded();
+    const [frame, notice] = [await dialog.boundingBox(), await unsaved.boundingBox()];
+    assert.ok(notice.y > frame.y && notice.y + notice.height < frame.y + frame.height);
     await unsaved.getByRole("button").click();
     assert.ok(await search.evaluate((el) => el === document.activeElement));
     refuse = 0;
@@ -227,13 +252,25 @@ async function generatedSettings(page) {
         else await reopen();
       }
       if (kind === "number") {
+        for (const text of ["10", "-7", "7e1", ""]) {
+          await control.fill("");
+          await control.pressSequentially(text);
+          await control.press("Enter");
+          await row.getByText("Enter a whole number from 0 to 9.").waitFor();
+          assert.equal(await control.inputValue(), text);
+          assert.ok(await control.evaluate((el) => el === document.activeElement));
+          await row.getByRole("button", { name: "Use current" }).click();
+          assert.equal(await control.inputValue(), "5");
+        }
+        await control.press("ArrowUp");
+        await row.getByText("Modified").waitFor();
+        assert.equal(settings[i].value, 6);
+        // Closing submits the field, so a refusal has to be told outside it.
         await control.fill("10");
-        await control.press("Enter");
-        await row.getByRole("alert").waitFor();
-        assert.ok(await control.evaluate((el) => el === document.activeElement));
         await reopen();
+        await page.locator(".messages").getByText("Example 2 was not saved. Enter").waitFor();
         await row.getByRole("button", { name: "Use current" }).click();
-        assert.equal(await control.inputValue(), "5");
+        assert.equal(await control.inputValue(), "6");
       }
       refuse = 400;
       await edit();
@@ -275,7 +312,10 @@ async function generatedSettings(page) {
     await first.getByRole("button", { name: "Use mine" }).click();
     await first.getByRole("alert").waitFor({ state: "detached" });
     await search.fill("future.2");
-    assert.equal(await dialog.getByText("Keeps the connection.").count(), 2);
+    assert.equal(
+      await dialog.getByText("Keeps the assistant connection and provider key.").count(),
+      2,
+    );
     held = Promise.withResolvers();
     refuse = 400;
     await button("Reset examples").click();
@@ -402,6 +442,17 @@ async function outsideEdits(page, env, config) {
   await dialog.getByText("Modified").waitFor();
   await reset.click({ trial: true });
   assert.equal(await dialog.getByRole("alert").count(), 0);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  config("set", "assistant.model=alpha\nbeta");
+  await dialog.getByText("Modified").waitFor();
+  assert.equal(await model.inputValue(), "alpha\nbeta");
+  await model.press("Control+End");
+  await model.press("x");
+  await model.press("Enter");
+  await reset.click({ trial: true });
+  assert.ok(await model.evaluate((el) => el === document.activeElement));
+  assert.match(config("get", "assistant.model"), /alpha(\n|\\n)betax/);
   await reset.click();
   await dialog.getByText("Modified").waitFor({ state: "detached" });
   // An option set removed elsewhere takes no unsaved text with it.

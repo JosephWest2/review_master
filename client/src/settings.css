@@ -77,11 +77,30 @@
 .settingsGroups small {
   font-variant-numeric: tabular-nums;
 }
+.settingsMain {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+/* Failures stay in sight while the settings scroll. */
+.settingsNotes {
+  flex: none;
+  max-height: 8rem;
+  overflow: auto;
+}
+.settingsNotes .warning {
+  padding: 0.5rem 1.6rem;
+  border-bottom: 1px solid var(--line);
+}
 .settings {
+  /* The hidden legends are placed against this, not the dialog. */
+  position: relative;
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 1rem 1.6rem 1.6rem;
 }
-.settings > :is(.warning, [role="status"]:not(:empty)) {
+.settings > [role="status"]:not(:empty) {
   margin-bottom: 0.9rem;
 }
 .settingsHead {
@@ -190,12 +209,14 @@
   min-height: var(--field);
   max-height: 26rem;
 }
-/* The unit sits inside the box, in place of the arrows. */
+/* One line is as tall as the other controls. */
+.setting .line {
+  padding-block: calc((var(--field) - 1lh) / 2 - 1px);
+  resize: none;
+}
+/* The unit sits inside the box. */
 .amount {
   position: relative;
-}
-.amount input {
-  appearance: textfield;
 }
 .amount::after {
   content: attr(data-unit);
@@ -290,12 +311,13 @@
     border-right: 0;
     border-bottom: 1px solid var(--line);
     flex-flow: row wrap;
+    align-items: center;
     gap: 0.5rem;
   }
   .settingsSide > :is(select, .btn) {
     display: block;
     width: auto;
-    flex: 1;
+    flex: 1 0 auto;
   }
   .settingsGroups {
     display: none;
@@ -306,7 +328,8 @@
   .samples {
     grid-template-columns: minmax(0, 1fr);
   }
-  .settings {
+  .settings,
+  .settingsNotes .warning {
     padding-inline: 1rem;
   }
 }

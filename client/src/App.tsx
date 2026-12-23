@@ -282,12 +282,13 @@ export function App() {
     setMessages((items) => [...items, { text, toast: kind }]);
     if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
   }
-  const look = appearance((text, key) =>
+  const look = appearance((text, key) => {
+    setMessages((messages) => messages.filter((m) => m.text !== text));
     notify(text, "Show", () => {
       look.find(key);
       modal("settings");
-    }),
-  );
+    });
+  });
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
