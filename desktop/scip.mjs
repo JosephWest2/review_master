@@ -872,22 +872,20 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "Attached · current");
     await show(python, "No active Python virtual environment");
     await show(rust, "Attached · current");
-    assert.equal(list().length, 2);
+    // A project below the root keeps an index beside the root's.
+    const lib = python.getByRole("region", { name: "lib" });
+    await show(lib, "Attached · current");
+    assert.equal(list().length, 3);
     await button(rust, "Detach").click();
     await show(rust, "No index");
     await button(panel, "Build all projects").click();
     await show(python, reused);
     await show(rust, "Attached · current");
     assert.equal(await rust.getByText(reused).count(), 0);
-    assert.ok(await button(python, "Rebuild").isEnabled());
-    // A project below the root keeps an index beside the root's.
-    const lib = python.getByRole("region", { name: "lib" });
-    index("build", "--language", "python", "--project", "lib");
-    await show(lib, "Attached · current");
-    await button(lib, "Rebuild").click();
     await show(lib, reused);
     await button(lib, "Detach").click();
-    await lib.waitFor({ state: "detached" });
+    await show(lib, "No index");
+    assert.ok(await button(python, "Rebuild").isEnabled());
     await show(python, "Attached · current");
 
     await page.route(
