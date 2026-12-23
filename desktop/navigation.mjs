@@ -4306,8 +4306,10 @@ export async function closingLetter(page, review, window) {
   const size = await window.evaluate((w) => w.getContentSize());
   await window.evaluate((w) => w.setContentSize(700, 700));
   await page.waitForFunction(() => innerWidth === 700);
+  // The app hides the panel at this width, sometimes after the page has resized.
   const side = page.locator("aside");
-  if (!(await side.isVisible())) await press("[");
+  await side.waitFor({ state: "hidden" });
+  await press("[");
   await closed(side);
   await window.evaluate((w, size) => w.setContentSize(...size), size);
   await page.waitForFunction((width) => innerWidth === width, size[0]);
