@@ -2842,7 +2842,7 @@ async function sideways(page) {
     await point(page, line, "tally", column);
     await aimed(hover);
     await page.mouse.move(10, 10);
-    await fixedAcross(page, source, scroll, name, column, [start, end]);
+    await fixedAcross(page, source, scroll, name, column, [start, end], aimed);
     // A sliver at the outer edge is narrower than the arrow's corner inset.
     if (split) await scroll(original.left - view.x - view.width + 7);
     const near = await name();
@@ -3070,7 +3070,7 @@ export async function wideLines(page) {
 
 // An open list moves sideways with its own side of the code, in the same
 // frame, and leaves under the line numbers.
-async function fixedAcross(page, source, scroll, name, side, [start, end]) {
+async function fixedAcross(page, source, scroll, name, side, [start, end], aimed) {
   const panel = page.locator(".usagePanel");
   await page.keyboard.press("w");
   await panel.locator(".results button").first().waitFor();
@@ -3118,6 +3118,11 @@ async function fixedAcross(page, source, scroll, name, side, [start, end]) {
     assert.equal((await panel.boundingBox()).x, x, `the other side moved the ${side} list`);
     await scrollAcross(other.first(), 0);
   }
+  // A new place starts from where the code is now.
+  await scroll(end);
+  await page.evaluate(() => document.dispatchEvent(new Event("rvw-font")));
+  await frames(page);
+  await aimed(panel);
   await page.keyboard.press("Escape");
 }
 
@@ -3947,6 +3952,8 @@ async function fixedLists(page, review) {
   await press("w");
   await panels.locator(".results button").first().waitFor();
   assert.equal(await panels.getAttribute("data-arrow"), "left");
+  const above = (await file.boundingBox()).y - (await panels.boundingBox()).y;
+  assert.ok(above < 1, `the pane cut ${above} px off the list`);
   await press("Escape");
 
   // Peek can take the room the name was in. The list stays for its next row.
@@ -3960,12 +3967,12 @@ async function fixedLists(page, review) {
 
   // In a short window a list inside Peek opens whole, also for a name below
   // the middle with too little room on either side.
-  await resize(1000, 520);
+  await resize(520, 520);
   await place(36, 0.2);
   await point(page, "countCalls(36)", "countCalls");
   await press("v");
   const excerpt = page.locator(".peek .excerpt");
-  for (const above of ["0", "5rem"]) {
+  for (const above of ["0", "7rem"]) {
     await excerpt.evaluate((el, above) => {
       el.style.paddingTop = above;
     }, above);
