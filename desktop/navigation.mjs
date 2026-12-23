@@ -314,7 +314,9 @@ foreign = "1"
 
 async function nameBox(scope, line, name, side) {
   const source = scope.locator(`[data-side=${side}] .source`).filter({ hasText: line }).first();
-  return source.evaluate((node, name) => {
+  const box = await source.evaluate((node, name) => {
+    // The row can be redrawn after the locator found it.
+    if (!node.isConnected) return;
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     for (let text = walker.nextNode(); text; text = walker.nextNode()) {
       const i = text.data.indexOf(name);
@@ -333,6 +335,7 @@ async function nameBox(scope, line, name, side) {
     }
     throw Error("No such name in source");
   }, name);
+  return box ?? nameBox(scope, line, name, side);
 }
 
 export async function moveToName(page, line, name, side, scope = page.locator(".code")) {
@@ -3271,13 +3274,21 @@ export async function listsAtTheName(page, review, window) {
       return [Math.round(box[0] - name.top), box[1]];
     };
     // The list keeps its arrow and follows a wheel scroll.
-    const follows = async (text) => {
-      const at = await offset(text);
+    const follows = async (by) => {
+      const at = await offset();
       assert.notEqual(at[1], "", "the list lost its name");
-      await page.mouse.move(60, 400);
-      await page.mouse.wheel(0, 40);
+      const code = page.locator(".code");
+      const { x, y, height } = await code.boundingBox();
+      const top = await code.evaluate((el) => el.scrollTop);
+      // Over the line numbers, which no list covers.
+      await page.mouse.move(x + 10, y + height / 2);
+      await page.mouse.wheel(0, by);
+      await page.waitForFunction(
+        (top) => document.querySelector(".code").scrollTop === top,
+        top + by,
+      );
       await frames(page);
-      assert.deepEqual(await offset(text), at);
+      assert.deepEqual(await offset(), at);
     };
     // Inside the code pane, whatever its state.
     const contained = () =>
@@ -3292,7 +3303,7 @@ export async function listsAtTheName(page, review, window) {
           box.bottom <= Math.min(view.top + code.clientHeight, innerHeight) + 1
         );
       });
-    await follows();
+    await follows(40);
     // Back over the same name: no second card.
     await moveToName(page, "tally(5)", "tally", "head");
     await page.waitForTimeout(400);
@@ -3307,7 +3318,7 @@ export async function listsAtTheName(page, review, window) {
     );
     // Opening a result leaves the list with its name, inside the code pane
     // as the window shrinks and grows again.
-    await follows();
+    await follows(-40);
     for (const [width, height] of [
       [560, 400],
       [1440, 900],
@@ -3317,7 +3328,7 @@ export async function listsAtTheName(page, review, window) {
       await frames(page);
       assert.ok(await contained(), `outside the code pane at ${width}x${height}`);
     }
-    await follows();
+    await follows(40);
     await press("Escape");
     // In a comparison the list stays in its own side's pane.
     await resize(800, 800);
