@@ -16,6 +16,8 @@ export function Overlay(props: {
   close: () => void;
   children: JSX.Element;
   class?: string;
+  // The name a person's stylesheet has for it.
+  area?: string;
 }) {
   let dialog!: HTMLDialogElement;
   // The browser turns Escape into a cancel event, after a search field had
@@ -38,6 +40,7 @@ export function Overlay(props: {
   return (
     <dialog
       class={props.class}
+      data-area={props.area ?? "pop-up"}
       aria-label={props.title}
       ref={dialog}
       onCancel={(e) => {

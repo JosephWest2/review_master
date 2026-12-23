@@ -1,7 +1,12 @@
 use super::*;
 use rvw_core::{Mode, OptionSets};
 use rvw_git::{Policy, Reader};
-use std::{fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 
 pub type Values = BTreeMap<String, Value>;
 pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
@@ -22,6 +27,20 @@ fn read(path: &Path) -> Result<String> {
         return Err(invalid("Settings file exceeds 2 MiB"));
     }
     Ok(content)
+}
+
+pub(super) const CONFIG_FILE: &str = "config.toml";
+pub(super) const STYLESHEET_FILE: &str = "style.css";
+
+// An empty file is the same as none, so a reset empties it.
+pub(super) fn stylesheet(dir: &Path) -> Result<Value> {
+    let text = source(dir, STYLESHEET_FILE)?.unwrap_or_default();
+    if text.is_empty() {
+        return Ok(Value::Null);
+    }
+    let text = json!(text);
+    declaration(STYLESHEET)?.check(&text)?;
+    Ok(text)
 }
 
 fn table(text: &str) -> Result<Values> {
@@ -71,7 +90,9 @@ fn flatten(
             if d.secret {
                 return Err(invalid(format!("{key} is not allowed in this file")));
             }
-            let checked = if !scope.is_empty() && d.scope == "global" {
+            let checked = if key == STYLESHEET {
+                Err(invalid("Put the CSS in style.css beside config.toml"))
+            } else if !scope.is_empty() && d.scope == "global" {
                 Err(invalid(format!("{key} cannot be set for one repository")))
             } else {
                 accept(&d, dir, v.clone())
@@ -138,7 +159,7 @@ impl User {
     }
     /// Also names the retired settings the file still holds.
     pub fn read_noting_retired(dir: &Path) -> Result<(Self, BTreeSet<String>)> {
-        Self::parse(dir, &source(dir)?.unwrap_or_default())
+        Self::parse(dir, &source(dir, CONFIG_FILE)?.unwrap_or_default())
     }
     pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
         Self::parse_noting(dir, text, &mut Rejected::new())
@@ -201,8 +222,18 @@ impl User {
     }
 }
 
-pub(super) fn target(dir: &Path) -> Result<PathBuf> {
-    let path = dir.join("config.toml");
+pub(super) fn target(dir: &Path, name: &str) -> Result<PathBuf> {
+    let path = dir.join(name);
+    // A link of either name to the other, or two links to one file.
+    let file = |name| fs::metadata(dir.join(name)).map(|m| (m.dev(), m.ino()));
+    if name == STYLESHEET_FILE
+        && let (Ok(css), Ok(config)) = (file(name), file(CONFIG_FILE))
+        && css == config
+    {
+        return Err(Error::SettingsConflict(format!(
+            "{name} and {CONFIG_FILE} are the same file. Give the CSS a file of its own."
+        )));
+    }
     if !path.is_symlink() {
         return Ok(path);
     }
@@ -210,14 +241,14 @@ pub(super) fn target(dir: &Path) -> Result<PathBuf> {
         .ok()
         .filter(|p| p.is_file())
         .ok_or_else(|| {
-            Error::SettingsConflict(
-                "Fix the config.toml link so it points to an existing regular file.".into(),
-            )
+            Error::SettingsConflict(format!(
+                "Fix the {name} link so it points to an existing regular file."
+            ))
         })
 }
 
-pub(super) fn source(dir: &Path) -> Result<Option<String>> {
-    match read(&target(dir)?) {
+pub(super) fn source(dir: &Path, name: &str) -> Result<Option<String>> {
+    match read(&target(dir, name)?) {
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         other => other.map(Some),
     }
@@ -310,7 +341,7 @@ impl Project {
         }
     }
 
-    fn from_files(
+    pub(super) fn from_files(
         scope: String,
         branch: &str,
         user: &User,

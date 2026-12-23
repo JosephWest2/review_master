@@ -1,7 +1,7 @@
 import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
-import { applyLook, applyText } from "./look";
+import { applyLook, applyStylesheet, applyText, settingsStyle } from "./look";
 import { Preview } from "./Preview";
 import { previewed, type Setting, settingsWindow } from "./Settings";
 
@@ -61,11 +61,16 @@ export function appearance(
       for (const s of current.values())
         if (s.control === "color")
           colors[(s.accepted as Colors).property] = cssColor(s);
-      const changed = applyLook({ theme: String(theme), colors });
+      const restyled = applyStylesheet(
+        setting("viewer.stylesheet_enabled") === true
+          ? String(setting("viewer.stylesheet"))
+          : "",
+      );
+      const changed = applyLook({ theme: String(theme), colors }, restyled);
       for (const side of ["added", "deleted"]) {
         const get = (suffix: string) => setting(`viewer.${side}_${suffix}`);
         const set = (suffix: string, value: string) =>
-          root.style.setProperty(`--${side}${suffix}`, value);
+          settingsStyle.setProperty(`--${side}${suffix}`, value);
         const tint = get("line_tint");
         set("-tint", tint === "Off" ? "0%" : tint === "Faint" ? "5%" : "10%");
         set("-strength", get("highlight") === "Faint" ? "14%" : "20%");
@@ -107,7 +112,7 @@ export function appearance(
       if (arrived) await document.fonts.load(`13px ${fonts}`);
       if (id !== version) return;
       loaded = fonts;
-      applyText(text, arrived);
+      applyText(text, arrived || restyled);
     } catch (e) {
       if (id === version) settings.fail(e);
     }

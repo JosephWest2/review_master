@@ -307,16 +307,25 @@ fn layout() -> Error {
     invalid("Cannot change this layout in place. Please edit config.toml directly.")
 }
 
-fn conflict() -> Error {
-    Error::SettingsConflict("config.toml changed. Check the file and retry.".into())
+fn conflict(name: &str) -> Error {
+    Error::SettingsConflict(format!("{name} changed. Check the file and retry."))
 }
 
-pub(super) struct Staged {
+/// The next contents of a file in the settings directory.
+struct Replacement {
+    name: &'static str,
     base: Option<String>,
-    pub text: String,
-    undo: Value,
+    text: String,
     target: PathBuf,
     tmp: tempfile::NamedTempFile,
+}
+
+/// All the files of one batch. They change together or not at all.
+pub(super) struct Staged {
+    /// What config.toml then holds.
+    pub text: Option<String>,
+    undo: Value,
+    files: Vec<Replacement>,
 }
 
 impl Staged {
@@ -327,15 +336,25 @@ impl Staged {
         restore: &Value,
         mut expected: User,
     ) -> Result<Self> {
-        let mut text = base.clone().unwrap_or_default();
-        let mut undo = json!({"reverse": restore["reverse"] != true});
-        if restore["reverse"] == true {
-            changes.reverse();
-        }
-        for c in changes {
-            let scope = c["scope"].as_str().unwrap();
-            let key = c["key"].as_str().unwrap();
-            if key != SECRET {
+        let mut staged = Self {
+            text: base.clone(),
+            undo: Value::Null,
+            files: vec![],
+        };
+        let css = changes
+            .iter()
+            .position(|c| c["key"] == STYLESHEET)
+            .map(|at| changes.remove(at));
+        changes.retain(|c| c["key"] != SECRET);
+        if !changes.is_empty() {
+            let mut text = base.clone().unwrap_or_default();
+            let mut undo = json!({"reverse": restore["reverse"] != true});
+            if restore["reverse"] == true {
+                changes.reverse();
+            }
+            for c in changes {
+                let scope = c["scope"].as_str().unwrap();
+                let key = c["key"].as_str().unwrap();
                 let old = edit(&mut text, scope, key, &c["new"], &restore[scope][key])?;
                 if !restore.is_null()
                     && !restore[scope][key]["value"]
@@ -350,31 +369,77 @@ impl Staged {
                 }
                 undo[scope][key] = old;
             }
+            if text.len() > 2 << 20 {
+                return Err(invalid("Settings file exceeds 2 MiB"));
+            }
+            put(&mut expected, "", SECRET, Value::Null);
+            put(&mut expected, "", STYLESHEET, Value::Null);
+            if User::parse(dir, &text).map_err(|_| layout())?.0 != expected {
+                return Err(layout());
+            }
+            staged.text = Some(text.clone());
+            staged.undo = undo;
+            staged
+                .files
+                .push(Replacement::new(dir, layers::CONFIG_FILE, base, text)?);
         }
-        if text.len() > 2 << 20 {
-            return Err(invalid("Settings file exceeds 2 MiB"));
+        if let Some(css) = css {
+            let name = layers::STYLESHEET_FILE;
+            // Never replace text that could not be read, and so is not in the history.
+            let base = layers::source(dir, name).map_err(|e| {
+                Error::SettingsConflict(format!("Cannot read {name}, so it was kept. {e}"))
+            })?;
+            if base.as_deref().unwrap_or_default() != css["old"].as_str().unwrap_or_default() {
+                return Err(conflict(name));
+            }
+            let text = css["new"].as_str().unwrap_or_default().to_owned();
+            staged.files.push(Replacement::new(dir, name, base, text)?);
         }
-        put(&mut expected, "", SECRET, Value::Null);
-        if User::parse(dir, &text).map_err(|_| layout())?.0 != expected {
-            return Err(layout());
+        Ok(staged)
+    }
+
+    pub fn publish(self, dir: &Path) -> Result<Value> {
+        let mut done = vec![];
+        for file in self.files {
+            let (name, base, text) = (file.name, file.base.clone(), file.text.clone());
+            if let Err(error) = file.publish(dir) {
+                for (name, base, text) in done {
+                    put_back(dir, name, base, text)?;
+                }
+                return Err(error);
+            }
+            done.push((name, base, text));
         }
+        Ok(self.undo)
+    }
+}
+
+fn put_back(dir: &Path, name: &'static str, base: Option<String>, text: String) -> Result<()> {
+    match base {
+        Some(base) => Replacement::new(dir, name, Some(text), base)?.publish(dir),
+        None => Ok(fs::remove_file(layers::target(dir, name)?)?),
+    }
+}
+
+impl Replacement {
+    fn new(dir: &Path, name: &'static str, base: Option<String>, text: String) -> Result<Self> {
         fs::create_dir_all(dir)?;
-        let target = layers::target(dir)?;
+        let target = layers::target(dir, name)?;
         let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
         tmp.write_all(text.as_bytes())?;
         tmp.as_file().sync_all()?;
         Ok(Self {
+            name,
             base,
             text,
-            undo,
             target,
             tmp,
         })
     }
 
-    pub fn publish(self, dir: &Path) -> Result<Value> {
-        if layers::target(dir)? != self.target {
-            return Err(conflict());
+    fn publish(self, dir: &Path) -> Result<()> {
+        if layers::target(dir, self.name)? != self.target {
+            return Err(conflict(self.name));
         }
         if self.base.is_some() {
             let file = fs::File::options()
@@ -396,11 +461,10 @@ impl Staged {
                 }
             }
         }
-        let current = layers::source(dir)?;
-        if current != self.base {
-            return Err(conflict());
+        if layers::source(dir, self.name)? != self.base {
+            return Err(conflict(self.name));
         }
         self.tmp.persist(self.target).map_err(|e| e.error)?;
-        Ok(self.undo)
+        Ok(())
     }
 }

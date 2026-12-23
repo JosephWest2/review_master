@@ -224,6 +224,7 @@ fn cli() -> Command {
             Command::new("open")
                 .about("Open the queue or a review in the running window or browser")
                 .arg(flag("browser").help("Always pair and open the browser"))
+                .arg(flag("without-stylesheet").help("Leave out your own CSS in this window"))
                 .arg(Arg::new("review")),
         );
     let mut list = Command::new("reading-list")
@@ -606,7 +607,11 @@ async fn run() -> Result<ExitCode> {
                         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())),
                 "Expected a review id such as rv_1"
             );
-            install::open(review, m.get_flag("browser")).await?;
+            let mut target = review.to_owned();
+            if m.get_flag("without-stylesheet") {
+                target += rvw_server::WITHOUT_STYLESHEET;
+            }
+            install::open(&target, m.get_flag("browser")).await?;
         }
         Some((name, m)) => {
             let (name, m) = if matches!(

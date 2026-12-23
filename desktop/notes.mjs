@@ -283,7 +283,7 @@ export async function fileNotes(page, review, window) {
     await resize(width);
     await fits();
     await page.evaluate(() => {
-      document.documentElement.style.zoom = "125%";
+      document.documentElement.style.setProperty("zoom", "125%", "important");
     });
     await folded();
     const zoomed = await position();

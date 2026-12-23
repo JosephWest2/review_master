@@ -157,9 +157,9 @@ export class Heights {
   }
   measure(i: number, height: number) {
     if (!this.tree) return;
-    // offsetHeight rounds to whole pixels. Keep the exact fractional pitch
-    // for one line and use the measured height once a second line fits.
-    const extra = height < 1.5 * this.line ? 0 : height - this.line;
+    // offsetHeight rounds to whole pixels, and the count of removed lines
+    // makes a row slightly taller. Keep the exact pitch for one line.
+    const extra = height < 1.1 * this.line ? 0 : height - this.line;
     const delta = extra - (this.extra(i + 1) - this.extra(i));
     if (delta)
       for (let j = i + 1; j <= this.count; j += j & -j) this.tree[j] += delta;
@@ -178,9 +178,18 @@ export class Heights {
   }
 }
 
+// More rows than a window can show. A person's stylesheet can make the element
+// they scroll in as tall as all of them.
+export const mostRows = 2000;
+
+// The height rows are counted in. A person's stylesheet can leave none.
+export function lineHeight(host: HTMLElement) {
+  return Math.max(1, parseFloat(getComputedStyle(host).lineHeight) || 0);
+}
+
 export function wheelPixels(e: WheelEvent, host: HTMLElement) {
   return e.deltaMode === WheelEvent.DOM_DELTA_LINE
-    ? parseFloat(getComputedStyle(host).lineHeight)
+    ? lineHeight(host)
     : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
       ? host.clientHeight
       : 1;

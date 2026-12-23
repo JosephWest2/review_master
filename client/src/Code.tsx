@@ -450,7 +450,7 @@ export function Code(props: {
         <Show when={doc()}>
           {(events) => <Markdown document events={events()} line={line()} />}
         </Show>
-        <div class="canvas" hidden={!visible()}>
+        <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div
             id="source"
             class="code"

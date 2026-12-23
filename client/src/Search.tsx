@@ -146,6 +146,7 @@ function NavigationPanel(
   panel.replaceChildren();
   panel.removeAttribute("style");
   panel.className = "locations navigationResults";
+  panel.dataset.area = "pop-up";
   panel.role = "region";
   panel.setAttribute("aria-label", "Location list");
   const uses = () => l.list()?.usage !== undefined;
@@ -296,7 +297,12 @@ function LocationPanel(props: PanelProps) {
   }
   createEffect(on(l.index, reveal));
   return (
-    <section ref={panel} class="locations" aria-label="Location list">
+    <section
+      ref={panel}
+      class="locations"
+      data-area="pop-up"
+      aria-label="Location list"
+    >
       <LocationHeader locations={l} close={props.close} />
       <Show
         when={
@@ -854,11 +860,11 @@ export function searchTools(
     const height = bar.offsetHeight;
     const end = block.offsetTop + block.offsetHeight;
     const room = code.scrollTop + height + code.clientHeight - end;
-    code.style.paddingBottom = `${Math.max(0, room)}px`;
+    block.style.paddingBottom = `${Math.max(0, room)}px`;
     code.scrollTop += height;
     onCleanup(() =>
       queueMicrotask(() => {
-        code.style.paddingBottom = "";
+        block.style.paddingBottom = "";
         code.scrollTop -= height;
       }),
     );

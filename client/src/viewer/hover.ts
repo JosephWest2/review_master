@@ -345,6 +345,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         rows.page?.[side].language ?? undefined,
       );
       hint.classList.add("signature");
+      hint.dataset.area = "pop-up";
       // A settled declaration stays above the uses list for this name.
       if (
         !link.provisional &&

@@ -3242,7 +3242,7 @@ export async function autoscroll(page) {
   const down = await travel(0, [50, 16, 60]);
   const zoom = (to) =>
     file.evaluate((el, to) => {
-      el.style.zoom = to;
+      el.style.setProperty("zoom", to, "important");
     }, to);
   await zoom("0.5");
   for (const step of [16, 8]) {

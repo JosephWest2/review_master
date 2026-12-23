@@ -89,6 +89,7 @@ export function Blurb(props: {
     <section
       ref={box}
       class="blurb"
+      data-area="comments"
       role="dialog"
       tabindex="-1"
       aria-label={props.thread ? "Discussion" : "Comment"}

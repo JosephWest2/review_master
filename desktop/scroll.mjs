@@ -192,7 +192,7 @@ export async function stableWrap(page, { repo, base, head, agent }) {
       await page.keyboard.press("s");
       await page.locator(".code.split #row-0").waitFor();
       await page.evaluate(() => {
-        document.documentElement.style.zoom = "125%";
+        document.documentElement.style.setProperty("zoom", "125%", "important");
       });
     }
     const line = await code.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
@@ -394,7 +394,7 @@ export async function readingContext(page, repo, agent, window) {
     await page.locator(".code.split").waitFor();
     await resize(660, 690);
     await page.evaluate(() => {
-      document.documentElement.style.zoom = "125%";
+      document.documentElement.style.setProperty("zoom", "125%", "important");
     });
     await setWrap(true);
     await click("wrapped");
