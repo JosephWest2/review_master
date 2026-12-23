@@ -392,3 +392,10 @@
     display: none;
   }
 }
+
+.finder mark {
+  color: inherit;
+  background: transparent;
+  font-weight: bold;
+  text-decoration: underline 2px var(--blue);
+}
