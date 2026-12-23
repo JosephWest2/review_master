@@ -55,6 +55,7 @@ export function Indexes(props: {
 }) {
   const [side, select] = createSignal(props.side);
   const [report, setReport] = createSignal<Report>();
+  const [reused, setReused] = createSignal<string[]>([]);
   const [loadError, setLoadError] = createSignal("");
   const running = () =>
     report()?.builds.some((b) => !["failed", "cancelled"].includes(b.state));
@@ -91,9 +92,20 @@ export function Indexes(props: {
 
   async function act(action: string, language?: string) {
     setFailure("");
+    setReused([]);
     setPending(action);
     try {
-      await request(action, { ...props.snapshot, side: side(), language });
+      const result = await request<{ builds?: Index[] }>(action, {
+        ...props.snapshot,
+        side: side(),
+        language,
+      });
+      if (action === "build_index")
+        setReused(
+          result.builds
+            ?.filter((b) => b.state === "attached")
+            .map((b) => b.language) ?? [],
+        );
     } catch (error) {
       setFailure((error as Error).message);
     } finally {
@@ -169,6 +181,9 @@ export function Indexes(props: {
             </>
           )}
         </Show>
+        <Show when={reused().includes(language)}>
+          <p role="status">Reused the current working-tree index</p>
+        </Show>
         <Show when={index()?.error}>
           {(message) => <p class="warning">{message()}</p>}
         </Show>
@@ -222,6 +237,7 @@ export function Indexes(props: {
                     onClick={() => {
                       if (side() !== which) {
                         setReport();
+                        setReused([]);
                         select(which);
                       }
                     }}

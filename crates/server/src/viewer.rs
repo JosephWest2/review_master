@@ -88,7 +88,13 @@ enum IndexTarget {
 impl IndexTarget {
     fn read(self, reader: &Reader) -> Result<rvw_git::Snapshot> {
         match self {
-            Self::Named(at) => reader.snapshot(&at).map_err(read_error),
+            Self::Named(at) => reader.snapshot(&at).map_err(|error| {
+                if error.is::<rvw_git::ShallowRepository>() {
+                    invalid("This shallow repository has incomplete local history. Use WORKTREE for the matching working tree, or fetch the full history and retry the commit.")
+                } else {
+                    read_error(error)
+                }
+            }),
             Self::Saved(revision, side) => {
                 let (head, base) = reader.saved(&revision).map_err(read_error)?;
                 match side {

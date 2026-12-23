@@ -472,6 +472,17 @@ impl Builds {
         let setup = |role, path, e| Outcome::Failed(format!("Cannot prepare {role} {path:?}. {e}"));
         let work;
         match recipe.language {
+            "rust" => {
+                // Keep Cargo's build scripts and proc macros warm across runs, one cache
+                // per checkout. Removing this indexer also removes its targets.
+                let key = blake3::hash(root.as_os_str().as_encoded_bytes());
+                let target = program
+                    .parent()
+                    .unwrap()
+                    .join("targets")
+                    .join(key.to_string());
+                command.env("CARGO_TARGET_DIR", target);
+            }
             "go" => {
                 // scip-go can exit successfully with unresolved packages.
                 // Check the same package set, without fetching missing modules.

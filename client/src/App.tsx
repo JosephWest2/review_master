@@ -1448,9 +1448,8 @@ export function App() {
       "focus",
       () => {
         setIndexChange((n) => n + 1);
-        const links = viewer()?.rows.links;
-        if (links?.attachment("head") || links?.attachment("base"))
-          links.invalidate();
+        // A stale index can become current again while the parser is answering.
+        viewer()?.rows.links.invalidate();
       },
       { signal: controller.signal },
     );

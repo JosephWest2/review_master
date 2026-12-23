@@ -186,8 +186,9 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   *Detach* removes one language's index from the selected snapshot. *Build* and *Rebuild*
-  always use the working tree on disk and reuse a current result. Only matching snapshots
-  gain its answers. *Cancel build* also cancels queued languages in this repository.
+  always use the working tree on disk. The panel says when it reuses a current index.
+  Only matching snapshots gain its answers. *Cancel build* also cancels queued languages
+  in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   Where exactly one current index covers a file, it answers for the names it knows and
@@ -207,7 +208,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   from dependencies. The result says what was missing and how to retry. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - If the checkout or an input differs at the end, the build discards the result and asks you
-  to build again. Cargo can create a new lock file. An edit to an ignored source that is
+  to build again. Cargo can create a new lock file. Rust builds reuse a private target directory
+  per checkout until you remove the indexer. An edit to an ignored source that is
   undone during indexing can still leave a wrong jump marked **SCIP**. If an indexed
   generated file outside the saved tree changes later, the reader falls back to the parser.
 - Review Master rechecks resolution inputs when it serves links, definitions or uses, reports

@@ -74,6 +74,7 @@ interface Peek {
   confirm?: LocationList["confirm"];
   origin: () => Place | undefined;
   side: Side;
+  large: boolean;
   // A base cell of an unchanged line carries its head line for Find.
   cells: (Cell & { head?: number })[];
 }
@@ -193,6 +194,7 @@ export function followCode(
       origin,
       side,
       cells,
+      large: page.notices.includes("Large"),
       attachment,
       confirm,
     });
@@ -618,7 +620,7 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ snapshot: at, location, origin, side, cells, confirm }) => (
+        {({ snapshot: at, location, origin, side, cells, large, confirm }) => (
           <section
             class="peek"
             aria-label="Peek definition"
@@ -631,7 +633,12 @@ export function followCode(
                 {location.target.path}
               </strong>
               <small>
-                {side} · {cells.length ? `line ${cells[0].line}` : "empty file"}
+                {side} ·{" "}
+                {cells.length
+                  ? `line ${cells[0].line}`
+                  : large
+                    ? "too large to index"
+                    : "empty file"}
               </small>
               <div class="spacer" />
               <button
