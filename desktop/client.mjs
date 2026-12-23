@@ -193,7 +193,9 @@ async function generatedSettings(page) {
       settings.map((s) => s.value),
       declarations.map(([, value]) => value),
     );
+    await search.fill("");
     await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
   } finally {
     await page.unroute(find, read);
     await page.unroute(change, write);
@@ -306,9 +308,14 @@ async function diffAppearance(page) {
     red.map((side) => side[0]),
   );
   await dialog.getByRole("button", { name: "Reset appearance" }).click();
+  // A pending reset shows the default in the input before the reader repaints.
   await page.waitForFunction(
-    () => document.querySelector('[aria-label="Added lines"]').value === "Green",
+    (bg) =>
+      getComputedStyle(document.querySelector(".code .head .word").closest(".cell"))
+        .backgroundColor === bg,
+    original[0][0],
   );
+  assert.deepEqual(await read(), original);
   await page.keyboard.press("Escape");
   const layout = (name) => page.getByRole("button", { name, exact: true }).click();
   const word = ".code .head .word";
