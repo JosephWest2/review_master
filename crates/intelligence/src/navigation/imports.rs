@@ -191,17 +191,23 @@ impl Symbols {
                         })
                 });
             let function = std::cell::Cell::new(false);
+            let star = std::cell::Cell::new(false);
             let implicit = std::cell::Cell::new(false);
             // The bytes of the module path a Python import names.
             let path = std::cell::Cell::new(0..0);
             let imported = std::cell::Cell::new(0..0);
             let mut add = |module: &str, name: &str, alias: &str| {
-                if self.imports.len() < 1024
+                if self.imports.len() + self.python_stars.len() < 1024
                     && module.len() <= 512
                     && name.len() <= 512
                     && alias.len() <= 512
                 {
-                    self.imports.push(Import {
+                    let list = if star.get() {
+                        &mut self.python_stars
+                    } else {
+                        &mut self.imports
+                    };
+                    list.push(Import {
                         module: module.into(),
                         name: name.into(),
                         alias: alias.into(),
@@ -325,6 +331,17 @@ impl Symbols {
                 }
                 Python => {
                     let module = field("module_name");
+                    if let Some(m) = module
+                        && node
+                            .children(&mut node.walk())
+                            .any(|c| c.kind() == "wildcard_import")
+                    {
+                        let range = |n: Node| n.start_byte() as u32..n.end_byte() as u32;
+                        star.set(true);
+                        path.set(node.child_by_field_name("module_name").map_or(0..0, range));
+                        add(m, "*", "*");
+                        continue;
+                    }
                     let mut walk = node.walk();
                     for item in node.children_by_field_name("name", &mut walk) {
                         let value =
@@ -478,7 +495,7 @@ impl Symbols {
         if Instant::now() >= deadline {
             return Err(Limit::Timeout);
         }
-        if self.imports.len() >= 1024 || cursor.did_exceed_match_limit() {
+        if self.imports.len() + self.python_stars.len() >= 1024 || cursor.did_exceed_match_limit() {
             return Err(Limit::Captures);
         }
         Ok(receivers)
