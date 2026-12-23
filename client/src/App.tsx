@@ -25,6 +25,7 @@ import {
   type Item,
   removeItem,
   request,
+  response,
   type Side,
   transient,
   type View,
@@ -63,6 +64,7 @@ import {
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
+import { records } from "./viewer/links";
 import { type FileInfo, query, type Rows } from "./viewer/rows";
 import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
@@ -77,7 +79,7 @@ type Panel =
   | "line";
 interface Message {
   text: string;
-  toast?: "brief" | "failed";
+  toast?: "brief" | "failed" | "kept";
   appearance?: string[];
   action?: string;
   run?: () => void;
@@ -296,14 +298,26 @@ export function App() {
   }
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const fail = (e: unknown) => notify(reason(e));
-  // A new toast replaces the one on screen. Failures stay until dismissed.
+  // A new toast replaces the one on screen. A kept one stays until dismissed.
+  // It comes first and in view, because the stack of notices can scroll.
+  let notices!: HTMLElement;
   let toastTimer: number | undefined;
   onCleanup(() => clearTimeout(toastTimer));
-  function toast(text: string, kind: Message["toast"] = "brief") {
-    const clear = () => setMessages((items) => items.filter((m) => !m.toast));
+  function toast(
+    text: string,
+    kind: Message["toast"] = "brief",
+    next?: Pick<Message, "action" | "run">,
+  ) {
+    const clear = () =>
+      setMessages((items) =>
+        items.filter(
+          (m) => !m.toast || (m.toast === "kept" && m.text !== text),
+        ),
+      );
     clearTimeout(toastTimer);
     clear();
-    setMessages((items) => [...items, { text, toast: kind }]);
+    setMessages((items) => [{ text, toast: kind, ...next }, ...items]);
+    notices.scrollTop = 0;
     if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
   }
   const look = appearance((text, key) => {
@@ -1306,7 +1320,8 @@ export function App() {
       window.removeEventListener("focus", check);
     });
   });
-  function openEditor() {
+  const watching: AbortController[] = [];
+  async function openEditor() {
     const v = viewer();
     const position = v?.position();
     const aim = v?.commandTarget();
@@ -1318,11 +1333,42 @@ export function App() {
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    request("open_editor", {
-      ...snapshot(),
-      path: excerpt?.path ?? editorPath(),
-      line,
-    }).catch(fail);
+    const path = excerpt?.path ?? editorPath();
+    const file = basename(path ?? "");
+    const control = new AbortController();
+    let started = false;
+    toast(`Opening ${file}…`);
+    try {
+      const { body } = await response(
+        "open_editor",
+        { ...snapshot(), path, line },
+        control.signal,
+      );
+      // Each reply stays open while its editor may still fail. Watch the
+      // newest three, because a browser limits its connections.
+      if (watching.push(control) > 3) watching.shift()?.abort();
+      if (!body) return;
+      for await (const { name, error } of records(body)) {
+        if (control.signal.aborted) return;
+        if (error)
+          toast(error, "kept", {
+            action: "Choose an editor",
+            run: () => {
+              look.find("editor.command");
+              modal("settings");
+            },
+          });
+        else toast(`Opening ${file} in ${name}`);
+        started = true;
+      }
+    } catch (e) {
+      // Losing the connection later says nothing about the editor.
+      if (!started && !control.signal.aborted)
+        toast(`Could not open ${file} · ${reason(e)}`, "kept");
+    } finally {
+      const i = watching.indexOf(control);
+      if (i >= 0) watching.splice(i, 1);
+    }
   }
   function change(direction: number) {
     locations.seek();
@@ -2299,7 +2345,7 @@ export function App() {
           </look.Controls>
         </Overlay>
       </Show>
-      <section class="messages" aria-live="polite">
+      <section class="messages" aria-live="polite" ref={notices}>
         <Show when={offline()}>
           <div>{offline()}</div>
         </Show>
