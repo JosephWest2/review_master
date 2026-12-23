@@ -273,7 +273,9 @@ export async function reviewSettings(page) {
   assert.deepEqual(
     await page
       .locator(".reading .cap button")
-      .evaluateAll((buttons) => buttons.map((b) => b.ariaLabel ?? b.textContent)),
+      .evaluateAll((buttons) =>
+        buttons.map((b) => b.ariaLabel ?? b.querySelector(".cut").textContent),
+      ),
     ["Reading list", "Hide read items", "Add item"],
   );
   const check = async () => {
@@ -713,7 +715,7 @@ Count all three.`,
   await find('[data-item="pick"].current').waitFor();
   await press("x");
   await find('[data-item="rows"].current').waitFor();
-  await find(".progress").filter({ hasText: "1 of 3" }).waitFor();
+  await find(".progress").filter({ hasText: "1/3" }).waitFor();
   await button("Hide read items").click();
   assert.deepEqual(await find(".items h3").allTextContents(), ["Read second"]);
   await button("Show read items").click();
@@ -878,7 +880,7 @@ Count all three.`,
   await press("m");
   await find(".code .source").filter({ hasText: "Fruit" }).waitFor();
   await press("x");
-  await find(".progress").filter({ hasText: "3 of 3" }).waitFor();
+  await find(".progress").filter({ hasText: "3/3" }).waitFor();
   await press("Shift+e");
   const include = page.getByLabel("Include");
   const lacks = page.getByLabel("Lacks", { exact: true });
@@ -905,11 +907,11 @@ Count all three.`,
   assert.equal(await find('.file[data-path="keep"]').count(), 0);
   // Keep both filters active as the comparison adds or removes a base-only file.
   const countLabel = find(".files .hint");
-  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
+  await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 9 files" }).waitFor();
+  await countLabel.filter({ hasText: "1/9 files" }).waitFor();
   await toggleDiff();
-  await countLabel.filter({ hasText: "1 of 10 files" }).waitFor();
+  await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   await find(".filter b").waitFor({ state: "detached" });
@@ -942,7 +944,7 @@ Count all three.`,
   await include.fill("extra|keep");
   await page.getByLabel("Exclude").fill("keep");
   await changedFiles.check();
-  await find(".files .hint").filter({ hasText: "1 of" }).waitFor();
+  await find(".files .hint").filter({ hasText: "1/" }).waitFor();
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
@@ -959,9 +961,9 @@ Count all three.`,
   await button("Add item").click();
   await page.getByLabel("Section", { exact: true }).fill("Mine");
   await find("dialog button[type=submit]").click();
-  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await press("x");
-  await find(".progress").filter({ hasText: "4 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "4/4" }).waitFor();
   await press("r");
   await press("1");
   const note = find("dialog textarea");
@@ -1064,7 +1066,7 @@ Count all three.`,
       await find(`[data-item="${id}"] input:checked`).waitFor();
     }
   }
-  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await find(".answers button").first().click();
   assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
@@ -1076,12 +1078,12 @@ Count all three.`,
     409,
   );
   await press("x");
-  await find(".progress").filter({ hasText: "4 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "4/4" }).waitFor();
   await missing.locator("input").click();
-  await find(".progress").filter({ hasText: "3 of 4" }).waitFor();
+  await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await find('[data-item="pick"] .itemLink').click();
   await button("Remove extra").click();
-  await find(".progress").filter({ hasText: "of 3" }).waitFor();
+  await find(".progress").filter({ hasText: "/3" }).waitFor();
   await button("Previous revision").click();
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
   await button("Compare with").click();
@@ -1688,6 +1690,43 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await check("price.ts", 1, "WORKTREE");
 }
 
+// Each heading's bar collapses its section, up to the buttons at its right end.
+async function panelHeadings(page, filter, include) {
+  const arrows = [];
+  for (const [section, content] of [
+    [".reading", ".items"],
+    [".files", ".tree"],
+  ]) {
+    const bar = page.locator(`${section} .cap`);
+    const heading = bar.locator(".heading");
+    const body = page.locator(content);
+    const arrow = () => heading.locator("path").getAttribute("d");
+    const [outer, box, next] = await Promise.all(
+      [bar, heading, bar.locator(".heading + button")].map((part) => part.boundingBox()),
+    );
+    assert.ok(Math.abs(box.x - outer.x) < 1 && Math.abs(box.height - outer.height) < 1);
+    assert.ok(Math.abs(box.x + box.width - next.x) < 1);
+    const open = await arrow();
+    await heading.click({ position: { x: box.width - 3, y: box.height - 3 } });
+    await body.waitFor({ state: "hidden" });
+    assert.equal(await heading.getAttribute("aria-expanded"), "false");
+    const closed = await arrow();
+    await heading.press("Enter");
+    await body.waitFor();
+    assert.equal(await heading.getAttribute("aria-expanded"), "true");
+    assert.equal(await arrow(), open);
+    arrows.push([open, closed]);
+  }
+  await page.getByRole("button", { name: /^Reading list \d+ of \d+ read$/ }).waitFor();
+  assert.ok(!(await include.isVisible()));
+  assert.deepEqual(arrows[0], arrows[1]);
+  assert.notEqual(...arrows[0]);
+  await filter.click({ position: { x: 3, y: 20 } });
+  await include.waitFor();
+  assert.ok(await page.locator(".tree").isVisible());
+  await filter.click();
+}
+
 export async function filesPanel(page, repo, agent) {
   const folder = "main/java/org/messaging";
   const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
@@ -1756,9 +1795,8 @@ export async function filesPanel(page, repo, agent) {
     });
   }
   const button = page.locator(".cap .filter");
-  const box = await button.boundingBox();
-  assert.ok(box.width >= 80 && box.height >= 30);
   const include = page.getByLabel("Include", { exact: true });
+  await panelHeadings(page, button, include);
   await button.click();
   await include.fill("Queue");
   await button.click();

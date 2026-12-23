@@ -9,6 +9,8 @@ import {
   untrack,
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
+import { Count } from "./Count";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
@@ -460,13 +462,11 @@ export function Explorer(props: {
   return (
     <section class="files">
       <div class="cap">
-        <button
-          type="button"
-          aria-expanded={expanded()}
-          onClick={() => setExpanded(!expanded())}
-        >
-          Files
-        </button>
+        <Heading
+          title="Files"
+          expanded={expanded()}
+          toggle={() => setExpanded(!expanded())}
+        />
         <button
           type="button"
           class="filter"
@@ -560,15 +560,15 @@ export function Explorer(props: {
         when={expanded() && (filtered() || more() || warning() || failure())}
       >
         <div class="hint">
-          {failure() ||
-            [
-              `${loaded()}${filtered() && total() ? ` of ${total()}` : ""} files`,
-              more() && "Loading…",
-              warning(),
-              scanNotice(),
-            ]
+          <Show when={!failure()} fallback={failure()}>
+            <Show when={filtered() && total()} fallback={`${loaded()} files`}>
+              <Count n={loaded()} total={total()} unit="files" />
+            </Show>
+            {[more() && "Loading…", warning(), scanNotice()]
               .filter(Boolean)
-              .join(" · ")}
+              .map((note) => ` · ${note}`)
+              .join("")}
+          </Show>
         </div>
       </Show>
       <div

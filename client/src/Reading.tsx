@@ -16,7 +16,9 @@ import {
   type ListDestination,
   request,
 } from "./api";
+import { Count } from "./Count";
 import type { Thread } from "./comments/model";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { nameTip } from "./nameTip";
@@ -192,16 +194,15 @@ export function Reading(props: {
   return (
     <section class="reading">
       <div class="cap">
-        <button
-          type="button"
-          aria-expanded={expanded()}
-          onClick={() => setExpanded(!expanded())}
+        <Heading
+          title="Reading list"
+          expanded={expanded()}
+          toggle={() => setExpanded(!expanded())}
         >
-          Reading list
-        </button>
-        <span class="progress">
-          {count()} of {props.items.length} read
-        </span>
+          <span class="progress">
+            <Count n={count()} total={props.items.length} unit="read" />
+          </span>
+        </Heading>
         <button
           type="button"
           aria-label={props.hidden ? "Show read items" : "Hide read items"}

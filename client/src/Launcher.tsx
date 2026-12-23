@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onMount, Show } from "solid-js";
 import { Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
+import { Count } from "./Count";
 import { Icon } from "./Icon";
 
 export function Launcher(props: {
@@ -74,11 +75,22 @@ export function Launcher(props: {
                   <span class="badge">Blocking</span>
                 </Show>
                 <small>
-                  {r()?.status === "pending"
-                    ? entry()?.held?.response.revision === r()?.latest_revision
-                      ? "Held"
-                      : `${r()?.items.read} of ${(r()?.items.read ?? 0) + (r()?.items.unread ?? 0)} read`
-                    : r()?.status}{" "}
+                  {r()?.status === "pending" ? (
+                    entry()?.held?.response.revision ===
+                    r()?.latest_revision ? (
+                      "Held"
+                    ) : (
+                      <Count
+                        n={r()?.items.read ?? 0}
+                        total={
+                          (r()?.items.read ?? 0) + (r()?.items.unread ?? 0)
+                        }
+                        unit="read"
+                      />
+                    )
+                  ) : (
+                    r()?.status
+                  )}{" "}
                   {r()?.response?.option.label}
                 </small>
                 <small>
