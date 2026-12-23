@@ -83,7 +83,7 @@ type Encoded = Omit<Batch, "links"> & {
 };
 // An export may omit a local definition. Only an actual attached
 // destination is final before the parser has checked the saved tree.
-function attachedDefinition(answer: Answer) {
+export function attachedDefinition(answer: Answer) {
   return "badge" in answer && answer.badge === "scip";
 }
 function attach(batch: Encoded): Batch {

@@ -241,6 +241,19 @@ header {
   padding: 0 0.65rem;
   border-color: var(--edge);
 }
+.brand.btn:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--strong);
+}
+.arrivals {
+  min-width: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 1rem;
+  background: var(--blue);
+  color: var(--paper);
+  font-size: 0.8rem;
+  line-height: 1.25rem;
+}
 .badge {
   text-transform: uppercase;
   font-size: 0.78rem;
@@ -321,9 +334,10 @@ header {
   gap: 0;
   position: relative;
   min-height: 0;
+  --panel-size: min(var(--panel-width), 65vw);
 }
 aside {
-  width: 22rem;
+  width: var(--panel-size);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -337,13 +351,23 @@ main {
   flex-direction: column;
 }
 .reading {
-  max-height: 49%;
-  flex: none;
+  height: var(--list-height);
+  max-height: var(--list-max, 49%);
+  flex: 0 1 auto;
+  min-height: 6rem;
   padding-bottom: 0.5rem;
   background: color-mix(in srgb, var(--paper) 55%, var(--panel));
 }
+.reading:has(.items[hidden]) {
+  height: auto;
+  min-height: auto;
+}
+:where(.reading:has(.items[hidden])) + .listEdge {
+  display: none;
+}
 .files {
-  flex: 1;
+  min-height: auto;
+  flex: 1 0 7rem;
 }
 .cap {
   padding: 0.6rem 0.75rem 0.45rem 1rem;
@@ -381,6 +405,11 @@ main {
   padding: 0.54rem 1rem 0.16rem;
   overflow-wrap: anywhere;
 }
+.item,
+.itemLink,
+.file {
+  min-width: max-content;
+}
 .item {
   gap: 0.6rem;
   padding: 0 0.83rem 0 1rem;
@@ -403,7 +432,6 @@ main {
 }
 .itemLink small {
   font-size: 0.84rem;
-  max-width: 46%;
 }
 .items input {
   appearance: none;
@@ -431,7 +459,10 @@ main {
 }
 .cap .filter {
   border: 1px solid var(--line);
-  padding: 0.15rem 0.5rem;
+  min-height: 2.5rem;
+  min-width: 7rem;
+  font-size: 0.95rem;
+  padding: 0.35rem 0.75rem;
 }
 .filter b,
 .count {
@@ -444,6 +475,9 @@ main {
   color: var(--panel);
 }
 .filters {
+  border: 0;
+  margin: 0;
+  min-width: 0;
   padding: 0 1rem 0.65rem;
   font-size: 0.92rem;
 }
@@ -470,6 +504,7 @@ main {
   font-size: inherit;
 }
 .tree {
+  contain: size;
   line-height: 1.6rem;
   flex: 1;
   overflow-anchor: none;
@@ -538,15 +573,28 @@ main {
   flex: 1;
   min-width: 0;
 }
-.toolbar {
+.readerHead {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
   flex: none;
-  min-height: 2.95rem;
   background: color-mix(in srgb, var(--paper) 65%, var(--panel));
+}
+.toolbar {
+  flex: 1 1 34rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 2.95rem;
+  align-content: start;
   padding: 0.32rem 1rem;
   font-size: 0.93rem;
   color: var(--muted);
   overflow: auto;
   white-space: nowrap;
+}
+.toolbar h1 {
+  color: var(--ink);
+  max-width: min(18rem, 40%);
 }
 .toolbar select {
   padding: 0.2rem 0.45rem;
@@ -559,10 +607,20 @@ main {
   color: var(--ink);
 }
 .path {
+  flex: 1 1 8rem;
+  /* Keep the filename visible when a long directory is elided. */
+  direction: rtl;
+  display: grid;
   padding: 0;
   min-width: 5rem;
   font-weight: 500;
   text-align: left;
+}
+:where(.path) > span {
+  grid-area: 1 / 1;
+}
+.path .concealed {
+  visibility: hidden;
 }
 .segment {
   border: 1px solid var(--line);
@@ -571,11 +629,14 @@ main {
   gap: 0;
   flex: none;
 }
+.segment button[aria-pressed="true"] {
+  background: var(--highlight);
+  box-shadow: inset 0 -2px var(--blue);
+}
 .segment button {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note,
 .banner {
   flex: none;
   background: var(--raised);
@@ -586,8 +647,18 @@ main {
   max-height: 32%;
 }
 .note {
+  flex: 1 1 26rem;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 46rem;
+  max-height: min(24vh, 11rem);
+  overflow: auto;
   align-items: start;
-  min-height: 2.3rem;
+  padding: 0.65rem 1rem;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 1.07rem;
+  line-height: 1.6;
 }
 .note.expandable {
   cursor: pointer;
@@ -613,12 +684,92 @@ main {
   margin: 2rem;
   color: var(--muted);
 }
+.divider {
+  margin: 0;
+  border: 0;
+  position: absolute;
+  z-index: 2;
+  inset: 0 -4px 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  pointer-events: auto;
+  background:
+    linear-gradient(var(--edge), var(--edge)) center / 1px 100% no-repeat;
+}
+/* Reserve the handle between the left source and the right gutter. */
+:where(.splitTrack) .divider {
+  inset: 0 auto 0 100%;
+  width: var(--split-handle);
+  background-position: left;
+}
+.panelEdge {
+  width: 6px;
+  left: calc(var(--panel-size) - 3px);
+}
+.listEdge {
+  position: relative;
+  inset: auto;
+  flex: 0 0 8px;
+  width: auto;
+  margin-block: -4px;
+  cursor: row-resize;
+  background-size: 100% 1px;
+}
+.divider:where(:active) {
+  will-change: transform;
+}
+.divider:where(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(var(--blue), var(--blue));
+  background-size: 3px 100%;
+}
+.listEdge:where(:hover, :focus-visible, :active) {
+  background-size: 100% 3px;
+}
+/* Compute the gutter once in the line-number font. Use the same pixel
+   limit for the guide and both cells, leaving 5rem of text after padding. */
+@property --split-min {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
 .canvas {
-  display: flex;
+  font: 0.86rem var(--mono);
+  --split-handle: 8px;
+  --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
+  --split-min: calc(
+    var(--first-gutter) +
+    2rem +
+    1.2rem +
+    5rem +
+    var(--split-handle)
+  );
+  --left-size: clamp(
+    min(50%, var(--split-min)),
+    var(--split-width),
+    calc(100% - var(--split-min))
+  );
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   /* Keep gutter and overview markers beneath the floating location list. */
   isolation: isolate;
+}
+.splitTrack {
+  display: none;
+  pointer-events: none;
+  position: relative;
+  width: var(--left-size);
+}
+:where(.code.split) + .splitTrack {
+  display: block;
+}
+.splitTrack,
+.code {
+  grid-area: 1 / 1;
 }
 .code {
   overflow: auto;
@@ -684,11 +835,46 @@ main {
   text-align: center;
   color: var(--subtle);
 }
+.split .sign {
+  max-width: 18%;
+}
+.sign:has(.removed) {
+  width: auto;
+  min-width: 2rem;
+  white-space: nowrap;
+}
+.sign .removed {
+  color: var(--deleted, var(--red));
+  font-size: 0.8rem;
+  line-height: 1.56rem;
+}
+.removed.before::before,
+.removed.after::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--deleted, var(--red));
+  pointer-events: none;
+}
+.removed.before::before {
+  top: 0;
+}
+.removed.after::after {
+  bottom: 0;
+}
 :root[data-diff-signs="off"] .sign {
   color: transparent;
 }
-.cell.range .sign {
-  box-shadow: inset -2px 0 var(--amber);
+:where(.cell.range) .number:first-child {
+  box-shadow: inset 4px 0 var(--amber);
+}
+.currentRange .sign:has(.removed) {
+  padding-right: 8px;
+}
+.cell.currentRange .sign {
+  box-shadow: inset -5px 0 var(--blue);
+  background: color-mix(in srgb, var(--blue) 15%, transparent);
 }
 .source {
   display: block;
@@ -707,12 +893,18 @@ main {
   overflow-wrap: anywhere;
 }
 .split .cell {
-  width: 50%;
+  width: calc(100% - var(--left-size) - var(--split-handle));
   flex: none;
   overflow: hidden;
 }
 .split .cell:first-child {
-  border-right: 1px solid var(--edge);
+  margin-right: var(--split-handle);
+  width: var(--left-size);
+}
+/* At extreme zoom even two minimum columns may not fit. */
+.split .number {
+  max-width: 38%;
+  overflow: hidden;
 }
 .split:not(.wrap) .source {
   overflow-x: auto;
@@ -799,7 +991,7 @@ main {
 .marks {
   position: relative;
   flex: none;
-  width: 1.35rem;
+  width: max(30px, 2.25rem);
   background: var(--panel);
   cursor: pointer;
   overflow: hidden;
@@ -865,6 +1057,30 @@ dialog .cap,
   line-height: 1.6;
   overflow: auto;
   overflow-wrap: anywhere;
+}
+.summary.indexes {
+  width: min(32rem, 96%);
+  top: auto;
+  bottom: 0.6rem;
+}
+.indexes .contents {
+  padding: 1rem 1.3rem;
+  font-size: 1rem;
+}
+.indexes .flex {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.indexes p,
+.indexes section {
+  margin-block: 0.55rem;
+}
+.indexes section {
+  border-top: 1px solid var(--line);
+  padding-top: 0.55rem;
+}
+.indexes [role="status"] {
+  color: var(--blue);
 }
 .contents h2 {
   font-size: 1.28rem;
@@ -1171,6 +1387,12 @@ textarea {
 .entry:hover {
   background: var(--raised);
 }
+.reviewFlag {
+  color: var(--amber);
+}
+.entry button.reviewFlag svg {
+  fill: currentColor;
+}
 .resolve {
   color: var(--muted);
 }
@@ -1224,7 +1446,7 @@ textarea {
   }
 }
 @media (max-width: 34rem) {
-  /* Keep the answer above Undo when both would crowd out the title. */
+  /* Keep the answer above Undo on narrow screens. */
   .top .hold {
     flex-direction: column;
     align-items: flex-end;
@@ -1240,7 +1462,6 @@ textarea {
 @media (max-width: 74rem) {
   .toolbar {
     gap: 0.4rem;
-    flex-wrap: wrap;
   }
   .toolbar select {
     max-width: 9rem;
@@ -1267,12 +1488,6 @@ textarea {
   .app {
     grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
   }
-  .top h1 {
-    flex: 1 0 5rem;
-  }
-  .top .spacer {
-    display: none;
-  }
   .top {
     padding: 0 0.5rem;
   }
@@ -1298,6 +1513,9 @@ textarea {
     z-index: 1;
     background: #05080e80;
   }
+  .workspace {
+    --panel-size: min(var(--panel-width), 94vw);
+  }
   aside {
     position: absolute;
     inset: 0 auto 0 0;
@@ -1319,17 +1537,18 @@ textarea {
     padding: 1rem;
     overflow: visible;
   }
-  footer > button:nth-child(n + 4) {
+  footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
-  }
-  .marks {
-    width: 1.1rem;
   }
   .path {
     max-width: 100%;
   }
 }
 @media (max-width: 27rem) {
+  footer {
+    gap: 0.2rem;
+    padding-inline: 0.25rem;
+  }
   .top:has(.hold) .brand svg {
     display: none;
   }

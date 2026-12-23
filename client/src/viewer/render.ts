@@ -1,17 +1,21 @@
 import type { Interval, Side } from "../api";
-import type { Position } from "../navigation";
+import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { markerLayer } from "./markers";
+import { type NameAction, nameClicks, wordAt } from "./mouse";
 import { element, Heights, paintRow, strip } from "./paint";
+import { visibleInk } from "./popover";
 import { type Page, Rows } from "./rows";
 import { copy, shade, sourceRange, word } from "./selection";
 import {
   type Point,
   type Selection,
+  type Source,
   selectionBounds,
   selectionContext,
+  units,
   type Viewer,
 } from "./target";
 
@@ -50,8 +54,9 @@ interface Options {
   position?: Position;
   active?: number;
   snippet?: { side: Side; last: number };
+  range?: Place["range"];
   checkedSide?: Side;
-  follow: () => void;
+  follow: (action: NameAction) => void;
   moved: () => void;
   beginJump: () => () => void;
   fail: (e: unknown) => void;
@@ -60,12 +65,22 @@ interface Options {
 export function renderCode(
   host: HTMLElement,
   marks: HTMLElement,
+  track: HTMLElement,
   rows: Rows,
   page: Page,
   options: Options,
 ): Viewer {
   const { total } = page;
-  const split = page.comparison && rows.input.layout === "split";
+  const split =
+    page.comparison &&
+    rows.input.layout === "split" &&
+    page.base.lines > 0 &&
+    page.head.lines > 0;
+  const rowLayout = split
+    ? "split"
+    : page.comparison && rows.input.layout === "unified"
+      ? "unified"
+      : "single";
   const { wrap } = options;
   const controller = new AbortController();
   const { signal } = controller;
@@ -75,7 +90,7 @@ export function renderCode(
   host.replaceChildren(block);
   host.classList.toggle("wrap", wrap);
   host.classList.toggle("split", split);
-  host.style.setProperty(
+  host.parentElement?.style.setProperty(
     "--digits",
     String(
       Math.max(3, String(Math.max(page.base.lines, page.head.lines)).length),
@@ -125,7 +140,7 @@ export function renderCode(
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   let dismissed: false | "card" | "all" = false;
-  let cardOpen = false;
+  let held: Source[] = [];
   let hintScroller = host;
   let hintTop = 0,
     hintLeft = 0;
@@ -154,10 +169,23 @@ export function renderCode(
     lastColumn: restored.lastColumn,
     whole: false,
   };
+  // Where the last move by key, Find or a jump went. The pointer moves the
+  // active row too, without pinning it.
+  let went = options.position?.passive ? options.position.went : undefined;
+  function goneTo() {
+    // Restoring a hover on a layout change is not a new destination.
+    if (went && followsMouse()) return;
+    const at = destinationSpan();
+    if (!at) return;
+    const path = side === "base" ? (page.previous ?? page.path) : page.path;
+    const last = (at.end ?? at.cell.text.length + 1) - 1;
+    went = { path, side, line: at.cell.line, columns: [at.first, last] };
+  }
   function destinationBounds(columns?: Interval) {
     const line = lines.get(active);
-    const cell = rows.data.get(active)?.[side];
-    if (!line || !cell) return;
+    const at = destinationSpan(columns);
+    if (!line || !at) return;
+    const { cell, first, end } = at;
     const bounds = (first: number, end?: number) => {
       const ink = sourceRange(
         line,
@@ -177,6 +205,12 @@ export function renderCode(
         first + 1,
       )?.getBoundingClientRect();
     };
+    return bounds(first, end);
+  }
+  // The span the destination covers. Go to Line covers the whole line.
+  function destinationSpan(columns?: Interval) {
+    const cell = rows.data.get(active)?.[side];
+    if (!cell) return;
     // A selected name wins even if the pointer has moved to a different
     // visual line of this row. Use the same choice as the lookup.
     const point = selection && target();
@@ -192,7 +226,7 @@ export function renderCode(
         // Go to Line has no name or match. Measure the addressed side's
         // text, skipping indentation that can wrap onto lines of its own.
         const first = cell.text.search(/\S/) + 1;
-        return first ? bounds(first) : undefined;
+        return first ? { cell, first } : undefined;
       } else if (destination.lastColumn !== undefined)
         span = [column, destination.lastColumn];
     }
@@ -203,7 +237,7 @@ export function renderCode(
       const { anchor, focus } = word({ row: active, side, column }, cell.text);
       span = [anchor.column, focus.column - 1];
     }
-    return bounds(span[0], span[1] + 1);
+    return { cell, first: span[0], end: span[1] + 1 };
   }
   function rect(row: number, columns?: Interval) {
     // A followed name can be several visual lines into a wrapped row.
@@ -261,6 +295,7 @@ export function renderCode(
         // Carry the viewport through layout changes without turning a
         // default row or a hover into a deliberate keyboard destination.
         passive: followsMouse(),
+        went,
         baseId: page.before?.id,
         headAnchor,
         headOffset,
@@ -325,17 +360,17 @@ export function renderCode(
       selection: range instanceof Promise ? null : range,
     };
   }
+  function highlighted(s: Selection) {
+    return (
+      s.whole ||
+      s.anchor.row !== s.focus.row ||
+      s.anchor.column !== s.focus.column
+    );
+  }
   function selectionAt(row: number) {
-    if (!selection || selection.pendingSide) return;
-    const { first, last, end } = selectionBounds(selection);
-    if (
-      row >= first.row &&
-      row <= end &&
-      (selection.whole ||
-        first.row !== last.row ||
-        first.column !== last.column)
-    )
-      return selection;
+    if (!selection || selection.pendingSide || !highlighted(selection)) return;
+    const { first, end } = selectionBounds(selection);
+    if (row >= first.row && row <= end) return selection;
   }
   function selected() {
     if ((pinned || pointer) && lines.has(active) && visible(active)) {
@@ -360,6 +395,8 @@ export function renderCode(
       };
   }
   function markName() {
+    // Keep the preview for a click to reuse. The first drag update clears it.
+    if (drag && !selection && click.pending()) return;
     const current =
       !drag && (pinned || pointer) && visible(active) ? target() : undefined;
     const sameLine = previous?.row === active && previous.side === side;
@@ -384,7 +421,16 @@ export function renderCode(
       current && !current.selection && (pinned || dismissed !== "all")
         ? current
         : undefined,
-      !cardOpen && !dismissed && (!pinned || nameTarget),
+      !dismissed &&
+        (!pinned || nameTarget) &&
+        !held.some(
+          (s) =>
+            s.path === current?.path &&
+            s.side === side &&
+            s.line === current.cell.line &&
+            column >= s.columns[0] &&
+            column <= s.columns[1],
+        ),
     );
   }
   function inferSide() {
@@ -431,6 +477,7 @@ export function renderCode(
       }
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
+      if (pinned) goneTo();
       // A distant row can take a second draw to arrive. Only the jump
       // that still owns the active row should reposition an open list.
       if (afterJump && pinned && !selection?.pendingSide) {
@@ -491,6 +538,7 @@ export function renderCode(
   }
   let height = host.clientHeight;
   let width = host.clientWidth;
+  let leftWidth = track.clientWidth;
   // The scale of the current layout.
   let laidOut = scale;
   // The wrapped row under the mouse and how far into it, noted while the
@@ -552,7 +600,9 @@ export function renderCode(
     const y = host.scrollTop;
     if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
-    const bottom = heights.row(y + host.clientHeight);
+    // Include the horizontal scrollbar when choosing rows to mount.
+    // Otherwise a long last row can add the bar and evict itself on resize.
+    const bottom = heights.row(y + host.offsetHeight);
     const movement = top - (previousTop ?? top);
     const scrolling = movement && Math.abs(movement) <= bottom - top;
     // Count travel even during a fetch. A redraw without movement neither
@@ -587,7 +637,7 @@ export function renderCode(
           missing = i;
           continue;
         }
-        node = paintRow(row, i, page, split);
+        node = paintRow(row, i, total, rowLayout, options.range);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, wrap, heights.line));
@@ -677,7 +727,7 @@ export function renderCode(
     const side =
       force && (split || data[force])
         ? force
-        : (split ? x - box.left >= host.clientWidth / 2 : data.head)
+        : (split ? x - box.left >= track.clientWidth : data.head)
           ? "head"
           : "base";
     return hits.get(row)?.(x, y, side, boundary);
@@ -697,7 +747,7 @@ export function renderCode(
           host.scrollTop + y - host.getBoundingClientRect().top,
         );
         side =
-          split && x - host.getBoundingClientRect().left < host.clientWidth / 2
+          split && x - host.getBoundingClientRect().left < track.clientWidth
             ? "base"
             : "head";
         column = 1;
@@ -711,12 +761,21 @@ export function renderCode(
     side = p.side;
     column = p.column;
     if (drag) {
+      // Returning to the anchor clears the selection, but it was still a drag.
+      if (drag.row !== p.row || drag.column !== p.column) click.cancel();
       selection = { anchor: drag, focus: p, whole: false };
       shade(rows, lines, selection);
     }
     announce();
   }
+  // The viewer draws its own selection, so the browser won't clear Peek's.
+  function clearPeekSelection() {
+    const text = document.getSelection();
+    if (text?.anchorNode?.parentElement?.closest(".peek"))
+      text.removeAllRanges();
+  }
   function selectLines(anchor: Point, end: number) {
+    clearPeekSelection();
     openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
@@ -933,17 +992,28 @@ export function renderCode(
       point(pointer.x, pointer.y);
     }
   }
+  // A pointer can leave the code for a list via the split handle. Track
+  // both exits, including a leave caused by releasing pointer capture.
+  function noteCover(e: PointerEvent) {
+    const next = e.relatedTarget;
+    const box = host.getBoundingClientRect();
+    covered =
+      !(
+        next instanceof Node &&
+        (track.contains(next) || host.contains(next))
+      ) &&
+      e.clientX >= box.left &&
+      e.clientX < box.right &&
+      e.clientY >= box.top &&
+      e.clientY < box.bottom;
+  }
+  track.addEventListener("pointerleave", noteCover, { signal });
   host.addEventListener(
     "pointerleave",
     (e) => {
       if (!drag && !document.querySelector("dialog[open]")) {
         pointer = undefined;
-        const box = host.getBoundingClientRect();
-        covered =
-          e.clientX >= box.left &&
-          e.clientX < box.right &&
-          e.clientY >= box.top &&
-          e.clientY < box.bottom;
+        noteCover(e);
         // A floating panel can move under a stationary pointer during F8.
         // The keyboard destination is still the active name.
         dismiss(!!pinned);
@@ -952,6 +1022,34 @@ export function renderCode(
     },
     { signal },
   );
+  const click = nameClicks(host, signal, (e, action) => {
+    if (!(e.target instanceof Element) || !e.target.closest(".source")) return;
+    const p = at(e.clientX, e.clientY);
+    const cell = p && rows.data.get(p.row)?.[p.side];
+    if (!p || !cell || selectionAt(p.row)?.anchor.side === p.side) return;
+    const hit =
+      action === "search"
+        ? wordAt(cell.text, units(cell.text, p.column))
+        : rows.links.occurrence({ ...p, cell, path: page.path });
+    if (!hit) return;
+    return (up) => {
+      if (selectionAt(p.row)?.anchor.side === p.side) return;
+      const end = at(up.clientX, up.clientY);
+      if (
+        !end ||
+        end.row !== p.row ||
+        end.side !== p.side ||
+        end.column !== p.column
+      )
+        return;
+      drag = undefined;
+      cancelAnimationFrame(frame);
+      pinned = false;
+      pointer = pointerAt(up);
+      point(up.clientX, up.clientY);
+      options.follow(action);
+    };
+  });
   host.addEventListener(
     "pointerdown",
     (e) => {
@@ -963,7 +1061,7 @@ export function renderCode(
         e.preventDefault();
         pointer = pointerAt(e);
         point(e.clientX, e.clientY);
-        if (at(e.clientX, e.clientY)) options.follow();
+        if (at(e.clientX, e.clientY)) options.follow("definition");
         return;
       }
       if (e.shiftKey && selection?.pendingSide) return;
@@ -973,7 +1071,10 @@ export function renderCode(
       pinned = false;
       blank = false;
       e.preventDefault();
+      clearPeekSelection();
       focus();
+      // A custom source drag replaces any native selection left in Peek.
+      window.getSelection()?.removeAllRanges();
       host.setPointerCapture(e.pointerId);
       active = p.row;
       side = p.side;
@@ -1027,6 +1128,7 @@ export function renderCode(
   host.addEventListener(
     "lostpointercapture",
     () => {
+      if (!drag) return;
       drag = undefined;
       cancelAnimationFrame(frame);
       if (pointer) point(pointer.x, pointer.y);
@@ -1302,7 +1404,10 @@ export function renderCode(
     const line = parseFloat(getComputedStyle(host).lineHeight);
     let pinnedOffset = 0;
     let place: { into: number; y: number } | undefined;
-    if (width !== host.clientWidth || line !== heights.line) {
+    const movedSplit = split && wrap && leftWidth !== track.clientWidth;
+    leftWidth = track.clientWidth;
+    const resized = width !== host.clientWidth || line !== heights.line;
+    if (resized) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;
       const looking =
@@ -1348,7 +1453,7 @@ export function renderCode(
         heights.top(index) +
         (place ? place.into - place.y : offset) -
         pinnedOffset;
-    } else if (fontChanged) {
+    } else if (fontChanged || movedSplit) {
       // Keep measured heights as estimates until draw remeasures each
       // wrapped row. Resetting to one line per row would clamp scrollTop
       // before we could restore the reading position near the end.
@@ -1372,11 +1477,13 @@ export function renderCode(
       }
       hint.layoutChanged();
     }
-    rail.draw();
+    // A divider move changes wrapping but not the overview's dimensions.
+    if (!movedSplit || resized || height !== host.clientHeight) rail.draw();
     draw(readingRow, pinnedOffset, place);
   }
   const observer = new ResizeObserver(() => layout());
   observer.observe(host);
+  if (split && wrap) observer.observe(track);
   // A modal makes the code inert. Measuring a caret now would read the
   // dialog instead of the character under the pointer. Reflow immediately,
   // then resolve the character as soon as the code is accessible again.
@@ -1435,12 +1542,34 @@ export function renderCode(
       dismiss(true);
       return preview;
     },
-    holdPreview(active) {
-      cardOpen = active;
-      if (active) dismiss(true);
+    holdPreview(sources) {
+      held = sources;
     },
     rect,
     destinationRect: destinationBounds,
+    destination() {
+      if (pinned) goneTo();
+      return went;
+    },
+    nameRect({ path, side: which, line, columns }) {
+      if (
+        (which === "base" ? (page.previous ?? page.path) : page.path) !== path
+      )
+        return;
+      const row = rows.loaded(which, line);
+      if (row === undefined) return;
+      const node = lines.get(row);
+      const cell = rows.data.get(row)?.[which];
+      const range =
+        node &&
+        cell &&
+        sourceRange(node, which, cell.text, columns[0], columns[1] + 1);
+      const ink = range && visibleInk(host, range);
+      if (ink?.height) return ink.width ? ink : undefined;
+      const box = host.getBoundingClientRect();
+      const top = box.top + heights.top(row) - host.scrollTop;
+      return new DOMRect(box.left, top, 0, heights.line);
+    },
     revealBetween,
     commands,
     signatureDelay: hint.setDelay,
@@ -1457,6 +1586,23 @@ export function renderCode(
     focus,
     target,
     selected,
+    referenceSelection() {
+      // A highlight survives moving the pointer away from it.
+      if (selection && highlighted(selection))
+        return { selection, highlighted: true };
+      const row = visible(active) ? active : heights.row(host.scrollTop);
+      const data = rows.data.get(row);
+      const point: Point = {
+        row,
+        side:
+          row === active && data?.[side] ? side : data?.head ? "head" : "base",
+        column: 1,
+      };
+      return {
+        selection: { anchor: point, focus: point, whole: true },
+        highlighted: false,
+      };
+    },
     position,
     context,
     change,

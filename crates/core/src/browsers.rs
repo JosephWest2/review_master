@@ -31,13 +31,19 @@ impl Store {
                 params![digest,db.now,db.now,db.now+db.settings.browser_idle_ms])?;
             let id=db.sql.last_insert_rowid();
             // No repository or review owns the pairing event.
-            db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',?)",
-                params![db.now,json!({"browser_session":id,"paired_at":db.now})])?;
+            db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',
+                json_object('browser_session',?,'paired_at',?,'nonce',hex(randomblob(16))))",
+                params![db.now,id,db.now])?;
             Ok(id)
         }).await
     }
 
-    pub async fn authenticate_browser(&self, id: i64, digest: [u8; 32]) -> Result<Option<Browser>> {
+    pub async fn authenticate_browser(
+        &self,
+        id: i64,
+        digest: [u8; 32],
+        renew: bool,
+    ) -> Result<Option<Browser>> {
         self.run(move |db| {
             let expected: Option<Vec<u8>> = db
                 .sql
@@ -50,10 +56,12 @@ impl Store {
             if !expected.is_some_and(|d| constant_time_eq::constant_time_eq(&digest, &d)) {
                 return Ok(None);
             }
-            db.sql.execute(
-                "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
-                params![db.now, db.now + db.settings.browser_idle_ms, id],
-            )?;
+            if renew {
+                db.sql.execute(
+                    "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
+                    params![db.now, db.now + db.settings.browser_idle_ms, id],
+                )?;
+            }
             Ok(Some(Browser(id)))
         })
         .await
@@ -157,22 +165,29 @@ mod tests {
         now.store(Settings::default().browser_idle_ms - 1, Ordering::SeqCst);
         assert!(
             store
-                .authenticate_browser(used, [1; 32])
+                .authenticate_browser(used, [1; 32], true)
                 .await
                 .unwrap()
                 .is_some()
         );
         assert!(
             store
-                .authenticate_browser(idle, [1; 32])
+                .authenticate_browser(idle, [1; 32], true)
                 .await
                 .unwrap()
                 .is_none()
         );
+        assert!(
+            store
+                .authenticate_browser(idle, [2; 32], false)
+                .await
+                .unwrap()
+                .is_some()
+        );
         now.store(Settings::default().browser_idle_ms, Ordering::SeqCst);
         assert!(
             store
-                .authenticate_browser(idle, [2; 32])
+                .authenticate_browser(idle, [2; 32], true)
                 .await
                 .unwrap()
                 .is_none()
@@ -181,7 +196,7 @@ mod tests {
         now.store(2 * Settings::default().browser_idle_ms, Ordering::SeqCst);
         assert!(
             store
-                .authenticate_browser(used, [1; 32])
+                .authenticate_browser(used, [1; 32], true)
                 .await
                 .unwrap()
                 .is_none()

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 
@@ -128,6 +128,81 @@ async function branchMenus(page, repo, env) {
   }
 }
 
+export async function testEditor(page, root, env, run, repo, path) {
+  const launch = join(env.HOME, "launch");
+  async function opened(expected) {
+    const until = Date.now() + 3000;
+    while (readFileSync(launch, "utf8") !== expected && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(readFileSync(launch, "utf8"), expected);
+  }
+  const button = page.getByRole("button", { name: "Open in editor" });
+  const opening = page.waitForRequest((r) => r.url().endsWith("/owner/open_editor"));
+  await button.click();
+  const request = await opening;
+  assert.equal(request.method(), "POST");
+  await opened(join(repo, path));
+  const command = [join(root, "open"), "{path}:{line}"];
+  run("config", "set", `editor.command=${JSON.stringify(command)}`);
+  try {
+    await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
+    await page.keyboard.press("o");
+    await opened(`${join(repo, path)}:3`);
+  } finally {
+    run("config", "unset", "editor.command");
+  }
+  // The live file can disappear after the snapshot was captured. Its new
+  // name on disk is not a file the page can open from that snapshot.
+  const moved = "after-capture.txt";
+  renameSync(join(repo, path), join(repo, moved));
+  try {
+    const status = await page.evaluate(
+      async (input) => {
+        window.dispatchEvent(new Event("focus"));
+        const { owner } = await import("/session.js");
+        return (await owner("open_editor", input)).status;
+      },
+      { ...request.postDataJSON(), path: moved },
+    );
+    assert.equal(status, 400);
+    await page.locator('[aria-label="Open in editor"]:disabled[title*="regular file"]').waitFor();
+  } finally {
+    renameSync(join(repo, moved), join(repo, path));
+  }
+}
+
+export async function explorationPush(page, repo, agent) {
+  const line = page.locator(".code .source").filter({ hasText: "second line" }).first();
+  await line.dblclick({ position: { x: 8, y: 8 } });
+  await page.keyboard.press("p");
+  const push = page.getByRole("checkbox", { name: "Push" });
+  assert.equal(await push.isChecked(), true);
+  await page.locator(".blurb textarea").press("Control+Enter");
+  await page.getByText("You · Push").waitFor();
+  const { events } = agent("wait", { repo, until: "push" });
+  const thread = events.at(-1).thread;
+  assert.equal(thread.original.quote, "second");
+  const { lines, columns, commit, content_id } = thread.original.source;
+  assert.deepEqual(lines, [2, 2]);
+  assert.deepEqual(columns, [1, 6]);
+  assert.equal(commit, null);
+  assert.match(content_id, /^[0-9a-f]{40,64}$/);
+  agent("reply", { thread_id: thread.id, claim: true, body: "From the saved file" });
+  await page.locator(".reply .markdown").filter({ hasText: "From the saved file" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("t");
+  const row = page.getByRole("option").filter({ hasText: "second" });
+  await row.filter({ hasText: "Answered" }).click();
+  await page
+    .locator(".reply")
+    .filter({ hasText: "Answer" })
+    .filter({ hasText: "From the saved file" })
+    .waitFor();
+  await page.keyboard.press("Escape");
+}
+
 export async function exploration(page, root, env, rvw, pair, { agent, path }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
@@ -146,6 +221,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  await explorationPush(page, repo, agent);
   await button("Settings").click();
   await page.getByRole("combobox", { name: "Code font", exact: true }).waitFor();
   assert.equal(await page.locator(".reviewPolicy").count(), 0);
@@ -167,7 +243,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   };
   await post("old column", "Explore base");
   await post("new value", "Explore head");
-  const threads = agent("list", { repo, open_threads: true }).threads.filter((t) => !t.review);
+  const threads = agent("list", { repo, open_threads: true }).threads.filter(
+    (t) => !t.review && !t.comments[0].push,
+  );
   assert.equal(threads.length, 2);
   for (const t of threads) {
     const side = t.comments[0].body.split(" ")[1];
@@ -402,6 +480,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await pair();
   await source("new value").waitFor();
   await source("old column").waitFor();
+  await testEditor(page, root, env, run, repo, path);
   await button("At").click();
   await picker.fill("HEAD~1");
   await picker.press("Enter");
@@ -603,6 +682,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await page.locator("dialog .option").filter({ hasText: label }).click();
   await page.locator("dialog button[type=submit]").click();
   const header = page.locator(".top");
+  const title = page.locator(".toolbar h1");
   await header.locator(".hold button").waitFor();
   await header.locator(".answerDivider").waitFor();
   for (const width of [620, 640]) {
@@ -610,10 +690,16 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     assert.ok(
       await header.evaluate((bar) => {
         const undo = bar.querySelector(".hold button");
+        return bar.scrollWidth === bar.clientWidth && undo.scrollWidth <= undo.clientWidth;
+      }),
+    );
+    assert.ok(
+      await title.evaluate((name) => {
+        const rect = name.getBoundingClientRect();
         return (
-          bar.scrollWidth === bar.clientWidth &&
-          bar.querySelector("h1").clientWidth > 0 &&
-          undo.scrollWidth <= undo.clientWidth
+          name.clientWidth > 0 &&
+          name.scrollWidth <= name.clientWidth &&
+          name.contains(document.elementFromPoint(rect.right - 1, rect.top + rect.height / 2))
         );
       }),
     );
@@ -651,14 +737,14 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     await page.keyboard.press("1");
     await page.locator("dialog button[type=submit]").click();
     await header.locator(".response").filter({ hasText: label }).waitFor();
+    assert.ok(await title.evaluate((name) => name.clientWidth > 32));
+    assert.equal(await page.locator(".launcher").count(), 0);
     await back.waitFor();
     await newer.waitFor();
     assert.ok(
       await header.evaluate(
         (bar) =>
-          bar.scrollWidth <= bar.clientWidth + 1 &&
-          bar.querySelector("h1").clientWidth > 32 &&
-          bar.querySelector(".response").clientWidth > 52,
+          bar.scrollWidth <= bar.clientWidth + 1 && bar.querySelector(".response").clientWidth > 52,
       ),
     );
   } finally {

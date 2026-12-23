@@ -1,10 +1,21 @@
-import type { Rows } from "./rows";
 import {
+  type Interval,
+  type Revision,
+  request,
+  type Side,
+  type View,
+} from "../api";
+import { Rows } from "./rows";
+import {
+  coveredRows,
   type Point,
+  rangeText,
   type Selection,
+  selectedRange,
   selectedText,
   selectionBounds,
   units,
+  type Viewer,
 } from "./target";
 
 export function word(point: Point, text: string): Selection {
@@ -34,7 +45,14 @@ export function sourceRange(
   const code =
     line.querySelector(`[data-side=${side}] code`) ??
     (line.childElementCount === 1 ? line.querySelector("code") : null);
-  if (!code) return;
+  if (code) return codeRange(code, text, first, end);
+}
+export function codeRange(
+  code: Element,
+  text: string,
+  first?: number,
+  end?: number,
+) {
   const range = document.createRange();
   range.selectNodeContents(code);
   const boundary = (column: number, start: boolean) => {
@@ -87,18 +105,152 @@ export function copy(
   selection: Selection,
   fail: (e: unknown) => void,
 ) {
-  const text = selectedText(rows, selection);
+  writeClipboard(selectedText(rows, selection)).catch(fail);
+}
+
+export async function writeClipboard(text: Promise<string>) {
   // Give the browser the promise while the user gesture is still active.
   const clipboard = navigator.clipboard;
-  const done =
-    typeof ClipboardItem === "undefined"
-      ? text.then((value) => clipboard.writeText(value))
-      : clipboard.write([
-          new ClipboardItem({
-            "text/plain": text.then(
-              (value) => new Blob([value], { type: "text/plain" }),
-            ),
-          }),
-        ]);
-  done.catch(fail);
+  return typeof ClipboardItem === "undefined"
+    ? text.then((value) => clipboard.writeText(value))
+    : clipboard.write([
+        new ClipboardItem({
+          "text/plain": text.then(
+            (value) => new Blob([value], { type: "text/plain" }),
+          ),
+        }),
+      ]);
+}
+
+export function fullPath(root: string, path: string) {
+  return `${root.replace(/\/$/, "")}/${path}`;
+}
+
+// A drag can leave the pane or end in its gutter. Intersect the ordered
+// browser range with source text only, ignoring headers and row numbers.
+function selectedLines(root: Element, selector: string): Interval | undefined {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const nodes = document.createTreeWalker(
+    root,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    {
+      acceptNode(node) {
+        if (!range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+        return node instanceof Text
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_SKIP;
+      },
+    },
+  );
+  const blocks: HTMLElement[] = [];
+  let endOffset = 0;
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (
+      !length ||
+      (node === range.startContainer && range.startOffset === length)
+    )
+      continue;
+    const block = node.parentElement?.closest<HTMLElement>(selector);
+    if (!block) continue;
+    blocks.push(block.closest<HTMLElement>("[data-line]") ?? block);
+    endOffset = node === range.endContainer ? range.endOffset : length;
+  }
+  const [start, end] = coveredRows(0, blocks.length - 1, endOffset);
+  if (end < start) throw Error("No source lines selected in this pane.");
+  const first = blocks[start].dataset;
+  const last = blocks[end].dataset;
+  return [
+    Number(first.line ?? first.lines?.split("-")[0]),
+    Number(last.line ?? last.lines?.split("-")[1]),
+  ];
+}
+
+async function sourceRangeForCopy(
+  rows: Rows,
+  source?: ReturnType<Viewer["referenceSelection"]>,
+  documentLine?: () => number | undefined,
+) {
+  const peek = document.querySelector<HTMLElement>(".peek");
+  if (peek) {
+    const selected = selectedLines(peek, "[data-line] > code");
+    const line = Number(
+      peek.querySelector<HTMLElement>("[data-line]:hover")?.dataset.line,
+    );
+    const side = peek.dataset.side as Side;
+    const path = peek.dataset.path;
+    if (path && (selected || (line && !source?.highlighted)))
+      return { path, side, lines: selected ?? ([line, line] as Interval) };
+  }
+  if (source) {
+    const range = await selectedRange(rows, source.selection);
+    if (!range) throw Error("No source lines selected on this side.");
+    const page = await rows.ready;
+    const path =
+      range.side === "base" ? (page.previous ?? page.path) : page.path;
+    return { path, ...range };
+  }
+  const doc = document.querySelector(".document");
+  const lines = doc && selectedLines(doc, "[data-lines]");
+  const line = documentLine?.() ?? 1;
+  const page = await rows.ready;
+  const side: Side = page.after ? "head" : "base";
+  return { path: page.path, side, lines: lines || ([line, line] as Interval) };
+}
+
+export async function reference(
+  root: string,
+  payload: Revision["payload"],
+  rows: Rows,
+  source?: ReturnType<Viewer["referenceSelection"]>,
+  documentLine?: () => number | undefined,
+) {
+  const range = await sourceRangeForCopy(rows, source, documentLine);
+  const {
+    side,
+    path,
+    lines: [first, last],
+  } = range;
+  const { review_id, base_revision, exploration_id } = rows.input;
+  let snapshot = payload[side];
+  if (side === "base" && base_revision && !exploration_id) {
+    const view = await request<View>("get_review", {
+      review_id,
+      revision: base_revision,
+    });
+    snapshot = view.revision.payload.head;
+  }
+  if (!snapshot) throw Error("Cannot identify this snapshot.");
+  const location = `${fullPath(root, path)}:${first === last ? first : `${first}-${last}`} @ ${snapshot.commit ?? "WORKTREE"}`;
+  const { settings } = await request<{ settings: { value: string }[] }>(
+    "get_setting",
+    { setting: "viewer.reference_format" },
+  );
+  if (settings[0].value !== "with_text") return location;
+  if (!("start" in range)) {
+    rows = new Rows({
+      ...rows.input,
+      path,
+      changes_only: false,
+      lines: undefined,
+      base_lines: undefined,
+      [side === "base" ? "base_lines" : "lines"]: [[first, last]],
+    });
+    await rows.ready;
+  }
+  const start = "start" in range ? range.start : await rows.locate(side, first);
+  const end = "end" in range ? range.end : await rows.locate(side, last);
+  if (start === undefined || end === undefined)
+    throw Error("Cannot locate the selected lines.");
+  const text = await rangeText(rows, {
+    side,
+    lines: range.lines,
+    start,
+    end,
+    columns: undefined,
+    ending: false,
+  });
+  return `${location}\n${text}`;
 }
