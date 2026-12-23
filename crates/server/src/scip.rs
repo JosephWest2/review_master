@@ -238,7 +238,7 @@ pub(crate) struct Database {
 // continuation arrives. Keep just its decoded records, never a whole index.
 struct ReaderState {
     conn: Connection,
-    check_target: String,
+    descriptions: String,
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -252,7 +252,12 @@ struct Symbol {
     help: String,
     origin: String,
     owner: Option<String>,
+    fallback: Option<Box<Fallback>>,
     definitions: Vec<Definition>,
+}
+struct Fallback {
+    name: String,
+    path: String,
 }
 struct Definition {
     file: usize,
@@ -347,16 +352,8 @@ impl Database {
         } else {
             "''"
         };
-        // NULL marks a dependency. A file descriptor can be followed by
-        // namespace descriptors. Compare whole path components.
-        let check_target = format!(
-            "SELECT 1 FROM symbols WHERE id=?1 AND (name='' OR name=?2)
-             AND (owner IS NULL OR owner=?3)
-             AND ({source}='' OR instr({source},?4 || '/')=1)
-             AND NOT EXISTS (SELECT 1 FROM sites
-                WHERE file=(SELECT id FROM files WHERE path=?4)
-                AND line=?5 AND last>=?6 AND col<=?7 AND def=1)"
-        );
+        let descriptions =
+            format!("SELECT signature,help,origin,owner,name,{source} FROM symbols WHERE id=?1");
         let extra = if conn.table_exists(None, "inputs").ok()? {
             let hashes: String = conn
                 .query_row("SELECT hashes FROM inputs", [], |row| row.get(0))
@@ -380,7 +377,7 @@ impl Database {
             id,
             reader: Mutex::new(ReaderState {
                 conn,
-                check_target,
+                descriptions,
                 last: None,
             }),
             paths,
@@ -447,6 +444,9 @@ impl Contents {
                     s.signature.capacity()
                         + s.help.capacity()
                         + s.origin.capacity()
+                        + s.fallback.as_ref().map_or(0, |f| {
+                            size_of::<Fallback>() + f.name.capacity() + f.path.capacity()
+                        })
                         + s.owner.as_ref().map_or(0, String::capacity)
                         + s.definitions.capacity() * size_of::<Definition>()
                         + s.definitions
@@ -469,8 +469,7 @@ impl ReaderState {
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
-        let mut descriptions =
-            conn.prepare_cached("SELECT signature,help,origin,owner FROM symbols WHERE id=?1")?;
+        let mut descriptions = conn.prepare_cached(&self.descriptions)?;
         let mut definitions = conn.prepare_cached(
             "SELECT line,col,last,file FROM sites WHERE sym=?1 AND def=1
              ORDER BY file,line,col LIMIT 65",
@@ -500,10 +499,6 @@ impl ReaderState {
             }
             overlap = (line, end);
             if let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(site.sym) {
-                let (signature, help, origin, owner) = descriptions
-                    .query_row([site.sym], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?;
                 let mut definitions: Vec<_> = definitions
                     .query_map([site.sym], |row| {
                         Ok(Definition {
@@ -530,13 +525,28 @@ impl ReaderState {
                         );
                     }
                 }
-                e.insert(Symbol {
-                    signature,
-                    help,
-                    origin,
-                    owner,
-                    definitions,
-                });
+                e.insert(descriptions.query_row([site.sym], |row| {
+                    // Only a missing declaration can use a parser target.
+                    // NULL marks a dependency, even when the name matches.
+                    let fallback = if definitions.is_empty()
+                        && let Some(path) = row.get(5)?
+                    {
+                        Some(Box::new(Fallback {
+                            name: row.get(4)?,
+                            path,
+                        }))
+                    } else {
+                        None
+                    };
+                    Ok(Symbol {
+                        signature: row.get(0)?,
+                        help: row.get(1)?,
+                        origin: row.get(2)?,
+                        owner: row.get(3)?,
+                        fallback,
+                        definitions,
+                    })
+                })?);
             }
             sites.push(site);
         }
@@ -566,6 +576,13 @@ pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Data
     let first = owners.next()?;
     owners.next().is_none().then_some(first)
 }
+
+// The partial index for missing definitions covers line=0. Binding a
+// bare parameter makes SQLite replan on every run to check whether it
+// could use that index. The cast keeps the positive line lookup stable.
+const CHECK_TARGET: &str = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sites
+    WHERE file=(SELECT id FROM files WHERE path=?1)
+    AND line=CAST(?2 AS INTEGER) AND last>=?3 AND col<=?4 AND def=1)";
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
@@ -635,16 +652,32 @@ impl<'db> File<'db> {
         let Some(site) = self.site(span.line, span.columns[0]) else {
             return false;
         };
-        let name = index.target_name(target).map(import::spelling);
-        let reader = self.db.reader.lock().unwrap();
-        reader
+        // Reject namesakes from the symbol we already loaded. A single
+        // dependency use can have dozens of parser candidates.
+        let symbol = &self.data.symbols[&site.sym];
+        let Some(fallback) = &symbol.fallback else {
+            return false;
+        };
+        // A file descriptor can be followed by namespace descriptors.
+        if symbol.owner.is_some() && symbol.owner.as_deref() != target.container
+            || !fallback.path.is_empty()
+                && !fallback
+                    .path
+                    .strip_prefix(target.path)
+                    .is_some_and(|tail| tail.starts_with('/'))
+            || !fallback.name.is_empty()
+                && index.target_name(target).map(import::spelling) != Some(fallback.name.as_str())
+        {
+            return false;
+        }
+        self.db
+            .reader
+            .lock()
+            .unwrap()
             .conn
-            .prepare_cached(&reader.check_target)
+            .prepare_cached(CHECK_TARGET)
             .and_then(|mut query| {
                 query.exists(params![
-                    site.sym,
-                    name,
-                    target.container,
                     target.path,
                     target.span.line,
                     target.span.columns[0],
