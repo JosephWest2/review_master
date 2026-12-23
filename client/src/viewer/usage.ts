@@ -338,7 +338,9 @@ export function placeNavigation(
       const { top, bottom } = paneOf(host, side);
       const above = Math.min(0, box.top - view.top);
       const below = Math.min(box.bottom - bottom, name.top - top);
-      host.scrollTop += above || Math.max(0, below);
+      const by = above || Math.max(0, below);
+      // Less is rounding. Any scroll takes the mark off the name.
+      if (Math.abs(by) >= 1) host.scrollTop += by;
     }
     return true;
   }
