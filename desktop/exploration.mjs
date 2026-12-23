@@ -510,7 +510,19 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   }
   assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
   await testEditor(page, root, env, run, repo, path);
-  await button("At").click();
+  const fill = () => reading.evaluate((b) => getComputedStyle(b).backgroundColor);
+  await against.hover();
+  const idle = await fill();
+  await reading.hover();
+  const hovered = await fill();
+  assert.notEqual(hovered, idle);
+  await page.mouse.down();
+  const pressed = await fill();
+  await page.mouse.up();
+  assert.notEqual(pressed, hovered);
+  await picker.waitFor();
+  assert.equal(await fill(), pressed);
+  assert.ok((await border(reading)) > (await border(against)));
   await picker.fill("HEAD~1");
   await picker.press("Enter");
   await source("new value").waitFor({ state: "hidden" });
