@@ -1503,7 +1503,7 @@ impl Fake {
             fs::create_dir_all(&dir)?;
             let program = dir.join(r.program);
             let script = format!(
-                "#!/bin/sh\nset -e\ntest ! -f fail\nfor last; do :; done\n\
+                "#!/bin/sh\nset -e\ntest ! -f fail\nwhile test -f wait; do /bin/sleep 0.05; done\nfor last; do :; done\n\
                  if test -d site; then found=; while read -r line || test \"$line\"; do\n\
                  case $line in */web/app/site*) case $line in */web/tsconfig.json*) found=1 ;; esac ;; esac; done < \"$last\"; test \"$found\"\n\
                  case $RVW_CONFIG in */web/tsconfig.json) ;; *) exit 1 ;; esac; fi\n\
@@ -1752,6 +1752,90 @@ async fn a_failed_project_makes_room_for_those_inside_it() -> anyhow::Result<()>
     let fourth = fake.build(json!({})).await?;
     assert_eq!(names(&fourth["left_out"]), ["python a"], "{fourth}");
     fake.settled().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_build_that_attached_its_index_is_listed_once() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[("setup.py", ""), ("a.py", "fn add() {}\n")]);
+    fake_index(&root, ".", &["a.py"])?;
+    let Fake { data, api, scope } = Fake::new(&root).await?;
+    let request = Build::new(scope.clone(), super::recipe("python").unwrap(), "1".into());
+    let (mut build, _) = api.builds.start_one(request)?;
+    let snapshot = api.code.reader(&scope)?.snapshot("WORKTREE")?;
+    let mut inputs = crate::scip::Inputs::capture(&root, snapshot, Default::default(), "python")?;
+    inputs.built.id = build.id;
+    inputs.built.resolution.environment = "test".into();
+    let index = data.path().join("index");
+    std::fs::copy(root.join("index"), &index)?;
+    api.attach_built(scope.clone(), index, inputs).await?;
+    let states = async || -> anyhow::Result<Vec<Value>> {
+        let action = crate::operations::Action::ListIndexers;
+        let list = api.indexing(action, scope.clone(), json!({})).await?;
+        let builds = list["builds"].as_array().unwrap().iter();
+        Ok(builds.map(|b| b["state"].clone()).collect())
+    };
+    assert_eq!(states().await?, [json!(build.state)]);
+    build.state = "attached";
+    api.builds.finish(build, vec![]);
+    assert_eq!(states().await?, ["attached"]);
+    api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_detached_during_a_request_is_not_built_again() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    // Each index leaves out what is below it, which follows from it. The
+    // project with the most files goes first.
+    let (_dir, root) = repository(&[
+        (".gitignore", "wait\n"),
+        ("setup.py", ""),
+        ("a.py", add),
+        ("a/setup.py", ""),
+        ("a/a.py", add),
+        ("a/b.py", add),
+        ("a/c.py", add),
+        ("b/setup.py", ""),
+        ("b/a.py", add),
+        ("b/c/setup.py", ""),
+        ("b/c/a.py", add),
+    ]);
+    for project in [".", "a", "b", "b/c"] {
+        fake_index(&root, project, &["a.py"])?;
+    }
+    std::fs::write(root.join("b/wait"), "")?;
+    let fake = Fake::new(&root).await?;
+    let detach = async |project: Option<&str>| {
+        let only = (Some("python".into()), project.map(str::to_owned));
+        let scope = fake.scope.clone();
+        let change = fake.api.change_index(scope, "WORKTREE".into(), None, only);
+        change.await.is_ok_and(|v| v["removed"] == true)
+    };
+    fake.build(json!({})).await?;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !detach(Some("a")).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    // Neither this nor these stop the others.
+    fake.api.builds.detach("another", None, None);
+    fake.api.builds.detach(&fake.scope, Some("rust"), None);
+    std::fs::remove_file(root.join("b/wait"))?;
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["builds"]),
+        ["python .", "python b", "python b/c"],
+        "{list}"
+    );
+    // That does not outlast the request.
+    assert!(detach(None).await);
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    let all = ["python .", "python a", "python b", "python b/c"];
+    assert_eq!(names(&list["builds"]), all, "{list}");
     fake.api.shutdown().await;
     Ok(())
 }

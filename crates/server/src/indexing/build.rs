@@ -104,6 +104,9 @@ struct State {
     // Last build outcomes for the window, separate from the live attachments.
     reused: Vec<Build>,
     running: VecDeque<Job>,
+    /// Repository, language and project of what was detached since the
+    /// running request began. It does not build them again.
+    detached: Vec<(String, Option<String>, Option<String>)>,
 }
 
 type Job = (Build, Arc<Transfer>);
@@ -239,6 +242,23 @@ impl Builds {
         }
     }
 
+    pub(crate) fn detach(&self, repo: &str, language: Option<&str>, project: Option<&str>) {
+        if let Ok(mut state) = self.state.lock() {
+            let [language, project] = [language, project].map(|v| v.map(str::to_owned));
+            state.detached.push((repo.into(), language, project));
+        }
+    }
+
+    pub(super) fn detached(&self, repo: &str, (language, project): &super::Key) -> bool {
+        self.state.lock().is_ok_and(|state| {
+            state.detached.iter().any(|(r, l, p)| {
+                r == repo
+                    && l.as_ref().is_none_or(|l| l == language)
+                    && p.as_ref().is_none_or(|p| p == project)
+            })
+        })
+    }
+
     /// Wait until no build for these repositories is running, or the deadline.
     pub(crate) async fn settle(&self, repo: Option<&str>, limit: Duration) {
         let mut changed = self.changed.subscribe();
@@ -271,6 +291,9 @@ impl Builds {
     pub(super) fn start(&self, requests: &mut [Build]) -> rvw_core::Result<Vec<Job>> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         let existing = !state.running.is_empty();
+        if !existing {
+            state.detached.clear();
+        }
         let mut jobs = vec![];
         for build in requests {
             if !build.finished() && existing {

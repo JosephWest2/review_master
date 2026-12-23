@@ -243,6 +243,9 @@ impl Api {
                     language.or_else(|| value["language"].as_str()),
                     project.as_deref().or_else(|| value["project"].as_str()),
                 );
+                if file.is_none() {
+                    builds.detach(&scope, language, project.as_deref());
+                }
                 viewer.background.invalidate(&scope);
                 viewer.index_changed(&scope);
             }

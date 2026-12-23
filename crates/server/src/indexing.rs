@@ -459,7 +459,11 @@ impl crate::Api {
                             if row["state"] != "attached" {
                                 parser.push(json!({"repo":repo,"language":row["language"],"project":row["project"]}));
                             }
-                            if row["state"] != "parser" {
+                            // A build keeps running after it attaches its index,
+                            // until what follows from it is chosen.
+                            if row["state"] != "parser"
+                                && !entries.iter().any(|b| b["id"] == row["id"])
+                            {
                                 entries.push(row)
                             }
                         }
@@ -638,8 +642,9 @@ impl crate::Api {
         // Decide reuse on the tree a Rust build leaves behind.
         let mut defer = false;
         for (p, db) in found.iter().zip(&current) {
-            if settled.is_some_and(|s| db.is_some() || s.contains(&p.key()))
-                || covered(p, &found, &current, &failed)
+            if settled.is_some_and(|s| {
+                db.is_some() || s.contains(&p.key()) || self.builds.detached(scope, &p.key())
+            }) || covered(p, &found, &current, &failed)
             {
                 continue;
             }
