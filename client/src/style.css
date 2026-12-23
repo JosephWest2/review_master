@@ -443,6 +443,9 @@ header {
   --rest: transparent;
   --over: var(--hover-here);
 }
+.brand.btn:focus-visible {
+  --rest: var(--hover-here);
+}
 .arrivals {
   min-width: 1.25rem;
   padding: 0 0.3rem;
@@ -1907,6 +1910,10 @@ textarea {
   }
 }
 @container window (max-width: 41.85rem) {
+  /* Leaves the search field its room. */
+  .launcher header button {
+    padding-inline: 0.5rem;
+  }
   /* Keep the answer above Undo on narrow screens. */
   .top .hold {
     flex-direction: column;
