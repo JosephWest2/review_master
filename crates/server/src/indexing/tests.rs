@@ -1498,6 +1498,8 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         ("web/a.ts", add),
         ("web/app/package.json", "{}"),
         ("web/app/a.ts", add),
+        ("web/app/site/tsconfig.json", "{}"),
+        ("web/app/site/a.ts", add),
         ("api/go.mod", ""),
         ("api/a.go", add),
     ]);
@@ -1519,6 +1521,9 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     write("native", &["a.rs"])?;
     write("web", &["a.ts"])?;
     write("web/app", &["a.ts"])?;
+    write("web/app/site", &["a.ts"])?;
+    // Packages installed at the root serve every project.
+    fs::create_dir(root.join("node_modules"))?;
     write("api", &["a.go"])?;
     let data = tempfile::tempdir()?;
     let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
@@ -1534,7 +1539,8 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         fs::create_dir_all(&dir)?;
         let program = dir.join(r.program);
         let script = format!(
-            "#!/bin/sh\nset -e\ntest ! -f fail\nif test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
+            "#!/bin/sh\nset -e\ntest ! -f fail\nfor last; do :; done\n\
+             if test -d site; then /bin/grep -q /web/app/site \"$last\"; fi\nif test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
              echo '{{}}' > \"${{RVW_CONFIGS-/dev/null}}\"\n/bin/cp index \"${arg}\"\n"
         );
         executable(&program, &script)?;
@@ -1569,6 +1575,10 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
             .await
             .unwrap()
     };
+    let open = api.explore(json!({"path":root})).await?;
+    let rows = open["navigation"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.iter().filter(|r| r["guidance"].is_string()).count(), 1);
     let started = build(json!({})).await?;
     assert_eq!(
         names(&started["builds"]),
@@ -1582,7 +1592,8 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     );
     assert_eq!(started["left_out"], json!([]));
     let list = settled().await;
-    // web failed, so the project it would have covered got its own index.
+    // web failed, so web/app got an index of its own. Its default options
+    // leave web/app/site out, which is one more than the default limit.
     assert_eq!(
         names(&list["builds"]),
         [
@@ -1596,21 +1607,27 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         ],
         "{list}"
     );
-    assert_eq!(names(&list["parser"]), ["typescript web"]);
+    assert_eq!(
+        names(&list["parser"]),
+        ["typescript web", "typescript web/app/site"]
+    );
+    assert!(!list.to_string().contains("No node_modules"), "{list}");
 
     // A named project is built where another index already holds it.
     let named = build(json!({"project":"./lib/"})).await?;
     assert_eq!(names(&named["builds"]), ["python lib"]);
     assert!(names(&settled().await["builds"]).contains(&"python lib".into()));
-    let detach = (Some("python"), Some("lib".to_owned()));
-    api.change_index(scope.clone(), "WORKTREE".into(), None, detach)
+    let only = (Some("python"), Some("lib".to_owned()));
+    api.change_index(scope.clone(), "WORKTREE".into(), None, only)
         .await?;
     let list = settled().await;
     assert!(names(&list["builds"]).contains(&"python .".into()));
     assert!(!names(&list["builds"]).contains(&"python lib".into()));
     for project in ["..", "web/../lib", "a.py", "missing"] {
         assert!(
-            build(json!({"project":project})).await.is_err(),
+            build(json!({"language":"python","project":project}))
+                .await
+                .is_err(),
             "{project}"
         );
     }
@@ -1635,7 +1652,53 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     assert_eq!(names(&second["builds"]).len(), 6);
     // The limit also holds for what a finished index left out.
     let list = settled().await;
-    assert_eq!(names(&list["parser"]), ["typescript web/app"], "{list}");
+    assert_eq!(
+        names(&list["parser"]),
+        ["typescript web/app", "typescript web/app/site"],
+        "{list}"
+    );
+    // Detaching one project leaves the others and what is said about them.
+    api.change_index(
+        scope.clone(),
+        "WORKTREE".into(),
+        None,
+        (None, Some(".".into())),
+    )
+    .await?;
+    let reused = api.builds.reused(&scope)?;
+    assert_eq!(reused, ["agent", "native"].map(|p| ("rust", p.to_owned())),);
+    assert!(crate::scip::repositories(data.path()).contains(&scope));
     api.shutdown().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn a_directory_replaced_by_a_link_is_not_built() {
+    let run = Run::new("printf index > \"$1\"", &[]);
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), run.data.path().join("web")).unwrap();
+    let start = Build::new("repo".into(), run.recipe, "1".into());
+    let (build, cancel) = run.builds.start_one(start).ok().unwrap();
+    let mut plan = run.plan(GIB, MINUTE);
+    plan.project = "web".into();
+    let attach = async |_, _| Ok(Value::Null);
+    let done = run
+        .builds
+        .attempt(build.id, &cancel.unwrap(), plan, attach)
+        .await
+        .unwrap();
+    let error = done.error.unwrap_or_default();
+    assert!(error.contains("no longer a directory"), "{error}");
+}
+
+#[test]
+fn cancelling_an_attached_build_still_ends_what_would_follow() {
+    let builds = Builds::default();
+    let new = || Build::new("repo".into(), &RECIPES[0], "1".into());
+    let jobs = builds.start(&mut [new()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    jobs[0].1.attach(file, &dir.path().join("index")).unwrap();
+    builds.cancel("repo").unwrap();
+    assert!(builds.finish(jobs[0].0.clone(), vec![new()]).is_empty());
 }

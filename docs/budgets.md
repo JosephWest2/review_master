@@ -40,6 +40,10 @@ milliseconds unless a row says otherwise.
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60
   warm requests. MCP `list_indexers` took 12.82 / 36.05 / 44.42 ms over 30 calls.
   Idle RSS after 75 seconds was 32.06 MB.
+- With 12 indexes attached, eight of them for projects below the root (2026-12-23), resolving
+  5,000 indexed links took 6.06 / 7.00 / 7.96 ms, against 5.75 / 5.99 / 7.00 with one index
+  before. Opening apache/superset (12,821 files) with nine attached took 156 / 187 / 202 ms,
+  against 158 / 195 / 213 with none before.
 - The two-index fixture had three TypeScript files and one Python file. Under the same
   limits, with another heavy job running, each ready jump made one request. The three
   runs measured 35.10 / 82.20 / 84.40, 21.60 / 75.50 / 84.60 and 24.20 / 51.50 / 107.00 ms

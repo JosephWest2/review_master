@@ -711,7 +711,6 @@ impl crate::Api {
         let api = self.clone();
         tokio::spawn(async move {
             let settings = &request.settings;
-            let mut tried = HashSet::new();
             let mut settled = HashSet::new();
             while let Some((b, cancel)) = jobs.pop_front() {
                 let recipe = recipe(b.language).unwrap();
@@ -735,7 +734,7 @@ impl crate::Api {
                 let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
                     return;
                 };
-                if done.state == "failed" || !tried.insert(b.key()) {
+                if done.state == "failed" {
                     settled.insert(b.key());
                 }
                 // An enclosing project may have failed or left projects out,

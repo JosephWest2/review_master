@@ -1991,9 +1991,11 @@ async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> R
 
 #[tokio::test]
 async fn the_index_built_closest_around_a_file_answers_for_it() -> Result<()> {
+    let source = "find()\nmake()\nimport { build as make } from \"./b\";\n";
     let f = Fixture::new(&[
         ("main.ts", "export function find() {}\nfind()\n"),
-        ("web/a.ts", "find()\n"),
+        ("web/a.ts", source),
+        ("web/b.ts", "export function build() {}\n"),
         ("web-old/b.ts", "find()\n"),
     ]);
     let key = "test npm example 1.0 find().";
@@ -2015,7 +2017,13 @@ async fn the_index_built_closest_around_a_file_answers_for_it() -> Result<()> {
         .capture(&root, &root, "typescript", &[])?;
     inputs.built.project = "web".into();
     // Paths start at the project. One leaves the repository.
-    let docs = [used("a.ts"), main("../main.ts"), used("../../a.ts")];
+    let mut a = used("a.ts");
+    a.text = source.into();
+    let build = "scip-typescript npm web 1 `b.ts`/build().";
+    let made = "scip-typescript npm web 1 `a.ts`/make.";
+    a.occurrences.push(record(build, false, &[1, 0, 4]));
+    a.occurrences.push(record(made, true, &[2, 18, 22]));
+    let docs = [a, main("../main.ts"), used("../../a.ts")];
     let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
     let scope = root.to_str().unwrap();
     let report = nav.api.attach_built(scope.into(), file, inputs).await?;
@@ -2047,6 +2055,16 @@ async fn the_index_built_closest_around_a_file_answers_for_it() -> Result<()> {
         paths.sort_unstable();
         assert_eq!(paths, ["main.ts", "main.ts", "web-old/b.ts", "web/a.ts"]);
     }
+    // A symbol names its file from the project too.
+    let page = nav.refreshed("head").await?;
+    let call = &link(&page, 2, 1)["answer"];
+    assert_eq!(call["target"]["path"], "web/b.ts", "{call}");
+    // A lock file above a TypeScript project says what it resolves to.
+    let mut resolution = crate::indexing::Resolution::default();
+    resolution.capture(&root, &root.join("web"), "typescript", &[])?;
+    assert!(resolution.changed(&mut Default::default()).is_none());
+    fs::write(root.join("yarn.lock"), "")?;
+    assert!(resolution.changed(&mut Default::default()).is_some());
     nav.api.shutdown().await;
     Ok(())
 }
