@@ -84,8 +84,12 @@ export function Divider(props: {
     if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
     if (commit && next !== undefined) save(next, original);
     pane.show();
-    requestAnimationFrame(() => {
-      if (!drag) delete handle.dataset.dragging;
+    // ResizeObserver sees the final width after the next frame callbacks.
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        delete handle.dataset.dragging;
+      });
     });
   }
   function cancelOnEscape(e: KeyboardEvent) {
@@ -166,6 +170,8 @@ export function Divider(props: {
       onPointerDown={(e) => {
         if (e.button !== 0 || drag) return;
         handle.setPointerCapture(e.pointerId);
+        cancelAnimationFrame(frame);
+        frame = 0;
         handle.dataset.dragging = "";
         window.addEventListener("keydown", cancelOnEscape, true);
         drag = {
@@ -198,6 +204,7 @@ export function Divider(props: {
         if (index < 0) return;
         e.preventDefault();
         e.stopPropagation();
+        if (drag) return;
         const bounds = measure();
         const next = move(
           bounds,

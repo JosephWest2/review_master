@@ -59,6 +59,8 @@ export async function resizePanes(page, review) {
         document.querySelector(target).getBoundingClientRect()[axis] > start + 30,
       [selector, axis, initial],
     );
+    // A key during capture must not commit the preview before Escape.
+    await edge.press(across ? "ArrowRight" : "ArrowDown");
     await page.keyboard.press("Escape");
     await page.mouse.up();
     assert.equal(await measure(), initial, name);
