@@ -562,14 +562,6 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             In("Appearance", "Ligatures and arrows"),
         ),
         (
-            "notify.non_blocking",
-            true,
-            "Notify me about non-blocking reviews.",
-            BOTH,
-            false,
-            Named("Notify about non-blocking reviews"),
-        ),
-        (
             "review.require_blocking",
             false,
             "Require a blocking review for every submission.",
@@ -596,6 +588,107 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "",
             scope,
             repo,
+            false,
+        );
+    }
+    // What a window does until someone chooses otherwise in it. The client's
+    // behaviour.ts reads all but the ones that can differ by repository.
+    let switch = || json!([true, false]);
+    let range = |low: u32, high: u32| json!({"minimum":low,"maximum":high});
+    const OPENING: &str = "Reading / Opening a review";
+    const POINTING: &str = "Reading / Names and lists";
+    const NOTICES: &str = "Review / Notices";
+    #[rustfmt::skip]
+    let behaviour = [
+        ("viewer.side_panel", OPENING, "Show the side panel", json!(true), switch(),
+            "Applies until you open or close the panel in a window. A narrow window always starts without it.",
+            "sidebar left files reading list"),
+        ("viewer.reading_list", OPENING, "Unfold the reading list", json!(true), switch(),
+            "Applies until you fold or unfold the list in a window.", "collapse expand items"),
+        ("viewer.hide_read", OPENING, "Hide read items", json!(false), switch(),
+            "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
+            "checked done unread filter"),
+        ("viewer.expand_notes", OPENING, "Unfold notes", json!(true), switch(),
+            "Show the whole note above the code. Applies to the next item or file you open.", "collapse agent note"),
+        ("viewer.open_summary", OPENING, "Open the summary", json!(false), switch(),
+            "Applies to the next review you open.", "description agent overview"),
+        ("review.after_check", OPENING, "After checking off", json!("next_with_x"),
+            json!(["next_with_x", "always_next", "stay"]),
+            "Whether to go to the next unread item. Choose next_with_x to go on with the x key and its button only, or always_next to go on from the box of the open item too, once all its ranges are checked.",
+            "advance tick read done"),
+        ("review.after_answer", OPENING, "After an answer", json!("launcher"),
+            json!(["launcher", "next_review", "stay"]),
+            "Where to go once an answer is delivered. Choose next_review for the newest waiting review, blocking ones first, or the launcher if none waits.",
+            "respond response queue"),
+        ("viewer.hover_cards", POINTING, "Cards under the pointer", json!(true), switch(),
+            "Show the signature and documentation when the pointer rests on a name. Names can be followed either way.",
+            "hover tooltip popup docs"),
+        ("viewer.peek_lines", POINTING, "Lines in Peek", json!(18), range(3, 200),
+            "Lines to load from the definition. The panel scrolls when they do not fit.", "definition preview excerpt"),
+        ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
+            "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
+        ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),
+            "Milliseconds between looks for changes in the working tree on screen.", "poll reload interval live"),
+        ("explorer.open", "Explorer", "Unfold the files", json!(true), switch(),
+            "Applies until you fold or unfold them in a window.", "tree collapse expand"),
+        ("explorer.changed_only", "Explorer", "Changed files only", json!(false), switch(),
+            "List only changed files in a comparison. Applies until you change that filter in a window.", "tree filter diff"),
+        ("explorer.join_folders", "Explorer", "Join single folders", json!(true), switch(),
+            "Show a folder that holds nothing but another folder on one row with it.", "tree compact flatten nested"),
+        ("search.match_case", "Search", "Match case", json!(false), switch(),
+            "Applies until you use the button, or search for a name with f, in a window.", "find sensitive capital"),
+        ("search.whole_word", "Search", "Whole word", json!(false), switch(),
+            "Applies until you use the button, or search for a name with f, in a window.", "find"),
+        ("search.regex", "Search", "Regular expression", json!(false), switch(),
+            "Applies until you use the button, or search for a name with f, in a window.", "find pattern"),
+        ("search.changed_only", "Search", "Changed files only", json!(false), switch(),
+            "Search only changed files when searching all files of a comparison. Applies until you change it in a window.",
+            "find diff filter"),
+        ("launcher.sort", "Launcher", "Order", json!("newest"), json!(["newest", "oldest", "title"]),
+            "Order of reviews. Applies each time the launcher opens.", "sort queue"),
+        ("launcher.mode", "Launcher", "Reviews shown", json!("any"), json!(["any", "blocking", "non_blocking"]),
+            "Applies each time the launcher opens.", "filter queue"),
+        ("launcher.flagged_only", "Launcher", "Flagged reviews only", json!(false), switch(),
+            "Applies each time the launcher opens.", "filter queue"),
+        ("launcher.show_resolved", "Launcher", "Unfold resolved reviews", json!(false), switch(),
+            "Applies each time the launcher opens.", "history answered closed queue"),
+        ("notify.brief_ms", NOTICES, "Short messages", json!(3000), range(500, 60_000),
+            "How long a message such as Copied stays, in milliseconds.", "toast duration notice"),
+        ("notify.blocking", NOTICES, "Blocking reviews", json!(true), switch(),
+            "Show a notice when a blocking review or a new revision of one arrives.", "alert waiting agent"),
+        ("notify.non_blocking", NOTICES, "Non-blocking reviews", json!(false), switch(),
+            "Show a notice when a non-blocking review or a new revision of one arrives.", "alert"),
+        ("notify.desktop_alerts", NOTICES, "Desktop alerts", json!(true), switch(),
+            "Show these reviews as desktop notifications too, in a browser where you allow them for this page. The desktop window has none.",
+            "alert system notification"),
+        ("viewer.markdown", OPENING, "Markdown files", json!("automatic"),
+            json!(["automatic", "rendered", "source"]),
+            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines always open the source.",
+            "document preview md"),
+    ];
+    for (key, place, label, default, accepted, description, aliases) in behaviour {
+        let kind = match default {
+            Value::Bool(_) => SWITCH,
+            Value::Number(_) => NUMBER,
+            _ => TEXT,
+        };
+        // A repository may say how its own files open, as for the layout.
+        let repository = key == "viewer.markdown";
+        let scope = if repository || matches!(place, NOTICES) && key != "notify.brief_ms" {
+            BOTH
+        } else {
+            "global"
+        };
+        add(
+            key,
+            In(place, label),
+            kind,
+            default,
+            accepted,
+            description,
+            aliases,
+            scope,
+            repository,
             false,
         );
     }

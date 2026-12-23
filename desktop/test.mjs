@@ -18,6 +18,7 @@ import {
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
+import { behaviourSettings } from "./behaviour.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import {
   browserComments,
@@ -1441,6 +1442,8 @@ async function installed(t, phase) {
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");
   await diagrams(tab, root, submission);
+  phase("browser behaviour settings");
+  await behaviourSettings(tab, root, env, rvw);
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

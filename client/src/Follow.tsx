@@ -8,6 +8,7 @@ import {
   Show,
 } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
+import { behaviour } from "./behaviour";
 import { type Command, closeKeys } from "./commands";
 import {
   type Lists,
@@ -126,7 +127,11 @@ export function followCode(
   let task: AbortController | undefined;
 
   const [delay, setDelay] = createSignal<number>();
-  createEffect(() => viewer()?.signatureDelay(delay()));
+  createEffect(() =>
+    viewer()?.signatureDelay(
+      behaviour("viewer.hover_cards") ? delay() : undefined,
+    ),
+  );
   let generation = 0;
   let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
@@ -209,7 +214,12 @@ export function followCode(
   ) {
     const page = await request<Page>(
       "file_rows",
-      { ...at, ...found.target, layout: "unified", limit: 18 },
+      {
+        ...at,
+        ...found.target,
+        layout: "unified",
+        limit: behaviour("viewer.peek_lines"),
+      },
       signal,
     );
     const links = viewer()?.rows.links;

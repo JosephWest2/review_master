@@ -1,0 +1,398 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { saved } from "./installation.mjs";
+import { point } from "./navigation.mjs";
+
+// How a window opens by default, and with every one of these settings changed.
+const usual = {
+  "viewer.side_panel": true,
+  "viewer.reading_list": true,
+  "viewer.hide_read": false,
+  "explorer.open": true,
+  "explorer.changed_only": false,
+  "explorer.join_folders": true,
+  "search.match_case": false,
+  "search.whole_word": false,
+  "search.regex": false,
+  "search.changed_only": false,
+};
+const other = Object.fromEntries(Object.entries(usual).map(([key, value]) => [key, !value]));
+
+// Read each of them from what the window shows. Hidden parts keep their state.
+function opening() {
+  const pressed = (name) =>
+    document.querySelector(`[aria-label="${name}"]`)?.getAttribute("aria-pressed") === "true";
+  const open = (part) => !document.querySelector(part)?.hidden;
+  const paths = [...document.querySelectorAll(".file")].map((row) => row.dataset.path);
+  return {
+    "viewer.side_panel": open(".workspace > aside"),
+    "viewer.reading_list": open(".items"),
+    "viewer.hide_read": !document.querySelector('[data-item="read"]'),
+    "explorer.open": open(".tree"),
+    "explorer.changed_only": !paths.includes("keep.md"),
+    "explorer.join_folders": !paths.includes("main"),
+    "search.match_case": pressed("Match case"),
+    "search.whole_word": pressed("Whole word"),
+    "search.regex": pressed("Regular expression"),
+    "search.changed_only": !!document.querySelector(".findBar input:checked"),
+  };
+}
+
+export async function behaviourSettings(page, root, env, rvw) {
+  const repo = join(root, "choices");
+  mkdirSync(join(repo, "main/java"), { recursive: true });
+  const run = (binary, args, input) =>
+    execFileSync(binary, args, {
+      cwd: repo,
+      env: { ...env, RVW_SESSION: "settings-test" },
+      encoding: "utf8",
+      input,
+      timeout: 15000,
+    });
+  const agent = (name, input) =>
+    JSON.parse(run(rvw, [name, "--input", "-", "--json"], JSON.stringify(input)));
+  const keys = { global: new Set(), repo: new Set() };
+  const config = (changes, layer) => {
+    const where = layer === "repo" ? ["--repo", "."] : [];
+    run(rvw, ["config", "set", ...where, "--changes", JSON.stringify(changes)]);
+  };
+  const set = (values, layer = "global") => {
+    for (const key of Object.keys(values)) keys[layer].add(key);
+    config(
+      Object.entries(values).map(([key, value]) => ({ key, value })),
+      layer,
+    );
+  };
+  const commit = () => {
+    const identity = ["-c", "user.name=Example", "-c", "user.email=example@example.invalid"];
+    run("git", ["add", "."]);
+    run("git", [...identity, "commit", "-qm", "Choices"]);
+    return run("git", ["rev-parse", "HEAD"]).trim();
+  };
+  const put = (name, text) => writeFileSync(join(repo, name), text);
+  run("git", ["init", "-q", "-b", "main"]);
+  put("keep.md", "# Keep\n\nPears\n");
+  put("guide.md", "# Guide\n\nPears\n");
+  put("main/java/one.js", "let one;\n");
+  const body = Array.from({ length: 30 }, (_, i) => `  // Step ${i + 1}\n`).join("");
+  const code = `count();\n\n// Counts the pears.\nfunction count() {\n${body}}\n`;
+  put("code.js", code);
+  const base = commit();
+  put("guide.md", "# Guide\n\nApples\n");
+  put("main/java/one.js", "let two;\n");
+  put("code.js", `${code}count();\n`);
+  const head = commit();
+  const submit = (title, input = {}) =>
+    agent("submit", { repo, base, head, title, mode: "blocking", ...input });
+
+  // Change settings and wait until the open window has read them.
+  const live = async (values) => {
+    const read = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") &&
+        r.request().postDataJSON().keys?.includes("notify.brief_ms"),
+    );
+    set(values);
+    await (await read).finished();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  };
+
+  const find = (selector) => page.locator(selector);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const press = (key) => page.keyboard.press(key);
+  const current = (id) => find(`.item.current[data-item="${id}"]`).waitFor();
+  async function shows(read, expected) {
+    const until = Date.now() + 5000;
+    for (let state = await page.evaluate(read); ; state = await page.evaluate(read)) {
+      try {
+        return assert.deepEqual(state, expected);
+      } catch (error) {
+        if (Date.now() > until) throw error;
+      }
+      await page.waitForTimeout(20);
+    }
+  }
+
+  const two = [
+    [1, 1],
+    [20, 21],
+  ];
+  const items = [
+    { id: "read", path: "main/java/one.js" },
+    {
+      id: "ranges",
+      path: "code.js",
+      lines: two,
+      note: "Count.\n\n- Pears\n- Apples",
+    },
+    { id: "guide", path: "guide.md" },
+    { id: "keep", path: "keep.md" },
+    { id: "again", path: "code.js", lines: two },
+    { id: "last", path: "code.js", lines: [[2, 3]] },
+  ];
+  const first = submit("Choice B", { items });
+  const { review_id } = first;
+  const savedChecks = (count) =>
+    saved(() => agent("status", { review_id }).review.items.read, count);
+  const box = (id) => find(`[data-item="${id}"]`).getByRole("checkbox");
+  const range = (n) => find(".items .rangeRow").getByRole("checkbox").nth(n);
+  const size = page.viewportSize();
+  // Leave time for a move that should not happen, after the list is read again.
+  const ticked = async (act) => {
+    const read = page.waitForResponse("**/owner/get_review");
+    await act();
+    await read;
+    await page.waitForTimeout(200);
+  };
+  await page.setViewportSize({ width: 1024, height: 677 });
+
+  try {
+    // An open window follows each change until its reader chooses.
+    await page.goto(first.items[1].url);
+    await find(".note.expanded").waitFor();
+    await box("read").click();
+    await savedChecks(1);
+    await button("Search").click();
+    await shows(opening, usual);
+    await live(other);
+    await shows(opening, other);
+    await button("Toggle left panel").click();
+    await button("Show read items").click();
+    await button("Match case").click();
+    await button("Whole word").click();
+    await button("Regular expression").click();
+    await find(".findBar").getByLabel("Changed files").click();
+    await find(".reading .heading").click();
+    await find(".files .heading").click();
+    await find(".files .filter").click();
+    await find(".filters").getByLabel("Changed only").click();
+    const chosen = { ...usual, "explorer.join_folders": false };
+    await shows(opening, chosen);
+    await live({ "viewer.side_panel": true, "search.regex": false });
+    await live({ "viewer.side_panel": false, "search.regex": true });
+    await shows(opening, chosen);
+    await page.reload();
+    await button("Search").click();
+    await shows(opening, other);
+    await live(usual);
+    await button("Close search").click();
+    await shows(opening, usual);
+
+    // Checking off with x, with the box and with the last range.
+    await press("x");
+    await current("guide");
+    await live({ "review.after_check": "stay" });
+    await button("x Check off").waitFor();
+    await ticked(() => press("x"));
+    await savedChecks(3);
+    await press("j");
+    await current("keep");
+    await live({ "review.after_check": "always_next" });
+    await button("x Check off and next").waitFor();
+    await box("keep").click();
+    await current("again");
+    await box("guide").click();
+    await savedChecks(3);
+    await ticked(() => box("guide").click());
+    await savedChecks(4);
+    await current("again");
+    await ticked(() => range(2).click());
+    await find(".items .fold").nth(1).getByText("1/2").waitFor();
+    await current("again");
+    await range(3).click();
+    await current("last");
+    await live({ "review.after_check": "next_with_x" });
+
+    // Names, Peek and the lists a reader can return to.
+    await find('[data-item="last"] .itemLink').click();
+    await find(".code:focus").waitFor();
+    await point(page, "count();", "count");
+    await find(".signature").waitFor();
+    await press("v");
+    await find(".peek .excerpt [data-line]").nth(17).waitFor();
+    assert.equal(await find(".peek .excerpt [data-line]").count(), 18);
+    await press("Escape");
+    await live({
+      "viewer.hover_cards": false,
+      "viewer.peek_lines": 5,
+      "viewer.earlier_lists": 1,
+    });
+    await find(".signature").waitFor({ state: "detached" });
+    await page.mouse.move(0, 0);
+    await point(page, "count();", "count");
+    // A card would have come by now.
+    await page.waitForTimeout(400);
+    assert.equal(await find(".signature").count(), 0);
+    await press("v");
+    await find(".peek .excerpt [data-line]").nth(4).waitFor();
+    assert.equal(await find(".peek .excerpt [data-line]").count(), 5);
+    await press("Escape");
+    await button("Search").click();
+    for (const text of ["Pears", "Apples", "Keep"]) {
+      await find('.findBar input:not([type="checkbox"])').first().fill(text);
+      await find(".locations").getByText(`Search · ${text}`).waitFor();
+      await find(".locations .results button").first().waitFor();
+    }
+    assert.equal(await page.getByLabel("Earlier lists").locator("option").count(), 2);
+    await button("Close search").click();
+
+    // Timers and alerts. Nothing here may reach the real desktop.
+    await page.evaluate(() => {
+      window.timers = [];
+      window.alerts = [];
+      for (const name of ["setTimeout", "setInterval"]) {
+        const start = window[name];
+        window[name] = (run, ms, ...rest) => {
+          window.timers.push(ms);
+          return start(run, ms, ...rest);
+        };
+      }
+      Object.defineProperty(navigator, "clipboard", {
+        value: { async write() {} },
+      });
+      window.Notification = class {
+        static permission = "granted";
+        constructor(title) {
+          window.alerts.push(title);
+        }
+      };
+    });
+    await live({ "notify.brief_ms": 1234, "viewer.refresh_ms": 1500 });
+    await find(".path").click();
+    await page.waitForFunction(() => window.timers.includes(1234));
+    const notices = () => {
+      const titles = [...document.querySelectorAll(".messages > div")]
+        .map((notice) => notice.textContent.match(/\w+ review · Notice \d/)?.[0])
+        .filter(Boolean);
+      return [titles.toSorted(), window.alerts.toSorted()];
+    };
+    const told = ["Blocking review · Notice 2"];
+    const announced = [];
+    const announce = (title, mode) => announced.push(submit(title, { mode }).review_id);
+    announce("Notice 1", "non_blocking");
+    announce("Notice 2", "blocking");
+    await shows(notices, [told, told]);
+    set({ "notify.blocking": false, "notify.non_blocking": true });
+    announce("Notice 3", "blocking");
+    announce("Notice 4", "non_blocking");
+    told.push("New review · Notice 4");
+    await shows(notices, [told, told]);
+    // The review's repository can differ.
+    set({ "notify.blocking": true, "notify.desktop_alerts": false }, "repo");
+    announce("Notice 5", "blocking");
+    await shows(notices, [
+      ["Blocking review · Notice 2", "Blocking review · Notice 5", told[1]],
+      told,
+    ]);
+    // Only a working tree is looked at again.
+    assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
+    await press("Shift+l");
+    await find(".repos strong").getByText("choices", { exact: true }).click();
+    await button("Explore choices").click();
+    await page.waitForFunction(() => window.timers.includes(1500));
+    for (const id of announced) agent("withdraw", { review_id: id });
+
+    // Files, notes and the summary as the next review opens.
+    set({
+      "viewer.expand_notes": false,
+      "viewer.open_summary": true,
+      "viewer.markdown": "source",
+    });
+    const plain = submit("Choice C", { mode: "non_blocking", base: null, items: [items[3]] });
+    await page.goto(plain.items[0].url);
+    await find(".code .row").first().waitFor();
+    assert.equal(await find(".document").count(), 0);
+    set({ "viewer.markdown": "rendered" }, "repo");
+    await page.goto(first.items[2].url);
+    await find(".document h1").waitFor();
+    await find(".summary").waitFor();
+    await press("Escape");
+    await press("k");
+    await button("Expand").waitFor();
+
+    // The launcher, then where an answer leads.
+    const launcher = () => {
+      const value = (name) => document.querySelector(`[aria-label="${name}"]`)?.value;
+      return [
+        value("Sort reviews"),
+        value("Blocking filter"),
+        document.querySelector(".queue > .flex [aria-pressed]")?.getAttribute("aria-pressed"),
+        document.querySelector(".resolved")?.getAttribute("aria-expanded"),
+        [...document.querySelectorAll(".entry > button:first-child > .cut")]
+          .map((title) => title.textContent.match(/Choice \w/)?.[0])
+          .filter(Boolean),
+      ];
+    };
+    const waiting = submit("Choice A", {
+      items: [items[2], { path: "guide.md", base_lines: [[3, 3]] }],
+    });
+    await press("Shift+l");
+    const queue = ["Choice A", "Choice B", "Choice C"];
+    await shows(launcher, [
+      "newest",
+      "any",
+      "false",
+      "false",
+      ["Choice A", "Choice C", "Choice B"],
+    ]);
+    await live({ "launcher.sort": "title", "launcher.show_resolved": true });
+    await shows(launcher, ["title", "any", "false", "true", queue]);
+    await live({ "launcher.sort": "oldest", "launcher.mode": "blocking" });
+    await shows(launcher, ["oldest", "blocking", "false", "true", ["Choice B", "Choice A"]]);
+    await page.getByLabel("Blocking filter").selectOption("non_blocking");
+    await live({ "launcher.flagged_only": true });
+    await shows(launcher, ["oldest", "non_blocking", "true", "true", []]);
+    await press("Escape");
+    await press("Shift+l");
+    await shows(launcher, ["oldest", "blocking", "true", "true", []]);
+    await press("Escape");
+
+    await live({ "review.undo_ms": 0, "review.after_answer": "next_review" });
+    const answer = async () => {
+      await press("r");
+      await press("1");
+      await button("Record response").click();
+    };
+    await answer();
+    await page.waitForURL((url) => url.href.startsWith(waiting.url));
+    await live({ "review.after_answer": "stay" });
+    await find(".summary").waitFor();
+    await press("Escape");
+    // Old lines are only in the source.
+    await find(".document h1").waitFor();
+    await press("j");
+    await find(".code .base.range").waitFor();
+    // Going back and forward returns to the code, without the summary.
+    await page.goBack();
+    await current("guide");
+    await page.goBack();
+    const title = (text) => find(".toolbar h1").getByText(text).waitFor();
+    await title("Choice B");
+    assert.equal(await find(".summary").count(), 0);
+    await page.goForward();
+    await title("Choice A");
+    // Another revision of the same review keeps the way its files open.
+    agent("revise", { review_id: waiting.review_id, base, head, notes: "Again" });
+    const newer = find(".top .link").filter({ hasText: "newer revision 2" });
+    await newer.click();
+    await newer.waitFor({ state: "hidden" });
+    await press("k");
+    await find(".document h1").waitFor();
+    assert.equal(await find(".summary").count(), 0);
+    await answer();
+    await find(".top .response").waitFor();
+    assert.equal(await find(".launcher").count(), 0);
+    agent("withdraw", { review_id: plain.review_id });
+  } finally {
+    await page.setViewportSize(size);
+    // A key without a value goes back to its default.
+    for (const [layer, all] of Object.entries(keys))
+      if (all.size)
+        config(
+          [...all].map((key) => ({ key })),
+          layer,
+        );
+  }
+}

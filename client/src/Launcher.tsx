@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import { Flag, Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
+import { starting } from "./behaviour";
 import { Count } from "./Count";
 import { Icon } from "./Icon";
 import { CloseKeys } from "./Overlay";
@@ -17,15 +18,15 @@ export function Launcher(props: {
   setFlag: (id: string, flagged: boolean) => void;
 }) {
   const [search, setSearch] = createSignal("");
-  const [sort, setSort] = createSignal("Newest");
+  const [sort, setSort] = starting("launcher.sort");
   const [repo, setRepo] = createSignal("");
-  const [mode, setMode] = createSignal("");
-  const [flaggedOnly, setFlaggedOnly] = createSignal(false);
+  const [mode, setMode] = starting("launcher.mode");
+  const [flaggedOnly, setFlaggedOnly] = starting("launcher.flagged_only");
   // Keep a second click on the same review until the filter changes.
   const cleared = createMemo(
     on([flaggedOnly, search, mode, repo], () => new Set<string>()),
   );
-  const [resolved, setResolved] = createSignal(false);
+  const [resolved, setResolved] = starting("launcher.show_resolved");
   const matches = (s: string) =>
     s.toLowerCase().includes(search().toLowerCase().trim());
   function entries(items: Entry[]) {
@@ -33,7 +34,7 @@ export function Launcher(props: {
       ({ review: r, flagged }) =>
         (!flaggedOnly() || flagged || cleared().has(r.id)) &&
         (!repo() || r.scope === repo()) &&
-        (!mode() || r.mode === mode()) &&
+        (mode() === "any" || r.mode === mode()) &&
         matches(
           [
             r.title,
@@ -48,9 +49,9 @@ export function Launcher(props: {
     const time = (entry: Entry) =>
       entry.held?.response.answered_at ?? entry.review.updated;
     return selected.sort((a, b) =>
-      sort() === "Title"
+      sort() === "title"
         ? a.review.title.localeCompare(b.review.title)
-        : (time(b) - time(a)) * (sort() === "Newest" ? 1 : -1),
+        : (time(b) - time(a)) * (sort() === "newest" ? 1 : -1),
     );
   }
   const pending = createMemo(() => entries(props.inbox.queue));
@@ -180,9 +181,12 @@ export function Launcher(props: {
             <small>{pending().length} open</small>
             <select
               aria-label="Blocking filter"
-              onChange={(e) => setMode(e.currentTarget.value)}
+              value={mode()}
+              onChange={(e) =>
+                setMode(e.currentTarget.value as ReturnType<typeof mode>)
+              }
             >
-              <option value="">Any mode</option>
+              <option value="any">Any mode</option>
               <option value="blocking">Blocking</option>
               <option value="non_blocking">Non-blocking</option>
             </select>
@@ -201,11 +205,14 @@ export function Launcher(props: {
             </Show>
             <select
               aria-label="Sort reviews"
-              onChange={(e) => setSort(e.currentTarget.value)}
+              value={sort()}
+              onChange={(e) =>
+                setSort(e.currentTarget.value as ReturnType<typeof sort>)
+              }
             >
-              <option>Newest</option>
-              <option>Oldest</option>
-              <option>Title</option>
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="title">Title</option>
             </select>
           </div>
           {reviews(pending)}
