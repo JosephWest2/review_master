@@ -4432,7 +4432,14 @@ export async function pinnedLists(page, review, window) {
       );
       assert.deepEqual(clear, [true, true, true]);
     }
+    const narrow = await panels.evaluateAll((els) => els.map((el) => el.offsetWidth));
     await resize(1440, 900);
+    // The lists use the width that the pane gets back.
+    const wide = await panels.evaluateAll((els) => els.map((el) => el.offsetWidth));
+    assert.ok(
+      wide.every((width, i) => width > narrow[i] + 100),
+      JSON.stringify({ narrow, wide }),
+    );
     await panels.first().locator(".results button").first().hover();
     await press("f");
     const field = page.getByLabel("Search in the file", { exact: true });
@@ -4621,7 +4628,7 @@ export async function pinnedLists(page, review, window) {
     await pinSettings(page, 3, 8);
     await press("Escape");
     await scrollTo(offset);
-    await pin(...names[2]);
+    await pin(...names[0]);
     const row = panels.locator(".candidateRow").first();
     const pathName = await row.locator(".candidatePath bdi").textContent();
     await rowKeys(

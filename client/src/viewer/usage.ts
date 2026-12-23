@@ -252,8 +252,8 @@ export function placeNavigation(
   // The list's place in the scrolled content, from the top of its line.
   let fixed: number | undefined;
   // How far its pane was scrolled sideways then, the list's left edge, where
-  // the pane's line numbers end, and where the pane starts.
-  let panned = { from: 0, left: 0, gutter: 0, pane: 0 };
+  // the pane's line numbers end, where the pane starts and how wide it was.
+  let panned = { from: 0, left: 0, gutter: 0, pane: 0, wide: 0 };
   // The file and layout the list was placed in.
   let form = "";
   const shape = () => {
@@ -325,6 +325,7 @@ export function placeNavigation(
       left: box.left,
       gutter: numbers?.getBoundingClientRect().left ?? 0,
       pane: parent.offsetLeft,
+      wide: pane.right - pane.left,
     };
     seen = new IntersectionObserver(
       (at) => reach(!!at.at(-1)?.isIntersecting),
@@ -407,15 +408,18 @@ export function placeNavigation(
     style.top = `${under ? low() : Math.max(6, ink.top - 4 - panel.offsetHeight)}px`;
   }
 
-  // Whether the list is still whole and right by its name.
+  // Whether the list is still whole and right by its name. A wider pane can
+  // give it more width.
   function fits(name: DOMRect) {
     if (fixed === undefined || !spot) return false;
     const box = panel.getBoundingClientRect();
+    const pane = paneOf(host, side);
     return (
       panel.parentElement?.offsetLeft === panned.pane &&
+      pane.right - pane.left <= panned.wide &&
       Math.abs(box.left - name.left - spot.dx) < 1 &&
       Math.abs(box.top - name.top - spot.dy) < 1 &&
-      inside(paneOf(host, side)) &&
+      inside(pane) &&
       complete()
     );
   }
