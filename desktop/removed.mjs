@@ -26,12 +26,16 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   put("runs.js", before);
   put("emptied.js", some("empty", 1, 2));
   put("long.js", [...some("keep", 1, 380), ...some("old", 1, 10), ...some("keep", 381, 600)]);
+  put("tail.js", [...some("keep", 1, 200), ...some("cut", 1, 20)]);
+  put("only.js", [...some("cut", 1, 2), "keep();", ...some("cut", 3, 3)]);
   git("-C", dir, "init", "-q", "-b", "main");
   git("-C", dir, "add", ".");
   git("-C", dir, "commit", "-qm", "Before");
   put("runs.js", ["pick(0);", pick, ...some("keep", 1, 60)]);
   put("emptied.js", []);
   put("long.js", some("keep", 1, 600));
+  put("tail.js", some("keep", 1, 200));
+  put("only.js", ["keep();"]);
   const review = agent("submit", {
     repo: dir,
     head: "WORKTREE",
@@ -76,22 +80,28 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   // Answers that arrive late show nothing.
   const opens = (request) =>
     request.url().endsWith("/owner/file_rows") && request.postDataJSON().expanded;
-  let release;
-  const hold = (route) =>
-    opens(route.request())
-      ? new Promise((done) => {
-          release = () => done(route.continue());
-        })
-      : route.continue();
-  async function late(ask, leave) {
+  let held = [];
+  const hold = (route) => (opens(route.request()) ? held.push(route) : route.continue());
+  async function ask(act) {
     const asked = page.waitForRequest(opens);
-    await ask();
-    const request = await asked;
+    await act();
+    await asked;
+  }
+  // Answer a held request, and let the page paint what came of it.
+  async function answer(route) {
+    await page.evaluate(() => performance.clearResourceTimings());
+    await route.continue();
+    await page.waitForFunction(() =>
+      performance.getEntriesByType("resource").some((e) => e.name.endsWith("/owner/file_rows")),
+    );
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  }
+  async function late(act, leave) {
+    await ask(act);
     await leave();
-    const reply = page.waitForResponse((r) => r.request() === request);
-    release();
-    await reply;
-    await page.waitForTimeout(150);
+    for (const route of held.splice(0)) await answer(route);
   }
   await row("keep10").locator(".source").hover();
   await page.route("**/owner/file_rows", hold);
@@ -111,9 +121,19 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     },
   );
   assert.ok(await page.evaluate(() => window.offered.isConnected));
-  await page.unroute("**/owner/file_rows", hold);
   await page.locator('.file[data-path="runs.js"]').click();
   await shown("keep1");
+  // Quick clicks all count, whichever answer comes first.
+  await ask(() => mark(2).click());
+  await ask(() => mark(15).click());
+  for (const route of held.splice(0).reverse()) await answer(route);
+  await shown("start1");
+  await shown("old1");
+  await page.unroute("**/owner/file_rows", hold);
+  await mark(15).click();
+  await gone("old1");
+  await mark(2).click();
+  await gone("start1");
 
   // Open and fold with clicks at one spot, in each way of reading the file.
   async function toggle(what) {
@@ -183,11 +203,25 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await press("Escape");
   await list.waitFor({ state: "detached" });
 
-  // Pointing at an open mark shows no card.
+  // Pointing at an open mark asks for no card.
   await row("keep10").locator(".source").hover();
+  await page.evaluate(() => {
+    const set = window.setTimeout;
+    window.setTimeout = (run, delay) =>
+      set(() => {
+        run();
+        if (delay !== 120) return;
+        window.setTimeout = set;
+        window.pointed = true;
+      }, delay);
+  });
+  let previews = 0;
+  const preview = (request) => opens(request) && previews++;
+  page.on("request", preview);
   await mark(15).hover();
-  await page.waitForTimeout(300);
-  assert.equal(await card.count(), 0);
+  await page.waitForFunction(() => window.pointed);
+  page.off("request", preview);
+  assert.equal(previews, 0);
 
   // What is open stays open in other layouts and while scrolling.
   await button("Split").click();
@@ -276,34 +310,33 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     el.scrollTop = el.scrollHeight;
   });
   await press("Shift+U");
-  await page.waitForTimeout(150);
   await press("Home");
   await shown("keep19");
-  assert.equal(await row("old1").count(), 0);
 
   // Runs at both ends of the file.
   await mark(2).click();
   await shown("start1");
   assert.equal(await code.evaluate((el) => el.scrollTop), 0);
   await code.locator("#row-0").filter({ hasText: "start1" }).waitFor();
+  assert.equal(await row("old1").count(), 0);
   await press("End");
   await mark(1).click();
   await press("End");
   await shown("end1");
 
-  // Copying across two open runs includes the lines between them.
+  // Copying across two open runs takes the lines that are highlighted, not
+  // the kept and folded ones between them.
   await press("Home");
   await row("start2")
     .locator(".source")
     .click({ position: { x: 11, y: 5 } });
-  await code.evaluate((el) => {
-    el.scrollTop = el.scrollHeight;
-  });
-  await row("end1")
-    .locator(".source")
-    .click({ position: { x: 11, y: 5 }, modifiers: ["Shift"] });
-  const between = before.slice(1, before.indexOf("const end1 = pick(1);"));
-  await copied(`${between.join("\n")}\n`);
+  await press("Shift+ArrowDown");
+  await copied("const start2 = pick(2);\nconst end1 = pick(1);\n");
+  // A reference names the whole range, so its text has every line of it.
+  config("set", "viewer.reference_format=with_text");
+  const range = `${join(dir, "runs.js")}:2-${before.length} @ ${commit}`;
+  await copied(`${range}\n${before.slice(1).join("\n")}`, "l");
+  config("unset", "viewer.reference_format");
 
   // Another file folds them. A file with no lines left opens the same way.
   await page.locator('.file[data-path="emptied.js"]').click();
@@ -323,6 +356,8 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     el.scrollTop = 370 * parseFloat(getComputedStyle(el).lineHeight);
   });
   await mark(10).waitFor();
+  const slow = (route) => setTimeout(() => route.continue(), 50);
+  await page.route("**/owner/file_rows", slow);
   const blank = await mark(10).evaluate(
     (el) =>
       new Promise((done) => {
@@ -338,5 +373,53 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
       }),
   );
   assert.equal(blank, 0);
+  await page.unroute("**/owner/file_rows", slow);
+
+  // At the bottom of the screen the code moves up to show what opened.
+  await page.locator('.file[data-path="tail.js"]').click();
+  await shown("keep1");
+  await press("End");
+  await mark(20).click();
+  await shown("cut5");
+  const { y: top, height } = await code.boundingBox();
+  assert.ok((await y("cut5")) + 10 < top + height, "the open lines are on screen");
+  await press("Shift+U");
+  await gone("cut1");
+  // The card counts the lines that a low window leaves out.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 920, height: 340 });
+  await press("End");
+  await mark(20).hover();
+  await card.waitFor();
+  const [seen, more] = await card.evaluate((el) => {
+    const { bottom } = el.querySelector(".removedLines").getBoundingClientRect();
+    const rows = [...el.querySelectorAll(".row")];
+    return [
+      rows.filter((row) => row.getBoundingClientRect().bottom < bottom + 1).length,
+      parseInt(el.querySelector(".hint").textContent, 10),
+    ];
+  });
+  assert.ok(seen < 12, `a low window shows ${seen} lines`);
+  assert.equal(seen + more, 20);
+  await page.setViewportSize(size);
+
+  // The runs around the only line left open and fold together.
+  await page.locator('.file[data-path="only.js"]').click();
+  await code.locator(".source").filter({ hasText: "keep();" }).waitFor();
+  const spot = await mark(3).boundingBox();
+  const click = () => page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+  await click();
+  await shown("cut1");
+  await shown("cut3");
+  // A selection up to the second run ends with the first run's last line.
+  const start = { position: { x: 11, y: 5 } };
+  await row("cut2").locator(".source").click(start);
+  await row("cut3")
+    .locator(".source")
+    .click({ ...start, modifiers: ["Shift"] });
+  await copied("const cut2 = pick(2);\n");
+  await click();
+  await gone("cut1");
+  assert.equal(await row("cut3").count(), 0);
   if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
 }
