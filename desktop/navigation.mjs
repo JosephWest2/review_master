@@ -1703,10 +1703,12 @@ export async function visibleDestinations(page, review, phase, window) {
         const avoid = [name, ...marks]
           .filter((r) => r?.height && r.bottom > top && r.top < bottom)
           .sort((a, b) => a.top - b.top);
+        // The client keeps the list 6 px from the pane's edges.
+        const end = bottom - 6;
         let band = 0;
-        let from = top;
-        for (const r of [...avoid, { top: bottom + 4, bottom: bottom + 4 }]) {
-          band = Math.max(band, Math.min(r.top - 4, bottom) - from);
+        let from = top + 6;
+        for (const r of [...avoid, { top: bottom, bottom }]) {
+          band = Math.max(band, Math.min(r.top - 4, end) - from);
           from = Math.max(from, r.bottom + 4);
         }
         const sides =
@@ -1718,8 +1720,9 @@ export async function visibleDestinations(page, review, phase, window) {
             sides &&
             (box.top >= top - 1 ||
               (!strict &&
-                // The list keeps 2 px of its own and a 4 px margin.
-                band < need + 2 &&
+                // The client extends it when that band cuts off the first
+                // result by more than a pixel, before rounding.
+                band < need &&
                 box.top >= 0 &&
                 box.top >= top - need - 6)),
           arrow: !!name || !el.dataset.arrow,
@@ -3757,7 +3760,7 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.match(await card.textContent(), /statistics.mean/);
     await point(page, "center =", "middle");
     assert.match(await card.textContent(), /statistics.median/);
-    await open("v", /def median\(data\)/, "Escape");
+    await open("v", /def median\(data\)/, "q");
     page.off("request", listen);
     assert.equal(requests.length, 2, JSON.stringify(requests));
     assert.match(requests[0], /\/assets\/bltinmodule/);
@@ -4052,6 +4055,119 @@ async function smallPins(page, review, window) {
 }
 
 // Each occurrence has its own card, cursor, request and attachment.
+export async function closingLetter(page, review, window) {
+  const press = (key) => page.keyboard.press(key);
+  const code = page.locator(".code");
+  const selected = () =>
+    page.evaluate(() => Array.from(CSS.highlights.get("selection") ?? [], String).join(""));
+  const closed = async (what, key = "q") => {
+    await what.waitFor();
+    await press(key);
+    await what.waitFor({ state: "hidden" });
+  };
+  const list = page.locator(".navigationResults");
+  const peek = page.locator(".peek");
+  const comment = page.locator(".blurb");
+  const text = comment.locator("textarea");
+  const palette = page.getByRole("dialog", { name: "Commands and keys" });
+  await page.goto(review.items[0].url);
+  await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+
+  // Closing follows the order of Escape and keeps the selected name.
+  await press("w");
+  await list.waitFor();
+  await code.focus();
+  await press("v");
+  await peek.waitFor();
+  await press("Shift+q");
+  await press("Control+Alt+q");
+  assert.equal(await peek.count(), 1);
+  assert.equal(await list.count(), 1);
+  // Holding the letter closes one of them.
+  for (let i = 0; i < 3; i++) await page.keyboard.down("q");
+  await page.keyboard.up("q");
+  await peek.waitFor({ state: "hidden" });
+  assert.equal(await list.count(), 1);
+  await closed(list);
+  assert.equal(await selected(), "twice");
+  await press("q");
+  assert.equal(await selected(), "twice");
+  assert.ok(await code.evaluate((el) => el === document.activeElement));
+
+  await press("f");
+  const field = page.getByLabel("Search in the file", { exact: true });
+  await field.fill("");
+  await press("q");
+  assert.equal(await field.inputValue(), "q");
+  await code.focus();
+  await closed(field);
+  // Some windows start in a text field. The last column moves the focus off it.
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  const launcher = page.getByRole("region", { name: "Launcher" });
+  const filters = page.getByRole("group", { name: "File filters" });
+  const picker = page.locator(".picker");
+  const choice = picker.locator(".choices button").first();
+  for (const [key, opened, focus] of [
+    ["i", page.getByRole("region", { name: "Review summary" })],
+    ["Shift+i", page.getByRole("region", { name: "Repository indexes" })],
+    ["t", page.locator(".feedbackMenu")],
+    ["Control+,", settings, settings.locator(".cap button")],
+    ["Shift+l", launcher, launcher.getByRole("button", { name: /Back to code/ })],
+    ["Shift+e", filters, filters.getByRole("checkbox")],
+    [page.getByRole("button", { name: "At", exact: true }), picker, choice],
+    [page.getByRole("button", { name: "Compare with", exact: true }), picker, choice],
+  ]) {
+    await (typeof key === "string" ? press(key) : key.click());
+    await opened.waitFor();
+    await focus?.focus();
+    await closed(opened);
+    await code.focus();
+  }
+  await page.mouse.click(...(await point(page, "obj.pick", "pick")));
+  await press("g");
+  await closed(page.locator(".definitionPanel"));
+  const size = await window.evaluate((w) => w.getContentSize());
+  await window.evaluate((w) => w.setContentSize(700, 700));
+  await page.waitForFunction(() => innerWidth === 700);
+  const side = page.locator("aside");
+  if (!(await side.isVisible())) await press("[");
+  await closed(side);
+  await window.evaluate((w, size) => w.setContentSize(...size), size);
+  await page.waitForFunction((width) => innerWidth === width, size[0]);
+  await press("Control+p");
+  const finder = page.getByLabel("Find a file", { exact: true }).locator("input");
+  await finder.waitFor();
+  await press("q");
+  assert.equal(await finder.inputValue(), "q");
+  await closed(finder, "Escape");
+
+  await point(page, "twice(local)", "twice");
+  await press("c");
+  await text.waitFor();
+  await press("q");
+  // The dialog returns focus to the draft, which must not get the letter.
+  await press("Control+Shift+p");
+  // Escape first clears the search, as the browser does it.
+  await press("q");
+  await press("Escape");
+  assert.equal(await palette.getByRole("searchbox").inputValue(), "");
+  const close = palette.locator(".cap button");
+  await palette.getByRole("button", { name: /^Keep draft and close\s*Escape \/ q$/ }).waitFor();
+  await close.focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.down("q");
+  await page.keyboard.up("q");
+  await palette.waitFor({ state: "hidden" });
+  assert.equal(await text.inputValue(), "q");
+  await comment.getByRole("button", { name: "Close", exact: true }).focus();
+  await closed(comment);
+  await point(page, "twice(local)", "twice");
+  await press("c");
+  await text.waitFor();
+  assert.equal(await text.inputValue(), "q");
+  await text.fill("");
+  await closed(comment, "Escape");
+}
+
 export async function pinnedLists(page, review, window) {
   const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
   const { pin, panels, resize, press, file } = await setupPins(page, review, window);

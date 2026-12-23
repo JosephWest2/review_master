@@ -7,6 +7,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { closes } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { type Anchor, answer, describe, moved, type Thread } from "./model";
@@ -92,7 +93,7 @@ export function Blurb(props: {
       aria-label={props.thread ? "Discussion" : "Comment"}
       onKeyDown={(e) => {
         if (e.isComposing) return;
-        if (e.key === "Escape") {
+        if (closes(e)) {
           e.preventDefault();
           e.stopPropagation();
           props.close();
@@ -128,13 +129,15 @@ export function Blurb(props: {
                   </span>
                 )}
               </Show>
-              <Show when={t().addressed_in}>in r{t().addressed_in}</Show>
+              <Show when={t().addressed_in}>
+                in revision {t().addressed_in}
+              </Show>
               <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
               </Show>
               <Show when={t().outdated}>
-                Outdated{t().revision ? ` · r${t().revision}` : ""}
+                Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
               </Show>
               <Show when={moved(t())}>Moved</Show>
               <Show when={props.original}>

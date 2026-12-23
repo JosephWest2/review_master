@@ -77,8 +77,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   the launcher opens in the window where you answered, even if you reload or move around
   the review during the undo window. If you undo, switch reviews or answer an older revision,
   you stay in the reader.
-- *Revision* chooses the submission to read; a newer one arrives as a notice, and you can still
-  answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
+- *Revision* appears once the agent has sent a second version and chooses which one to read.
+  A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
   submitted one. A comment made there anchors to the review's head or base when its line exists,
@@ -95,7 +95,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
-- Click the path above the code to copy the absolute path. Press `l` to copy a reference such as
+- Click the path above the code to copy the absolute path. A toast shows what was
+  copied. Press `l` to copy a reference such as
   `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
   A drag out of Peek copies only the source lines selected inside it. Stopping at the start
   of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
@@ -144,8 +145,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   over other names to read their documentation. Click another name in the viewer or
   Peek to move the selection. While the name is out of view, keys use the pointer again.
   Scroll back to resume using the name. Click outside a name or press Esc to clear the
-  selection. Esc closes open panels first. Drag to select text or double-click a word.
-  Copy with Ctrl or Cmd + C.
+  selection. Esc closes open panels first. So does `q`, except while you type in a text field.
+  Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. In Peek you can select a name the same way. The list follows
   the name as you scroll the excerpt. Right and middle clicks keep their browser actions.

@@ -8,6 +8,7 @@ import {
   Show,
 } from "solid-js";
 import { type Comparison, type Revision, request } from "./api";
+import { closes } from "./commands";
 import { Icon } from "./Icon";
 
 type Choice = string | number | null;
@@ -191,7 +192,7 @@ export function Selectors(props: {
     const outside = (event: PointerEvent) => {
       if (
         event.target instanceof Element &&
-        !event.target.closest(".picker,.selector")
+        !event.target.closest(".picker,button.selector")
       )
         setPicker();
     };
@@ -262,7 +263,20 @@ export function Selectors(props: {
       <Show when={picker()} keyed>
         <div
           class="picker"
+          role="dialog"
+          aria-label={
+            picker() === "compare"
+              ? "Choose what to compare"
+              : "Choose what to read"
+          }
           style={{ left: `${left()}px`, "--picker-top": `${top()}px` }}
+          onKeyDown={(e) => {
+            if (!closes(e)) return;
+            setPicker();
+            props.focus();
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
           <div class="cap">
             <span>{picker() === "compare" ? "Compare with" : "At"}</span>
@@ -279,10 +293,7 @@ export function Selectors(props: {
             }}
             onKeyDown={(e) => {
               if (e.isComposing) return;
-              if (e.key === "Escape") {
-                setPicker();
-                props.focus();
-              } else if (e.key === "Enter") {
+              if (e.key === "Enter") {
                 confirm();
               } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
                 const next = index() + (e.key === "ArrowUp" ? -1 : 1);
