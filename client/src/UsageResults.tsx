@@ -11,6 +11,7 @@ import {
 import type { Location, Locations } from "./locations";
 import "./usage-results.css";
 
+// The same as --usage-height in usage-results.css.
 const height = 28;
 const overscan = 8;
 
@@ -132,7 +133,6 @@ export function UsageResults(props: { locations: Locations }) {
       style={{
         "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height}px`,
         "--usage-line": `${rows().digits}ch`,
-        "--usage-height": `${height}px`,
       }}
       onScroll={scroll}
     >

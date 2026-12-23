@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { point } from "./navigation.mjs";
+import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 
@@ -2038,6 +2039,8 @@ Count all three.`,
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await wrappedAppearance(page, { repo, put, agent });
+  const config = (...args) => run(rvw, ["config", ...args]);
+  await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied });
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
   phase("client responses");
