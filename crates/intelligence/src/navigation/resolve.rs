@@ -29,9 +29,10 @@ pub(super) fn family(g: Grammar) -> Grammar {
         _ => g,
     }
 }
-/// Go's blank identifier `_` declares nothing, so it has no definition and no uses.
+/// These names have no definition or uses.
 fn blank(f: &File, n: &Occurrence) -> bool {
-    f.symbols.grammar == Grammar::Go && &*n.name == "_"
+    f.cppm && f.symbols.cpp.directive_bytes.contains(&n.byte)
+        || f.symbols.grammar == Grammar::Go && &*n.name == "_"
 }
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
@@ -89,7 +90,12 @@ impl File {
         &'a self,
         name: &str,
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
-        self.symbols.definitions.get(name).into_iter().flatten()
+        self.symbols
+            .definitions
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|d| !(self.cppm && self.symbols.directive(d)))
     }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {
@@ -389,6 +395,9 @@ impl Index {
                 None => None,
             }
             .unwrap_or(Answer::None);
+        }
+        if f.cppm && f.symbols.cpp.directives.contains(name) {
+            return self.ranked(f, n, known, expand, None);
         }
         let mut hint = None;
         if n.role == Role::Key

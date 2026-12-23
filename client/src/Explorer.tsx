@@ -84,7 +84,7 @@ for (const [icon, patterns] of Object.entries({
   go: ".go",
   c: ".c",
   h: ".h",
-  cplus: ".cpp .cc .cxx .hpp .hxx .hh",
+  cplus: ".cpp .cc .cxx .hpp .hxx .hh .ipp .tcc .inl .cppm",
   csharp: ".cs",
   php: ".php",
   ruby: ".rb",
