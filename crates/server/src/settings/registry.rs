@@ -1110,7 +1110,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "Navigation is approximate until an index is attached. When the person wants exact definitions and uses, rvw index build (build_index) fetches the indexer, builds the index and attaches it. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
+            "Navigation is approximate until an index is attached. When the person asks for an index or for exact definitions and uses, in their request or in their standing instructions, run rvw index build (build_index). It fetches the indexer, builds the index and attaches it. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
