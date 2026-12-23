@@ -54,23 +54,26 @@ function visit(name) {
   for (const file of config.fileNames) if (!claimed.has(file)) claimed.set(file, name);
 }
 visit(process.env.RVW_CONFIG);
-function reaches(from, to, tried = new Set()) {
-  if (from === to) return true;
-  if (tried.has(from)) return false;
-  tried.add(from);
-  return used.get(from)?.refs.some((ref) => reaches(ref, to, tried)) ?? false;
+// The configuration an editor takes a file with: this one, or the first it
+// references that includes the file.
+function owner(name, file, tried = new Set()) {
+  const config = used.get(name);
+  if (!config || tried.has(name)) return undefined;
+  tried.add(name);
+  if (config.files.has(file)) return name;
+  for (const ref of config.refs) {
+    const found = owner(ref, file, tried);
+    if (found) return found;
+  }
 }
 const report = { files: inputs, configured: [], elsewhere: [] };
 for (const name of used.keys()) {
   const dir = path.dirname(name);
   if (closest(dir) === name) report.configured.push(dir);
 }
-// A file belongs to the closest configuration, or to one that references
-// when it leaves the file out. Tests that a package leaves out and the
-// root takes in belong to neither.
+// Such as tests that a package leaves out and the root takes in.
 for (const [file, name] of claimed) {
   const own = closest(path.dirname(file));
-  if (own !== name && used.has(own) && (used.get(own).files.has(file) || !reaches(own, name)))
-    report.elsewhere.push(file);
+  if (used.has(own) && owner(own, file) !== name) report.elsewhere.push(file);
 }
 configIO(process.env.RVW_CONFIGS, (file) => fs.writeFileSync(file, JSON.stringify(report)));

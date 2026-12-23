@@ -1577,7 +1577,8 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
         (
             "tsconfig.json",
             r#"{"include":["*","*/*"],"references":[{"path":"linked"},{"path":"both"},{"path":"broken"},{"path":"nested/tsconfig.build.json"},
-                {"path":"twice/tsconfig.build.json"},{"path":"twice"},{"path":"mixed/jsconfig.json"},{"path":"js/jsconfig.json"},{"path":"split"}]}"#,
+                {"path":"twice/tsconfig.build.json"},{"path":"twice"},{"path":"mixed/jsconfig.json"},{"path":"js/jsconfig.json"},{"path":"split"},
+                {"path":"order/tsconfig.node.json"},{"path":"order"}]}"#,
         ),
         ("main.ts", "find()\n"),
         ("nested/tsconfig.json", config),
@@ -1619,6 +1620,14 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
         ),
         ("split/tsconfig.app.json", config),
         ("split/a.ts", "find()\n"),
+        // An editor takes the first that the closest one references.
+        (
+            "order/tsconfig.json",
+            r#"{"files":[],"references":[{"path":"../broken"},{"path":"tsconfig.app.json"},{"path":"tsconfig.node.json"}]}"#,
+        ),
+        ("order/tsconfig.app.json", config),
+        ("order/tsconfig.node.json", config),
+        ("order/a.ts", "find()\n"),
         ("plain/a.ts", "find()\n"),
     ]);
     let dir = f.dir.path().canonicalize()?;
@@ -1637,6 +1646,7 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
         used("js/a.ts"),
         used("loose/a.ts"),
         used("split/a.ts"),
+        used("order/a.ts"),
         doc(
             "nested/a.ts",
             vec![
@@ -1648,7 +1658,7 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
     let inputs = typescript_inputs(&f, &root, "", &dir.join("inputs"))?;
     // Files of a configuration that was not used need no mention.
-    let elsewhere = ["both/a.ts", "twice/a.ts"].map(|p| root.join(p));
+    let elsewhere = ["both/a.ts", "order/a.ts", "twice/a.ts"].map(|p| root.join(p));
     assert_eq!(inputs.built.resolution.elsewhere, elsewhere.into());
     let api = crate::Api::open(&dir, 0, "a".repeat(64)).await?;
     api.attach_built(scope.into(), file, inputs).await?;
@@ -1662,7 +1672,9 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     ] {
         assert!(all[0].covers(path), "{path}");
     }
-    for directory in ["both", "nested", "broken", "twice", "mixed", "loose"] {
+    for directory in [
+        "both", "nested", "broken", "twice", "mixed", "loose", "order",
+    ] {
         assert!(!all[0].covers(&format!("{directory}/a.ts")), "{directory}");
     }
     // So the nested project is due.
