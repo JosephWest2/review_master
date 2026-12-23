@@ -340,11 +340,14 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
         ) || matches!(op.action, Action::AttachIndex | Action::DetachIndex)
             || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
-            || (op.action == Action::Amend
-                && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
+            || op.action == Action::Amend
+            || (name == "repo" && op.checks_repo())
         {
+            // Two spellings of one path agree.
+            let path = |value: &Value| fs::canonicalize(value.as_str()?).ok();
             ensure!(
-                fields.get(name).is_none_or(|prior| prior == &value),
+                fields.get(name).is_none_or(|prior| prior == &value
+                    || name == "repo" && path(prior).is_some() && path(prior) == path(&value)),
                 "Conflicting {name} values for {}",
                 op.command
             );

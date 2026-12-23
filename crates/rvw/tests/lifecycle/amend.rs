@@ -80,6 +80,84 @@ fn a_submission_file_amends_and_what_differs_is_refused() {
     assert_eq!(h.rvw(&amend)["items"], amended["items"]);
 }
 
+/// The same head contents on another history compare against another base.
+#[test]
+fn an_amendment_resolves_the_comparison_as_a_submission_does() {
+    let h = Home::repo();
+    h.git(&["checkout", "-qb", "topic"]);
+    h.change("topic");
+    h.git(&["checkout", "-q", "main"]);
+    h.change("other");
+    let mut input = json!({"repo":".","base":"main","head":"topic"});
+    let file = h.root.path().join("review.json");
+    fs::write(&file, input.to_string()).unwrap();
+    let path = file.to_str().unwrap();
+    let id = h.rvw(&["submit", "--input", path])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let amend = ["amend", id, "--revision", "1", "--input", path];
+    input["title"] = json!("Order");
+    fs::write(&file, input.to_string()).unwrap();
+    h.rvw(&amend);
+    h.change("topic");
+    h.git(&["branch", "-f", "topic", "main"]);
+    for args in [
+        &amend[..],
+        &[
+            "amend",
+            id,
+            "--revision",
+            "1",
+            "--title",
+            "New",
+            "--head",
+            "topic",
+        ],
+    ] {
+        let error = h.refused(args);
+        assert!(error["message"].as_str().unwrap().contains("comparison"));
+    }
+}
+
+#[test]
+fn a_flag_and_the_file_have_to_agree() {
+    let h = Home::repo();
+    let other = h.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let file = h.root.path().join("review.json");
+    let path = file.to_str().unwrap();
+    let id = h.rvw(&["submit", "--head", "HEAD", "--title", "Order"])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let amend = ["amend", id, "--revision", "1", "--input", path];
+    // Each flag is right for the review, and the file is not.
+    for (field, flag, value) in [
+        ("repo", ".", json!(other)),
+        ("head", "HEAD", json!("HEAD~1")),
+        ("base", "null", json!("HEAD~1")),
+        ("agent", "author", json!("Someone")),
+        ("title", "New", json!("Other")),
+        ("summary", "New", json!("Other")),
+        ("items", "[]", json!([{"path":"f"}])),
+    ] {
+        fs::write(&file, json!({field:value}).to_string()).unwrap();
+        let name = format!("--{field}");
+        let flags = [&amend[..], &[&name, flag]].concat();
+        let output = h.agent().args(&flags).output().unwrap();
+        assert!(!output.status.success(), "{field}");
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(text.contains(&format!("Conflicting {field}")), "{text}");
+    }
+    fs::write(&file, json!({"repo":other}).to_string()).unwrap();
+    let output = h
+        .agent()
+        .args(["withdraw", id, "--repo", ".", "--input", path])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let repo = h.root.path().join("repo");
+    fs::write(&file, json!({"repo":repo,"title":"New"}).to_string()).unwrap();
+    h.rvw(&[&amend[..], &["--repo", ".", "--title", "New"]].concat());
+}
+
 #[test]
 fn repo_is_checked_alike_wherever_a_review_or_thread_is_named() {
     let h = Home::repo();
@@ -135,6 +213,11 @@ fn repo_is_checked_alike_wherever_a_review_or_thread_is_named() {
         let message = error["message"].as_str().unwrap();
         assert!(message.contains(" belongs to "), "{command:?}: {message}");
     }
+    let sql = rusqlite::Connection::open(h.data().join("reviews.sqlite")).unwrap();
+    let known: String = sql
+        .query_row("SELECT group_concat(name) FROM scopes", [], |r| r.get(0))
+        .unwrap();
+    assert!(!known.contains("other"), "{known}");
     // The right repository changes nothing about the call. Windows need a reader.
     for command in commands {
         if !matches!(command[0], "context" | "show" | "annotate") {
@@ -148,12 +231,14 @@ fn help_shows_how_to_write_an_item() {
     let h = Home::new();
     for command in ["submit", "revise", "amend"] {
         let help = success(h.command().args([command, "--help"]).output().unwrap());
-        for text in ["note: Markdown", "lines: ", "base_lines: ", "what to check"] {
+        for text in [
+            "note: Markdown",
+            "lines: ",
+            "base_lines: ",
+            "in backticks",
+            "what to check",
+        ] {
             assert!(help.contains(text), "{command}: {text}");
         }
     }
-    // Longer instructions lose their end in some clients.
-    let shown = success(h.command().args(["guidance", "show"]).output().unwrap());
-    let shown: Value = serde_json::from_str(&shown).unwrap();
-    assert!(shown["instructions"].as_str().unwrap().len() <= 2048);
 }

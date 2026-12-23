@@ -249,12 +249,29 @@ impl Api {
     }
 
     pub(crate) async fn scope(&self, path: &str, action: Action) -> Result<String> {
+        let name = self.resolve_scope(path, action).await?;
+        if !matches!(
+            action,
+            Action::Gate
+                | Action::AttachIndex
+                | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
+                | Action::ListIndexers
+        ) {
+            self.store.register_scope(name.clone()).await?;
+        }
+        Ok(name)
+    }
+
+    /// The repository of a path, without adding it to the reader's list.
+    async fn resolve_scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(invalid("Send an absolute repository path to the daemon"));
         }
         let code = self.code.clone();
-        let name = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let path = path
                 .canonicalize()
                 .map_err(|_| invalid("Repository path does not exist or is inaccessible"))?;
@@ -315,19 +332,7 @@ impl Api {
                 .map_err(|_| invalid("Expected a UTF-8 path"))
         })
         .await
-        .map_err(|_| Error::Panic)??;
-        if !matches!(
-            action,
-            Action::Gate
-                | Action::AttachIndex
-                | Action::DetachIndex
-                | Action::BuildIndex
-                | Action::CancelBuild
-                | Action::ListIndexers
-        ) {
-            self.store.register_scope(name.clone()).await?;
-        }
-        Ok(name)
+        .map_err(|_| Error::Panic)?
     }
 
     pub(super) async fn dispatch(
@@ -693,7 +698,7 @@ impl Api {
             return Ok(());
         }
         let path: String = decode(v.as_object_mut().unwrap().remove("repo").unwrap())?;
-        let repo = self.scope(&path, Action::GetList).await?;
+        let repo = self.resolve_scope(&path, Action::GetList).await?;
         match subjects.iter().find(|(_, scope)| *scope != repo) {
             Some((name, scope)) => Err(invalid(format!("{name} belongs to {scope}, not {repo}"))),
             None => Ok(()),

@@ -86,8 +86,12 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
 
 pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blocking. If the reader only wants to stay informed, amend the mode to non_blocking. This keeps the offered answers. Use labels that make each choice clear. An optional detail can explain what you will do next. Feedback can arrive earlier. When asked to listen for pushes, keep waiting with until=push on the review, or on the repository during exploration, including after timeouts and replies. Unanswered pushes are offered again when listening starts. The quote and original.source identify the code the reader saw, even if the checkout changed. Claim the thread and answer there so the reader sees one answer beside the code. With no question, explain the selection. Send fixes as revisions to keep the reader's threads and check-offs.";
 
-/// What makes a note worth reading. Some clients cut the instructions at 2,048
-/// characters, and these go out with GUIDANCE and INDEXING in every session.
+/// The core of GUIDANCE and NOTES, which get_guidelines gives in full. It goes
+/// out with INDEXING in every session, after the person's own instructions.
+/// Some clients cut all of that at 2,048 characters.
+pub const SESSION: &str = "Wait for the reader's answer while the review is blocking. If they only want to stay informed, amend the mode to non_blocking. Asked to listen for pushes, keep waiting with until=push, also after timeouts and replies. The quote and original.source are the code the reader saw, even if the checkout changed. Claim the thread and answer there. With no question, explain the selection. Send fixes as revisions to keep threads and check-offs. Notes and the summary are Markdown: say what the code did before, what changes, why and what to check, at the length that takes, with the line ranges each note explains. More: get_guidelines (rvw guidelines).";
+
+/// What makes a note worth reading.
 pub const NOTES: &str = "Write notes and the summary so the reader can judge the code without asking you: what it did before, what changes, why, and what to check. A hard place can take several paragraphs. Give each item the line ranges its note explains. Both are rendered as Markdown, including tables, code fences and mermaid diagrams. HTML and images are dropped, so put code such as Vec<T> in backticks.";
 
 /// Opening a repository is when an agent can make its navigation exact.
@@ -290,7 +294,7 @@ fn field(name: &str) -> Value {
             let range = |description: &str| json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}},"description":description});
             json!({"type":"array","description":"Items in reading order. Consecutive items with the same section title appear together.","items":{"type":"object","additionalProperties":false,"required":["path"],"properties":{
                 "path":{"type":"string","description":"File, relative to the repository root."},
-                "note":{"type":"string","description":"Markdown shown above the code."},
+                "note":{"type":"string","description":"Markdown shown above the code. HTML and images are dropped, so put code such as Vec<T> in backticks."},
                 "lines":range("Ranges to read in head, such as [[12,30],[44,52]]. One-based and inclusive. Omit for the whole file."),
                 "base_lines":range("Ranges to read in base, for removed code."),
                 "section":{"type":"string","pattern":"\\S","description":"Optional section title. Omit for an ungrouped item."},

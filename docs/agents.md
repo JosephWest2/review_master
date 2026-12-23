@@ -97,7 +97,9 @@ replaced in the meantime fails as a conflict and changes nothing.
 serves both. An amendment changes the mode, title, summary and items. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
 does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
-that has moved, leave it out to keep amending, or send the new code as a revision.
+that has moved, leave it out to keep amending, or send the new code as a revision. `head` and
+`base` are resolved together, so the same head on another history can be refused for its merge
+base. On the command line, a flag and the file that give the same field have to agree.
 
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
@@ -157,7 +159,9 @@ seen at once.
 
 **The person's standing instructions** are the text in `guidance.custom_instructions`, empty by
 default and up to 1,000 characters. They come first in the MCP server instructions and in command
-help, as last saved when a client connects. `standing_instructions` in the result of
+help, as last saved when a client connects. Together with Review Master's default instructions
+they stay within 2,048 characters, where some clients stop reading; `get_guidelines` has the
+full guidance. `standing_instructions` in the result of
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
 current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build
