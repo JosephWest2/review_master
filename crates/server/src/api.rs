@@ -396,7 +396,7 @@ async fn agent(
     } else {
         None
     };
-    let project = op.viewer() && input.get("repo").is_some();
+    let project = op.viewer() && input.get("repo").is_some() && input.get("review_id").is_none();
     let mut result = if let Some(session) = session {
         api.dispatch(op, session, input).await
     } else {

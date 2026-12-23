@@ -221,6 +221,77 @@ impl Operation<'_> {
         };
         Ok((count().unwrap_or(partial), notice))
     }
+    /// A name can have moved since the revision was saved, so compare the code
+    /// it means now with the code the revision holds.
+    fn describes(&mut self, revision: &Revision, payload: Value) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Named {
+            head: Option<String>,
+            // An explicit null says there is no comparison.
+            #[serde(default, deserialize_with = "present")]
+            base: Option<Value>,
+            compare: Option<Compare>,
+        }
+        fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+            Value::deserialize(d).map(Some)
+        }
+        let same = |a: &Snapshot, b: &Snapshot| {
+            a.files == b.files
+                && a.fingerprints == b.fingerprints
+                && a.omitted_count == b.omitted_count
+        };
+        let number = revision.number;
+        let advice = "which an amendment keeps. Leave it out, or send other code with submit_revision (rvw revise).";
+        let named: Named = serde_json::from_value(payload)?;
+        let (head, base) = self.snapshots(revision)?;
+        if let Some(name) = named.head {
+            let now = if name == "WORKTREE" {
+                self.worktree()?
+            } else {
+                let (id, _) = self.resolve(&name)?;
+                self.commit(&id)?
+            };
+            ensure!(
+                same(&now, &head),
+                "head {name} is not the code in revision {number}, {advice}"
+            );
+        }
+        let saved = &revision.payload["base"];
+        let direct = saved["compare"] == json!(Compare::Direct);
+        // Without a base, a submission's compare has no effect either.
+        if let Some(compare) = named.compare
+            && base.is_some()
+        {
+            ensure!(
+                (compare == Compare::Direct) == direct,
+                "compare differs from the comparison in revision {number}, {advice}"
+            );
+        }
+        match (named.base, base) {
+            (None, _) | (Some(Value::Null), None) => {}
+            (Some(Value::String(name)), Some(base)) => {
+                let (mut id, _) = self.resolve(&name)?;
+                if !direct {
+                    let tip = head
+                        .commit()
+                        .or(head.checkout())
+                        .context("missing local commit HEAD")?;
+                    id = self.merge_base(&id, tip)?;
+                }
+                let now = self.commit(&id)?;
+                ensure!(
+                    same(&now, &base),
+                    "base {name} is not the base of revision {number}, {advice}"
+                );
+            }
+            (Some(_), _) => {
+                anyhow::bail!("base differs from the comparison in revision {number}, {advice}")
+            }
+        }
+        Ok(())
+    }
+
     fn prepare(&mut self, payload: Value, policy: Option<&Policy>) -> Result<Prepared> {
         let req: Request = serde_json::from_value(payload)?;
         let (head, head_ref) = if req.head == "WORKTREE" {
@@ -324,6 +395,11 @@ impl Kind for Code {
         }
         self.reader(request.scope)
             .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
+            .map_err(invalid)
+    }
+    fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
+        self.reader(scope)
+            .and_then(|reader| reader.operation().describes(revision, payload))
             .map_err(invalid)
     }
     fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {

@@ -25,6 +25,45 @@ impl Snapshot {
     }
 }
 
+impl Submitted {
+    fn check_author(&self, review: &Summary) -> Result<()> {
+        let id = review_id::format(review.id);
+        for (name, given, saved) in [
+            ("agent", &self.agent, &review.agent),
+            ("session", &self.session, &review.session),
+        ] {
+            if given.as_ref().is_some_and(|given| given != saved) {
+                return Err(Error::Invalid(format!(
+                    "{id} was submitted with {name} {saved:?}, which an amendment keeps. Give that or leave {name} out."
+                )));
+            }
+        }
+        if self.follows.is_some() && self.follows != review.follows {
+            return Err(Error::Invalid(format!(
+                "{id} does not follow that review, and an amendment cannot change it. Leave follows out."
+            )));
+        }
+        Ok(())
+    }
+
+    fn check_subject(self, base: &Snapshot) -> Result<()> {
+        let scope = &base.review.scope;
+        if let Some(options) = self.options {
+            let kind = base.kind.configured(scope)?;
+            let sets = kind.as_ref().unwrap_or(&base.kind).options(scope);
+            if sets.resolve(base.review.mode, Some(options))? != base.revision.options {
+                return Err(Error::Invalid(
+                    "The options differ from the answers this revision offers, which an amendment keeps. Leave options out, or offer other answers with submit_revision (rvw revise).".into(),
+                ));
+            }
+        }
+        if !self.payload.is_null() {
+            base.kind.describes(scope, &base.revision, self.payload)?;
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     pub async fn submit(
         &self,
@@ -298,8 +337,23 @@ impl Store {
         key: Option<String>,
         input: Amendment,
     ) -> Result<Receipt> {
-        let call = Call::new(session, "amend_review", key, &input)?;
-        self.amend_from(call, input, None).await
+        self.amend_with(session, key, input, None).await
+    }
+
+    /// Amend from a whole submission. What it says beyond the amendment has to
+    /// match the review, because nothing here can change it.
+    pub async fn amend_with(
+        &self,
+        session: String,
+        key: Option<String>,
+        input: Amendment,
+        submitted: Option<Submitted>,
+    ) -> Result<Receipt> {
+        let call = match &submitted {
+            Some(submitted) => Call::new(session, "amend_review", key, &(&input, submitted))?,
+            None => Call::new(session, "amend_review", key, &input)?,
+        };
+        self.amend_from(call, input, submitted, None).await
     }
 
     /// The reader can change whether the agent waits on the displayed revision.
@@ -320,13 +374,16 @@ impl Store {
             items: None,
         };
         let call = Call::with_caller(Caller::Owner, "amend_review", key, &input)?;
-        self.amend_from(call, input, browser).await.map(|_| ())
+        self.amend_from(call, input, None, browser)
+            .await
+            .map(|_| ())
     }
 
     async fn amend_from(
         &self,
         call: Call,
         input: Amendment,
+        submitted: Option<Submitted>,
         browser: Option<Browser>,
     ) -> Result<Receipt> {
         let id = input.review;
@@ -342,55 +399,62 @@ impl Store {
                     return Err(Conflict::Stale(Box::new(base.review)).into());
                 }
                 db.check_amendment(&base.review, mode)?;
+                if let Some(submitted) = &submitted {
+                    submitted.check_author(&base.review)?;
+                }
                 if let Some(items) = &input.items {
                     submitted_items(items)?;
                 }
-                Ok(Continue((call, base, input)))
+                Ok(Continue((call, base, input, submitted)))
             })
             .await?;
-        let (call, base, input) = match plan {
+        let (call, base, input, submitted) = match plan {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
-        let (base, prepared) = if input.items.is_some() || mode == Some(Mode::NonBlocking) {
-            let author = call.author();
-            blocking(move || {
-                if mode == Some(Mode::NonBlocking) {
-                    let required = match base.revision.blocking_required {
-                        Some(required) => required,
-                        None => base
-                            .kind
-                            .legacy_requires_blocking(&base.review.scope, &base.revision)?,
-                    };
-                    if required {
-                        return Err(Error::Precondition(Precondition::BlockingRequired));
+        let (base, prepared) =
+            if input.items.is_some() || mode == Some(Mode::NonBlocking) || submitted.is_some() {
+                let author = call.author();
+                blocking(move || {
+                    if let Some(submitted) = submitted {
+                        submitted.check_subject(&base)?;
                     }
-                }
-                let Some(mut items) = input.items else {
-                    return Ok((base, None));
-                };
-                merge_reader_items(
-                    base.kind.as_ref(),
-                    &base.review.scope,
-                    Some(&base.revision),
-                    &mut items,
-                    &reader_items(&base.revision.items),
-                    ItemSource::Amendment(&base.revision.items),
-                )?;
-                let changes = base.kind.prepare_items(
-                    &base.review.scope,
-                    Some(&base.revision),
-                    ItemSource::Amendment(&base.revision.items),
-                    &mut items,
-                )?;
-                validate_items(&items)?;
-                attribute(&mut items, &base.revision.items, &author);
-                Ok((base, Some((items, changes))))
-            })
-            .await?
-        } else {
-            (base, None)
-        };
+                    if mode == Some(Mode::NonBlocking) {
+                        let required = match base.revision.blocking_required {
+                            Some(required) => required,
+                            None => base
+                                .kind
+                                .legacy_requires_blocking(&base.review.scope, &base.revision)?,
+                        };
+                        if required {
+                            return Err(Error::Precondition(Precondition::BlockingRequired));
+                        }
+                    }
+                    let Some(mut items) = input.items else {
+                        return Ok((base, None));
+                    };
+                    merge_reader_items(
+                        base.kind.as_ref(),
+                        &base.review.scope,
+                        Some(&base.revision),
+                        &mut items,
+                        &reader_items(&base.revision.items),
+                        ItemSource::Amendment(&base.revision.items),
+                    )?;
+                    let changes = base.kind.prepare_items(
+                        &base.review.scope,
+                        Some(&base.revision),
+                        ItemSource::Amendment(&base.revision.items),
+                        &mut items,
+                    )?;
+                    validate_items(&items)?;
+                    attribute(&mut items, &base.revision.items, &author);
+                    Ok((base, Some((items, changes))))
+                })
+                .await?
+            } else {
+                (base, None)
+            };
         self.run(move |db| {
             if let Some(result) = call.replay(db)? {
                 return Ok(result);

@@ -1,5 +1,7 @@
 #[path = "actions.rs"]
 mod actions;
+#[path = "amend.rs"]
+mod amend;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "mode.rs"]

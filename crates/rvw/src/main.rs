@@ -30,6 +30,23 @@ fn flag(name: &'static str) -> Arg {
     Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
 
+/// The schema's own descriptions, so that help and MCP name the same fields.
+fn items_help(schema: &Value) -> String {
+    let mut help =
+        "Items in reading order: a JSON array, file path or - for stdin. Fields of an item:"
+            .to_owned();
+    for (name, field) in schema["items"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = field["description"].as_str() {
+            help += &format!("\n  {name}: {text}");
+        }
+    }
+    help
+}
+
 fn operation(
     op: &Operation,
     name: &'static str,
@@ -101,7 +118,19 @@ fn operation(
             arg = arg.value_name("blocking|non_blocking");
         }
         if field == "items" {
-            arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
+            arg = arg.help(items_help(&schema["properties"][field]));
+        }
+        if field == "repo" && op.checks_repo() {
+            arg = arg.help("Repository path. With a review or thread, the one it belongs to");
+        }
+        if op.action == Action::Amend
+            && matches!(
+                field,
+                "head" | "base" | "compare" | "agent" | "session" | "follows" | "options"
+            )
+        {
+            // They come with a submission file, which the description explains.
+            arg = arg.hide(true);
         }
         if field == "anchor" {
             arg = arg.help("JSON object with path and optional side, lines and columns, or path and the selection from rvw context");

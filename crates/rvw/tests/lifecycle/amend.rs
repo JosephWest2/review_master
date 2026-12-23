@@ -1,0 +1,159 @@
+use super::*;
+
+/// One file submits a review and amends it. Whatever an amendment cannot
+/// change has to match the review, or the call is refused and changes nothing.
+#[test]
+fn a_submission_file_amends_and_what_differs_is_refused() {
+    let h = Home::repo();
+    let file = h.root.path().join("review.json");
+    let submission = json!({"repo":".","base":"HEAD~1","head":"main","compare":"direct","mode":"blocking",
+        "agent":"Writer","session":"author","title":"Order","summary":"Short",
+        "options":[{"id":"ok","label":"Merge"}],"items":[{"id":"start","path":"f","lines":[[1,1]],"note":"Short"}]});
+    let save = |input: &Value| fs::write(&file, input.to_string()).unwrap();
+    let path = file.to_str().unwrap();
+    save(&submission);
+    let receipt = h.rvw(&["submit", "--input", path]);
+    let id = receipt["review_id"].as_str().unwrap();
+    let amend = ["amend", id, "--revision", "1", "--input", path];
+
+    let mut longer = submission.clone();
+    longer["items"][0]["note"] = json!("The old code\n\n- did **this**");
+    longer["key"] = json!("longer");
+    save(&longer);
+    let amended = h.rvw(&amend);
+    assert_eq!(amended["items"][0]["note"], longer["items"][0]["note"]);
+    assert_eq!(amended["options"], receipt["options"]);
+    // The file's session names the caller, as it does on submit.
+    let mut unnamed = h.command();
+    success(
+        unnamed
+            .current_dir(h.root.path().join("repo"))
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .args(amend)
+            .output()
+            .unwrap(),
+    );
+
+    let mut mcp = Mcp::new(&h);
+    for (field, value) in [
+        ("head", json!("HEAD~1")),
+        ("base", json!("HEAD")),
+        ("base", Value::Null),
+        ("compare", json!("merge_base")),
+        ("agent", json!("Someone")),
+        ("session", json!("other")),
+        ("follows", json!(id)),
+        ("options", json!([{"id":"ok","label":"Release"}])),
+        ("repo", json!(h.root.path().join("elsewhere"))),
+    ] {
+        let mut wrong = submission.clone();
+        wrong["repo"] = json!(h.root.path().join("repo"));
+        wrong["title"] = json!("Changed");
+        wrong["review_id"] = json!(id);
+        wrong["revision"] = json!(1);
+        wrong[field] = value;
+        fs::create_dir_all(h.root.path().join("elsewhere")).unwrap();
+        save(&wrong);
+        let error = h.refused(&["amend", "--input", path]);
+        assert_eq!(error["code"], "invalid", "{field}: {error}");
+        mcp.send(
+            "tools/call",
+            json!({"name":"amend_review","arguments":wrong}),
+        );
+        assert_eq!(mcp.receive()["isError"], true, "{field}");
+    }
+
+    // The branch now means other code than the review shows. A keyed retry
+    // still returns its first result.
+    h.change("newer");
+    save(&longer);
+    assert_eq!(h.rvw(&amend), amended);
+    longer["key"] = json!("moved");
+    longer["title"] = json!("Changed");
+    save(&longer);
+    let error = h.refused(&amend);
+    assert!(error["message"].as_str().unwrap().contains("head main"));
+    assert_eq!(h.rvw(&["status", id])["revision"]["title"], "Order");
+    longer.as_object_mut().unwrap().remove("head");
+    longer.as_object_mut().unwrap().remove("base");
+    save(&longer);
+    assert_eq!(h.rvw(&amend)["items"], amended["items"]);
+}
+
+#[test]
+fn repo_is_checked_alike_wherever_a_review_or_thread_is_named() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let thread = h.rvw(&[
+        "thread",
+        "start",
+        "--review",
+        id,
+        "--revision",
+        "1",
+        "--body",
+        "Why?",
+    ]);
+    let thread = thread["thread_id"].as_str().unwrap();
+    let other = h.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let other = other.to_str().unwrap();
+    let items = r#"[{"path":"f"}]"#;
+    let commands: [&[&str]; 11] = [
+        &["status", id],
+        &["wait", id, "--until", "any"],
+        &["context", "--review", id],
+        &["show", "--review", id],
+        &["annotate", "--review", id, "--set", "s", "--clear"],
+        &[
+            "add-items",
+            "--review",
+            id,
+            "--revision",
+            "1",
+            "--items",
+            items,
+        ],
+        &[
+            "thread",
+            "start",
+            "--review",
+            id,
+            "--revision",
+            "1",
+            "--body",
+            "More",
+        ],
+        &["reply", thread, "--body", "Because"],
+        &["amend", id, "--revision", "1", "--title", "New"],
+        &["revise", id, "--head", "HEAD"],
+        &["decide", id, "--revision", "2", "--option", "approve"],
+    ];
+    for command in commands.into_iter().chain([&["withdraw", id][..]]) {
+        let error = h.refused(&[command, &["--repo", other]].concat());
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(" belongs to "), "{command:?}: {message}");
+    }
+    // The right repository changes nothing about the call. Windows need a reader.
+    for command in commands {
+        if !matches!(command[0], "context" | "show" | "annotate") {
+            h.rvw(&[command, &["--repo", "."]].concat());
+        }
+    }
+}
+
+#[test]
+fn help_shows_how_to_write_an_item() {
+    let h = Home::new();
+    for command in ["submit", "revise", "amend"] {
+        let help = success(h.command().args([command, "--help"]).output().unwrap());
+        for text in ["note: Markdown", "lines: ", "base_lines: ", "what to check"] {
+            assert!(help.contains(text), "{command}: {text}");
+        }
+    }
+    // Longer instructions lose their end in some clients.
+    let shown = success(h.command().args(["guidance", "show"]).output().unwrap());
+    let shown: Value = serde_json::from_str(&shown).unwrap();
+    assert!(shown["instructions"].as_str().unwrap().len() <= 2048);
+}
