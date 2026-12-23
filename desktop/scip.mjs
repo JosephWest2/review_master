@@ -824,23 +824,35 @@ export async function repositoryIndexes(page, fixture) {
     await focus();
     await show(rust, "Attached · current");
     await source("SCIP").waitFor();
-    await button(rust, "Rebuild").click();
+    // Exercise base first so the assertion cannot match a previous reuse.
     const reused = "Reused the current working-tree index";
-    await show(rust, reused);
     await button(panel, "base").click();
     await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    const baseBuild = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/build_index") && res.request().postDataJSON().side === "base",
+    );
     await button(rust, "Build").click();
+    const response = await baseBuild;
+    assert.ok(response.ok());
+    await response.finished();
     await show(rust, reused);
     await show(rust, "No index");
     await button(panel, "head").click();
+    await show(rust, "Attached · current");
+    await show(rust, reused);
     put("Cargo.lock", "after");
     await focus();
     await show(rust, "Attached · out of date");
+    assert.equal(await rust.getByText(reused).count(), 0);
     await show(rust, list()[0].error);
     await button(rust, "Rebuild").click();
     await show(rust, "Attached · current");
     await source("SCIP").waitFor();
     assert.equal(await rust.getByText(reused).count(), 0);
+    await button(rust, "Rebuild").click();
+    await show(rust, reused);
     await button(rust, "Detach").click();
     await show(rust, "No index");
     await source("Parser").waitFor();

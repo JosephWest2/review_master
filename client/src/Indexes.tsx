@@ -170,7 +170,7 @@ export function Indexes(props: {
             </>
           )}
         </Show>
-        <Show when={report()?.reused.includes(language)}>
+        <Show when={!stale() && report()?.reused.includes(language)}>
           <p role="status">Reused the current working-tree index</p>
         </Show>
         <Show when={index()?.error}>
