@@ -3457,7 +3457,6 @@ async function fixedLists(page, review) {
     "counts.ts",
   );
   await resize(1280, 700);
-  await pinSettings(page, 3, 8);
   const read = (lines) =>
     file.evaluate(async (code, lines) => {
       await new Promise(requestAnimationFrame);
@@ -3582,7 +3581,7 @@ async function fixedLists(page, review) {
   for (let i = 0; i < 3; i++) await press("Escape");
 
   // Rows that arrive while the name is out of view leave the list there.
-  await place(36, 0.5);
+  await place(36, 0.2);
   const answer = Promise.withResolvers();
   const hold = async (route) => {
     if (route.request().postDataJSON().action === "references") await answer.promise;
@@ -3613,7 +3612,8 @@ async function fixedLists(page, review) {
     const [{ by }] = await read([36]);
     await scroll(top + 2000);
     await press("Shift+F8");
-    await panels.locator(".chosen").waitFor();
+    await file.locator(".row.active").filter({ hasText: "countCalls(1200)" }).waitFor();
+    await page.locator(".banner").filter({ hasText: "line 1201" }).waitFor();
     await frames(page);
     assert.equal(await panels.getAttribute("data-arrow"), "");
     await scroll(top);
@@ -4017,7 +4017,7 @@ export async function pinnedLists(page, review, window) {
     await press("Escape");
     await scrollTo(offset);
     await pin(...names[2]);
-    const row = panels.first().locator(".candidateRow").first();
+    const row = panels.locator(".candidateRow").first();
     const pathName = await row.locator(".candidatePath bdi").textContent();
     await rowKeys(
       page,
@@ -4025,8 +4025,8 @@ export async function pinnedLists(page, review, window) {
       /head · line 2/,
       page.locator(`.code[aria-label="${pathName}"] .row.active`),
     );
-    assert.equal(await panels.first().locator(".chosen").count(), 1);
-    assert.equal(await panels.last().locator(".chosen").count(), 0);
+    assert.equal(await panels.locator(".candidateRow.chosen").count(), 1);
+    assert.equal(await panels.locator(".chosen").count(), 1);
     await away();
     await press("Escape");
     await press("Escape");

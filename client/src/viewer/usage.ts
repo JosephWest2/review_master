@@ -15,6 +15,8 @@ export interface Pinned {
   // What has to show after the next jump: a list just opened, a list whose
   // row was followed, or a place Find, a line number or a change went to.
   wants?: "list" | "row" | "place";
+  // Counts up as lists open. The newest is on top.
+  order?: number;
 }
 
 // The names of the open lists. A new list leaves the others clear.
@@ -45,6 +47,7 @@ export function placeNavigation(
     return;
   }
   panel.classList.add("popover");
+  panel.dataset.order = `${state.order ?? 0}`;
   const { side, excerpt } = source;
   // A name in Peek has no place left once Peek shows something else.
   const peek = attached ? document.querySelector(".peek .excerpt") : null;
@@ -72,17 +75,20 @@ export function placeNavigation(
       : undefined;
   };
 
-  // Moving the panel must not lose its focus or its scroll position.
+  // Moving the panel must not lose its focus.
   function put(parent: HTMLElement) {
-    if (panel.parentElement === parent) return;
+    const order = (el: HTMLElement) => Number(el.dataset.order);
+    const newer =
+      [
+        ...parent.querySelectorAll<HTMLElement>(":scope > .navigationResults"),
+      ].find((el) => order(el) > order(panel)) ?? null;
+    if (panel.parentElement === parent && panel.nextSibling === newer) return;
     if (panel.isConnected && "moveBefore" in parent) {
-      parent.moveBefore(panel, null);
+      parent.moveBefore(panel, newer);
       return;
     }
-    const top = panel.querySelector(".results")?.scrollTop ?? 0;
     const focus = document.activeElement;
-    parent.append(panel);
-    panel.querySelector(".results")?.scrollTo(0, top);
+    parent.insertBefore(panel, newer);
     if (focus instanceof HTMLElement && panel.contains(focus))
       focus.focus({ preventScroll: true });
   }
@@ -238,9 +244,12 @@ export function placeNavigation(
     panel.classList.remove("attached");
     Object.assign(style, { height: "", display: "" });
   }
-  function attach(name: DOMRect, strict: boolean) {
+  function attach(strict: boolean) {
     release();
     put(host);
+    // A short excerpt has just grown for the list and moved the name.
+    const name = nameRect();
+    if (!name) return false;
     const pane = paneOf(host, side);
     pane.top = Math.min(pane.top, name.top);
     pane.bottom = Math.max(pane.bottom, name.bottom);
@@ -334,6 +343,13 @@ export function placeNavigation(
     );
   }
   function place(fresh = false) {
+    // Trying out sizes can move the list's own scroll position.
+    const list = panel.querySelector(".results");
+    const top = list?.scrollTop ?? 0;
+    choose(fresh);
+    list?.scrollTo(0, top);
+  }
+  function choose(fresh: boolean) {
     const { wants } = state;
     const strict = wants === "row" || !!state.docked;
     // A followed row can still be opening its file.
@@ -346,7 +362,7 @@ export function placeNavigation(
         return;
       if (fresh) spot = undefined;
       // The next row to try and the place of the last one both have to show.
-      if (attach(name, strict || !!panel.querySelector(".chosen"))) return;
+      if (attach(strict || !!panel.querySelector(".chosen"))) return;
     }
     if (name || strict || lost || wants === "list") dock();
     else if (fixed !== undefined) stale ||= wants !== "place";

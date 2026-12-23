@@ -108,6 +108,7 @@ export function locationLists(
   // Invalidate older Find requests as soon as a jump starts. Wait until
   // its row has been painted before measuring the space for the list.
   let sequence = 0;
+  let opened = 0;
   const [landed, setLanded] = createSignal(0);
   function beginJump() {
     const id = ++sequence;
@@ -178,6 +179,7 @@ export function locationLists(
           );
         }) ?? slot();
       retire(pin, next);
+      pin.pinned.order = ++opened;
       pin.load(next, card);
       setPins((all) => [...all.filter((p) => p !== pin), pin]);
       trim();
