@@ -31,6 +31,13 @@ p {
 body {
   overflow: hidden;
 }
+/* Chrome gives elements added later the breakpoints of the first root size,
+   unless something already depends on that size when it changes. */
+@container window (width > 1rem) {
+  body {
+    --measured: 1;
+  }
+}
 h1,
 h2 {
   font-size: 1.12rem;

@@ -425,6 +425,12 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await list.waitFor();
   assert.ok(kept);
   assert.equal(await second(tree), kept);
+  // The style sheets agree when the window opens at that size.
+  await wear({ interface_scale: 120 });
+  await page.reload();
+  await code.locator(".source").first().waitFor();
+  assert.equal(await list.evaluate((el) => getComputedStyle(el).position), "absolute");
+  await wear({});
 
   // So does the row under the pointer when wider letters wrap the buttons
   // above the code and leave its width as it was.

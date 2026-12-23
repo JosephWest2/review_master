@@ -1201,6 +1201,10 @@ async function installed(t, phase) {
   // intended for Settings or Summary, even beside a newer revision.
   await window.evaluate((w) => w.setContentSize(520, 520));
   await page.waitForFunction(() => innerWidth === 520);
+  if (!mac) {
+    const close = page.locator(".windowButtons button").first();
+    assert.equal(await close.evaluate((node) => getComputedStyle(node).width), "32.5px");
+  }
   await page.keyboard.press("r");
   await page.locator("dialog .option").first().click();
   await page.getByRole("button", { name: "Record response", exact: true }).click();

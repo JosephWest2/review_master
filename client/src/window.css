@@ -1,7 +1,8 @@
 /* On macOS Electron supplies the unobstructed rectangle, in CSS pixels at the
    current zoom. Elsewhere the desktop shell draws the buttons, and sets their
-   number and least height. */
-.window-controls {
+   number and least height. Not on the root, because a breakpoint changes them and
+   the root is the container it measures. */
+.window-controls > * {
   --button-width: 3.1rem;
   --controls-height: env(
     titlebar-area-height,
@@ -157,7 +158,7 @@ dialog .windowButtons {
   }
 }
 @container window (max-width: 41.85rem) {
-  .window-controls {
+  .window-controls > * {
     --button-width: 2.5rem;
   }
   .window-controls .top {
