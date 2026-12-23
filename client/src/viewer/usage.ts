@@ -237,6 +237,12 @@ export function placeNavigation(
   // How far its pane was scrolled sideways then, the list's left edge and
   // where the pane's line numbers end.
   let panned = { from: 0, left: 0, gutter: 0 };
+  // The file and layout the list was placed in.
+  let form = "";
+  const shape = () => {
+    const { path, layout } = viewer()?.rows.input ?? {};
+    return `${path} ${layout} ${code.classList.contains("wrap")}`;
+  };
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
@@ -282,6 +288,7 @@ export function placeNavigation(
     });
     panel.classList.add("attached");
     state.docked = false;
+    form = shape();
     const numbers = host.querySelector(
       host.classList.contains("split")
         ? `[data-side=${side}] .source`
@@ -377,12 +384,22 @@ export function placeNavigation(
       complete()
     );
   }
-  function place(fresh = false, show = false) {
-    // Trying out sizes can move the list's own scroll position.
+  // Trying out sizes, or hiding the list or the code, loses the list's own
+  // scroll position.
+  let scrolled = 0;
+  function keep() {
     const list = panel.querySelector(".results");
-    const top = list?.scrollTop ?? 0;
-    choose(fresh, show);
-    list?.scrollTo(0, top);
+    if (list?.clientHeight) scrolled = list.scrollTop;
+  }
+  function show() {
+    if (style.display !== "none") return;
+    style.display = "";
+    panel.querySelector(".results")?.scrollTo(0, scrolled);
+  }
+  function place(fresh = false, whole = false) {
+    keep();
+    choose(fresh, whole);
+    panel.querySelector(".results")?.scrollTo(0, scrolled);
   }
   function choose(fresh: boolean, show: boolean) {
     const { wants } = state;
@@ -428,9 +445,14 @@ export function placeNavigation(
   const refont = () => queueMicrotask(refit);
 
   const track = surface.querySelector<HTMLElement>(".splitTrack");
+  // The bar for scrolling sideways comes and goes with the lines on screen.
+  // A list at its name stays where it is.
   const measure = () =>
     [code, host, track]
-      .map((at) => `${at?.className} ${at?.clientWidth} ${at?.offsetHeight}`)
+      .map((at) => {
+        const whole = at === code && fixed !== undefined ? surface : at;
+        return `${at?.className} ${at?.clientWidth} ${whole?.offsetHeight}`;
+      })
       .join();
   let size = "";
   let observer: ResizeObserver | undefined;
@@ -452,6 +474,7 @@ export function placeNavigation(
   open();
   watch();
   host.addEventListener("scroll", returned);
+  panel.addEventListener("scroll", keep, true);
   code.addEventListener("rvw-rows", painted);
   code.addEventListener("rvw-across", pan);
   document.addEventListener("rvw-font", refont);
@@ -461,14 +484,33 @@ export function placeNavigation(
     moved(changed: boolean, jump: boolean) {
       queueMicrotask(() => {
         if (closed) return;
-        if (changed) {
+        going ||= jump;
+        let same = false;
+        if (
+          changed &&
+          fixed !== undefined &&
+          (state.wants ?? "place") === "place"
+        ) {
+          if (!viewer()) {
+            keep();
+            style.display = "none";
+            return;
+          }
+          show();
+          // Opening or folding removed lines moves the name with its row.
+          same = !!line() && form === shape();
+        }
+        if (same) {
+          state.wants = "place";
+          follow();
+          pan();
+        } else if (changed) {
           fixed = undefined;
           if (viewer()) {
             if (size !== measure()) spot = undefined;
             watch();
           }
         }
-        going ||= jump;
         if (changed || state.wants || state.docked) place();
       });
     },
@@ -477,6 +519,7 @@ export function placeNavigation(
       names.delete(nameRect);
       observer?.disconnect();
       host.removeEventListener("scroll", returned);
+      panel.removeEventListener("scroll", keep, true);
       code.removeEventListener("rvw-rows", painted);
       code.removeEventListener("rvw-across", pan);
       document.removeEventListener("rvw-font", refont);

@@ -52,6 +52,8 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
   const mark = (count) => code.locator(".removed").filter({ hasText: new RegExp(`^−${count}$`) });
+  // The count itself. The rule beside it runs under an open list.
+  const count = (n) => mark(n).click({ position: { x: 4, y: 6 } });
   const y = async (name) => (await row(name).boundingBox()).y;
   const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1, `${what}: ${a} and ${b}`);
   const shown = (name) => row(name).waitFor();
@@ -200,9 +202,69 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
       return tip > line.top && tip < line.bottom;
     });
   await aimed();
-  await mark(15).click();
+  await count(15);
   await shown("old1");
   await aimed();
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
+
+  // A list keeps its distance from its line, and what it shows, also when
+  // the open lines push its name out of view.
+  async function uses(name) {
+    const at = [...`const ${name} = p`].length;
+    await row(name)
+      .locator(".source")
+      .hover({ position: { x: 10 + at * letter, y: 8 } });
+    await press("w");
+    await list.locator(".results button").first().waitFor();
+    await list.locator(".results").evaluate((el) => {
+      el.scrollTop = 60;
+    });
+  }
+  async function stays(name, act) {
+    const at = async () => {
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      const box = await list.boundingBox();
+      const top = await list.locator(".results").evaluate((el) => el.scrollTop);
+      return [box.x, box.y - (await y(name)), box.height, top];
+    };
+    const before = await at();
+    await act();
+    const after = await at();
+    assert.ok(
+      after.every((v, i) => Math.abs(v - before[i]) < 1),
+      JSON.stringify({ before, after }),
+    );
+  }
+  await count(15);
+  await gone("old1");
+  await uses("keep30");
+  await stays("keep20", async () => {
+    await count(15);
+    await shown("old1");
+  });
+  // Another layout moves the name sideways, and the list with it.
+  const beside = async () =>
+    (await list.boundingBox()).x - (await row("keep30").locator(".source").boundingBox()).x;
+  const gap = await beside();
+  for (const layout of ["Unified", "New only"]) {
+    await page.getByRole("button", { name: layout, exact: true }).click();
+    await page.getByRole("button", { name: layout, exact: true, pressed: true }).waitFor();
+    await page.waitForTimeout(100);
+    assert.ok(Math.abs((await beside()) - gap) < 1, `${layout}: not beside its name`);
+  }
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
+  // A list at an old name goes when its line folds, and comes back with it.
+  await uses("old5");
+  await stays("old5", async () => {
+    await count(15);
+    await list.waitFor({ state: "hidden" });
+    await count(15);
+    await list.waitFor();
+  });
   await press("Escape");
   await list.waitFor({ state: "detached" });
 
@@ -444,9 +506,15 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     );
   await page.locator(".code:not(.wrap)").waitFor();
   await reach("max === 0");
-  await mark(1).click();
-  await shown("wide1");
-  await reach("max > 0");
+  // The scroll bar takes some height, and leaves an open list where it is.
+  await uses("keep30");
+  await stays("keep4", async () => {
+    await count(1);
+    await shown("wide1");
+    await reach("max > 0");
+  });
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
   await row("wide1").hover();
   await page.mouse.wheel(1e5, 0);
   await page.waitForFunction(() => {
