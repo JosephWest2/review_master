@@ -30,6 +30,8 @@ A feature that cannot work without setup is justified on this page, and its setu
 - A live update leaves a response you are typing, the code focus and the scroll position alone.
 - Nothing takes focus from a field you are typing in, such as a reply arriving or a notice
   appearing. Single letters are commands on the code, so stolen focus turns typing into commands.
+- A control fills the bar or row it sits in, and its hover colour shows the whole area that
+  reacts. There is no dead space around a small button.
 - When rows change height (the window is resized, the font changes, wrapped lines are measured
   again), the row under the pointer stays where it is on screen.
 - Every action is reachable from the command palette, whatever happens to its key. In a browser

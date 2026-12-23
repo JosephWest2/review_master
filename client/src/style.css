@@ -9,6 +9,7 @@
   accent-color: var(--blue);
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
+  --bar-height: 3.1rem;
 }
 * {
   box-sizing: border-box;
@@ -165,6 +166,44 @@ kbd {
   border-radius: 0.45rem;
   flex: none;
 }
+/* Controls in a bar fill its height and meet their neighbours, so the hover
+   colour covers everything that reacts to the pointer. */
+.bar {
+  --bar-inset: 0.85rem;
+  --bar-row: var(--bar-height);
+  gap: 0;
+  padding: 0;
+}
+.bar :is(button, select) {
+  align-self: stretch;
+  flex: none;
+  height: auto;
+  min-height: var(--bar-row);
+  padding: 0 var(--bar-inset);
+  border-width: 0;
+  border-radius: 0;
+  font-size: 1rem;
+  gap: 0.45rem;
+}
+.bar :is(button, select):where(:hover:not(:disabled)) {
+  background: var(--hover);
+  color: var(--strong);
+}
+/* The answers' own fill is close to the hover colour, so tint that instead. */
+.bar button:where(.answer, .compact):where(:hover) {
+  background: color-mix(in srgb, var(--ink) 12%, var(--raised));
+}
+/* A toggle that is on rests on its own fill, so that hovering it still shows. */
+:is(.bar, .segment) button[aria-pressed="true"]:where(:not(:hover)) {
+  background: var(--highlight);
+}
+.bar :is(button, select):where(:active:not(:disabled)) {
+  background: var(--highlight);
+}
+.bar svg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
 .btn.primary {
   background: #2c6943;
   border-color: #43845a;
@@ -196,7 +235,7 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: 3.7rem minmax(0, 1fr) 2rem;
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) 2rem;
 }
 header,
 footer,
@@ -208,20 +247,15 @@ header {
   padding: 0 1rem;
 }
 .top {
+  /* The header sets the height. Leave room for a scrollbar inside it. */
+  --bar-row: 0;
   overflow: auto;
 }
-.top .link {
-  flex: none;
-}
-.panelButton {
-  padding: 0.12rem;
-  flex: none;
+.top > :is(.badge, .response, .hold) {
+  margin-inline: var(--bar-inset);
 }
 .settingsButton {
   color: var(--muted);
-  flex: none;
-  width: 2.35rem;
-  height: 2.35rem;
 }
 .settingsButton.warning {
   color: var(--amber);
@@ -233,7 +267,7 @@ header {
   width: 1.7rem;
   height: 1.7rem;
 }
-.panelButton[aria-pressed="true"] {
+.panelButton[aria-pressed="true"]:not(:hover) {
   background: transparent;
 }
 .brand {
@@ -241,9 +275,7 @@ header {
   font-size: 1rem;
 }
 .brand.btn {
-  height: 2.35rem;
-  padding: 0 0.65rem;
-  border-color: var(--edge);
+  background: transparent;
 }
 .brand.btn:is(:hover, :focus-visible) {
   background: var(--hover);
@@ -269,17 +301,12 @@ header {
   border-radius: 0.3rem;
 }
 .summaryToggle {
-  flex: none;
-  padding: 0 0.5rem;
-  height: 2.48rem;
   font-weight: 500;
-  font-size: 0.96rem;
-  gap: 0.45rem;
 }
 .summaryToggle svg {
   color: var(--muted);
 }
-.summaryToggle[aria-expanded="true"] {
+.summaryToggle[aria-expanded="true"]:where(:not(:hover)) {
   background: var(--highlight);
   color: var(--blue);
 }
@@ -295,7 +322,7 @@ header {
 /* Reserve enough for a short answer. A longer one shares the row with the title. */
 .top .response {
   min-width: 7rem;
-  max-width: min(50%, 24rem);
+  max-width: min(50%, 28rem);
 }
 /* Fixed status labels can be wider than the short-answer allowance. */
 .top .statusOnly {
@@ -327,8 +354,13 @@ header {
   min-width: 8rem;
   flex: 0 1 auto;
 }
-.answer {
+.bar .answer {
+  /* A single short answer still fills the group's minimum width. */
+  flex: 1 0 auto;
   max-width: 24rem;
+}
+.answer + .answer {
+  box-shadow: inset 1px 0 var(--edge);
 }
 .compact {
   display: none;
@@ -463,8 +495,7 @@ main {
   text-align: left;
 }
 .file > .cut,
-.itemLink > .cut:first-child,
-.path {
+.itemLink > .cut:first-child {
   margin-right: auto;
 }
 .itemLink small {
@@ -614,9 +645,8 @@ main {
   flex: 1 1 34rem;
   flex-wrap: wrap;
   min-width: 0;
-  min-height: 2.95rem;
+  min-height: var(--bar-height);
   align-content: start;
-  padding: 0.32rem 1rem;
   font-size: 0.93rem;
   color: var(--muted);
   overflow: auto;
@@ -625,32 +655,60 @@ main {
 .toolbar h1 {
   color: var(--ink);
   max-width: min(18rem, 40%);
+  padding-inline: var(--bar-inset);
 }
-.toolbar select {
-  padding: 0.2rem 0.45rem;
-  max-width: 12rem;
-  background: var(--panel);
-  font-weight: 550;
+/* The picker for each side, with "vs" between them. */
+.toolbar .selector:has(+ .selector) {
+  margin-right: 0.5rem;
 }
-.toolbar select:where(:not(.none)),
-.path {
-  color: var(--ink);
+.toolbar .selector + .selector {
+  margin-left: 0.5rem;
 }
-.path {
+.bar :is(.segment, .answers, .hold, .pathSlot) {
+  align-self: stretch;
+}
+.bar .answers {
+  gap: 0;
+}
+.pathSlot {
   flex: 1 1 8rem;
-  /* Keep the filename visible when a long directory is elided. */
-  direction: rtl;
+  /* The file name always fits. The bar wraps before it would be cut. */
+  min-width: min-content;
+  display: flex;
+  justify-content: center;
+}
+.pathSlot > .path {
+  /* Only the folders give up room, starting from the far end. */
   display: grid;
-  padding: 0;
-  min-width: 5rem;
+  grid-template-columns: max-content auto;
+  gap: 0;
+  flex: 0 1 auto;
+}
+.path:has(.folders) {
+  grid-template-columns: minmax(1.2em, auto) max-content auto;
+}
+.path .folders {
+  direction: rtl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
   font-weight: 500;
-  text-align: left;
 }
-:where(.path) > span {
-  grid-area: 1 / 1;
+.path .name {
+  color: var(--strong);
 }
-.path .concealed {
-  visibility: hidden;
+.path .folders + .name {
+  margin-left: 0.3em;
+}
+.path svg {
+  width: 1.2rem;
+  height: 1.2rem;
+  margin-left: 0.55rem;
+  color: var(--muted);
+}
+.path:hover :is(.folders, svg) {
+  color: var(--ink);
 }
 .segment {
   border: 1px solid var(--line);
@@ -660,11 +718,14 @@ main {
   flex: none;
 }
 .segment button[aria-pressed="true"] {
-  background: var(--highlight);
   box-shadow: inset 0 -2px var(--blue);
 }
 .segment button {
   padding: 0.22rem 0.7rem;
+  border-radius: 0;
+}
+.bar .segment {
+  border-width: 0 0 0 1px;
   border-radius: 0;
 }
 .banner {
@@ -1518,16 +1579,22 @@ button.reviewFlag[aria-pressed="true"] svg {
   max-width: min(36rem, 95vw);
   overflow: auto;
   z-index: 8;
+  pointer-events: none;
 }
 .messages > div {
   padding: 0.65rem 1rem;
   margin-top: 0.45rem;
   overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+/* A toast that goes away by itself leaves the code under it usable. */
+.messages > .brief {
+  pointer-events: none;
 }
 /* A second reader can receive an appearance update while following a
    result. Keep Undo and Close on opposite edges of the reading surface. */
 .app:has(.locations:not(.above)) .messages:has(.appearanceNotice) {
-  top: calc(var(--header-height, 3.7rem) + 0.7rem);
+  top: calc(var(--header-height, var(--bar-height)) + 0.7rem);
   bottom: auto;
 }
 .messages > div > span {
@@ -1553,17 +1620,8 @@ button.reviewFlag[aria-pressed="true"] svg {
   }
 }
 @media (max-width: 74rem) {
-  .toolbar {
-    gap: 0.4rem;
-  }
-  .toolbar select {
-    max-width: 9rem;
-  }
   .answers {
     max-width: 49%;
-  }
-  .top {
-    gap: 0.5rem;
   }
 
   .entry button:first-child {
@@ -1576,27 +1634,25 @@ button.reviewFlag[aria-pressed="true"] svg {
     display: none;
   }
   .compact {
-    display: block;
+    display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
+    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) 2rem;
   }
-  .top {
-    padding: 0 0.5rem;
+  .bar {
+    --bar-inset: 0.6rem;
   }
   /* The desktop header stays in one draggable row beside the native controls. */
   :root:not(.window-controls) .top {
     flex-wrap: wrap;
-    padding-block: 0.35rem;
+    --bar-row: var(--bar-height);
   }
   :root:not(.window-controls) .top .hold {
     min-width: 0;
   }
-  .top .btn {
-    padding: 0 0.6rem;
-  }
-  .toolbar {
-    padding: 0.3rem 0.6rem;
+  :root:not(.window-controls) .top .response {
+    max-width: calc(100% - 2 * var(--bar-inset));
+    line-height: var(--bar-height);
   }
   .scrim,
   .scrim:hover {
@@ -1633,8 +1689,12 @@ button.reviewFlag[aria-pressed="true"] svg {
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
   }
-  .path {
-    max-width: 100%;
+  /* A name wider than the window wraps instead of being cut. */
+  .path .name {
+    max-width: calc(100vw - 7rem);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
 }
 @media (max-width: 27rem) {
@@ -1645,18 +1705,17 @@ button.reviewFlag[aria-pressed="true"] svg {
   .top:has(.hold) .brand svg {
     display: none;
   }
-  .top {
-    gap: 0.25rem;
-    padding: 0 0.25rem;
-  }
-  .top .btn {
-    padding: 0 0.35rem;
+  .bar {
+    --bar-inset: 0.38rem;
   }
 }
 
 .note.expandable:not(.expanded) .markdown {
   max-height: var(--note-line, 1lh);
   overflow: clip;
+}
+.note .md-source {
+  white-space: pre-wrap;
 }
 .note.measuring button {
   position: absolute;

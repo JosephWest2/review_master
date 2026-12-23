@@ -15,6 +15,7 @@ milliseconds unless a row says otherwise.
 | --- | --- | --- | --- | --- | --- |
 | Open a link from a chat window, client not loaded | 500 ms to paint | 197.05 / 423.20 / 3556.80 | 217.85 / 343.60 / 349.20 | 1 / 0 | 2026-12-13, a77cdb08 |
 | Open a prefetched file from the reading list | 50 ms to paint | 19.30 / 44.80 / 51.20 | 19.50 / 39.60 / 76.20 | 1 / 1 | 2026-12-13, a77cdb08 |
+| Show the note of a reading list entry | With the selection, no request | prometheus · 15.80 / 32.00 / 32.30 | — | 0 / — | 2026-12-22, #698 |
 | Open a cold 5,000-line file | 150 ms to paint | 73.05 / 148.70 / 170.10 | 114.25 / 183.50 / 203.60 | 1 / 5 | 2026-12-13, a77cdb08 |
 | Open rendered Markdown, 2,000 lines | 150 ms to paint | 71.00 / 130.50 / 163.70 | 112.80 / 192.00 / 210.30 | 1 / 5 | 2026-12-13, a77cdb08 |
 | Mark matches in a 20,000-line file | 50 ms from the keystroke | 24.66 / 43.92 / 53.31 | 29.06 / 72.91 / 227.88 | 1 / 4 | 2026-12-13, a77cdb08 |
@@ -31,6 +32,9 @@ milliseconds unless a row says otherwise.
 | Submit 20 files and 5,000 changed lines | 1 s | 86.92 / 92.91 / 455.54 | 355.24 / 394.87 / 403.23 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Idle daemon memory | Under 50 MB | 28.90 MB | 30.69 MB | 0 / 0 | 2026-12-13, a77cdb08 |
 
+- The note was timed from the click to its paint on a review of two prometheus commits (665 to
+  3,315-line Go files), with software drawing and other jobs running: next, back and cold entries.
+  With two more busy processes it took 15.70 / 104.20 / 164.80 over 20 entries.
 - Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60
