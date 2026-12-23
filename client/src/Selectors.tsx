@@ -49,7 +49,9 @@ export function Selectors(props: {
   type Commit = { id?: string; summary?: string; requested: string };
   type Details = { head?: Commit; base?: Commit; checkout?: string };
   const [details, setDetails] = createSignal<Details>();
-  const [target, setTarget] = createSignal<HTMLElement>();
+  const [target, setTarget] = createSignal<HTMLElement | undefined>(undefined, {
+    equals: false,
+  });
   createEffect(() => {
     const el = target();
     const snapshot = props.snapshot;
@@ -100,6 +102,8 @@ export function Selectors(props: {
       lines.push([id.slice(0, 8), info?.summary].filter(Boolean).join(" · "));
       if (id === details()?.checkout)
         lines.push("Commit checked out in the working tree");
+      else if (shot?.live && details()?.checkout)
+        lines.push("The working tree has moved to a different commit");
     }
     return lines.join("\n");
   }

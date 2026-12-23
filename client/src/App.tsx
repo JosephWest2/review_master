@@ -1846,7 +1846,7 @@ export function App() {
                       title={editorReason() || undefined}
                       aria-description={
                         editorReason() ||
-                        (payload()?.head.live
+                        (payload()?.head.live && !pending()
                           ? "Open the file from the working tree (O)"
                           : "Open the file from the working tree (O). You’re reading a snapshot. The file may differ.")
                       }

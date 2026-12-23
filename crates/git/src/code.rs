@@ -479,6 +479,7 @@ impl Reader {
         let mut side = op.save(&snapshot, name, reference).map_err(invalid)?;
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
+            side["checkout"] = json!(snapshot.checkout());
         }
         Ok(side)
     }
@@ -490,14 +491,8 @@ impl Reader {
             details["checkout"] = json!(op.text(&["rev-parse", "--verify", "HEAD"]).ok());
         }
         for side in ["head", "base"] {
-            let snapshot = &payload[side];
-            let id = if snapshot["live"] == true {
-                details["checkout"].as_str()
-            } else {
-                snapshot["commit"]
-                    .as_str()
-                    .or(snapshot["checkout"].as_str())
-            };
+            let shot = &payload[side];
+            let id = shot["commit"].as_str().or(shot["checkout"].as_str());
             let summary = id.and_then(|id| {
                 op.text(&[
                     "show",
@@ -509,7 +504,7 @@ impl Reader {
                 ])
                 .ok()
             });
-            details[side] = json!({"id":id,"summary":summary,"requested":snapshot["requested"]});
+            details[side] = json!({"id":id,"summary":summary,"requested":shot["requested"]});
         }
         details
     }

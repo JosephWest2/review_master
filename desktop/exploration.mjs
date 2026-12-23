@@ -471,16 +471,25 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await page.locator(".reading .items").getByText(path, { exact: true }).first().waitFor();
   writeFileSync(join(repo, "extra.txt"), "automatic update");
   await row("extra.txt").waitFor({ timeout: 12000 });
-  writeFileSync(join(repo, path), "new working contents\n");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const reading = button("At");
+  const capturedHead = git("rev-parse", "HEAD").slice(0, 8);
+  const atTip = (text) => page.locator(`[aria-label="At"][aria-description*="${text}"]`);
+  // The file on screen stays at the captured checkout until Reload.
+  git("switch", "-q", "--detach", "HEAD~1");
   await button("Reload").waitFor({ timeout: 12000 });
   await source("new value").waitFor();
+  await reading.hover();
+  await atTip("has moved").waitFor();
+  assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
+  assert.match(await button("Open in editor").getAttribute("aria-description"), /may differ/);
   await button("Reload").click();
-  await source("new working contents").waitFor();
+  await source("old column").waitFor();
+  git("switch", "-q", "main");
   run(`${path}:3`, "--at", "HEAD", "--compare", "HEAD~1");
   await pair();
   await source("new value").waitFor();
   await source("old column").waitFor();
-  const reading = button("At");
   const against = button("Compare with");
   const border = (el) => el.evaluate((b) => parseFloat(getComputedStyle(b).borderLeftWidth));
   assert.ok((await border(reading)) > (await border(against)));
@@ -509,6 +518,18 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     );
   }
   assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
+  // Hover must check HEAD again even if the same picker still has focus.
+  await against.hover();
+  await reading.focus();
+  await atTip("checked out").waitFor();
+  git("switch", "-q", "--detach", "HEAD~1");
+  await reading.hover();
+  await atTip("Update labels")
+    .and(page.locator(':not([aria-description*="checked out"])'))
+    .waitFor();
+  assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
+  git("switch", "-q", "main");
+  writeFileSync(join(repo, path), "new working contents\n");
   await testEditor(page, root, env, run, repo, path);
   const fill = () => reading.evaluate((b) => getComputedStyle(b).backgroundColor);
   await against.hover();
@@ -531,7 +552,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   phase("exploration review comparison");
   await reviewComparison(page, repo, agent, path);
   phase("exploration reference names");
-  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
   const base = git("rev-parse", "HEAD~1");
   git("branch", "shared");
   const original = agent("submit", {
