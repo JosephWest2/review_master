@@ -883,13 +883,14 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     fs::write(repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
     fs::write(repo.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
     // A name can hold a line break, which must not start a line of our output.
-    fs::write(repo.join(".gitignore"), "gene?ated.rs\n").unwrap();
-    fs::write(repo.join("gene\nated.rs"), "pub use crate::a::pick;").unwrap();
+    let generated = "g\ne\u{2028}n\u{2029}erated.rs";
+    fs::write(repo.join(".gitignore"), "g*erated.rs\n").unwrap();
+    fs::write(repo.join(generated), "pub use crate::a::pick;").unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "Rust"]);
     // The released "indexer" writes the attach test's SCIP to its output.
     let fixture = h.root.path().join("fixture.scip");
-    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1\x12\x0e\x0a\x0cgene\nated.rs").unwrap();
+    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1\x12\x15\x0a\x13g\ne\xe2\x80\xa8n\xe2\x80\xa9erated.rs").unwrap();
     // With a file named slow in the repository it waits, leaving its pid.
     let pid = h.root.path().join("pid");
     let script = format!(
@@ -1101,10 +1102,13 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
 
     // A generated module is missing from the saved tree but can change
     // the resolution of names in it. Even the reader's warm cache must yield.
-    fs::write(repo.join("gene\nated.rs"), "pub use crate::b::pick;").unwrap();
+    fs::write(repo.join(generated), "pub use crate::b::pick;").unwrap();
     let stale = open();
     assert!(stale.contains("rvw index build"), "{stale}");
-    assert!(stale.contains("gene ated.rs"), "{stale}");
+    assert!(
+        stale.contains("\nIndex out of date. g e n erated.rs changed.\n"),
+        "{stale}"
+    );
     let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
     assert_ne!(answer["answer"]["badge"], "scip", "{answer}");
     let start_build = |agent: &mut Agent| {

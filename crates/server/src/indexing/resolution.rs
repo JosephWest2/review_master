@@ -128,6 +128,6 @@ impl Resolution {
         self.files
             .iter()
             .find(|(p, h)| fingerprint(p).as_ref().ok() != Some(*h))
-            .map(|(p, _)| format!("Index out of date. {} changed. Rebuild.", p.display()))
+            .map(|(p, _)| format!("Index out of date. {} changed.", p.display()))
     }
 }

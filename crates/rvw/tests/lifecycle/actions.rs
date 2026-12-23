@@ -487,6 +487,7 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     };
     assert!(!open().contains("index build"));
     fs::write(repo.join("Cargo.toml"), "[package]\nname = 'example'\n").unwrap();
+    fs::write(repo.join("go.mod"), "module example\n").unwrap();
     let text = open();
     for expected in [
         "rust navigation",
@@ -495,8 +496,8 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         "rvw index build",
         "build_index",
         "minutes",
-        "cargo",
-        "rustup",
+        "\nMissing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs).\n",
+        "\nMissing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.\n",
     ] {
         assert!(text.contains(expected), "{text}");
     }

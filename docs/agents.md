@@ -153,7 +153,7 @@ help, as last saved when a client connects. `standing_instructions` in the resul
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
 current text; `rvw .` prints it first. Other results leave it out, so reading and
 steering cost nothing extra. Without it, whether to build an index is the person's choice, and
-the navigation guidance only says how.
+what `navigation` reports only says how, what is missing and what is out of date.
 
 **Settings.** A batch is validated whole and applied together; a refused value comes with the
 accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait

@@ -541,11 +541,14 @@ async fn run() -> Result<ExitCode> {
             if entry["guidance"].is_string()
                 && let Some(reason) = entry["reason"].as_str()
             {
-                // It can quote a build's output. On one line, that cannot pass
-                // for text of ours or the person's.
+                // It can quote a file name. On one line, that cannot pass for
+                // text of ours or the person's.
                 println!(
                     "{}",
-                    reason.split(char::is_control).collect::<Vec<_>>().join(" ")
+                    reason.replace(
+                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                        " "
+                    )
                 );
             }
             if let Some(missing) = entry["missing"].as_str() {
