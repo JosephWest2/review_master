@@ -116,15 +116,12 @@ export function Finder(props: {
 }
 
 function marked(path: string, marks: Set<number>) {
+  const chars = Array.from(path);
   const parts = [];
   let start = 0;
-  for (let i = 1; i <= path.length; i++) {
-    if (
-      i < path.length &&
-      (marks.has(i) === marks.has(start) || /[\uDC00-\uDFFF]/.test(path[i]))
-    )
-      continue;
-    const part = path.slice(start, i);
+  for (let i = 1; i <= chars.length; i++) {
+    if (i < chars.length && marks.has(i) === marks.has(start)) continue;
+    const part = chars.slice(start, i).join("");
     parts.push(marks.has(start) ? <mark>{part}</mark> : part);
     start = i;
   }

@@ -21,6 +21,8 @@ test("file finder ranks paths, combining independent terms", () => {
     ["parser rust", 0],
     ["'review.", 3],
     ["^docs read", 9],
+    ["^readme", 8],
+    ["^crates/server", 2],
     ["rust mod.rs$", 2],
     ["review !tests", 4],
     ["DR", 5],
@@ -91,4 +93,14 @@ test("runs, word starts and literal terms choose different occurrences", () => {
   });
   const [{ marks }] = find([stars], "'ts");
   assert.equal(Math.max(...marks) - Math.min(...marks), 1);
+});
+
+test("folding and matching preserve whole characters and their positions", () => {
+  const file = candidate({ path: "İstanbul.ts" });
+  assert.deepEqual(find([file], "^i")[0].marks, new Set([0]));
+  assert.deepEqual([...find([file], "s")[0].marks], [1]);
+  assert.deepEqual(find([file], "ts$")[0].marks, new Set([9, 10]));
+  const emoji = candidate({ path: "😀𐈂.txt" });
+  assert.equal(find([emoji], "😂").length, 0);
+  assert.deepEqual(find([emoji], "𐈂.")[0].marks, new Set([1, 2]));
 });

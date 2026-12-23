@@ -1,17 +1,24 @@
 import type { FileInfo } from "./viewer/rows";
 
 export function candidate({ path, status }: FileInfo) {
-  const bonus = new Uint8Array(path.length);
-  for (let i = 0; i < path.length; i++) {
-    const prev = path[i - 1] ?? " ";
+  // Keep native string searches for ASCII. Otherwise each position is one
+  // code point, including when lowercasing would expand it (İ becomes i + dot).
+  const chars = /^\p{ASCII}*$/u.test(path) ? path : Array.from(path);
+  const lower =
+    typeof chars === "string"
+      ? chars.toLowerCase()
+      : chars.map((ch) => (ch === "İ" ? "i" : ch.toLowerCase()));
+  const bonus = new Uint8Array(chars.length);
+  for (let i = 0; i < chars.length; i++) {
+    const prev = chars[i - 1] ?? " ";
     bonus[i] = /\s/.test(prev)
       ? 10
       : prev === "/"
         ? 9
         : /[^\p{L}\p{N}]/u.test(prev)
           ? 8
-          : (/[a-z]/.test(prev) && /[A-Z]/.test(path[i])) ||
-              (!/\d/.test(prev) && /\d/.test(path[i]))
+          : (/[a-z]/.test(prev) && /[A-Z]/.test(chars[i])) ||
+              (!/\d/.test(prev) && /\d/.test(chars[i]))
             ? 7
             : 0;
   }
@@ -19,8 +26,9 @@ export function candidate({ path, status }: FileInfo) {
     path,
     status,
     bonus,
-    lower: path.toLowerCase(),
-    base: path.lastIndexOf("/") + 1,
+    chars,
+    lower,
+    base: chars.lastIndexOf("/") + 1,
   };
 }
 type File = ReturnType<typeof candidate>;
@@ -34,7 +42,8 @@ function term(raw: string) {
   const suffix = raw.endsWith("$") && raw.length > 1 && !exact;
   const word = suffix ? raw.slice(0, -1) : raw;
   return {
-    word,
+    word: Array.from(word),
+    raw: word,
     sensitive: word !== word.toLowerCase(),
     prefix,
     suffix,
@@ -53,10 +62,10 @@ interface Hit {
 // One row per query letter, one cell per occurrence. Keep the best earlier
 // gap open as we scan, so each row takes at most one pass over the path.
 function best(file: File, t: ReturnType<typeof term>) {
-  const path = t.sensitive ? file.path : file.lower;
+  const path = t.sensitive ? file.chars : file.lower;
   const word = t.word;
-  if (t.literal) {
-    if (!path.includes(word)) return;
+  if (t.literal && typeof path === "string") {
+    if (!path.includes(t.raw)) return;
   } else {
     let i = -1;
     for (let j = 0; j < word.length; j++) {
@@ -72,7 +81,7 @@ function best(file: File, t: ReturnType<typeof term>) {
       gap: Hit | undefined;
     winner = undefined;
     for (
-      let at = path.indexOf(word[j]);
+      let at = path.indexOf(word[j], j);
       at >= 0;
       at = path.indexOf(word[j], at + 1)
     ) {
