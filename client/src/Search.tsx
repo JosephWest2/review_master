@@ -621,7 +621,7 @@ export function searchTools(
     if (locations.jumped() !== before) return;
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
-    for (const { pinned } of locations.pins()) pinned.wants ??= "match";
+    locations.seek();
     v.jump(row, hit.side, hit.start + 1, hit.end);
     if (keep) field?.focus();
   }

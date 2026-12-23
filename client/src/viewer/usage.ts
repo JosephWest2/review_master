@@ -13,8 +13,8 @@ import type { Source, Viewer } from "./target";
 export interface Pinned {
   docked?: boolean;
   // What has to show after the next jump: a list just opened, a list whose
-  // row was followed, or a match that Find went to.
-  wants?: "list" | "row" | "match";
+  // row was followed, or a place Find, a line number or a change went to.
+  wants?: "list" | "row" | "place";
 }
 
 // The names of the open lists. A new list leaves the others clear.
@@ -377,12 +377,13 @@ export function placeNavigation(
     away = !name;
     if (name) {
       const clear = !covers(destination());
-      if (fixed && clear && (wants === "match" || fits(name))) return;
+      if (fixed && clear && (wants === "place" || fits(name))) return;
       if (fresh) spot = undefined;
-      if (attach(name, strict)) return;
+      // The next row to try and the place of the last one both have to show.
+      if (attach(name, strict || !!panel.querySelector(".chosen"))) return;
     }
-    if (strict || lost || wants === "list") dock();
-    else if (fixed) stale ||= wants !== "match";
+    if (name || strict || lost || wants === "list") dock();
+    else if (fixed) stale ||= wants !== "place";
     else {
       release();
       put(host);

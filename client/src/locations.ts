@@ -113,6 +113,10 @@ export function locationLists(
     const id = ++sequence;
     return () => setLanded(id);
   }
+  // Find, a line number and a change are places to read, even under a list.
+  function seek() {
+    for (const { pinned } of pins()) pinned.wants ??= "place";
+  }
   // Jump completion and history belong to the reader, including jumps from older pins.
   const slot = () => ({
     ...single(checkedId, visit),
@@ -206,6 +210,7 @@ export function locationLists(
     list: () => newest().list(),
     step: (delta: number) => active().step(delta),
     beginJump,
+    seek,
     jumped: () => sequence,
   };
 }
