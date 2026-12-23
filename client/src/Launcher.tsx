@@ -3,6 +3,7 @@ import { Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
 import { Count } from "./Count";
 import { Icon } from "./Icon";
+import { CloseKeys } from "./Overlay";
 
 export function Launcher(props: {
   inbox: Inbox;
@@ -165,7 +166,8 @@ export function Launcher(props: {
         />
         <Show when={props.active}>
           <button type="button" onClick={props.close}>
-            <kbd>Esc</kbd> Back to code
+            <CloseKeys />
+            Back to code
           </button>
         </Show>
       </header>

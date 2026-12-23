@@ -31,6 +31,7 @@ import { flags, installation, mac } from "./installation.mjs";
 import {
   bundledReferences,
   clickedNames,
+  closingLetter,
   codeFixture,
   followExploration,
   followNames,
@@ -659,6 +660,8 @@ async function installed(t, phase) {
   await listsAtTheName(page, code.review, window);
   phase("desktop Peek names");
   await peekNames(page, code.review);
+  phase("desktop closing letter");
+  await closingLetter(page, code.review);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
   assert.deepEqual(await page.pageErrors(), []);

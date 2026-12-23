@@ -29,7 +29,7 @@ import {
   type View,
 } from "./api";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
-import { type Command, dispatch } from "./commands";
+import { type Command, closes, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import {
   Divider,
@@ -1413,22 +1413,29 @@ export function App() {
       return;
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
-    if (e.key === "Escape") {
-      if (comments.visible()) {
-        comments.close();
+    if (closes(e)) {
+      const close = comments.visible()
+        ? comments.close
+        : launcher() && view()
+          ? () => setLauncher(false)
+          : indexes()
+            ? toggleIndexes
+            : summary()
+              ? () => setSummary(false)
+              : undefined;
+      if (close) {
+        e.preventDefault();
+        close();
         return;
       }
-      if (launcher() && view()) {
-        setLauncher(false);
-        return;
-      }
-      if (indexes()) return toggleIndexes();
-      if (summary()) {
-        setSummary(false);
-        return;
-      }
+      const covered = narrow.matches && sidebar();
       dismissSidebar();
-      if (document.activeElement?.matches("input,select,textarea"))
+      // Only Escape leaves a field when nothing is open.
+      if (
+        e.key === "Escape"
+          ? document.activeElement?.matches("input,select,textarea")
+          : covered
+      )
         viewer()?.focus();
     }
     if (!launcher() && view()) dispatch(commands(), e);

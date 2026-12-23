@@ -3750,7 +3750,7 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.match(await card.textContent(), /statistics.mean/);
     await point(page, "center =", "middle");
     assert.match(await card.textContent(), /statistics.median/);
-    await open("v", /def median\(data\)/, "Escape");
+    await open("v", /def median\(data\)/, "q");
     page.off("request", listen);
     assert.equal(requests.length, 2, JSON.stringify(requests));
     assert.match(requests[0], /\/assets\/bltinmodule/);
@@ -4045,6 +4045,87 @@ async function smallPins(page, review, window) {
 }
 
 // Each occurrence has its own card, cursor, request and attachment.
+export async function closingLetter(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const code = page.locator(".code");
+  const selected = () =>
+    page.evaluate(() => Array.from(CSS.highlights.get("selection") ?? [], String).join(""));
+  const closed = async (what, key = "q") => {
+    await what.waitFor();
+    await press(key);
+    await what.waitFor({ state: "hidden" });
+  };
+  const list = page.locator(".navigationResults");
+  const peek = page.locator(".peek");
+  const comment = page.locator(".blurb");
+  const text = comment.locator("textarea");
+  const palette = page.getByRole("dialog", { name: "Commands and keys" });
+  await page.goto(review.items[0].url);
+  await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+
+  // Closing follows the order of Escape and keeps the selected name.
+  await press("w");
+  await list.waitFor();
+  await code.focus();
+  await press("v");
+  await peek.waitFor();
+  await press("Shift+q");
+  await press("Control+Alt+q");
+  assert.equal(await peek.count(), 1);
+  assert.equal(await list.count(), 1);
+  await closed(peek);
+  assert.equal(await list.count(), 1);
+  await closed(list);
+  assert.equal(await selected(), "twice");
+  await press("q");
+  assert.equal(await selected(), "twice");
+  assert.ok(await code.evaluate((el) => el === document.activeElement));
+
+  await press("f");
+  const field = page.getByLabel("Search in the file", { exact: true });
+  await field.fill("");
+  await press("q");
+  assert.equal(await field.inputValue(), "q");
+  await code.focus();
+  await closed(field);
+  for (const [key, window] of [
+    ["i", page.getByRole("region", { name: "Review summary" })],
+    ["Shift+i", page.getByRole("region", { name: "Repository indexes" })],
+    ["t", page.locator(".feedbackMenu")],
+    // Settings starts on a list box, which does not take the letter.
+    ["Control+,", page.getByRole("dialog", { name: "Settings" })],
+  ]) {
+    await press(key);
+    await closed(window);
+  }
+  await press("Control+p");
+  const finder = page.getByLabel("Find a file", { exact: true }).locator("input");
+  await finder.waitFor();
+  await press("q");
+  assert.equal(await finder.inputValue(), "q");
+  await closed(finder, "Escape");
+
+  await point(page, "twice(local)", "twice");
+  await press("c");
+  await text.waitFor();
+  await press("q");
+  // The dialog returns focus to the draft, which must not get the letter.
+  await press("Control+Shift+p");
+  const close = palette.locator(".cap button");
+  await palette.getByRole("button", { name: /^Keep draft and close\s*Escape \/ q$/ }).waitFor();
+  await close.focus();
+  await closed(palette);
+  assert.equal(await text.inputValue(), "q");
+  await comment.getByRole("button", { name: "Close", exact: true }).focus();
+  await closed(comment);
+  await point(page, "twice(local)", "twice");
+  await press("c");
+  await text.waitFor();
+  assert.equal(await text.inputValue(), "q");
+  await text.fill("");
+  await closed(comment, "Escape");
+}
+
 export async function pinnedLists(page, review, window) {
   const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
   const { pin, panels, resize, press, file } = await setupPins(page, review, window);

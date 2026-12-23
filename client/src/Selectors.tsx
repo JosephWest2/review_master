@@ -8,6 +8,7 @@ import {
   Show,
 } from "solid-js";
 import { type Comparison, type Revision, request } from "./api";
+import { closes } from "./commands";
 import { Icon } from "./Icon";
 
 type Choice = string | number | null;
@@ -210,7 +211,7 @@ export function Selectors(props: {
             }}
             onKeyDown={(e) => {
               if (e.isComposing) return;
-              if (e.key === "Escape") {
+              if (closes(e)) {
                 setPicker();
                 props.focus();
               } else if (e.key === "Enter") {
