@@ -7,6 +7,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
+import { closes } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { type Anchor, answer, describe, moved, type Thread } from "./model";
@@ -92,7 +93,7 @@ export function Blurb(props: {
       aria-label={props.thread ? "Discussion" : "Comment"}
       onKeyDown={(e) => {
         if (e.isComposing) return;
-        if (e.key === "Escape") {
+        if (closes(e)) {
           e.preventDefault();
           e.stopPropagation();
           props.close();

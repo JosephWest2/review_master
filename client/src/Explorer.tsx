@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { basename, type Comparison, request } from "./api";
 import { Count } from "./Count";
+import { closes } from "./commands";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { nameTip } from "./nameTip";
@@ -486,7 +487,7 @@ export function Explorer(props: {
         aria-label="File filters"
         hidden={!filtering()}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.isComposing) {
+          if (closes(e)) {
             e.preventDefault();
             showFilter(false);
           }

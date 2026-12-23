@@ -147,8 +147,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   over other names to read their documentation. Click another name in the viewer or
   Peek to move the selection. While the name is out of view, keys use the pointer again.
   Scroll back to resume using the name. Click outside a name or press Esc to clear the
-  selection. Esc closes open panels first. Drag to select text or double-click a word.
-  Copy with Ctrl or Cmd + C.
+  selection. Esc closes open panels first. So does `q`, except while you type in a text field.
+  Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. In Peek you can select a name the same way. The list follows
   the name as you scroll the excerpt. Right and middle clicks keep their browser actions.

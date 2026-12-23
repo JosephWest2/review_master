@@ -1,6 +1,6 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
-import type { Command } from "./commands";
+import { type Command, closeKeys } from "./commands";
 import {
   type Lists,
   type Location,
@@ -8,6 +8,7 @@ import {
   sameSnapshot,
 } from "./locations";
 import type { Place } from "./navigation";
+import { CloseKeys } from "./Overlay";
 import { openReference, reference } from "./reference";
 import {
   attachedDefinition,
@@ -611,7 +612,7 @@ export function followCode(
     },
     {
       name: "Close definition",
-      key: "Escape",
+      key: closeKeys,
       enabled: !!peek() || !!message() || !!task,
       run: close,
     },
@@ -665,7 +666,8 @@ export function followCode(
                   viewer()?.focus();
                 }}
               >
-                <kbd>Esc</kbd> Close
+                <CloseKeys />
+                Close
               </button>
             </div>
             <div class="excerpt">
