@@ -1887,10 +1887,10 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     assert_eq!(rows["settings"][0]["rejected"][0]["value"], 99);
     assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
     // An invalid user-defined set has no previous row in the registry.
-    std::fs::write(&file, "options.sets.trial = 42").unwrap();
+    std::fs::write(&file, "options.sets.trial = { bad = 42 }").unwrap();
     let rows = call(Action::Find, json!({"query":"trial"})).await.unwrap();
     let custom = &rows["settings"][0];
-    assert_eq!(custom["rejected"][0]["value"], 42);
+    assert_eq!(custom["rejected"][0]["value"], json!({"bad":42}));
     assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
     assert!(rows["file_error"].is_string());
     std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
