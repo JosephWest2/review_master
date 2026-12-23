@@ -493,21 +493,17 @@ export async function mouseNames(page) {
   await page.locator('button[title="New only (u)"][aria-pressed=false]').waitFor();
   const [x, y] = await twice();
   await page.evaluate(() => {
-    for (const type of ["contextmenu", "auxclick"]) {
-      document.addEventListener(
-        type,
-        (e) => {
-          document.body.dataset[type] = e.defaultPrevented ? "taken" : "native";
-          e.preventDefault();
-        },
-        { once: true },
-      );
-    }
+    document.addEventListener(
+      "contextmenu",
+      (e) => {
+        document.body.dataset.contextmenu = e.defaultPrevented ? "taken" : "native";
+        e.preventDefault();
+      },
+      { once: true },
+    );
   });
-  await page.mouse.click(x, y, { button: "middle" });
   await page.mouse.click(x, y, { button: "right" });
-  for (const type of ["contextmenu", "auxclick"])
-    assert.equal(await page.locator("body").getAttribute("data-" + type), "native");
+  assert.equal(await page.locator("body").getAttribute("data-contextmenu"), "native");
   assert.equal(await page.locator(".locations, .findBar").count(), 0);
   await page.mouse.move(x, y);
   await page.mouse.down();
@@ -2214,6 +2210,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await sideways(page, !window);
     await openFile(1280, 400, false, "locations.ts");
     await scrollBars(page);
+    await autoscroll(page);
     await openFile(1280, 400, false, "wide.ts");
     await wideLines(page);
     // Opened in a short pane, the list stays inside it.
@@ -3176,6 +3173,208 @@ export async function wideLines(page) {
   });
   await frames(page);
   await ended("a wider font");
+}
+
+// Middle click scrolls whatever is under it until the next click or key.
+export async function autoscroll(page) {
+  const file = page.locator(".code");
+  const mark = page.locator(".autoscroll");
+  const middle = { button: "middle" };
+  const place = (pane) =>
+    pane.evaluate((el) => {
+      const ink = el.matches(".code") && el.querySelector("[data-side=head] .ink");
+      const x = ink ? -new DOMMatrix(getComputedStyle(ink).transform).e : el.scrollLeft;
+      return { x, y: el.scrollTop };
+    });
+  // Start in a pane, clear of the divider between its sides, then move the
+  // pointer this far away.
+  const inside = async (pane) => {
+    const box = await pane.boundingBox();
+    return [box.x + box.width * 0.7, box.y + box.height / 2];
+  };
+  const start = async (pane, dx, dy) => {
+    const [x, y] = await inside(pane);
+    await page.mouse.click(x, y, middle);
+    await mark.waitFor();
+    await page.mouse.move(x + dx, y + dy);
+  };
+  const moving = async (pane, axis) => {
+    const from = await place(pane);
+    for (let i = 0; i < 50; i++) {
+      await frames(page);
+      if (Math.abs((await place(pane))[axis] - from[axis]) > 2) return;
+    }
+    assert.fail(`the pane did not scroll along ${axis}`);
+  };
+  const ended = async (pane, what) => {
+    assert.equal(await mark.count(), 0, `${what} did not end it`);
+    await frames(page);
+    const from = await place(pane);
+    await frames(page);
+    assert.deepEqual(await place(pane), from, `${what} left it scrolling`);
+  };
+
+  // Farther is faster, and the display's frame rate makes no difference.
+  // Run the frames by hand, with the times that a display would give them.
+  const travel = async (top, ...moves) => {
+    await file.evaluate((el, top) => {
+      el.scrollTop = top;
+    }, top);
+    await start(file, 0, 0);
+    const result = await file.evaluate(async (el, moves) => {
+      const real = window.requestAnimationFrame;
+      let queue = [];
+      window.requestAnimationFrame = (run) => queue.push(run);
+      const run = (time) => {
+        const due = queue;
+        queue = [];
+        for (const run of due) run(time);
+      };
+      await new Promise((done) => real(done));
+      let now = performance.now();
+      const box = document.querySelector(".autoscroll").getBoundingClientRect();
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      run(now);
+      const from = el.scrollTop;
+      for (const [dy, step, count] of moves) {
+        const to = { clientX: x, clientY: y + dy };
+        window.dispatchEvent(new PointerEvent("pointermove", to));
+        for (let i = 0; i < count; i++) {
+          now += step;
+          run(now);
+        }
+      }
+      const px = el.scrollTop - from;
+      const pane = el.getBoundingClientRect();
+      const row = document.elementFromPoint(x, pane.bottom - 30)?.closest(".row");
+      window.requestAnimationFrame = real;
+      run(now);
+      return { px, drawn: !!row };
+    }, moves);
+    await page.mouse.down();
+    await page.mouse.up();
+    await ended(file, "a click");
+    assert.ok(result.drawn, `no rows after ${result.px} px`);
+    return result.px;
+  };
+  const near = await travel(0, [50, 16, 10]);
+  const far = await travel(0, [130, 16, 10]);
+  const slow = await travel(0, [130, 80, 2]);
+  assert.ok(near > 0 && far > near * 3, `${near} px near and ${far} px far`);
+  assert.ok(Math.abs(far - slow) <= 2, `${far} px in 10 frames and ${slow} px in 2`);
+  // At full speed one frame passes every row drawn ahead.
+  assert.ok((await travel(0, [700, 50, 1])) > 500);
+  const back = await travel(0, [-700, 50, 2], [130, 16, 10]);
+  assert.ok(Math.abs(far - back) <= 2, `${far} px, but ${back} px after pushing at the top`);
+  // Zoomed out, a frame can ask for less than the display's pixel.
+  const down = await travel(0, [50, 16, 60]);
+  const zoom = (to) =>
+    file.evaluate((el, to) => {
+      el.style.zoom = to;
+    }, to);
+  await zoom("0.5");
+  for (const step of [16, 8]) {
+    const up = await travel(700, [-50, step, 960 / step]);
+    assert.ok(Math.abs(down + up) <= 4, `${down} px down, but ${up} px up at 50% every ${step} ms`);
+  }
+  await zoom("");
+
+  for (const [what, end] of [
+    ["Escape", () => page.keyboard.press("Escape")],
+    ["q", () => page.keyboard.press("q")],
+    ["the wheel", () => page.mouse.wheel(0, 1)],
+  ]) {
+    await start(file, 60, 0);
+    await moving(file, "x");
+    await end();
+    await mark.waitFor({ state: "detached" });
+    // The wheel's own pixel can arrive after the event.
+    await page.waitForTimeout(100);
+    await ended(file, what);
+    await scrollAcross(file.locator("[data-side=head] .source").first(), 0);
+  }
+  // Holding the button scrolls until it is let go.
+  const [x, y] = await inside(file);
+  await page.mouse.move(x, y);
+  await page.mouse.down(middle);
+  await page.mouse.move(x, y + 90, { steps: 3 });
+  await moving(file, "y");
+  await page.mouse.up(middle);
+  await ended(file, "letting go");
+
+  // A side panel and Peek scroll by themselves.
+  await file.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await point(page, "tally(2)", "tally");
+  await page.keyboard.press("v");
+  const code = await place(file);
+  const peek = page.locator(".peek");
+  await start(peek.locator(".excerpt"), 100, 0);
+  await moving(peek.locator(".excerpt"), "x");
+  await page.keyboard.press("Escape");
+  await ended(peek.locator(".excerpt"), "Escape");
+  assert.ok(await peek.isVisible(), "Escape closed Peek as well");
+  const name = await file.getAttribute("aria-label");
+  const tree = page.locator(".files .tree");
+  await start(tree, 0, 40);
+  await moving(tree, "y");
+  // A key during the press does not hand the rest of it to the file.
+  await page.mouse.down();
+  await page.keyboard.press("Shift");
+  await page.mouse.up();
+  await ended(tree, "a click");
+  // Give a file the time to open.
+  await page.waitForTimeout(200);
+  assert.equal(await file.getAttribute("aria-label"), name, "the click opened a file");
+  assert.deepEqual(await place(file), code, "the code scrolled too");
+  await page.keyboard.press("Escape");
+
+  // A link and a text field keep their middle click. Elsewhere the button's
+  // release is cancelled, because Linux pastes on it into the focused field.
+  await page.evaluate(() => {
+    const link = document.createElement("a");
+    Object.assign(link, { href: "#link", textContent: "link" });
+    const field = document.createElement("input");
+    const both = document.createElement("div");
+    both.id = "middle";
+    both.append(link, field);
+    document.querySelector(".files .tree").prepend(both);
+    window.kept = [];
+    for (const type of ["mouseup", "auxclick"])
+      window.addEventListener(
+        type,
+        (e) => {
+          window.kept.push(!e.defaultPrevented);
+          if (type === "auxclick") e.preventDefault();
+        },
+        true,
+      );
+  });
+  const kept = async (target) => {
+    await page.evaluate(() => {
+      window.kept = [];
+    });
+    await target.click(middle);
+    return page.evaluate(() => window.kept);
+  };
+  const own = page.locator("#middle");
+  assert.equal((await kept(own.locator("a"))).at(-1), true, "the link lost its middle click");
+  assert.equal(await mark.count(), 0, "a link started scrolling");
+  assert.deepEqual(await kept(own.locator("input")), [true, true], "the field lost its paste");
+  assert.equal(await mark.count(), 0, "a field started scrolling");
+  assert.equal((await kept(page.locator("footer").first()))[0], false, "the footer can paste");
+  // Nor does it paste when a press on the code ends over a field.
+  await page.mouse.move(x, y);
+  await page.mouse.down(middle);
+  await own.locator("input").hover();
+  await page.keyboard.press("Shift");
+  await page.evaluate(() => {
+    window.kept = [];
+  });
+  await page.mouse.up(middle);
+  assert.equal((await page.evaluate(() => window.kept))[0], false, "the field can paste");
+  await own.evaluate((el) => el.remove());
 }
 
 async function pinSettings(page, limit, rows) {
