@@ -2564,3 +2564,139 @@ async fn window_indexes_use_the_saved_exploration_and_detach_one_slot() -> Resul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn same_version_in_two_packages_leaves_definitions_hover_and_uses_to_the_parser() -> Result<()>
+{
+    // #656. The producer includes a but not b in the caller's export, even
+    // though this call imports b. Both declarations have the same SCIP key.
+    let f = Fixture::new(&[
+        (
+            "main.ts",
+            "import {choose} from './b/api';\nchoose(1);\nexport const ours = 1;\n",
+        ),
+        ("package.json", r#"{"name":"app","version":"1.0.0"}"#),
+    ]);
+    let root = f.dir.path().canonicalize()?.join("source");
+    let scope = root.to_str().unwrap();
+    let manifest = r#"{"name":"lib","version":"1.0.0"}"#;
+    for (dir, ty) in [("a", "string"), ("b", "number")] {
+        fs::create_dir(root.join(dir))?;
+        fs::write(root.join(dir).join("package.json"), manifest)?;
+        fs::write(
+            root.join(dir).join("api.d.ts"),
+            format!("export declare function choose(arg: {ty}): {ty};\n"),
+        )?;
+    }
+    let key = "scip-typescript npm lib 1.0.0 `api.d.ts`/choose().";
+    let ours = "scip-typescript npm app 1.0.0 `main.ts`/ours.";
+    let caller = doc(
+        "main.ts",
+        vec![
+            record(key, false, &[1, 0, 6]),
+            record(ours, true, &[2, 13, 17]),
+        ],
+    );
+    let declaration = |path| {
+        let mut d = doc(path, vec![record(key, true, &[0, 24, 30])]);
+        d.symbols.push(wire::Symbol {
+            symbol: key.into(),
+            documentation: vec!["Only this index supplied this documentation.".into()],
+            ..Default::default()
+        });
+        d
+    };
+    let nav = Navigation::attach(&f, &[caller, declaration("a/api.d.ts")], None, &[]).await?;
+    // Changing the checkout cannot change the answer for the saved tree.
+    fs::remove_file(root.join("b/package.json"))?;
+    let mut answers = Vec::new();
+    for phase in ["one", "both", "parser"] {
+        if phase == "both" {
+            fs::write(root.join("b/package.json"), manifest)?;
+            let other =
+                f.write_index(&[declaration("b/api.d.ts")], Some("scip-typescript"), &[])?;
+            nav.api
+                .change_index(scope.into(), "WORKTREE".into(), Some(other), Some("go"))
+                .await?;
+        } else if phase == "parser" {
+            nav.api
+                .change_index(scope.into(), "WORKTREE".into(), None, None)
+                .await?;
+        }
+        let links = nav.refreshed("head").await?;
+        let point = nav.point("head", "definition", 2, 1).await?;
+        let uses = nav.point("head", "references", 2, 1).await?;
+        assert_eq!(links["scip"], phase != "parser");
+        if phase != "parser" {
+            assert_eq!(link(&links, 3, 14)["answer"]["badge"], "scip");
+        }
+        assert_ne!(point["answer"]["target"]["path"], "a/api.d.ts", "{point}");
+        assert!(!links.to_string().contains("Only this index"));
+        assert_ne!(uses["answer"]["badge"], "scip_uses");
+        let hover = &link(&links, 2, 1)["answer"];
+        let hover = if let Some(id) = hover["id"].as_u64() {
+            &links["candidates"][id as usize]
+        } else {
+            hover
+        };
+        answers.push((
+            hover.clone(),
+            point["answer"].clone(),
+            uses["answer"].clone(),
+        ));
+    }
+    assert_eq!(answers[0], answers[2]);
+    assert_eq!(answers[1], answers[2]);
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()> {
+    let f = Fixture::new(&[("main.ts", "a b c d e f g h i")]);
+    let root = f.dir.path().join("source");
+    for dir in ["a", "b"] {
+        let dir = root.join(dir);
+        fs::create_dir(&dir)?;
+        for (file, body) in [
+            ("package.json", r#"{"name":"my lib","version":"1"}"#),
+            ("Cargo.toml", "[package]\nname='example'\nversion='1.0.0'"),
+            ("pyproject.toml", "[project]\nname='demo'\nversion='2'"),
+            ("go.mod", "module example.org/lib\n"),
+        ] {
+            fs::write(dir.join(file), body)?;
+        }
+    }
+    let f = Fixture {
+        snapshot: f.reader.snapshot("WORKTREE")?,
+        ..f
+    };
+    let keys = [
+        "scip-typescript npm my  lib 1 a.",
+        "rust-analyzer cargo example 1.0.0 b.",
+        "scip-python python demo 2 c.",
+        "scip-go gomod example.org/lib . d.",
+        "test npm my  lib 11 e.",
+        "test npm my  library 1 f.",
+        "test npm example 1.0.0 g.",
+        "local 0",
+        "other npm my  lib 1 i.",
+    ];
+    let sites = keys
+        .iter()
+        .zip(0..)
+        .map(|(key, i)| record(key, true, &[0, 2 * i, 2 * i + 1]))
+        .collect();
+    f.attach(&[doc("main.ts", sites)])?;
+    let dbs = navigation(
+        Database::all(f.dir.path(), "project", &f.snapshot, None),
+        &f.reader,
+        &f.snapshot,
+    );
+    let file = dbs[0].file("main.ts", None)?;
+    assert_eq!(
+        file.links().map(|l| l.span.columns[0]).collect::<Vec<_>>(),
+        [9, 11, 13, 15]
+    );
+    Ok(())
+}

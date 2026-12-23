@@ -195,8 +195,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files without a unique index.
-  When a repository holds two packages with the same name and version, a jump from a
-  TypeScript index can reach the wrong copy.
+  When two saved manifests declare the same package name and version for the same
+  package manager, the parser answers for that package, including hover and *Where used*.
+  Definition jumps use only the index covering the calling file. A declaration or overload
+  in a separate index can be missing from the answer.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
   and Go project recognized at the root, one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
