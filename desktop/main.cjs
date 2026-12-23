@@ -1,10 +1,11 @@
-const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
 const { execFileSync } = require("node:child_process");
-const { mkdirSync } = require("node:fs");
+const { mkdirSync, readFileSync } = require("node:fs");
 const { connect } = require("node:net");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 
+const mac = process.platform === "darwin";
 app.setName("Review Master");
 app.enableSandbox();
 if (process.platform === "linux") {
@@ -107,6 +108,88 @@ function zoomShortcuts(contents) {
   });
 }
 
+// Which window buttons this desktop shows, as GTK writes it: "left:right".
+// Desktops that keep this in their own settings are asked. Others, such as KDE,
+// may write it to GTK's settings file. Without either, show all three.
+function buttonLayout() {
+  const { XDG_CURRENT_DESKTOP = "", XDG_CONFIG_HOME } = process.env;
+  const schema = /cinnamon/i.test(XDG_CURRENT_DESKTOP)
+    ? "org.cinnamon.desktop.wm.preferences"
+    : /mate/i.test(XDG_CURRENT_DESKTOP)
+      ? "org.mate.Marco.general"
+      : /gnome|unity|budgie|pantheon/i.test(XDG_CURRENT_DESKTOP)
+        ? "org.gnome.desktop.wm.preferences"
+        : null;
+  try {
+    if (schema) {
+      return execFileSync("gsettings", ["get", schema, "button-layout"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 500,
+      }).replace(/['"\n]/g, "");
+    }
+  } catch {}
+  try {
+    const config = XDG_CONFIG_HOME || join(app.getPath("home"), ".config");
+    const settings = readFileSync(join(config, "gtk-3.0/settings.ini"), "utf8");
+    const layout = settings.match(/^\s*gtk-decoration-layout\s*=(.*)$/m);
+    if (layout) return layout[1].trim();
+  } catch {}
+  return ":minimize,maximize,close";
+}
+
+// The preload draws the buttons and is the only sender. The page has no way to ask.
+function windowButtons(window) {
+  const contents = window.webContents;
+  const actions = new Map([
+    ["minimize", () => window.minimize()],
+    [
+      "maximize",
+      () => {
+        if (window.isFullScreen()) window.setFullScreen(false);
+        else if (window.isMaximized()) window.unmaximize();
+        else window.maximize();
+      },
+    ],
+    ["close", () => window.close()],
+  ]);
+  contents.ipc.on("window-action", (_event, action) => actions.get(action)?.());
+  const update = () =>
+    contents.send("window-zoomed", window.isMaximized() || window.isFullScreen());
+  for (const change of ["maximize", "unmaximize", "enter-full-screen", "leave-full-screen"]) {
+    window.on(change, update);
+  }
+  contents.on("dom-ready", update);
+}
+
+// A page that crashed or hangs cannot answer its own close button.
+function offerClose(window) {
+  let asking = false;
+  const ask = async (message, keep, resume) => {
+    if (asking) return;
+    asking = true;
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      message,
+      buttons: [keep, "Close window"],
+      cancelId: 0,
+    });
+    asking = false;
+    if (window.isDestroyed()) return;
+    if (response === 1) window.destroy();
+    else resume?.();
+  };
+  const contents = window.webContents;
+  const crashed = () => ask("The page stopped working.", "Reload", () => contents.reload());
+  contents.on("render-process-gone", (_event, { reason }) => {
+    if (reason !== "clean-exit") crashed();
+  });
+  // The page can crash while the person decides to wait for it.
+  window.on("unresponsive", () =>
+    ask("The page is not responding.", "Wait", () => contents.isCrashed() && crashed()),
+  );
+}
+
 function raise(window) {
   if (window.isMinimized()) window.restore();
   window.show();
@@ -173,11 +256,10 @@ async function run() {
     width: 1280,
     height: 840,
     titleBarStyle: "hidden",
-    titleBarOverlay:
-      process.platform === "darwin"
-        ? { height: 40 }
-        : { height: 40, color: "#00000000", symbolColor: "#858b96" },
-    ...(process.platform === "darwin" && { trafficLightPosition: { x: 14, y: 13 } }),
+    ...(mac && {
+      titleBarOverlay: { height: 40 },
+      trafficLightPosition: { x: 14, y: 13 },
+    }),
     backgroundColor: "#282c34",
     show: false,
     icon: join(__dirname, "review-master.png"),
@@ -187,10 +269,17 @@ async function run() {
       contextIsolation: true,
       sandbox: true,
       devTools: false,
+      ...(!mac && {
+        additionalArguments: [`--window-buttons=${buttonLayout()}`],
+      }),
     },
   });
   restrict(window.webContents, origin);
   zoomShortcuts(window.webContents);
+  if (!mac) {
+    windowButtons(window);
+    offerClose(window);
+  }
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;
