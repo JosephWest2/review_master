@@ -17,7 +17,7 @@ import {
 } from "./api";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
-import { Overlay } from "./Overlay";
+import { CloseKeys, Overlay } from "./Overlay";
 
 export function required(view: View) {
   return (
@@ -234,7 +234,8 @@ export function Summary(props: {
       <div class="cap">
         <span class="cut">Summary · From {props.view.entry.review.agent}</span>
         <button type="button" onClick={props.close}>
-          <kbd>Esc</kbd> Close
+          <CloseKeys />
+          Close
         </button>
       </div>
       <div class="contents">
