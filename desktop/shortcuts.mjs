@@ -366,6 +366,13 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.ok(!(await left({ key: "o", ctrlKey: true })));
   await gone(files);
   await focused(".code");
+  // The notices of all those changes would cover the code.
+  const fresh = async () => {
+    await page.reload();
+    await shown("code.js");
+    await page.locator(".code").focus();
+  };
+  await fresh();
   // The search.
   await press("Control+f");
   const field = page.getByLabel("Search in the file", { exact: true });
@@ -516,6 +523,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
 
   // The command list has every command, except those that only act inside
   // something open or in progress. Some need the right moment.
+  await fresh();
   const listed = new Set();
   const offers = async () => {
     await press("Control+Shift+p");
