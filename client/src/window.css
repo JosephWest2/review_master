@@ -23,7 +23,18 @@
    Keep room for their labels below the window's top resize edge. */
 .window-controls .top,
 .window-controls .top .answers {
-  scrollbar-width: thin;
+  /* The standard properties would override the height below. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+.window-controls .top::-webkit-scrollbar,
+.window-controls .top .answers::-webkit-scrollbar {
+  height: 0.45rem;
+}
+.window-controls .top::-webkit-scrollbar-thumb,
+.window-controls .top .answers::-webkit-scrollbar-thumb {
+  background: var(--thumb);
+  border-radius: 0.25rem;
 }
 /* Always leave a place to drag the window by. */
 .window-controls .top .spacer {
