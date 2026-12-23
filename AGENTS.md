@@ -61,6 +61,8 @@ own client, is in real use. So nothing from this project may touch the real envi
   client home override (`CODEX_HOME`, `GEMINI_CLI_HOME`, `CLAUDE_CONFIG_DIR` and Antigravity's), an
   unused `RVW_PORT`, and a fake `xdg-open` and `open` first on `PATH`. Keep temporary homes on
   short paths, because a Unix socket path has a length limit.
+- A temporary `HOME` does not isolate Java tools: the JVM takes the home directory from the user
+  database. Also pass `-Duser.home` and `-Djava.io.tmpdir`, and give Maven or Gradle its own cache.
 - The system keyring must not be read or written. The daemon stores provider keys there. A process
   that could set a key runs with a cleared environment and no `DBUS_SESSION_BUS_ADDRESS` or real
   `XDG_RUNTIME_DIR`, or against a private session bus with a throwaway keyring.
