@@ -2,6 +2,7 @@ import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
 import { applyLook, applyText } from "./look";
+import { applyMotion } from "./motion";
 import { Preview } from "./Preview";
 import { previewed, type Setting, settingsWindow } from "./Settings";
 
@@ -76,6 +77,7 @@ export function appearance(
         );
       }
       if (changed) document.dispatchEvent(new Event("rvw-theme"));
+      applyMotion(setting("viewer.motion"));
       const wrapped = setting("viewer.wrap_lines");
       if (typeof wrapped === "boolean") wrap(wrapped);
       const font = (key: string) => {

@@ -37,6 +37,11 @@
 .narration {
   flex: none;
 }
+.agentBanner.bar {
+  --bar-row: 2.4rem;
+  gap: 1rem;
+  padding: 0 0 0 1rem;
+}
 .agentBanner span,
 .narration b {
   color: var(--blue);

@@ -65,6 +65,7 @@ import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
 import { readNotes } from "./Markdown";
+import { fades } from "./motion";
 import {
   itemPlace,
   link,
@@ -1847,7 +1848,9 @@ export function App() {
                 aria-pressed={sidebar()}
                 onClick={() => setSidebar(!sidebar())}
               >
-                <Icon name={sidebar() ? "panelOpen" : "panel"} />
+                <Icon name="panel">
+                  <path class="shade" d="M4.8 5v14M6 5v14M7.2 5v14" />
+                </Icon>
               </button>
               <button
                 type="button"
@@ -1961,6 +1964,8 @@ export function App() {
             </header>
             <div
               class="workspace"
+              // Only a press slides the panel. Resizing the window does not.
+              classList={{ slides: panelChoice() !== undefined }}
               inert={launcher()}
               style={{
                 "--panel-width": panelWidth.value()
@@ -1973,18 +1978,18 @@ export function App() {
                 "--split-width": `${splitWidth.value()}%`,
               }}
             >
-              <Show when={sidebar()}>
-                <button
-                  type="button"
-                  class="scrim"
-                  aria-label="Dismiss left panel"
-                  onClick={dismissSidebar}
-                />
-              </Show>
-              <aside hidden={!sidebar()}>
+              <button
+                type="button"
+                class="scrim"
+                aria-label="Dismiss left panel"
+                hidden={!sidebar()}
+                inert={!sidebar()}
+                onClick={dismissSidebar}
+              />
+              <aside hidden={!sidebar()} inert={!sidebar()}>
                 <Show when={!review() && waiting().length}>
                   <section class="waiting">
-                    <div class="cap">
+                    <div class="cap bar">
                       <span>Waiting reviews</span>
                     </div>
                     <For each={waiting()}>
@@ -2343,7 +2348,7 @@ export function App() {
                 />
               </Show>
             </div>
-            <footer inert={launcher()}>
+            <footer class="bar" inert={launcher()}>
               <button type="button" onClick={() => modal("commands")}>
                 <kbd>?</kbd> Commands
               </button>
@@ -2526,7 +2531,9 @@ export function App() {
       </Show>
       <section class="messages" aria-live="polite" ref={notices}>
         <Show when={offline()}>
-          <div>{offline()}</div>
+          <div class="bar" ref={fades}>
+            <span>{offline()}</span>
+          </div>
         </Show>
         <For each={messages()}>
           {(message) => {
@@ -2534,6 +2541,8 @@ export function App() {
               setMessages((items) => items.filter((m) => m !== message));
             return (
               <div
+                class="bar"
+                ref={fades}
                 classList={{
                   appearanceNotice: !!message.appearance,
                   brief: message.toast === "brief",

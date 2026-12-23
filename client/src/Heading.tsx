@@ -15,7 +15,7 @@ export function Heading(props: {
       aria-expanded={props.expanded}
       onClick={props.toggle}
     >
-      <Icon name={props.expanded ? "down" : "right"} />
+      <Icon name="arrow" />
       <span class="cut">{props.title}</span>
       {props.children}
     </button>

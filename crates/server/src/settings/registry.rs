@@ -921,6 +921,18 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
     );
     add(
+        "viewer.motion",
+        In("Appearance", "Motion"),
+        TEXT,
+        json!("System"),
+        json!(["System", "Full", "Reduced", "None"]),
+        "How much moves in all windows. Reduced keeps fades and leaves out movement. System follows the operating system's setting for reduced motion.",
+        "animation transition fade slide effects accessibility",
+        "global",
+        false,
+        false,
+    );
+    add(
         "viewer.reference_format",
         Auto,
         TEXT,

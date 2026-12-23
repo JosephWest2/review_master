@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { saved } from "./installation.mjs";
+import { motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
@@ -1072,6 +1072,7 @@ export async function reviewSettings(page) {
     await check();
   }
   await appearance(page, dialog);
+  await motion(page);
 }
 
 export async function markdownEditor(page, root, env, repo, configure) {
@@ -1270,6 +1271,7 @@ Count all three.`,
   await find(".code:focus").waitFor();
   await reviewSettings(page);
   await diffAppearance(page);
+  await motion(page);
   await generatedSettings(page);
   await outsideEdits(page, env, (...args) => run(rvw, ["config", ...args]));
   await schemeColors(page, (...args) => run(rvw, ["config", ...args]));
@@ -2222,6 +2224,7 @@ Count all three.`,
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
   await wrappedAppearance(page, { repo, put, agent });
+  await motion(page);
   const config = (...args) => run(rvw, ["config", ...args]);
   await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied });
   await latePage(page, { repo, put, agent });
@@ -2592,7 +2595,7 @@ async function panelHeadings(page, filter, include) {
     const bar = page.locator(`${section} .cap`);
     const heading = bar.locator(".heading");
     const body = page.locator(content);
-    const arrow = () => heading.locator("path").getAttribute("d");
+    const arrow = () => heading.locator("svg").evaluate((el) => getComputedStyle(el).rotate);
     const [outer, box, next] = await Promise.all(
       [bar, heading, bar.locator(".heading + button")].map((part) => part.boundingBox()),
     );

@@ -1,10 +1,10 @@
 .code .marker,
 .threadMarks .marker {
+  --rest: var(--note);
   position: absolute;
   padding: 0;
   z-index: 1;
   color: var(--paper);
-  background: var(--note);
   font:
     700 0.78rem / 1 system-ui,
     sans-serif;
@@ -37,11 +37,11 @@
 }
 .code .marker:hover,
 .threadMarks .marker:hover {
-  outline: 2px solid white;
+  outline: 2px solid var(--strong);
 }
 .code .marker.draft,
 .threadMarks .marker.draft {
-  background: var(--panel);
+  --rest: var(--panel);
   border: 1px dashed var(--note);
   color: var(--note);
 }
@@ -91,6 +91,14 @@
   gap: 0.55rem;
   font-size: 0.91rem;
 }
+.blurbTitle.bar {
+  --bar-row: 2.7rem;
+  flex: none;
+  margin: -0.8rem -1rem 0;
+  padding-left: 1rem;
+  border-radius: 0.7rem 0.7rem 0 0;
+  overflow: hidden;
+}
 .blurbTitle b {
   flex: 1;
   color: var(--note);
@@ -108,7 +116,6 @@
   align-items: center;
   gap: 0.3rem;
   color: var(--ink);
-  cursor: pointer;
 }
 .blurbActions kbd {
   font-size: 0.84rem;
@@ -161,7 +168,8 @@
 }
 .threadState button {
   color: var(--strong);
-  background: var(--highlight);
+  --rest: var(--highlight);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--highlight));
 }
 .threadLog {
   overflow: auto;
@@ -175,9 +183,6 @@
 .reply b {
   color: var(--muted);
   font-size: 0.9rem;
-}
-.reply summary {
-  cursor: pointer;
 }
 .reply summary::before {
   content: "▸ ";
@@ -207,7 +212,7 @@
   justify-content: start;
   padding: 0.45rem 0.7rem;
 }
-.app:has(> .blurb) .markPreview {
+.app:has(> .blurb:not([inert])) .markPreview {
   display: none;
 }
 .feedbackHeading {

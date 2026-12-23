@@ -199,12 +199,16 @@ export function Explorer(props: {
       tree.scrollTop = Math.max(0, y - tree.clientHeight / 2);
     scrolled();
   }
+  // The folder being opened. Rows that scroll into view are simply there.
+  let unfolding: string | undefined;
   function toggle(node: Branch) {
     if (node.file) {
       props.open(node.path);
       return;
     }
+    unfolding = opened(node) ? undefined : node.path;
     setToggles(new Map(toggles()).set(node.path, !opened(node)));
+    unfolding = undefined;
   }
   let revealed: string | undefined;
   function reveal(path?: string) {
@@ -466,7 +470,7 @@ export function Explorer(props: {
   );
   return (
     <section class="files">
-      <div class="cap">
+      <div class="cap bar">
         <Heading
           title="Files"
           expanded={expanded()}
@@ -599,6 +603,8 @@ export function Explorer(props: {
                 node.file &&
                 (node.path === props.path || node.file.previous === props.path);
               const status = node.file?.status;
+              const unfolded =
+                unfolding !== undefined && node.path.startsWith(unfolding);
               return (
                 <button
                   type="button"
@@ -608,7 +614,11 @@ export function Explorer(props: {
                   class="file"
                   data-path={node.path}
                   data-status={status}
-                  classList={{ current: !!here(), cursor: row() === cursor() }}
+                  classList={{
+                    current: !!here(),
+                    cursor: row() === cursor(),
+                    unfolded,
+                  }}
                   aria-level={node.depth + 1}
                   aria-expanded={node.file ? undefined : opened(node)}
                   aria-selected={!!here()}
@@ -623,7 +633,7 @@ export function Explorer(props: {
                   }}
                 >
                   <Show when={!node.file}>
-                    <Icon name={opened(node) ? "down" : "right"} />
+                    <Icon name="arrow" />
                   </Show>
                   <svg class="treeIcon" aria-hidden="true">
                     <use href={`#file-icon-${treeIcon(node)}`} />

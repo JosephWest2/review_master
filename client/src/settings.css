@@ -1,4 +1,4 @@
-.reviewSettings[open] {
+.reviewSettings:where([open], .leaving) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
@@ -49,14 +49,10 @@
   height: var(--field);
   padding: 0 0.65rem;
   border-radius: 0.4rem;
-  cursor: pointer;
-}
-.settingsGroups label:hover {
-  background: var(--hover);
-  color: var(--strong);
 }
 .settingsGroups label:has(:checked) {
-  background: var(--highlight);
+  --rest: var(--highlight);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--highlight));
   color: var(--strong);
 }
 .settingsGroups label:has(:focus-visible) {
@@ -64,7 +60,8 @@
   outline-offset: -2px;
 }
 .settingsGroups label:has(:disabled) {
-  background: none;
+  --over: transparent;
+  --down: transparent;
   color: var(--muted);
   cursor: default;
 }
@@ -126,12 +123,6 @@
 .reviewSettings .btn {
   height: var(--field);
   padding-inline: 0.8rem;
-  background: var(--raised);
-}
-.reviewSettings .btn:hover:not(:disabled),
-.setting select:hover {
-  background: var(--hover);
-  color: var(--strong);
 }
 .settings section > h3 {
   margin: 1.7rem 0 0.1rem;
@@ -199,9 +190,6 @@
   max-width: none;
   height: var(--field);
 }
-.setting :is(input:not([type="checkbox"]), select, textarea):hover {
-  border-color: var(--muted);
-}
 .setting textarea {
   display: block;
   width: 100%;
@@ -231,35 +219,33 @@
   align-items: center;
   gap: 0.7rem;
   height: var(--field);
-  cursor: pointer;
 }
-.switch input {
-  appearance: none;
+.switch input[type="checkbox"] {
   width: 2.5rem;
   height: 1.4rem;
   padding: 0.2rem;
+  border: 0;
   border-radius: 1rem;
-  background: var(--edge);
-}
-.switch input::before {
-  content: "";
-  display: block;
-  width: 1rem;
-  height: 1rem;
-  border-radius: 50%;
-  background: var(--paper);
-}
-.switch input:checked {
-  background: var(--blue);
-}
-.switch input:checked::before {
-  margin-left: 1.1rem;
+  --rest: var(--edge);
+  &:checked {
+    --rest: var(--blue);
+  }
+  &::before {
+    content: "";
+    width: 1rem;
+    height: 1rem;
+    border-radius: 50%;
+    background: var(--paper);
+    opacity: 1;
+    scale: 1;
+    transition: translate var(--move) var(--curve);
+  }
+  &:checked::before {
+    translate: 1.1rem;
+  }
 }
 .switch:hover {
   color: var(--strong);
-}
-.switch:hover input {
-  filter: brightness(1.15);
 }
 .switch input:focus-visible {
   outline-offset: 2px;
@@ -272,7 +258,6 @@
   width: 3.2rem;
   flex: none;
   padding: 3px;
-  cursor: pointer;
 }
 @container window (max-width: 59.08rem) {
   .reviewSettings .contents {

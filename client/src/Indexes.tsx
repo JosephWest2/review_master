@@ -7,6 +7,7 @@ import {
   Show,
 } from "solid-js";
 import { type Comparison, request, type Side } from "./api";
+import { fades } from "./motion";
 import { CloseKeys } from "./Overlay";
 
 interface Indexer {
@@ -208,8 +209,12 @@ export function Indexes(props: {
   }
 
   return (
-    <section class="summary indexes" aria-label="Repository indexes">
-      <div class="cap">
+    <section
+      class="summary indexes"
+      ref={fades}
+      aria-label="Repository indexes"
+    >
+      <div class="cap bar">
         <span>Indexes</span>
         <button type="button" ref={close} onClick={props.close}>
           <CloseKeys />

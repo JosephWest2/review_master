@@ -13,7 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { flags, installation, saved } from "./installation.mjs";
+import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { liveBody } from "./responses.mjs";
 
@@ -175,6 +175,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const find = (selector) => page.locator(selector);
   const button = (name) => page.getByRole("button", { name, exact: true });
   await find(".launcher").waitFor();
+  await motion(page);
   assert.equal(app.windows().length, 1);
   assert.equal(JSON.parse(cli("sessions")).length, 1);
   assert.ok((await app.evaluate(({ app }) => app.getPath("userData"))).startsWith(root));

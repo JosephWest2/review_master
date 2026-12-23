@@ -1,4 +1,5 @@
 import { closes } from "../commands";
+import { fadeOut } from "../motion";
 import { element } from "../viewer/paint";
 import { signatureCode } from "../viewer/signature";
 import catalog from "./catalog.txt?raw";
@@ -177,7 +178,11 @@ export async function openReference(
       pre.focus({ preventScroll: true });
     });
   }
-  const leave = () => modal.close();
+  const leave = () => {
+    fadeOut(modal);
+    modal.close();
+    modal.remove();
+  };
   button("Back", leave);
   const foot = add(modal, "footer", "refFoot");
   add(foot, "span", "", "Offline reference · Read-only");
@@ -200,7 +205,6 @@ export async function openReference(
       () => {
         resize.disconnect();
         signal.removeEventListener("abort", leave);
-        modal.remove();
         resolve();
       },
       { once: true },

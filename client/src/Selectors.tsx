@@ -10,6 +10,7 @@ import {
 import { type Comparison, type Revision, request } from "./api";
 import { closes } from "./commands";
 import { Icon } from "./Icon";
+import { fades } from "./motion";
 
 type Choice = string | number | null;
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -263,6 +264,7 @@ export function Selectors(props: {
       <Show when={picker()} keyed>
         <div
           class="picker"
+          ref={fades}
           role="dialog"
           aria-label={
             picker() === "compare"
@@ -278,7 +280,7 @@ export function Selectors(props: {
             e.stopPropagation();
           }}
         >
-          <div class="cap">
+          <div class="cap bar">
             <span>{picker() === "compare" ? "Compare with" : "At"}</span>
           </div>
           <input

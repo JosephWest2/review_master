@@ -149,7 +149,10 @@ export function Note(props: {
     <div
       ref={bar}
       class="note"
-      classList={{ expanded: props.expanded && more(), expandable: more() }}
+      classList={{
+        expanded: props.expanded && more(),
+        "expandable pressable": more(),
+      }}
     >
       <Markdown text={props.text} events={events} />
       <Show when={more()}>
@@ -240,7 +243,7 @@ export function Reading(props: {
     props.items.filter((item) => checked(props.checks, item)).length;
   return (
     <section class="reading">
-      <div class="cap">
+      <div class="cap bar">
         <Heading
           title="Reading list"
           expanded={expanded()}
@@ -402,7 +405,7 @@ export function Reading(props: {
                       }
                     >
                       {`${ticked()}/${parts().length}`}
-                      <Icon name={open() ? "down" : "right"} />
+                      <Icon name="arrow" />
                     </button>
                   </Show>
                   <Show
@@ -422,7 +425,11 @@ export function Reading(props: {
                   </Show>
                 </div>
                 <Show when={open()}>
-                  <div ref={group} classList={{ grouped: !!item()?.section }}>
+                  <div
+                    ref={group}
+                    class="itemRanges"
+                    classList={{ grouped: !!item()?.section }}
+                  >
                     <Index each={parts()}>
                       {(part) => {
                         const lines = () =>

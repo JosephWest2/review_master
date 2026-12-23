@@ -335,7 +335,10 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       pending = undefined;
       // Mouse movement can reach a visible window before it has keyboard
       // focus. A blocked preview must not leave a mark or a cached hit.
-      if (!node.isConnected || document.querySelector("dialog[open], .blurb"))
+      if (
+        !node.isConnected ||
+        document.querySelector("dialog[open], .blurb:not([inert])")
+      )
         return clear();
 
       const hint = preview(
@@ -353,6 +356,8 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       )
         hint.dataset.declaration = "";
       hint.role = "tooltip";
+      // A better answer for the same name takes the place of the first one.
+      if (replace) hint.style.animation = "none";
       document.body.append(hint);
       visible = { hint, range, dirty: false };
       place(hint, visible.range);

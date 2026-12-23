@@ -10,6 +10,7 @@ import {
 import { closes } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
+import { fadeOut } from "../motion";
 import { type Anchor, answer, describe, moved, type Thread } from "./model";
 
 export function Blurb(props: {
@@ -58,6 +59,7 @@ export function Blurb(props: {
       box.style.top = `${Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8))}px`;
     };
     position();
+    onCleanup(() => fadeOut(box));
     const observer = new ResizeObserver(position);
     observer.observe(box);
     window.addEventListener("resize", position);
@@ -105,7 +107,7 @@ export function Blurb(props: {
         }
       }}
     >
-      <div class="blurbTitle">
+      <div class="blurbTitle bar">
         <b class="cut" title={label()}>
           {label()}
         </b>

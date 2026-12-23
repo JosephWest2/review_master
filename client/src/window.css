@@ -42,9 +42,12 @@ dialog .windowButtons {
   width: var(--button-width);
   padding: 0;
 }
-.windowButtons .close:hover {
-  background: var(--red);
-  color: var(--paper);
+.windowButtons .close {
+  --over: var(--red);
+  --down: color-mix(in srgb, var(--ink) 24%, var(--red));
+  &:hover {
+    color: var(--paper);
+  }
 }
 /* Keep even a horizontally scrolling header inside the safe area. */
 .window-controls .top {
@@ -87,7 +90,7 @@ dialog .windowButtons {
 .window-controls .launcher header {
   --inset: 2rem;
   padding-inline: calc(var(--controls-left) + var(--inset))
-    calc(var(--controls-right) + var(--inset));
+    var(--controls-right);
   min-height: var(--header-height);
 }
 .window-controls .launcher input {
@@ -130,7 +133,9 @@ dialog .windowButtons {
   .window-controls .launcher header {
     gap: 0.5rem;
     --inset: 0.5rem;
-    padding-block: 0.5rem;
+  }
+  .window-controls .launcher header input {
+    margin-block: 0.5rem;
   }
   .window-controls .launcher header button {
     flex: none;

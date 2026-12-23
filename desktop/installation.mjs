@@ -56,3 +56,12 @@ export async function saved(read, count) {
     await setTimeout(50);
   }
 }
+
+// The suite runs with nothing moving. "Reset appearance" undoes this.
+export const motion = (page, value = "None") =>
+  page.evaluate(async (value) => {
+    const { owner } = await import("/session.js");
+    const changes = [{ key: "viewer.motion", value }];
+    const reply = await owner("change_settings", { changes });
+    if (!reply.ok) throw Error(`Motion was not set: ${reply.status}`);
+  }, value);

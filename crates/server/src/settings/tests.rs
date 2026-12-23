@@ -478,6 +478,7 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
     }
     for (key, default) in [
         ("viewer.color_scheme", json!("One Dark")),
+        ("viewer.motion", json!("System")),
         ("viewer.code_ligatures", json!(true)),
         ("viewer.added_color", json!("Green")),
         ("viewer.deleted_color", json!("Red")),
