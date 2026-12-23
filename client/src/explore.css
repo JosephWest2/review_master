@@ -24,6 +24,34 @@
   min-height: 1.9rem;
   background: var(--panel);
 }
+.toolbar .readingSide {
+  border: 2px solid var(--blue);
+}
+.selector[aria-expanded="false"][data-tip]::after,
+.editorTip:enabled:is(:hover, :focus-visible)::after {
+  content: attr(aria-description);
+  box-sizing: border-box;
+  position: fixed;
+  z-index: 9;
+  top: var(--tip-y, auto);
+  transform: var(--tip-position, none);
+  left: clamp(6px, var(--tip-x, 100vw), 100vw - 23rem - 6px);
+  width: min(23rem, 100vw - 12px);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  text-align: left;
+  font: 400 0.95rem / 1.5 system-ui;
+  background: var(--raised);
+  color: var(--ink);
+  padding: 0.6rem;
+  border: 1px solid var(--edge);
+  border-radius: 0.45rem;
+  box-shadow: 0 4px 12px #0004;
+}
+.editorTip {
+  --tip-position: translateY(calc(50% + 1.3rem));
+}
 .toolbar .none {
   color: var(--muted);
 }
@@ -363,4 +391,11 @@
   .locationHeader small {
     display: none;
   }
+}
+
+.finder mark {
+  color: inherit;
+  background: transparent;
+  font-weight: bold;
+  text-decoration: underline 2px var(--blue);
 }

@@ -52,10 +52,14 @@ button {
   white-space: nowrap;
 }
 button:where(:hover:not(:disabled)),
+.toolbar :is(.selector, select):hover,
 button[aria-pressed="true"],
 .btn[aria-expanded="true"] {
   background: var(--hover);
   color: var(--strong);
+}
+.toolbar :is(.selector, select):is(:active, :open, [aria-expanded="true"]) {
+  background: var(--highlight);
 }
 button:disabled {
   opacity: 0.6;
@@ -1456,11 +1460,24 @@ textarea {
 .entry:hover {
   background: var(--raised);
 }
-.reviewFlag {
-  color: var(--amber);
+.entry:not(:hover, :focus-within) .reviewFlag[aria-pressed="false"] {
+  color: var(--muted);
 }
-.entry button.reviewFlag svg {
+button.reviewFlag[aria-pressed="true"] svg {
+  color: var(--red);
   fill: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reviewFlag svg {
+    transform-origin: 20% 90%;
+    transition:
+      transform 160ms ease-out,
+      fill 160ms;
+    fill: transparent;
+  }
+  .reviewFlag[aria-pressed="true"] svg {
+    transform: rotate(-9deg);
+  }
 }
 .resolve {
   color: var(--muted);
