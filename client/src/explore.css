@@ -288,6 +288,19 @@ button.none:where(.selector) {
   white-space: normal;
   user-select: auto;
 }
+/* A pane's lists are cut off at its edges, and scroll up and down with it. */
+.lane {
+  position: absolute;
+  inset: 0 0 auto;
+  overflow: clip visible;
+}
+.lane[data-side="base"] {
+  right: auto;
+  width: var(--left-size);
+}
+.lane[data-side="head"] {
+  left: calc(var(--left-size) + var(--split-handle));
+}
 .attached,
 .attached .results {
   overscroll-behavior: auto;

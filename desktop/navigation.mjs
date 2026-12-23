@@ -3083,7 +3083,13 @@ async function fixedAcross(page, source, scroll, name, side, [start, end], aimed
   };
   const from = await read();
   const { x, width } = await source.boundingBox();
-  const steps = [end, end + 60 + width / 2, end, start, start - width / 2, start];
+  const opened = await panel.boundingBox();
+  // Where nothing but its last pixels under the line numbers is left.
+  const under = start + opened.x + opened.width - x + 10;
+  const code = page.locator(".code");
+  const steps = [end, end + 60 + width / 2, under, end, start, start - width / 2, 0, start];
+  const focused = (at) => at.evaluate((el) => el.contains(document.activeElement));
+  let last = false;
   for (const to of steps) {
     await scroll(to);
     const now = await read();
@@ -3092,12 +3098,26 @@ async function fixedAcross(page, source, scroll, name, side, [start, end], aimed
       JSON.stringify({ side, to, from, now }),
     );
     const { y, height } = await panel.boundingBox();
-    const over = await panel.evaluate(
-      (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
-      [x - 4, y + height / 2],
-    );
-    assert.ok(to <= start || !over, `the list covers the line numbers at ${to}`);
+    const over = (x) =>
+      panel.evaluate(
+        (el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+        [x, y + height / 2],
+      );
+    assert.ok(to <= start || !(await over(x - 4)), `the list covers the line numbers at ${to}`);
+    // Neither the pane beside it nor the keyboard reaches the rest of it.
+    assert.ok(!(await over(x + width + 12)), `the list left the ${side} pane at ${to}`);
+    const box = await panel.boundingBox();
+    const out = box.x >= x + width || box.x + box.width <= x;
+    await page.waitForFunction((out) => document.querySelector(".usagePanel").inert === out, out);
+    if (last && out) assert.ok(await focused(code), "the list took the focus out of view");
+    await code.focus();
+    await page.keyboard.press("Tab");
+    last = await focused(panel);
+    assert.equal(last, !out);
+    await panel.evaluate((el) => el.scrollIntoView({ block: "nearest", inline: "center" }));
+    assert.equal(await code.evaluate((el) => el.scrollLeft), 0, `the ${side} list moved the code`);
   }
+  await code.focus();
   // Both have moved before the next frame is drawn.
   const moved = await source.evaluate((el) => {
     const ink = el.querySelector(".ink");
@@ -3456,13 +3476,6 @@ export async function listsAtTheName(page, review, window) {
       if (wrapped) await press("y");
     }
     await line.evaluate((el) => el.scrollIntoView({ block: "center" }));
-    await page.mouse.dblclick(...(await point(page, "tally(5)", "tally")));
-    await page.mouse.move(10, 10);
-    await page.locator(".signature").waitFor({ state: "hidden" });
-    await press("w");
-    await results.locator("button").nth(3).waitFor();
-    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
-    await atTheName(page, panel);
     // The distance from the name to the list's nearer edge.
     const offset = async (text = "tally(5)") => {
       const name = await nameBox(file, text, "tally", "head");
@@ -3502,11 +3515,26 @@ export async function listsAtTheName(page, review, window) {
           box.bottom <= Math.min(view.top + code.clientHeight, innerHeight) + 1
         );
       });
+    const popups = page.locator(".locations:visible, .signature:visible");
+    // Back over the same name: no second card. A click would select the name,
+    // and that keeps the card away by itself.
+    await point(page, "tally(5)", "tally");
+    await press("w");
+    await results.locator("button").nth(3).waitFor();
     await follows(40);
-    // Back over the same name: no second card.
     await moveToName(page, "tally(5)", "tally", "head");
     await page.waitForTimeout(400);
-    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
+    assert.equal(await popups.count(), 1);
+    await press("Escape");
+    await panel.waitFor({ state: "detached" });
+
+    await page.mouse.dblclick(...(await point(page, "tally(5)", "tally")));
+    await page.mouse.move(10, 10);
+    await page.locator(".signature").waitFor({ state: "hidden" });
+    await press("w");
+    await results.locator("button").nth(3).waitFor();
+    assert.equal(await popups.count(), 1);
+    await atTheName(page, panel);
     const row = results.locator("button").nth(3);
     const number = await row.locator("small").textContent();
     await rowKeys(

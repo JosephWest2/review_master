@@ -1,3 +1,4 @@
+import { element } from "./paint";
 import {
   inkEdge,
   type Kept,
@@ -25,8 +26,8 @@ const names = new Set<() => DOMRect | undefined>();
 const overlaps = (a: DOMRect, b: DOMRect) =>
   a.right > b.left && a.left < b.right && a.bottom > b.top && a.top < b.bottom;
 
-// A list at its name is a child of the scroller, so the browser moves it and
-// cuts it off with the code. It looks for a place when it opens, when its
+// A list at its name is inside the scroller, so the browser moves it and cuts
+// it off with the code. It looks for a place when it opens, when its
 // rows arrive and when the pane or layout changes, never on a scroll.
 // Docked, it is over the pane's bottom right corner instead. That is for a
 // list whose row the reader followed to where its name is out of view.
@@ -91,6 +92,22 @@ export function placeNavigation(
     parent.insertBefore(panel, newer);
     if (focus instanceof HTMLElement && panel.contains(focus))
       focus.focus({ preventScroll: true });
+  }
+
+  // The code moves sideways by the pane, which the scroller does not know. The
+  // lists of a pane are cut off at its edges, and give the scroller nothing to
+  // bring into view past them. Peek scrolls its own.
+  function lane() {
+    if (excerpt) return host;
+    const own = host.classList.contains("split") ? side : "both";
+    const found = host.querySelector<HTMLElement>(
+      `:scope > .lane[data-side=${own}]`,
+    );
+    if (found) return found;
+    const made = element("div", "lane");
+    made.dataset.side = own;
+    host.append(made);
+    return made;
   }
 
   // How far into the results the first result ends, with its heading,
@@ -234,9 +251,9 @@ export function placeNavigation(
 
   // The list's place in the scrolled content, from the top of its line.
   let fixed: number | undefined;
-  // How far its pane was scrolled sideways then, the list's left edge and
-  // where the pane's line numbers end.
-  let panned = { from: 0, left: 0, gutter: 0 };
+  // How far its pane was scrolled sideways then, the list's left edge, where
+  // the pane's line numbers end, and where the pane starts.
+  let panned = { from: 0, left: 0, gutter: 0, pane: 0 };
   // The file and layout the list was placed in.
   let form = "";
   const shape = () => {
@@ -246,9 +263,17 @@ export function placeNavigation(
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
+  // The keyboard passes over a list that is wholly out of its pane.
+  let seen: IntersectionObserver | undefined;
+  function reach(shown: boolean) {
+    if (!shown && panel.contains(document.activeElement)) viewer()?.focus();
+    panel.inert = !shown;
+  }
   function release() {
     fixed = undefined;
     stale = false;
+    seen?.disconnect();
+    reach(true);
     panel.classList.remove("attached");
     Object.assign(style, {
       height: "",
@@ -259,7 +284,8 @@ export function placeNavigation(
   }
   function attach(strict: boolean, show: boolean) {
     release();
-    put(host);
+    const parent = lane();
+    put(parent);
     // A short excerpt has just grown for the list and moved the name.
     const name = nameRect();
     if (!name) return false;
@@ -279,7 +305,7 @@ export function placeNavigation(
     };
     fixed = box.top - view.top + host.scrollTop - (line()?.top ?? 0);
     Object.assign(style, {
-      left: `${box.left - view.left + host.scrollLeft}px`,
+      left: `${box.left - parent.getBoundingClientRect().left + parent.scrollLeft}px`,
       width: `${box.width}px`,
       height: `${box.height}px`,
       maxWidth: "none",
@@ -298,7 +324,13 @@ export function placeNavigation(
       from: viewer()?.across(side) ?? 0,
       left: box.left,
       gutter: numbers?.getBoundingClientRect().left ?? 0,
+      pane: parent.offsetLeft,
     };
+    seen = new IntersectionObserver(
+      (at) => reach(!!at.at(-1)?.isIntersecting),
+      { root: host },
+    );
+    seen.observe(panel);
     follow();
     // A list that just opened, or got its rows, shows whole if its name can
     // stay in view.
@@ -378,28 +410,20 @@ export function placeNavigation(
     if (fixed === undefined || !spot) return false;
     const box = panel.getBoundingClientRect();
     return (
+      panel.parentElement?.offsetLeft === panned.pane &&
       Math.abs(box.left - name.left - spot.dx) < 1 &&
       Math.abs(box.top - name.top - spot.dy) < 1 &&
       inside(paneOf(host, side)) &&
       complete()
     );
   }
-  // Trying out sizes, or hiding the list or the code, loses the list's own
-  // scroll position.
+  // Trying out sizes loses the list's own scroll position. Hidden, it reads 0.
   let scrolled = 0;
-  function keep() {
+  function place(fresh = false, whole = false) {
     const list = panel.querySelector(".results");
     if (list?.clientHeight) scrolled = list.scrollTop;
-  }
-  function show() {
-    if (style.display !== "none") return;
-    style.display = "";
-    panel.querySelector(".results")?.scrollTo(0, scrolled);
-  }
-  function place(fresh = false, whole = false) {
-    keep();
     choose(fresh, whole);
-    panel.querySelector(".results")?.scrollTo(0, scrolled);
+    list?.scrollTo(0, scrolled);
   }
   function choose(fresh: boolean, show: boolean) {
     const { wants } = state;
@@ -420,7 +444,7 @@ export function placeNavigation(
     else if (fixed !== undefined) stale ||= wants !== "place";
     else {
       release();
-      put(host);
+      put(lane());
       style.display = "none";
     }
   }
@@ -474,7 +498,6 @@ export function placeNavigation(
   open();
   watch();
   host.addEventListener("scroll", returned);
-  panel.addEventListener("scroll", keep, true);
   code.addEventListener("rvw-rows", painted);
   code.addEventListener("rvw-across", pan);
   document.addEventListener("rvw-font", refont);
@@ -492,11 +515,10 @@ export function placeNavigation(
           (state.wants ?? "place") === "place"
         ) {
           if (!viewer()) {
-            keep();
             style.display = "none";
             return;
           }
-          show();
+          style.display = "";
           // Opening or folding removed lines moves the name with its row.
           same = !!line() && form === shape();
         }
@@ -518,8 +540,8 @@ export function placeNavigation(
       closed = true;
       names.delete(nameRect);
       observer?.disconnect();
+      seen?.disconnect();
       host.removeEventListener("scroll", returned);
-      panel.removeEventListener("scroll", keep, true);
       code.removeEventListener("rvw-rows", painted);
       code.removeEventListener("rvw-across", pan);
       document.removeEventListener("rvw-font", refont);
