@@ -169,8 +169,8 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
         overflow: visible !important; pointer-events: none; }
       .code .row::after { content: ""; position: absolute; inset: 0 0 -4lh; }
       .code.split [data-side="base"] { order: 1; }
-      .code .t-keyword { letter-spacing: 40px; }`);
-    const spaced = () => drawn(".code .t-keyword", "letter-spacing", "40px");
+      .code .t-keyword { letter-spacing: 20px; }`);
+    const spaced = () => drawn(".code .t-keyword", "letter-spacing", "20px");
     await open();
     await pane.locator(".source").first().waitFor();
     await spaced();
@@ -198,7 +198,9 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await page.waitForFunction(() => window.copied);
     const copied = await page.evaluate(() => window.copied);
     assert.ok(copied.includes(`pears.js:${first.pear + 2} `), `${copied} for ${first.pear}`);
-    await point(page, `pear${first.pear + 3} `, "weigh");
+    // Near the start of the line, as half of a small window cuts off the rest.
+    const name = `pear${first.pear + 3}`;
+    await point(page, `${name} `, name);
     await page.keyboard.press("c");
     const title = page.locator(".blurbTitle b");
     await title.waitFor();
@@ -209,7 +211,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     const unified = !(await page.locator(".code.split").count());
     if (unified) await page.keyboard.press("s");
     await page.locator(".code.split").waitFor();
-    await point(page, `pear${first.pear + 3} `, "weigh");
+    await point(page, `${name} `, name);
     if (unified) await page.keyboard.press("s");
 
     // Edited in the settings window, with the notice and Undo of a setting.
