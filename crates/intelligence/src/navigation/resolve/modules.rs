@@ -333,6 +333,9 @@ impl Index {
                 } else {
                     wanted
                 };
+                if let Some(answer) = self.required(origin, i, wanted) {
+                    return Some(answer);
+                }
                 let exported = self.js_imported(origin, &i.module, wanted);
                 unresolved |= exported.uncertain;
                 for hit in exported
