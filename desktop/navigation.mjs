@@ -3578,6 +3578,19 @@ async function fixedLists(page, review) {
     return top().map((y, i) => before[i] - y);
   });
   assert.deepEqual(moved, [30, 30, 30]);
+  // The oldest docks and returns. It stays below the newer ones.
+  const oldest = await panels.first().elementHandle();
+  const from = await file.evaluate((code) => code.scrollTop);
+  await panels.first().hover({ position: { x: 200, y: 5 } });
+  await press("Shift+F8");
+  await file.locator(".row.active").filter({ hasText: "countCalls(1200)" }).waitFor();
+  await page.waitForFunction((el) => !el.dataset.arrow, oldest);
+  await rest();
+  await file.evaluate((code, y) => {
+    code.scrollTop = y;
+  }, from);
+  await page.waitForFunction((el) => el.dataset.arrow, oldest);
+  assert.ok(await panels.first().evaluate((el, oldest) => el === oldest, oldest));
   for (let i = 0; i < 3; i++) await press("Escape");
 
   // Rows that arrive while the name is out of view leave the list there.
@@ -4156,6 +4169,10 @@ export async function peekNames(page, review) {
   await press("g");
   await aimed("order.deduct", "deduct");
   assert.equal(await panel.locator(".candidateRow").count(), 2);
+  // Over the list, a key belongs to it and not to the excerpt around it.
+  await panel.locator(".candidateHeading").hover();
+  await press("w");
+  await panel.getByText(/Where used · deduct/).waitFor();
   await press("Escape");
   await panel.waitFor({ state: "hidden" });
   await page.mouse.move(...center(await word("order.deduct", "deduct")));
