@@ -107,7 +107,7 @@ fn ranges_are_ticked_one_by_one_and_agents_read_them() {
     let left = json!([first, {"side":"base","index":0}]);
     assert_eq!(list.state(), (false, left));
     // The item's own box sets and clears every range.
-    for read in [true, false] {
+    for read in [false, true, false] {
         home.owner("check_item", list.request("head", 0, read));
         assert_eq!(list.state(), (read, Value::Null));
     }
@@ -128,12 +128,13 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     noted["section"] = json!("Start");
     let mut other = item.clone();
     other["lines"] = json!([[1, 1], [5, 5]]);
+    let whole = json!({"id":"whole","path":"f"});
     let ticked = (false, json!([{"side":"head","index":0}]));
     let none = (false, Value::Null);
 
     agent.call(
         "set_reading_list",
-        json!({"repo":repo,"title":"Explore","items":[item]}),
+        json!({"repo":repo,"title":"Explore","items":[item,whole]}),
     );
     let list = List {
         home: &home,
@@ -145,7 +146,7 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     for (item, expected) in [(&noted, &ticked), (&other, &none)] {
         agent.call(
             "set_reading_list",
-            json!({"repo":repo,"title":"Explore","items":[item]}),
+            json!({"repo":repo,"title":"Explore","items":[item,whole]}),
         );
         assert_eq!(&list.state(), expected);
     }
