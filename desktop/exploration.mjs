@@ -149,6 +149,29 @@ export async function testEditor(page, root, env, run, repo, path) {
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
     await opened(`${join(repo, path)}:3`);
+    await page.getByText(/^Opening .* in open$/).waitFor();
+    // A command that fails leads to Settings, where a found editor is one choice.
+    writeFileSync(join(root, "code"), '#!/bin/sh\nprintf "%s" "$*" > "$HOME/launch"\n', {
+      mode: 0o700,
+    });
+    run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", "exit 3"])}`);
+    await page.keyboard.press("o");
+    await page.getByText("sh did not open the file (exit status: 3).").waitFor();
+    await page.getByRole("button", { name: "Choose an editor" }).click();
+    const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+    const field = dialog.getByRole("group", { name: "Editor command", exact: true });
+    const choice = field.getByRole("combobox");
+    assert.equal(await choice.inputValue(), "Typed command");
+    assert.equal(await field.getByRole("textbox").count(), 3);
+    await choice.selectOption("VS Code");
+    await field.getByRole("textbox").first().waitFor({ state: "detached" });
+    await field.getByText("Modified").waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
+    await page.keyboard.press("o");
+    await page.getByText(/^Opening .* in VS Code$/).waitFor();
+    await opened(`--goto ${join(repo, path)}:3`);
   } finally {
     run("config", "unset", "editor.command");
   }

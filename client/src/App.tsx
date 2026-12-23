@@ -25,6 +25,7 @@ import {
   type Item,
   removeItem,
   request,
+  response,
   type Side,
   transient,
   type View,
@@ -63,6 +64,7 @@ import {
 import { Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
+import { records } from "./viewer/links";
 import { type FileInfo, query, type Rows } from "./viewer/rows";
 import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
@@ -291,13 +293,18 @@ export function App() {
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const fail = (e: unknown) => notify(reason(e));
   // A new toast replaces the one on screen. Failures stay until dismissed.
+  // It comes first, because a stack of notices hides the rest behind a scroll bar.
   let toastTimer: number | undefined;
   onCleanup(() => clearTimeout(toastTimer));
-  function toast(text: string, kind: Message["toast"] = "brief") {
+  function toast(
+    text: string,
+    kind: Message["toast"] = "brief",
+    next?: Pick<Message, "action" | "run">,
+  ) {
     const clear = () => setMessages((items) => items.filter((m) => !m.toast));
     clearTimeout(toastTimer);
     clear();
-    setMessages((items) => [...items, { text, toast: kind }]);
+    setMessages((items) => [{ text, toast: kind, ...next }, ...items]);
     if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
   }
   const look = appearance((text, key) => {
@@ -1300,7 +1307,8 @@ export function App() {
       window.removeEventListener("focus", check);
     });
   });
-  function openEditor() {
+  let watching: AbortController | undefined;
+  async function openEditor() {
     const v = viewer();
     const position = v?.position();
     const aim = v?.commandTarget();
@@ -1312,11 +1320,39 @@ export function App() {
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    request("open_editor", {
-      ...snapshot(),
-      path: excerpt?.path ?? editorPath(),
-      line,
-    }).catch(fail);
+    const path = excerpt?.path ?? editorPath();
+    const file = basename(path ?? "");
+    const control = new AbortController();
+    let started = false;
+    toast(`Opening ${file}…`);
+    try {
+      const { body } = await response(
+        "open_editor",
+        { ...snapshot(), path, line },
+        control.signal,
+      );
+      // Each reply stays open while its editor may still fail. Watch only
+      // the newest, because a browser limits its connections.
+      watching?.abort();
+      watching = control;
+      if (!body) return;
+      for await (const { name, error } of records(body)) {
+        if (control.signal.aborted) return;
+        if (error)
+          toast(error, "failed", {
+            action: "Choose an editor",
+            run: () => {
+              look.find("editor.command");
+              modal("settings");
+            },
+          });
+        else toast(`Opening ${file} in ${name}`);
+        started = true;
+      }
+    } catch (e) {
+      // Losing the connection later says nothing about the editor.
+      if (!started) toast(reason(e), "failed");
+    }
   }
   function commands(): Command[] {
     const compareOn = compared();

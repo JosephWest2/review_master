@@ -119,7 +119,7 @@ export function subject({
 
 // Decode complete records, including a split multibyte character or two
 // records delivered together. Never await links before returning the rows.
-async function* records(body: NonNullable<Response["body"]>) {
+export async function* records(body: NonNullable<Response["body"]>) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   try {

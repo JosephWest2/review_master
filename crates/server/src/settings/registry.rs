@@ -38,6 +38,7 @@ pub const PATHS: &str = "review.blocking_paths";
 pub const BRANCH: &str = "repository.default_branch";
 pub const SET: &str = "options.sets.";
 pub const SECRET: &str = "assistant.api_key";
+pub const EDITOR: &str = "editor.command";
 pub const ADDRESS: &str = "assistant.address";
 pub const GUIDELINES: &str = "guidance.guidelines";
 pub const RUBRIC: &str = "review.rubric";
@@ -193,13 +194,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Hidden("Appearance")
     );
     add(
-        "editor.command",
+        EDITOR,
         Named("Editor command"),
         LIST,
         json!([]),
         json!("an executable and its arguments, or nothing for the system opener"),
-        "Open the working-tree file. Arguments may contain {line} and {path}. Without {path}, the path is appended.",
-        "editor",
+        "What Open in editor starts: a program, then each argument. Arguments may contain {line} and {path}. Without {path}, the path is appended. Run a terminal editor through your terminal.",
+        "editor default app program ide",
         "global",
         false,
         false,
@@ -1070,7 +1071,7 @@ impl Declaration {
                 }
                 _ => true,
             }),
-            "array" if self.key == "editor.command" => v.as_array().is_some_and(|args| {
+            "array" if self.key == EDITOR => v.as_array().is_some_and(|args| {
                 args.iter().enumerate().all(|(i, arg)| {
                     arg.as_str()
                         .is_some_and(|s| !s.contains('\0') && (i != 0 || !s.trim().is_empty()))

@@ -43,6 +43,8 @@ export interface Setting {
   modified: boolean;
   revision: number;
   separate_reset?: string | null;
+  // Values to offer beside a typed one.
+  suggestions?: { label: string; value: string[] }[];
   rejected?: { scope: string; value: unknown; reason: string }[];
   // How many repositories have a value of their own.
   overrides?: number;
@@ -310,6 +312,30 @@ export function settingsWindow(
     const range = s.accepted as { minimum: number; maximum: number };
     const list = () => (edit()?.draft ?? value()) as string[];
     const [adding, setAdding] = createSignal(false);
+    const same = (value: unknown) => (item: { value: unknown }) =>
+      JSON.stringify(item.value) === JSON.stringify(value);
+    // Chosen to type a value, until one is saved.
+    const [typed, setTyped] = createSignal(false);
+    createEffect(
+      on(
+        () => JSON.stringify(value()),
+        () => setTyped(false),
+        { defer: true },
+      ),
+    );
+    const suggested = createMemo(() =>
+      typed() || edit()?.draft
+        ? -1
+        : (s.suggestions?.findIndex(same(value())) ?? -1),
+    );
+    function suggest(select: HTMLSelectElement) {
+      const item = s.suggestions?.[select.selectedIndex];
+      batch(() => {
+        setTyped(!item);
+        setAdding(!item && !list().length);
+        if (item && (edit() || !same(value())(item))) change(item.value);
+      });
+    }
     const attributes = {
       "aria-label": s.label,
       "aria-describedby": description,
@@ -366,7 +392,9 @@ export function settingsWindow(
       <fieldset
         class="setting"
         classList={{
-          wide: ["prose", "json", "list"].includes(s.control ?? ""),
+          wide:
+            !s.suggestions &&
+            ["prose", "json", "list"].includes(s.control ?? ""),
         }}
         onFocusOut={submitted}
       >
@@ -493,53 +521,70 @@ export function settingsWindow(
           </Match>
           <Match when={s.control === "list"}>
             <div class="settingList">
-              <Index each={adding() ? [...list(), ""] : list()}>
-                {(item, i) => (
-                  <div class="flex">
-                    <textarea
-                      {...line}
-                      aria-label={`${s.label} ${i + 1}`}
-                      aria-describedby={description}
-                      value={item()}
-                      onInput={(e) => {
-                        const items = [...list()];
-                        items[i] = e.currentTarget.value;
-                        batch(() => {
-                          setDraft(items);
-                          setAdding(false);
-                        });
-                      }}
-                      onChange={() => change(list(), list())}
-                    />
-                    <button
-                      type="button"
-                      class="btn"
-                      aria-label={`Remove ${s.label} ${i + 1}`}
-                      onClick={() => {
-                        if (i === list().length) return setAdding(false);
-                        const items = list().filter((_, j) => j !== i);
-                        change(items, items);
-                      }}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
-              </Index>
-              <button
-                type="button"
-                class="btn"
-                aria-label={`Add item to ${s.label}`}
-                disabled={adding()}
-                onClick={(e) => {
-                  setAdding(true);
-                  e.currentTarget.parentElement
-                    ?.querySelector<HTMLElement>("div:last-of-type textarea")
-                    ?.focus();
-                }}
-              >
-                Add item
-              </button>
+              <Show when={s.suggestions}>
+                <select
+                  {...attributes}
+                  onChange={(e) => suggest(e.currentTarget)}
+                >
+                  <For each={s.suggestions}>
+                    {(item, i) => (
+                      <option selected={suggested() === i()}>
+                        {item.label}
+                      </option>
+                    )}
+                  </For>
+                  <option selected={suggested() < 0}>Typed command</option>
+                </select>
+              </Show>
+              <Show when={suggested() < 0}>
+                <Index each={adding() ? [...list(), ""] : list()}>
+                  {(item, i) => (
+                    <div class="flex">
+                      <textarea
+                        {...line}
+                        aria-label={`${s.label} ${i + 1}`}
+                        aria-describedby={description}
+                        value={item()}
+                        onInput={(e) => {
+                          const items = [...list()];
+                          items[i] = e.currentTarget.value;
+                          batch(() => {
+                            setDraft(items);
+                            setAdding(false);
+                          });
+                        }}
+                        onChange={() => change(list(), list())}
+                      />
+                      <button
+                        type="button"
+                        class="btn"
+                        aria-label={`Remove ${s.label} ${i + 1}`}
+                        onClick={() => {
+                          if (i === list().length) return setAdding(false);
+                          const items = list().filter((_, j) => j !== i);
+                          change(items, items);
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                </Index>
+                <button
+                  type="button"
+                  class="btn"
+                  aria-label={`Add item to ${s.label}`}
+                  disabled={adding()}
+                  onClick={(e) => {
+                    setAdding(true);
+                    e.currentTarget.parentElement
+                      ?.querySelector<HTMLElement>("div:last-of-type textarea")
+                      ?.focus();
+                  }}
+                >
+                  Add item
+                </button>
+              </Show>
             </div>
           </Match>
           <Match when={s.control === "color"}>
