@@ -322,9 +322,7 @@ export function Indexes(props: {
                     act(running() ? "cancel_index_build" : "build_index")
                   }
                 >
-                  {running()
-                    ? "Cancel build"
-                    : "Build all projects"}
+                  {running() ? "Cancel build" : "Build all projects"}
                 </button>
                 <Show when={pending()}>
                   <small role="status">

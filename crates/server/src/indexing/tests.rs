@@ -730,8 +730,9 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
         json!([{"repo":scope,"language":"typescript","project":"."}])
     );
     std::fs::remove_dir(root.join("base.json")).unwrap();
+    // Reused, and listed ahead of what failed.
     let batch = build(json!({})).await;
-    assert_eq!(batch["builds"][1]["state"], "attached", "{batch}");
+    assert_eq!(batch["builds"][0]["state"], "attached", "{batch}");
     let result = list().await;
     for (i, marker) in ["node_modules", "virtual environment"].iter().enumerate() {
         let built = &result["builds"][i];
@@ -1627,13 +1628,14 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         )
         .await?;
     let first = build(json!({})).await?;
-    assert_eq!(names(&first["left_out"]), ["typescript web", "go api"]);
+    assert_eq!(names(&first["left_out"]), ["go api", "typescript web"]);
     settled().await;
     let second = build(json!({})).await?;
     assert_eq!(second["left_out"], json!([]), "{second}");
     assert_eq!(names(&second["builds"]).len(), 6);
+    // The limit also holds for what a finished index left out.
     let list = settled().await;
-    assert_eq!(list["parser"], json!([]), "{list}");
+    assert_eq!(names(&list["parser"]), ["typescript web/app"], "{list}");
     api.shutdown().await;
     Ok(())
 }

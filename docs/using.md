@@ -449,7 +449,7 @@ builds the directories that also hold source of that language.
   when that build fails or leaves most of its files out. Go modules, and TypeScript projects with
   their own config below a directory without one, are always separate.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
-  towards it, so building again continues with the rest.
+  towards it, so building again continues with the rest, then with those that failed.
 
 ### Precise index limits
 

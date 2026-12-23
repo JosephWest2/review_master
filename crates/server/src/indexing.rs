@@ -621,6 +621,10 @@ impl crate::Api {
         if let Some(recipe) = named.filter(|_| found.is_empty()) {
             found.push(Project::new(recipe, selected.unwrap_or(".")));
         }
+        // Rust may create Cargo.lock, so it goes before the others. What
+        // failed last time goes after what has not had its turn.
+        let failed = self.builds.failed(scope);
+        found.sort_by_cached_key(|p| (failed.contains(&p.key()), p.recipe.language != "rust"));
         let all = crate::scip::Database::all(&self.directory, scope, &snapshot, None);
         let seen = &mut Seen::default();
         let current: Vec<_> = found
@@ -629,14 +633,9 @@ impl crate::Api {
             .collect();
         let mut builds = vec![];
         let mut left_out = vec![];
-        // Rust runs first and may create Cargo.lock. Decide reuse for the
-        // others on the tree Rust leaves behind.
+        // Decide reuse on the tree a Rust build leaves behind.
         let mut defer = false;
-        let (rust, rest): (Vec<_>, Vec<_>) = found
-            .iter()
-            .zip(&current)
-            .partition(|(p, _)| p.recipe.language == "rust");
-        for (p, db) in rust.into_iter().chain(rest) {
+        for (p, db) in found.iter().zip(&current) {
             if settled.is_some_and(|s| db.is_some() || s.contains(&p.key()))
                 || covered(p, &found, &current, settled.unwrap_or(&HashSet::new()))
             {
