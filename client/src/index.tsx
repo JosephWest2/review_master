@@ -2,6 +2,7 @@ import { render } from "solid-js/web";
 import { App } from "./App";
 import "./themes.css";
 import "./style.css";
+import "./settings.css";
 import "./window.css";
 
 const root = document.getElementById("root");

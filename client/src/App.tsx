@@ -282,7 +282,12 @@ export function App() {
     setMessages((items) => [...items, { text, toast: kind }]);
     if (kind === "brief") toastTimer = window.setTimeout(clear, 3000);
   }
-  const look = appearance();
+  const look = appearance((text, key) =>
+    notify(text, "Show", () => {
+      look.find(key);
+      modal("settings");
+    }),
+  );
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
@@ -2207,15 +2212,16 @@ export function App() {
       </Show>
       <Show when={panel() === "settings" || panel() === "policy"}>
         <Overlay title="Settings" class="reviewSettings" close={closePanel}>
-          <look.Controls first={panel() !== "policy"} />
-          <Show when={!launcher() && reviewing()}>
-            {(data) => (
-              <ReviewPolicy
-                revision={data().revision}
-                first={panel() === "policy"}
-              />
-            )}
-          </Show>
+          <look.Controls first={panel() !== "policy"}>
+            <Show when={!launcher() && reviewing()}>
+              {(data) => (
+                <ReviewPolicy
+                  revision={data().revision}
+                  first={panel() === "policy"}
+                />
+              )}
+            </Show>
+          </look.Controls>
         </Overlay>
       </Show>
       <section class="messages" aria-live="polite">

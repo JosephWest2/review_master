@@ -27,7 +27,7 @@ export const closes = (e: KeyboardEvent) =>
     (pressed(e) === letter &&
       !(
         e.target instanceof HTMLElement &&
-        (e.target.matches("textarea,input:not([type=checkbox])") ||
+        (e.target.matches("textarea,input:not([type=checkbox],[type=radio])") ||
           e.target.isContentEditable)
       )));
 
@@ -46,7 +46,7 @@ export function dispatch(commands: Command[], event: KeyboardEvent) {
   if (
     event.defaultPrevented ||
     event.isComposing ||
-    // A focused checkbox or list box does not use the closing letter.
+    // A focused checkbox, radio button or list box does not use the closing letter.
     (!(event.key !== "Escape" && closes(event)) &&
       event.target instanceof HTMLElement &&
       (event.target.matches("textarea,input,select") ||

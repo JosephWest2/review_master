@@ -1,0 +1,312 @@
+.reviewSettings[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+/* The size stays put while groups and matches change. */
+.reviewSettings {
+  --field: 2.35rem;
+  width: min(74rem, 95vw);
+  height: min(58rem, 90vh);
+}
+.reviewSettings .contents {
+  padding: 0;
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  overflow: hidden;
+  line-height: 1.5;
+}
+.settingsSide {
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  padding: 1rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  overflow: auto;
+}
+.settingsSide > :is(input, select, .btn) {
+  width: 100%;
+  max-width: none;
+  height: var(--field);
+}
+.settingsSide > .btn {
+  margin-top: auto;
+}
+.settingsSide > select {
+  display: none;
+}
+.settingsGroups {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.settingsGroups label {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--field);
+  padding: 0 0.65rem;
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+.settingsGroups label:hover {
+  background: var(--hover);
+  color: var(--strong);
+}
+.settingsGroups label:has(:checked) {
+  background: var(--highlight);
+  color: var(--strong);
+}
+.settingsGroups label:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.settingsGroups label:has(:disabled) {
+  background: none;
+  color: var(--muted);
+  cursor: default;
+}
+/* The label is the control. The button itself stays for the keyboard. */
+.settingsGroups input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.settingsGroups small {
+  font-variant-numeric: tabular-nums;
+}
+.settings {
+  overflow: auto;
+  padding: 1rem 1.6rem 1.6rem;
+}
+.settings > :is(.warning, [role="status"]:not(:empty)) {
+  margin-bottom: 0.9rem;
+}
+.settingsHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.8rem;
+  min-height: var(--field);
+  margin-bottom: 0.4rem;
+}
+.settings section + section > .settingsHead {
+  margin-top: 1.8rem;
+}
+.settingsHead h2 {
+  margin: 0 auto 0 0;
+}
+.settingsHead small {
+  order: -1;
+}
+.settingsHead h2 {
+  order: -2;
+}
+.reviewSettings .btn {
+  height: var(--field);
+  padding-inline: 0.8rem;
+  background: var(--raised);
+}
+.reviewSettings .btn:hover:not(:disabled),
+.setting select:hover {
+  background: var(--hover);
+  color: var(--strong);
+}
+.settings section > h3 {
+  margin: 1.7rem 0 0.1rem;
+  color: var(--muted);
+  font-size: 0.98rem;
+}
+/* Every control has the same width and height, and starts at the first line
+   of its label. */
+.setting {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0.8rem 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 19rem;
+  gap: 0.5rem 2rem;
+  align-items: start;
+  border-bottom: 1px solid var(--line);
+}
+.setting.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+:is(.setting, .settingsGroups) > legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.setting .name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.7rem;
+}
+.setting .name strong {
+  color: var(--strong);
+  font-weight: 600;
+}
+.setting .name .link {
+  padding-block: 0;
+}
+.setting .about > div[id] {
+  color: var(--subtle);
+  font-size: 0.98rem;
+}
+.setting .modified {
+  padding: 0 0.45rem;
+  border-radius: 0.3rem;
+  background: var(--highlight);
+  color: var(--strong);
+  font-size: 0.88rem;
+}
+.settingList {
+  display: grid;
+  justify-items: start;
+  gap: 0.45rem;
+}
+.settingList > .flex {
+  width: 100%;
+}
+.setting .warning .flex {
+  flex-wrap: wrap;
+  margin-block: 0.35rem;
+}
+.setting :where(input:not([type="checkbox"]), select) {
+  width: 100%;
+  max-width: none;
+  height: var(--field);
+}
+.setting :is(input:not([type="checkbox"]), select, textarea):hover {
+  border-color: var(--muted);
+}
+.setting textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  min-height: var(--field);
+  max-height: 26rem;
+}
+/* The unit sits inside the box, in place of the arrows. */
+.amount {
+  position: relative;
+}
+.amount input {
+  appearance: textfield;
+}
+.amount::after {
+  content: attr(data-unit);
+  position: absolute;
+  right: 0.7rem;
+  line-height: var(--field);
+  color: var(--muted);
+  pointer-events: none;
+}
+.switch {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  height: var(--field);
+  cursor: pointer;
+}
+.switch input {
+  appearance: none;
+  width: 2.5rem;
+  height: 1.4rem;
+  padding: 0.2rem;
+  border-radius: 1rem;
+  background: var(--edge);
+}
+.switch input::before {
+  content: "";
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--paper);
+}
+.switch input:checked {
+  background: var(--blue);
+}
+.switch input:checked::before {
+  margin-left: 1.1rem;
+}
+.switch:hover {
+  color: var(--strong);
+}
+.switch:hover input {
+  filter: brightness(1.15);
+}
+.switch input:focus-visible {
+  outline-offset: 2px;
+}
+.colorField {
+  display: flex;
+  gap: 0.45rem;
+}
+.colorField input[type="color"] {
+  width: 3.2rem;
+  flex: none;
+  padding: 3px;
+  cursor: pointer;
+}
+.samples {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  overflow: hidden;
+}
+.appearancePreview {
+  background: var(--paper);
+  color: var(--ink);
+  padding: 0.7rem 1rem;
+  margin: 0;
+  font-size: 0.98rem;
+  line-height: 1.56rem;
+}
+@media (min-height: 40rem) {
+  .samples {
+    position: sticky;
+    top: -1rem;
+    z-index: 1;
+  }
+  .settings:has(.samples) {
+    scroll-padding-top: 9rem;
+  }
+}
+.diffSettings code {
+  display: block;
+}
+@media (max-width: 48rem) {
+  .reviewSettings .contents {
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .settingsSide {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    flex-flow: row wrap;
+    gap: 0.5rem;
+  }
+  .settingsSide > :is(select, .btn) {
+    display: block;
+    width: auto;
+    flex: 1;
+  }
+  .settingsGroups {
+    display: none;
+  }
+}
+@media (max-width: 38rem) {
+  .setting,
+  .samples {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings {
+    padding-inline: 1rem;
+  }
+}
