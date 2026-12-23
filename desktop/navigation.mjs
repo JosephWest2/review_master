@@ -3216,51 +3216,68 @@ export async function autoscroll(page) {
 
   // Farther is faster, and the display's frame rate makes no difference.
   // Run the frames by hand, with the times that a display would give them.
-  const travel = async (dy, step, count) => {
-    await file.evaluate((el) => {
-      el.scrollTop = 0;
-    });
+  const travel = async (top, ...moves) => {
+    await file.evaluate((el, top) => {
+      el.scrollTop = top;
+    }, top);
     await start(file, 0, 0);
-    const result = await file.evaluate(
-      async (el, { dy, step, count }) => {
-        const real = window.requestAnimationFrame;
-        let queue = [];
-        window.requestAnimationFrame = (run) => queue.push(run);
-        const run = (time) => {
-          const due = queue;
-          queue = [];
-          for (const run of due) run(time);
-        };
-        await new Promise((done) => real(done));
-        const now = performance.now();
-        const box = document.querySelector(".autoscroll").getBoundingClientRect();
-        const [clientX, clientY] = [box.x + box.width / 2, box.y + box.height / 2 + dy];
-        window.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY }));
-        run(now);
-        const from = el.scrollTop;
-        for (let i = 1; i <= count; i++) run(now + i * step);
-        const px = el.scrollTop - from;
-        const pane = el.getBoundingClientRect();
-        const row = document.elementFromPoint(clientX, pane.bottom - 30)?.closest(".row");
-        window.requestAnimationFrame = real;
-        run(now);
-        return { px, drawn: !!row };
-      },
-      { dy, step, count },
-    );
+    const result = await file.evaluate(async (el, moves) => {
+      const real = window.requestAnimationFrame;
+      let queue = [];
+      window.requestAnimationFrame = (run) => queue.push(run);
+      const run = (time) => {
+        const due = queue;
+        queue = [];
+        for (const run of due) run(time);
+      };
+      await new Promise((done) => real(done));
+      let now = performance.now();
+      const box = document.querySelector(".autoscroll").getBoundingClientRect();
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      run(now);
+      const from = el.scrollTop;
+      for (const [dy, step, count] of moves) {
+        const to = { clientX: x, clientY: y + dy };
+        window.dispatchEvent(new PointerEvent("pointermove", to));
+        for (let i = 0; i < count; i++) {
+          now += step;
+          run(now);
+        }
+      }
+      const px = el.scrollTop - from;
+      const pane = el.getBoundingClientRect();
+      const row = document.elementFromPoint(x, pane.bottom - 30)?.closest(".row");
+      window.requestAnimationFrame = real;
+      run(now);
+      return { px, drawn: !!row };
+    }, moves);
     await page.mouse.down();
     await page.mouse.up();
     await ended(file, "a click");
     assert.ok(result.drawn, `no rows after ${result.px} px`);
     return result.px;
   };
-  const near = await travel(50, 16, 10);
-  const far = await travel(130, 16, 10);
-  const slow = await travel(130, 80, 2);
-  // At full speed one frame passes every row drawn ahead.
-  assert.ok((await travel(700, 50, 1)) > 500);
+  const near = await travel(0, [50, 16, 10]);
+  const far = await travel(0, [130, 16, 10]);
+  const slow = await travel(0, [130, 80, 2]);
   assert.ok(near > 0 && far > near * 3, `${near} px near and ${far} px far`);
   assert.ok(Math.abs(far - slow) <= 2, `${far} px in 10 frames and ${slow} px in 2`);
+  // At full speed one frame passes every row drawn ahead.
+  assert.ok((await travel(0, [700, 50, 1])) > 500);
+  const back = await travel(0, [-700, 50, 2], [130, 16, 10]);
+  assert.ok(Math.abs(far - back) <= 2, `${far} px, but ${back} px after pushing at the top`);
+  // Zoomed out, a frame can ask for less than the display's pixel.
+  const down = await travel(0, [50, 16, 60]);
+  const zoom = (to) =>
+    file.evaluate((el, to) => {
+      el.style.zoom = to;
+    }, to);
+  await zoom("0.5");
+  for (const step of [16, 8]) {
+    const up = await travel(700, [-50, step, 960 / step]);
+    assert.ok(Math.abs(down + up) <= 4, `${down} px down, but ${up} px up at 50% every ${step} ms`);
+  }
+  await zoom("");
 
   for (const [what, end] of [
     ["Escape", () => page.keyboard.press("Escape")],
@@ -3302,7 +3319,9 @@ export async function autoscroll(page) {
   const tree = page.locator(".files .tree");
   await start(tree, 0, 40);
   await moving(tree, "y");
+  // A key during the press does not hand the rest of it to the file.
   await page.mouse.down();
+  await page.keyboard.press("Shift");
   await page.mouse.up();
   await ended(tree, "a click");
   // Give a file the time to open.
@@ -3323,10 +3342,14 @@ export async function autoscroll(page) {
     document.querySelector(".files .tree").prepend(both);
     window.kept = [];
     for (const type of ["mouseup", "auxclick"])
-      window.addEventListener(type, (e) => {
-        window.kept.push(!e.defaultPrevented);
-        if (type === "auxclick") e.preventDefault();
-      });
+      window.addEventListener(
+        type,
+        (e) => {
+          window.kept.push(!e.defaultPrevented);
+          if (type === "auxclick") e.preventDefault();
+        },
+        true,
+      );
   });
   const kept = async (target) => {
     await page.evaluate(() => {
@@ -3341,6 +3364,16 @@ export async function autoscroll(page) {
   assert.deepEqual(await kept(own.locator("input")), [true, true], "the field lost its paste");
   assert.equal(await mark.count(), 0, "a field started scrolling");
   assert.equal((await kept(page.locator("footer").first()))[0], false, "the footer can paste");
+  // Nor does it paste when a press on the code ends over a field.
+  await page.mouse.move(x, y);
+  await page.mouse.down(middle);
+  await own.locator("input").hover();
+  await page.keyboard.press("Shift");
+  await page.evaluate(() => {
+    window.kept = [];
+  });
+  await page.mouse.up(middle);
+  assert.equal((await page.evaluate(() => window.kept))[0], false, "the field can paste");
   await own.evaluate((el) => el.remove());
 }
 

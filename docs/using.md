@@ -153,7 +153,7 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. In Peek you can select a name the same way. The list follows
-  the name as you scroll the excerpt. Right and middle clicks keep their browser actions.
+  the name as you scroll the excerpt. A right click keeps its browser action.
 - Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.

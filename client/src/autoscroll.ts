@@ -47,6 +47,16 @@ const speed = (distance: number) =>
     ? 0
     : Math.sign(distance) * 0.008 * Math.abs(distance) ** 2.2;
 
+// Scrolls and says what is left to do. The browser rounds to the pixels of
+// the display, which at a low zoom are larger than one here.
+function scroll(at: Element, edge: "scrollLeft" | "scrollTop", by: number) {
+  const from = at[edge];
+  at[edge] = from + by;
+  const left = by - (at[edge] - from);
+  // More than rounding means that the element is at its end.
+  return Math.abs(left) > Math.max(1, 1 / devicePixelRatio) ? 0 : left;
+}
+
 let stop: (() => void) | undefined;
 
 function begin(e: PointerEvent, from: Element) {
@@ -56,7 +66,7 @@ function begin(e: PointerEvent, from: Element) {
   let now = start;
   let moved = false;
   let last = performance.now();
-  // What is left of a pixel after each frame.
+  // What each frame leaves to the next.
   let restX = 0;
   let restY = 0;
   const mark = element("div", "autoscroll");
@@ -76,23 +86,21 @@ function begin(e: PointerEvent, from: Element) {
     // A frame can start before the click, and a busy page can skip many.
     const seconds = Math.max(0, Math.min(time - last, 100)) / 1000;
     last = time;
-    restX += across ? speed(now.x - start.x) * seconds : 0;
-    restY += down ? speed(now.y - start.y) * seconds : 0;
-    const x = Math.trunc(restX);
-    const y = Math.trunc(restY);
-    restX -= x;
-    restY -= y;
-    if (y && down) {
-      down.scrollBy(0, y);
+    const x = across ? speed(now.x - start.x) * seconds : 0;
+    const y = down ? speed(now.y - start.y) * seconds : 0;
+    if (down && y) {
+      const top = down.scrollTop;
+      restY = scroll(down, "scrollTop", restY + y);
       // The browser says so a frame later. By then a fast scroll has passed
       // the rows drawn ahead, and would show an empty pane.
-      down.dispatchEvent(new Event("scroll"));
+      if (down.scrollTop !== top) down.dispatchEvent(new Event("scroll"));
     }
-    if (x && across && paned(across))
+    // A comparison's pane keeps fractions itself.
+    if (across && x && paned(across))
       across.dispatchEvent(
         new WheelEvent("wheel", { deltaX: x, clientX: start.x }),
       );
-    else if (x) across?.scrollBy(x, 0);
+    else if (across && x) restX = scroll(across, "scrollLeft", restX + x);
     frame = requestAnimationFrame(tick);
   }
   let frame = requestAnimationFrame(tick);
@@ -138,9 +146,11 @@ function begin(e: PointerEvent, from: Element) {
 // Whether the current press starts or ends scrolling, so that nothing else
 // sees any part of it.
 let taken = false;
+let held = false;
 function press(e: Event) {
   if (!(e instanceof MouseEvent) || !(e.target instanceof Element)) return;
   if (!e.isTrusted) return;
+  held = e.buttons > 0;
   if (e.type === "pointerdown") {
     taken = !!stop;
     if (stop) stop();
@@ -172,11 +182,12 @@ for (const type of [
   "contextmenu",
 ])
   window.addEventListener(type, press, true);
-// A key can click a button with no press before it.
+// A key can click a button with no press before it. One during a press
+// changes nothing about how that press ends.
 window.addEventListener(
   "keydown",
   () => {
-    taken = false;
+    taken &&= held;
   },
   true,
 );
