@@ -4,6 +4,7 @@ mod actions;
 mod editor;
 mod exploration;
 mod markdown;
+pub(crate) use markdown::note_events;
 mod navigation;
 use axum::{
     body::Body,

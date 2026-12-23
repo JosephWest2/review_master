@@ -6,6 +6,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
 } from "solid-js";
 import {
   basename,
@@ -20,7 +21,7 @@ import { Count } from "./Count";
 import type { Thread } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
-import { Markdown } from "./Markdown";
+import { Markdown, type MarkdownEvent } from "./Markdown";
 import { nameTip } from "./nameTip";
 import { Overlay } from "./Overlay";
 
@@ -40,10 +41,14 @@ function onText({ clientX: x, clientY: y }: MouseEvent) {
 
 export function Note(props: {
   text: string;
+  events?: MarkdownEvent[];
   expanded: boolean;
   expand: (value: boolean) => void;
 }) {
   let bar!: HTMLDivElement;
+  // A refresh sends the same document again. Rebuilding it would drop a
+  // selection in the note. A changed text mounts a new Note.
+  const events = untrack(() => props.events);
   const [more, setMore] = createSignal(false);
   let pending: number | undefined;
   const cancel = () => window.clearTimeout(pending);
@@ -102,7 +107,7 @@ export function Note(props: {
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.
     if (bar.parentElement) resize.observe(bar.parentElement);
-    // Markdown is rendered asynchronously, sometimes without a size change.
+    // Code colours, and a very long note, arrive later without a size change.
     const content = new MutationObserver(() => {
       cancel();
       measure();
@@ -141,7 +146,7 @@ export function Note(props: {
       class="note"
       classList={{ expanded: props.expanded && more(), expandable: more() }}
     >
-      <Markdown text={props.text} />
+      <Markdown text={props.text} events={events} />
       <Show when={more()}>
         <button type="button" aria-expanded={props.expanded} onClick={toggle}>
           <Icon name="down" />

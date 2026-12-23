@@ -14,6 +14,7 @@ export function noteReview({ agent }, repo) {
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
+      { id: "fence", path: "more.ts", note: "```ts\nconst foo = 1;\n```" },
       { id: "table", path: "more.ts", note: "|A|B|\n|---|---|" },
       { id: "rows", path: "more.ts", note: "|A|B|\n|---|---|\n|1|2|" },
       { id: "quote", path: "locations.ts", note: "> # Heading" },
@@ -136,6 +137,41 @@ export async function fileNotes(page, review, window) {
     await folded();
     await toggle.click();
     await expanded();
+    // A note comes with its list. Hold every request back, the file's included.
+    const release = Promise.withResolvers();
+    const hold = async (route) => {
+      await release.promise;
+      await route.continue().catch(() => {});
+    };
+    await page.route("**/owner/**", hold);
+    const place = () => {
+      const note = document.querySelector(".note");
+      const { x, y, width, height } = note.getBoundingClientRect();
+      return { text: note.querySelector("pre")?.textContent.trim(), x, y, width, height };
+    };
+    let shown;
+    try {
+      await open("fence");
+      shown = await page.evaluate(place);
+    } finally {
+      release.resolve();
+      await page.unroute("**/owner/**", hold);
+    }
+    assert.equal(shown.text, "const foo = 1;", "the note is there before any reply");
+    await page.locator('.code[aria-label="more.ts"] .source').first().waitFor();
+    const coloured = bar.locator("pre span[class]").first();
+    await coloured.waitFor();
+    assert.deepEqual(await page.evaluate(place), shown, "the note stays put as the rest arrives");
+    // Checking an entry off loads the list again. The note on screen stays.
+    const painted = await coloured.elementHandle();
+    const read = '[data-item="fence"] input';
+    const was = await page.locator(read).isChecked();
+    await page.locator(read).click();
+    await page.waitForFunction(
+      ([s, was]) => document.querySelector(s).checked !== was,
+      [read, was],
+    );
+    assert.ok(await painted.evaluate((el) => el.isConnected), "a refresh keeps the note");
     await open("brief");
     await bar.locator("h1").waitFor();
     await fits();

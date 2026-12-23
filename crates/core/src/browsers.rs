@@ -1,6 +1,10 @@
 //! Public session numbers are audit identifiers. Only the digest authenticates.
 use super::*;
 
+// Every request authenticates, and a renewal waits for the disk with the whole
+// store behind it. Sessions last days, so record their use this often instead.
+const RENEW_MS: Time = 10 * 60_000;
+
 pub struct Browser(i64);
 impl Browser {
     pub fn id(&self) -> i64 {
@@ -45,18 +49,20 @@ impl Store {
         renew: bool,
     ) -> Result<Option<Browser>> {
         self.run(move |db| {
-            let expected: Option<Vec<u8>> = db
+            let found: Option<(Vec<u8>, Time)> = db
                 .sql
                 .query_row(
-                    "SELECT digest FROM browsers WHERE id=? AND expires>?",
+                    "SELECT digest,last_used FROM browsers WHERE id=? AND expires>?",
                     params![id, db.now],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if !expected.is_some_and(|d| constant_time_eq::constant_time_eq(&digest, &d)) {
+            let Some((_, last_used)) =
+                found.filter(|(d, _)| constant_time_eq::constant_time_eq(&digest, d))
+            else {
                 return Ok(None);
-            }
-            if renew {
+            };
+            if renew && db.now - last_used >= RENEW_MS {
                 db.sql.execute(
                     "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
                     params![db.now, db.now + db.settings.browser_idle_ms, id],
@@ -146,6 +152,31 @@ impl Store {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI64, Ordering};
+    #[tokio::test]
+    async fn frequent_requests_do_not_write_to_the_store() {
+        let now = Arc::new(AtomicI64::new(0));
+        let clock = now.clone();
+        let store = Store::open(
+            ":memory:",
+            vec![],
+            Settings {
+                clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let id = store.pair_browser([1; 32]).await.unwrap();
+        let changes = || store.run(|db| Ok(db.sql.total_changes()));
+        let paired = changes().await.unwrap();
+        for (at, writes) in [(1, 0), (RENEW_MS - 1, 0), (RENEW_MS, 1), (RENEW_MS + 1, 1)] {
+            now.store(at, Ordering::SeqCst);
+            let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
+            assert!(found.is_some());
+            assert_eq!(changes().await.unwrap() - paired, writes, "at {at}");
+        }
+    }
+
     #[tokio::test]
     async fn expiry_slides_only_on_authenticated_use() {
         let now = Arc::new(AtomicI64::new(0));

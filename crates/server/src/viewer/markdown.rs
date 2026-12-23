@@ -45,6 +45,27 @@ pub(super) fn check_size(bytes: u64) -> Result<()> {
 }
 
 pub(super) fn events(text: &str) -> Result<Vec<Value>> {
+    parse(text, 64 * 1024)
+}
+
+/// Give each reading list note its document, so that a window paints the note
+/// from the list it already holds. Colours for fenced code need a syntax parse
+/// on every read of the list, and huge notes would swell it. The window asks
+/// for those by themselves.
+pub(crate) fn note_events(items: &mut Value) {
+    let mut remaining = 256 * 1024;
+    for item in items.as_array_mut().into_iter().flatten() {
+        let Some(note) = item["note"].as_str().filter(|note| note.len() <= remaining) else {
+            continue;
+        };
+        remaining -= note.len();
+        if let Ok(events) = parse(note, 0) {
+            item["note_events"] = Value::Array(events);
+        }
+    }
+}
+
+fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
     // Only the rendered document uses this copy.
@@ -61,7 +82,6 @@ pub(super) fn events(text: &str) -> Result<Vec<Value>> {
     let mut events = Vec::<Value>::new();
     let mut fence = None;
     let mut code = String::new();
-    let mut highlight_bytes = 64 * 1024;
     let deadline = Instant::now() + Duration::from_millis(500);
     let mut remaining = 2 << 20;
     for (event, span) in Parser::new_ext(text, opts).into_offset_iter() {
@@ -182,6 +202,22 @@ mod tests {
                 .collect();
             assert_eq!(blocks, [json!([1, 4]), json!([5, 5]), json!([6, 6])]);
         }
+    }
+
+    #[test]
+    fn notes_carry_their_structure_within_a_budget() {
+        let mut items = json!([
+            {"note":"Read **this**.\n\n```rust\nfn pear() {}\n```"},
+            {"note":"x".repeat(256 * 1024)},
+            {"note":"Next"},
+        ]);
+        note_events(&mut items);
+        let first = items[0]["note_events"].as_array().unwrap();
+        assert!(first.iter().any(|e| e["tag"] == "strong"));
+        let fence = first.iter().find(|e| e["language"] == "rust").unwrap();
+        assert!(fence.get("tokens").is_none());
+        assert!(items[1].get("note_events").is_none());
+        assert_eq!(items[2]["note_events"][1]["text"], "Next");
     }
 
     #[test]

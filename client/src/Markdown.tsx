@@ -121,8 +121,9 @@ export function Markdown(props: {
     onCleanup(() => abort.abort());
     setError("");
     host.replaceChildren();
-    if (props.events) {
-      const doc = build(props.events, abort.signal);
+    const events = props.events;
+    if (events) {
+      const doc = build(events, abort.signal);
       host.replaceChildren(doc);
       if (line) {
         const current = Array.from(doc.children).find(
@@ -131,16 +132,19 @@ export function Markdown(props: {
         );
         current?.scrollIntoView({ block: "start" });
       }
-      return;
     }
-    if (!text) return;
+    // A note arrives with its list, before anything has coloured its code.
+    const plain = events?.some(
+      (e) => e.language && e.language !== "mermaid" && !e.tokens,
+    );
+    if (!text || (events && !plain)) return;
     request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
         if (!abort.signal.aborted)
           host.replaceChildren(build(events, abort.signal));
       })
       .catch((err) => {
-        if (!abort.signal.aborted) setError(String(err));
+        if (!abort.signal.aborted && !events) setError(String(err));
       });
   });
   return (

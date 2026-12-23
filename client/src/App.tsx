@@ -1864,6 +1864,7 @@ export function App() {
                   <Show when={current()?.note} keyed>
                     <Note
                       text={current()?.note ?? ""}
+                      events={current()?.note_events}
                       expanded={expanded()}
                       expand={setExpanded}
                     />
