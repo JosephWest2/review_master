@@ -48,6 +48,20 @@ export async function resizePanes(page, review) {
       await change(() => page.mouse.up());
     }
     const initial = await measure();
+    const box = await edge.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + (across ? 45 : 0), y + (across ? 0 : 45));
+    await page.waitForFunction(
+      ([target, axis, start]) =>
+        document.querySelector(target).getBoundingClientRect()[axis] > start + 30,
+      [selector, axis, initial],
+    );
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(await measure(), initial, name);
     await drag(90);
     const moved = await measure();
     assert.ok(Math.abs(moved - initial - 90) < 10, name);

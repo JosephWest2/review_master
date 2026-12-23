@@ -107,8 +107,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - Changed words have a highlight and underline by default, red for removals and green for
   additions. Change either in *Settings → Appearance*.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the
-  divider in a split comparison. Release to resize the panes. Tab to a divider and use the arrow
-  keys to move it. Double-click to restore the default for that divider.
+  divider in a split comparison. The panes resize as you drag. Escape cancels the drag.
+  Tab to a divider and use the arrow keys to move it. Double-click to restore the default for that divider.
 - Sizes apply across windows and repositories. `viewer.panel_width` is in pixels (0 uses the
   usual width), `viewer.list_height` is a percentage of the panel (0 fits the list up to 49%),
   and `viewer.split_width` is the left side’s percentage of the code area (50 by default).

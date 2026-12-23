@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 import { request } from "./api";
 
 function size(key: string, initial: number, min: number, max: number) {
@@ -44,8 +44,8 @@ export function Divider(props: {
   const vertical = pane !== listHeight;
   const panel = pane === panelWidth;
   let handle!: HTMLHRElement;
-  function save(next: number) {
-    if (next === pane.value()) return;
+  function save(next: number, previous = pane.value()) {
+    if (next === previous) return;
     version++;
     pane.set(next);
     writes = writes.then(async () => {
@@ -63,8 +63,35 @@ export function Divider(props: {
   }
 
   let drag:
-    | (ReturnType<typeof measure> & { start: number; next?: number })
+    | (ReturnType<typeof measure> & {
+        start: number;
+        id: number;
+        original: number;
+        next?: number;
+      })
     | undefined;
+  let frame = 0;
+  function finish(commit = false) {
+    if (!drag) return;
+    const { next, original, id } = drag;
+    drag = undefined;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    window.removeEventListener("keydown", cancelOnEscape, true);
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
+    if (commit && next !== undefined) save(next, original);
+    else pane.set(original);
+    requestAnimationFrame(() => {
+      if (!drag) delete handle.dataset.dragging;
+    });
+  }
+  function cancelOnEscape(e: KeyboardEvent) {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    finish();
+  }
+  onCleanup(() => finish());
   const coordinate = (e: PointerEvent) => (vertical ? e.clientX : e.clientY);
   function measure() {
     const parent = handle.parentElement;
@@ -136,23 +163,28 @@ export function Divider(props: {
       onPointerDown={(e) => {
         if (e.button !== 0 || drag) return;
         handle.setPointerCapture(e.pointerId);
-        drag = { start: coordinate(e), ...measure() };
+        handle.dataset.dragging = "";
+        window.addEventListener("keydown", cancelOnEscape, true);
+        drag = {
+          id: e.pointerId,
+          original: pane.value(),
+          start: coordinate(e),
+          ...measure(),
+        };
       }}
       onPointerMove={(e) => {
         if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
-        // Move only the guide during a drag. Rewrap the code once on release.
         drag.next = move(drag, coordinate(e) - drag.start);
-        const offset =
-          drag.next === undefined ? 0 : drag.next * drag.unit - drag.initial;
-        handle.style.translate = vertical ? `${offset}px` : `0 ${offset}px`;
+        frame ||= requestAnimationFrame(() => {
+          frame = 0;
+          if (drag) pane.set(drag.next ?? drag.original);
+        });
       }}
       onPointerUp={(e) => {
-        if (handle.hasPointerCapture(e.pointerId) && drag?.next !== undefined)
-          save(drag.next);
+        if (handle.hasPointerCapture(e.pointerId)) finish(true);
       }}
-      onLostPointerCapture={() => {
-        handle.style.translate = "";
-        drag = undefined;
+      onLostPointerCapture={(e) => {
+        if (drag?.id === e.pointerId) finish();
       }}
       onDblClick={() => save(pane.initial)}
       onKeyDown={(e) => {
