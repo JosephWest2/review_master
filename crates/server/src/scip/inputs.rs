@@ -1,7 +1,7 @@
 //! The saved snapshot covers tracked and visible untracked files. An
 //! export can also describe ignored sources that affect answers elsewhere.
 use super::*;
-use crate::indexing::Transfer;
+use crate::indexing::{Seen, Transfer};
 use anyhow::Context;
 use std::io::Read;
 
@@ -32,6 +32,10 @@ pub(crate) struct Built {
     #[serde(default)]
     pub seconds: u64,
     pub language: String,
+    /// The directory it was built in. Empty in indexes from before there
+    /// was a choice, which means the root.
+    #[serde(default)]
+    pub project: String,
     pub version: String,
     pub warnings: Vec<String>,
     #[serde(default)]
@@ -105,6 +109,7 @@ impl Inputs {
             ignored,
             built: Built {
                 language: language.to_owned(),
+                project: ".".into(),
                 ..Default::default()
             },
         })
@@ -131,7 +136,7 @@ impl Inputs {
         docs: &[String],
         conn: &Connection,
     ) -> Result<()> {
-        if let Some(reason) = self.built.resolution.changed() {
+        if let Some(reason) = self.built.resolution.changed(&mut Seen::new()) {
             anyhow::bail!("{CHANGED} {reason}");
         }
         if self.built.language != "rust" {
@@ -210,11 +215,7 @@ impl Database {
         serde_json::from_str(&text).ok()
     }
 
-    pub(crate) fn current(&self, scope: &str) -> bool {
-        self.changed(scope).is_none()
-    }
-
-    pub(crate) fn changed(&self, scope: &str) -> Option<String> {
+    pub(crate) fn changed(&self, scope: &str, seen: &mut Seen) -> Option<String> {
         if let Some(built) = &self.built {
             if built.language != "rust" && built.resolution.environment.is_empty() {
                 return Some(
@@ -222,7 +223,12 @@ impl Database {
                         .into(),
                 );
             }
-            if let Some(reason) = built.resolution.changed() {
+            if self.outdated {
+                return Some(
+                    "Index out of date. It has no record of nested TypeScript projects.".into(),
+                );
+            }
+            if let Some(reason) = built.resolution.changed(seen) {
                 return Some(reason);
             }
         }
@@ -235,7 +241,7 @@ impl Database {
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {
-        if self.extra.is_none() || !self.current(scope) {
+        if self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
             return false;
         }
         let Some(language) = self
@@ -270,6 +276,10 @@ pub(crate) fn repositories(directory: &Path) -> std::collections::BTreeSet<Strin
         .flatten()
         .flatten()
         .map(|e| e.path())
+        .flat_map(|p| match p.extension() {
+            Some(e) if e == "projects" => project_files(&p),
+            _ => vec![p],
+        })
         .filter(|p| p.extension().is_some_and(|s| s == "sqlite"))
         .filter_map(|path| {
             let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;

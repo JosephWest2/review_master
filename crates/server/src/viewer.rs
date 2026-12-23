@@ -131,7 +131,15 @@ impl Api {
                 None => return Err(invalid("Choose an index to detach")),
             };
             return self
-                .change_target(scope, target, None, Some(language))
+                .change_target(
+                    scope,
+                    target,
+                    None,
+                    (
+                        Some(language),
+                        Some(input["project"].as_str().unwrap_or(".").into()),
+                    ),
+                )
                 .await;
         }
         let api = self.clone();
@@ -139,7 +147,7 @@ impl Api {
             let reader = api.code.reader(&scope).map_err(read_error)?;
             let snapshot = target.read(&reader)?;
             let builds = api.builds.list(Some(&scope))?;
-            let indexes = api.snapshot_indexes(&scope, &snapshot, false);
+            let indexes = api.snapshot_indexes(&scope, &snapshot);
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.builds.reused(&scope)?,
@@ -155,9 +163,9 @@ impl Api {
         scope: String,
         at: String,
         file: Option<std::path::PathBuf>,
-        language: Option<&'static str>,
+        only: (Option<&'static str>, Option<String>),
     ) -> Result<Value> {
-        self.change_target(scope, IndexTarget::Named(at), file, language)
+        self.change_target(scope, IndexTarget::Named(at), file, only)
             .await
     }
 
@@ -166,7 +174,7 @@ impl Api {
         scope: String,
         at: IndexTarget,
         file: Option<std::path::PathBuf>,
-        language: Option<&'static str>,
+        only: (Option<&'static str>, Option<String>),
     ) -> Result<Value> {
         let permit = self
             .viewer
@@ -174,7 +182,7 @@ impl Api {
             .clone()
             .try_acquire_owned()
             .map_err(|_| invalid("Another SCIP import is in progress"))?;
-        self.import(permit, scope, at, file, language, None).await
+        self.import(permit, scope, at, file, only, None).await
     }
 
     /// Attach a built index to the working tree as it is now, after any
@@ -192,7 +200,7 @@ impl Api {
             scope,
             IndexTarget::Named("WORKTREE".into()),
             Some(file),
-            None,
+            (None, None),
             Some(inputs),
         )
         .await
@@ -204,7 +212,7 @@ impl Api {
         scope: String,
         at: IndexTarget,
         file: Option<std::path::PathBuf>,
-        language: Option<&'static str>,
+        (language, project): (Option<&'static str>, Option<String>),
         inputs: Option<crate::scip::Inputs>,
     ) -> Result<Value> {
         let viewer = self.viewer.clone();
@@ -223,14 +231,21 @@ impl Api {
                 &snapshot,
                 file.as_deref(),
                 inputs.as_ref(),
-                language,
+                (language, project.as_deref()),
                 &settings,
             )
             .map_err(|e| invalid(format!("{e:#}")));
             if let Ok(value) = &result
                 && value["removed"] != false
             {
-                builds.clear_reuse(&scope, language.or_else(|| value["language"].as_str()));
+                builds.clear_reuse(
+                    &scope,
+                    language.or_else(|| value["language"].as_str()),
+                    project.as_deref().or_else(|| value["project"].as_str()),
+                );
+                if file.is_none() {
+                    builds.detach(&scope, language, project.as_deref());
+                }
                 viewer.background.invalidate(&scope);
                 viewer.index_changed(&scope);
             }

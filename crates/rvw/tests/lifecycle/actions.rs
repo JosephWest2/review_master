@@ -486,11 +486,16 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         )
     };
     assert!(!open().contains("index build"));
-    fs::write(repo.join("Cargo.toml"), "[package]\nname = 'example'\n").unwrap();
+    // A name can hold a line break, which must not start a line of our output.
+    let native = repo.join("native\n\u{2028}code");
+    fs::create_dir(&native).unwrap();
+    fs::write(native.join("Cargo.toml"), "").unwrap();
+    fs::write(native.join("lib.rs"), "").unwrap();
     fs::write(repo.join("go.mod"), "module example\n").unwrap();
+    fs::write(repo.join("main.go"), "package main\n").unwrap();
     let text = open();
     for expected in [
-        "rust navigation",
+        "rust navigation in native  code: ",
         "approximate",
         "before browser pairing",
         "in their request or in their standing instructions, run rvw index build (build_index).",
@@ -620,6 +625,7 @@ fn standing_instructions_reach_agents_on_both_interfaces() {
     // They end the output, after everything a repository can put a name in,
     // and an opener that fails cannot hide them.
     fs::write(repo.join("Cargo.toml"), "").unwrap();
+    fs::write(repo.join("lib.rs"), "").unwrap();
     let opened = open();
     let at = |part| opened.find(part).unwrap();
     assert!(

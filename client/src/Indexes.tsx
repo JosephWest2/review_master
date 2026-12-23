@@ -19,6 +19,7 @@ interface Indexer {
 }
 
 interface Index {
+  project: string;
   language: string;
   state: string;
   error?: string;
@@ -29,7 +30,7 @@ interface Index {
 interface Report {
   indexers: Indexer[];
   indexes: Index[];
-  reused: string[];
+  reused: [language: string, project: string][];
   builds: (Index & { progress: string; seconds: number })[];
   commit?: string;
   tree: string;
@@ -92,11 +93,16 @@ export function Indexes(props: {
     });
   });
 
-  async function act(action: string, language?: string) {
+  async function act(action: string, language?: string, project?: string) {
     setFailure("");
     setPending(action);
     try {
-      await request(action, { ...props.snapshot, side: side(), language });
+      await request(action, {
+        ...props.snapshot,
+        side: side(),
+        language,
+        project,
+      });
     } catch (error) {
       setFailure((error as Error).message);
     } finally {
@@ -111,16 +117,74 @@ export function Indexes(props: {
     ];
   };
 
+  const busy = () => !!pending() || running();
+
   function languageRow(language: string) {
     const tool = () => report()?.indexers.find((i) => i.language === language);
-    const index = () => report()?.indexes.find((i) => i.language === language);
-    const build = () => report()?.builds.find((i) => i.language === language);
-    const busy = () => !!pending() || running();
-    const stale = () => index()?.state === "stale";
+    const projects = () => {
+      const { indexes = [], builds = [] } = report() ?? {};
+      const own = [...indexes, ...builds].filter(
+        (i) => i.language === language,
+      );
+      // Without a project file, the root can still be tried.
+      if (!own.length) return ["."];
+      return [...new Set(own.map((i) => i.project))].sort();
+    };
     return (
       <section aria-label={names[language]}>
         <div class="flex">
           <strong>{names[language]}</strong>
+          <span class="spacer" />
+          <Show when={tool()}>
+            {(item) => (
+              <button
+                type="button"
+                disabled={busy() || (!item().installed && !item().available)}
+                onClick={() =>
+                  act(
+                    item().installed ? "remove_indexer" : "install_indexer",
+                    language,
+                  )
+                }
+              >
+                {item().installed ? "Remove indexer" : "Install"}
+              </button>
+            )}
+          </Show>
+        </div>
+        <Show when={tool()}>
+          {(item) => (
+            <small>
+              {item().indexer} {item().version} ·{" "}
+              {item().installed
+                ? "Installed"
+                : item().available
+                  ? "Not installed"
+                  : "Unavailable on this platform"}
+            </small>
+          )}
+        </Show>
+        <For each={projects()}>
+          {(project) => projectRow(language, project)}
+        </For>
+      </section>
+    );
+  }
+
+  function projectRow(language: string, project: string) {
+    const here = (i: Index) => i.language === language && i.project === project;
+    const index = () => report()?.indexes.find(here);
+    const build = () => report()?.builds.find(here);
+    const available = () =>
+      report()?.indexers.find((i) => i.language === language)?.available;
+    const stale = () => index()?.state === "stale";
+    const reused = () =>
+      report()?.reused.some(([l, p]) => l === language && p === project);
+    const label = project === "." ? "Repository root" : project;
+    return (
+      <section aria-label={label}>
+        <div class="flex">
+          <span class="project">{label}</span>
           <span class="spacer" />
           <Show when={index()?.attached} fallback={<small>No index</small>}>
             <span classList={{ warning: stale() }}>
@@ -130,49 +194,23 @@ export function Indexes(props: {
               type="button"
               class="link"
               disabled={!!pending()}
-              onClick={() => act("detach_index", language)}
+              onClick={() => act("detach_index", language, project)}
             >
               Detach
             </button>
           </Show>
+          <Show when={available() !== undefined}>
+            <button
+              type="button"
+              class="link"
+              disabled={busy() || !available()}
+              onClick={() => act("build_index", language, project)}
+            >
+              {index()?.attached ? "Rebuild" : "Build"}
+            </button>
+          </Show>
         </div>
-        <Show when={tool()}>
-          {(item) => (
-            <>
-              <small>
-                {item().indexer} {item().version} ·{" "}
-                {item().installed
-                  ? "Installed"
-                  : item().available
-                    ? "Not installed"
-                    : "Unavailable on this platform"}
-              </small>
-              <div class="flex">
-                <button
-                  type="button"
-                  class="link"
-                  disabled={busy() || !item().available}
-                  onClick={() => act("build_index", language)}
-                >
-                  {index()?.attached ? "Rebuild" : "Build"}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy() || (!item().installed && !item().available)}
-                  onClick={() =>
-                    act(
-                      item().installed ? "remove_indexer" : "install_indexer",
-                      language,
-                    )
-                  }
-                >
-                  {item().installed ? "Remove indexer" : "Install"}
-                </button>
-              </div>
-            </>
-          )}
-        </Show>
-        <Show when={!stale() && report()?.reused.includes(language)}>
+        <Show when={!stale() && reused()}>
           <p role="status">Reused the current working-tree index</p>
         </Show>
         <Show when={index()?.error}>
@@ -258,7 +296,8 @@ export function Indexes(props: {
         </p>
         <p>
           Builds use the working tree on disk, can run project code and may take
-          minutes.
+          minutes. Each covers a limited number of projects, largest first.
+          Build again for the rest.
         </p>
         <Show when={loadError()}>
           <p role="alert">
@@ -283,9 +322,7 @@ export function Indexes(props: {
                     act(running() ? "cancel_index_build" : "build_index")
                   }
                 >
-                  {running()
-                    ? "Cancel build"
-                    : "Build all recognized languages"}
+                  {running() ? "Cancel build" : "Build all projects"}
                 </button>
                 <Show when={pending()}>
                   <small role="status">

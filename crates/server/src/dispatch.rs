@@ -392,8 +392,14 @@ impl Api {
                             .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
                     })
                     .transpose()?;
-                self.change_index(scope, decode(v["commit"].take())?, file, language)
-                    .await?
+                let project = v["project"].as_str().map(str::to_owned);
+                self.change_index(
+                    scope,
+                    decode(v["commit"].take())?,
+                    file,
+                    (language, project),
+                )
+                .await?
             }
             BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
                 self.indexing(op.action, scope, v).await?
@@ -776,8 +782,10 @@ impl Api {
                 }
                 args["repo"] = json!(repo);
             }
-            if let Some(language) = fields.remove("language") {
-                args["language"] = language;
+            for key in ["language", "project"] {
+                if let Some(value) = fields.remove(key) {
+                    args[key] = value;
+                }
             }
             validate(op, &args)?;
             return self.indexing(op.action, repo, args).await;
