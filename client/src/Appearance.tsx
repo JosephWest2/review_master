@@ -2,7 +2,7 @@ import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
 import { applyLook, applyStylesheet, applyText, settingsStyle } from "./look";
-import { applyMotion } from "./motion";
+import { applyMotion, holdMotion } from "./motion";
 import { Preview } from "./Preview";
 import { previewed, type Setting, settingsWindow } from "./Settings";
 
@@ -62,6 +62,7 @@ export function appearance(
       for (const s of current.values())
         if (s.control === "color")
           colors[(s.accepted as Colors).property] = cssColor(s);
+      holdMotion();
       const restyled = applyStylesheet(
         setting("viewer.stylesheet_enabled") === true
           ? String(setting("viewer.stylesheet"))

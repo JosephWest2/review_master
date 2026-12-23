@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { motion } from "./installation.mjs";
+import { change, motion } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 
 const settings = (page) => page.getByRole("dialog", { name: "Settings", exact: true });
@@ -32,9 +32,10 @@ function review(root, env, rvw) {
     summary: "Two loaves.",
   };
   const items = [{ path: "src/bun.js", lines: [[1, 1]] }, { path: "src/loaf1.txt" }];
-  return JSON.parse(
-    run(rvw, ["submit", "--json", "--input", "-"], JSON.stringify({ ...body, items })),
-  );
+  const input = JSON.stringify({ ...body, items });
+  const { review_id, url } = JSON.parse(run(rvw, ["submit", "--json", "--input", "-"], input));
+  const withdraw = () => run(rvw, ["withdraw", "--input", "-"], JSON.stringify({ review_id }));
+  return { url, withdraw };
 }
 
 // Lists what takes a click but looks the same under the pointer.
@@ -217,6 +218,58 @@ async function movement(page) {
   );
   await hold(false);
 
+  // A stylesheet shows at once, everywhere, and its rules win over the shared ones.
+  const restyle = async (css, text) => {
+    change(page, "viewer.stylesheet", css);
+    await page.waitForFunction(
+      (text) => getComputedStyle(document.documentElement).getPropertyValue("--ink") === text,
+      text,
+    );
+  };
+  const ink = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--ink"),
+  );
+  await gear(page).click();
+  await dialog.waitFor();
+  await still();
+  await hold(true);
+  await restyle(
+    `:root { --ink: red; --edge: red; --strong: red; --muted: red; --panel: #123456; }
+    button { background: #010203; padding: 7px; transition: scale 3s; }`,
+    "red",
+  );
+  assert.deepEqual(await moving("header, .workspace, dialog"), []);
+  const style = await gear(page).evaluate((el) => {
+    const { backgroundColor, padding, transitionProperty } = getComputedStyle(el);
+    return [backgroundColor, padding, transitionProperty];
+  });
+  assert.deepEqual(style, ["rgb(1, 2, 3)", "7px", "scale"]);
+  await hold(false);
+
+  // An endless animation of the person's own does not keep a closed window.
+  await restyle(
+    `:root { --ink: blue; } @keyframes pulse { to { opacity: 0.8; } }
+    [data-area="settings"], [data-area="top-bar"] { animation: pulse 1s infinite; }`,
+    "blue",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("dialog.leaving").waitFor({ state: "detached" });
+
+  // None ends what is on its way.
+  await hold(true);
+  await panel.click();
+  assert.ok((await moving("aside")).includes("translate"));
+  await motion(page);
+  await level("None");
+  assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
+  assert.equal(await page.evaluate(() => localStorage.getItem("rvw.motion")), "None");
+  await hold(false);
+  await restyle("", ink);
+  await motion(page, "Full");
+  await level("Full");
+  await panel.click();
+  await still();
+
   // A window on its way out takes neither keys nor clicks.
   await page.locator(".source").first().click();
   await gear(page).click();
@@ -283,9 +336,11 @@ async function movement(page) {
 }
 
 export async function controlsAndMotion(page, root, env, rvw) {
-  const { url, items } = review(root, env, rvw);
-  await page.goto(url ?? items[0].url);
+  const { url, withdraw } = review(root, env, rvw);
+  await page.goto(url);
   await page.locator(".source").first().waitFor();
   await controls(page);
   await movement(page);
+  // Later checks count the reviews in the launcher.
+  withdraw();
 }

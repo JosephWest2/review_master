@@ -1514,7 +1514,8 @@ dialog::backdrop {
   animation: surface var(--ease);
 }
 .leaving {
-  animation: leave var(--ease) var(--curve) forwards;
+  /* biome-ignore lint/complexity/noImportantStyles: the element goes when this ends, whatever a person's stylesheet animates. */
+  animation: leave var(--ease) var(--curve) forwards !important;
 }
 :where(dialog.leaving) {
   display: block;

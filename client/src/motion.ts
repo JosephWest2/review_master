@@ -12,8 +12,19 @@ function show() {
   // What is on screen when a page opens is simply there. Things start to
   // move once somebody points at them or presses a key.
   if (!touched) return;
-  document.documentElement.dataset.motion =
+  const motion =
     choice === "System" ? (calm.matches ? "Reduced" : "Full") : choice;
+  document.documentElement.dataset.motion = motion;
+  if (motion !== "None") return;
+  // What is on its way arrives. A person's stylesheet can animate without end.
+  for (const a of document.getAnimations())
+    if (a.effect?.getComputedTiming().endTime !== Infinity) a.finish();
+}
+
+// A new scheme or stylesheet is simply there too. Eased, every control would
+// trail behind the page. `applyLook` draws them, and `applyMotion` ends this.
+export function holdMotion() {
+  delete document.documentElement.dataset.motion;
 }
 
 export function applyMotion(next: unknown) {
