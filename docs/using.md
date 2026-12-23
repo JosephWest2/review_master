@@ -208,10 +208,13 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   from dependencies. The result says what was missing and how to retry. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - If the checkout or an input differs at the end, the build discards the result and asks you
-  to build again. Cargo can create a new lock file. Rust builds reuse a private target directory
-  per checkout until you remove the indexer. An edit to an ignored source that is
-  undone during indexing can still leave a wrong jump marked **SCIP**. If an indexed
-  generated file outside the saved tree changes later, the reader falls back to the parser.
+  to build again. An edit to an ignored source that is undone during indexing can still leave
+  a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
+  later, the reader falls back to the parser.
+- Cargo can create `Cargo.lock` and leave build files in its target directory (usually
+  `target/`). Git shows them as untracked unless you ignore them. Rust builds keep Cargo's
+  choice of directory because moving it outside the project can hide generated signatures
+  from hover and *Where used*.
 - Review Master rechecks resolution inputs when it serves links, definitions or uses, reports
   navigation or build status, and refreshes indexed links on window focus. A jump or selection
   from an indexed list checks the source again before opening the destination. Hover uses cached

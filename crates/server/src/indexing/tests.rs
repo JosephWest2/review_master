@@ -1279,7 +1279,7 @@ async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Re
             .status()?
             .success()
     );
-
+    fs::write(root.join(".gitignore"), "target/\n")?;
     let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
     let executable = |file: &Path, script: &str| -> std::io::Result<()> {
         fs::write(file, script)?;
@@ -1291,14 +1291,9 @@ async fn reuse_follows_the_tree_after_cargo_creates_the_lockfile() -> anyhow::Re
         (
             "rust",
             "a.rs",
-            r#"target=${CARGO_TARGET_DIR:-target}
-if test -f Cargo.lock; then
-    test -f "$target/CACHEDIR.TAG"
-else
-    echo lock > Cargo.lock
-    /bin/mkdir -p "$target"
-    echo cache > "$target/CACHEDIR.TAG"
-fi"#,
+            r#"/bin/mkdir -p target
+printf '%s' "${CARGO_TARGET_DIR-}" > target/selected
+test -f Cargo.lock || echo lock > Cargo.lock"#,
             4,
         ),
         ("typescript", "a.ts", "echo '{}' > \"$RVW_CONFIGS\"", 6),
@@ -1347,7 +1342,14 @@ fi"#,
         .tree()
         .to_owned();
     assert!(root.join("Cargo.lock").exists());
-    assert!(!root.join("target").exists());
+    // Moving OUT_DIR outside the checkout hides generated signatures from
+    // rust-analyzer. Leave target selection to Cargo.
+    assert_eq!(
+        fs::read(root.join("target/selected"))?,
+        std::env::var_os("CARGO_TARGET_DIR")
+            .unwrap_or_default()
+            .as_encoded_bytes()
+    );
     assert_ne!(first["builds"][0]["attached"]["tree"], tree);
     api.shutdown().await;
     let restarted = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
