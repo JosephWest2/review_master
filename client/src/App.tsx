@@ -30,7 +30,7 @@ import {
   type View,
 } from "./api";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
-import { type Command, dispatch } from "./commands";
+import { type Command, closeOnce, closes, dispatch } from "./commands";
 import { feedback } from "./comments/Feedback";
 import {
   Divider,
@@ -1435,22 +1435,29 @@ export function App() {
       return;
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
-    if (e.key === "Escape") {
-      if (comments.visible()) {
-        comments.close();
+    if (closes(e)) {
+      const close = comments.visible()
+        ? comments.close
+        : launcher() && view()
+          ? () => setLauncher(false)
+          : indexes()
+            ? toggleIndexes
+            : summary()
+              ? () => setSummary(false)
+              : undefined;
+      if (close) {
+        e.preventDefault();
+        close();
         return;
       }
-      if (launcher() && view()) {
-        setLauncher(false);
-        return;
-      }
-      if (indexes()) return toggleIndexes();
-      if (summary()) {
-        setSummary(false);
-        return;
-      }
+      const covered = narrow.matches && sidebar();
       dismissSidebar();
-      if (document.activeElement?.matches("input,select,textarea"))
+      // Only Escape leaves a field when nothing is open.
+      if (
+        e.key === "Escape"
+          ? document.activeElement?.matches("input,select,textarea")
+          : covered
+      )
         viewer()?.focus();
     }
     if (!launcher() && view()) dispatch(commands(), e);
@@ -1462,6 +1469,7 @@ export function App() {
     follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
+    window.addEventListener("keydown", closeOnce, true);
     follow.settings().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
@@ -1490,6 +1498,7 @@ export function App() {
       narrow.removeEventListener("change", resize);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", resize, true);
+      window.removeEventListener("keydown", closeOnce, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
       window.removeEventListener("focus", seenLauncher);

@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
-import type { Command } from "./commands";
+import { type Command, closeKeys, closes } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
@@ -740,7 +740,7 @@ export function searchTools(
       locations.step(e.key === "ArrowUp" ? -1 : 1);
       return true;
     }
-    if (e.key === "Escape" && e.target !== field) {
+    if (closes(e) && e.target !== field) {
       const pin =
         locations.pointed() ??
         [...locations.pins()]
@@ -758,7 +758,7 @@ export function searchTools(
       return true;
     }
     if (
-      e.key === "Escape" &&
+      closes(e) &&
       mode() &&
       (!locations.list()?.origin || e.target === field)
     ) {
@@ -783,7 +783,7 @@ export function searchTools(
   const commands = (): Command[] => [
     {
       name: "Close locations",
-      key: "Escape",
+      key: closeKeys,
       enabled: !!locations.list()?.origin,
       run: dismiss,
     },

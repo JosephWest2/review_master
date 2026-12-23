@@ -9,7 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { type Comparison, request, type View } from "../api";
-import type { Command } from "../commands";
+import { type Command, closeKeys } from "../commands";
 import type { Workspace } from "../explore";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
@@ -462,7 +462,7 @@ export function feedback(
     { name: "Feedback", key: "t", run: toggleMenu },
     {
       name: "Keep draft and close",
-      key: "Escape",
+      key: closeKeys,
       enabled: !!open(),
       run: () => close(),
     },
@@ -547,7 +547,7 @@ export function feedback(
         <div class="feedbackMenu">
           <div class="feedbackHeading">
             <b>Feedback · {threads().length}</b>
-            <small>↑ ↓ Choose · Enter Open · Esc Close</small>
+            <small>↑ ↓ Choose · Enter Open · Esc or q Close</small>
           </div>
           <div
             class="feedbackRows"

@@ -1,3 +1,4 @@
+import { closes } from "../commands";
 import { element } from "../viewer/paint";
 import { signatureCode } from "../viewer/signature";
 import catalog from "./catalog.txt?raw";
@@ -88,6 +89,8 @@ export async function openReference(
   if (signal.aborted) return;
   const modal = document.createElement("dialog");
   modal.className = peek ? "reference quick" : "reference";
+  // Clicking the text keeps the keys in the dialog.
+  modal.tabIndex = -1;
   modal.setAttribute("aria-label", `CPython reference · ${source.symbol}`);
   const add = (to: HTMLElement, kind: string, css: string, t = "") => {
     const item = element(kind, css, t);
@@ -178,10 +181,10 @@ export async function openReference(
   button("Back", leave);
   const foot = add(modal, "footer", "refFoot");
   add(foot, "span", "", "Offline reference · Read-only");
-  add(foot, "span", "", "Esc or Alt+← to return");
+  add(foot, "span", "", "Esc, q or Alt+← to return");
   modal.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Escape" || (e.key === "ArrowLeft" && e.altKey)) {
+    if (closes(e) || (e.key === "ArrowLeft" && e.altKey)) {
       e.preventDefault();
       leave();
     }
