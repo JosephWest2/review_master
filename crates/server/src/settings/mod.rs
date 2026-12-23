@@ -199,7 +199,7 @@ fn apply_changes(user: &mut User, changes: &[Value]) {
 
 fn put(user: &mut User, scope: &str, key: &str, value: Value) {
     let values = user.0.entry(scope.to_owned()).or_default();
-    if value.is_null() {
+    if value.is_null() || key == STYLESHEET && value == "" {
         values.remove(key);
         if values.is_empty() {
             user.0.remove(scope);
@@ -359,14 +359,22 @@ impl Manager {
 
     async fn read_file(&self, old: &User, lock: &mut Pending) -> Result<User> {
         let dir = self.dir.clone();
-        let (read, rejected) = tokio::task::spawn_blocking(move || {
+        let (read, css, rejected) = tokio::task::spawn_blocking(move || {
             let mut rejected = layers::Rejected::new();
-            let read = layers::source(&dir).and_then(|text| {
+            let read = layers::source(&dir, layers::CONFIG_FILE).and_then(|text| {
                 let parsed =
                     User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)?;
                 Ok((text, parsed))
             });
-            (read, rejected)
+            // One that cannot be read leaves the other settings alone.
+            let css = layers::stylesheet(&dir);
+            if let Err(error) = &css {
+                rejected
+                    .entry(STYLESHEET.into())
+                    .or_default()
+                    .push(json!({"file":layers::STYLESHEET_FILE, "reason":error.to_string()}));
+            }
+            (read, css, rejected)
         })
         .await
         .map_err(|_| Error::Panic)?;
@@ -383,6 +391,8 @@ impl Manager {
         lock.source = source;
         *self.retired.lock().unwrap() = retired;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
+        let css = css.unwrap_or_else(|_| at(old, "", STYLESHEET).clone());
+        put(&mut file, "", STYLESHEET, css);
         Ok(file)
     }
 
@@ -688,8 +698,7 @@ impl Manager {
             apply_changes(&mut combined, pending);
             let base = staged
                 .as_ref()
-                .map(|f| f.text.clone())
-                .or_else(|| lock.source.clone());
+                .map_or_else(|| lock.source.clone(), |f| f.text.clone());
             merged = Some(self.stage(base, pending, restore, combined).await?);
         }
         if let Some(file) = staged {

@@ -239,7 +239,7 @@ export function Reading(props: {
   const count = () =>
     props.items.filter((item) => checked(props.checks, item)).length;
   return (
-    <section class="reading">
+    <section class="reading" data-area="reading-list">
       <div class="cap">
         <Heading
           title="Reading list"

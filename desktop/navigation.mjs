@@ -2687,7 +2687,7 @@ export async function visibleDestinations(page, review, phase, window) {
   }
 }
 
-const frames = (page) =>
+export const frames = (page) =>
   page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 // A list opened from a name sits beside it with one arrow at the name,
@@ -3242,7 +3242,7 @@ export async function autoscroll(page) {
   const down = await travel(0, [50, 16, 60]);
   const zoom = (to) =>
     file.evaluate((el, to) => {
-      el.style.zoom = to;
+      el.style.setProperty("zoom", to, "important");
     }, to);
   await zoom("0.5");
   for (const step of [16, 8]) {

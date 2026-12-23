@@ -1,5 +1,48 @@
 import { createEffect, createSignal, on } from "solid-js";
 
+// The settings' own values and then a person's stylesheet, which come after
+// everything in the app's style sheets. Those are in the layer `app`, and the
+// settings in one after it, so any rule of the person's wins. A constructed
+// sheet drops @import, and the page's policy refuses whatever else would load.
+const settings = new CSSStyleSheet();
+settings.replaceSync("@layer look { :root {} }");
+const layer = settings.cssRules[0] as CSSLayerBlockRule;
+export const settingsStyle = (layer.cssRules[0] as CSSStyleRule).style;
+const own = new CSSStyleSheet();
+document.adoptedStyleSheets = [settings, own];
+
+// The address or `rvw open --without-stylesheet` asked for this. Later
+// addresses do not repeat it.
+export const withoutStylesheet =
+  new URLSearchParams(location.search).get("stylesheet") === "off";
+const savedStylesheet = "rvw.stylesheet";
+let applied = "";
+// Rules that a person's stylesheet has in use. Letters can then differ in
+// width, so columns are measured instead of counted.
+export const [ownRules, setOwnRules] = createSignal(0);
+
+export function applyStylesheet(css: string) {
+  if (withoutStylesheet || css === applied) return false;
+  applied = css;
+  own.replaceSync(css);
+  setOwnRules(own.cssRules.length);
+  try {
+    if (css) localStorage.setItem(savedStylesheet, css);
+    else localStorage.removeItem(savedStylesheet);
+  } catch {
+    // Storage can be full or refused. The settings arrive soon after.
+  }
+  return true;
+}
+
+export function lastStylesheet() {
+  try {
+    applyStylesheet(localStorage.getItem(savedStylesheet) ?? "");
+  } catch {
+    // As above.
+  }
+}
+
 // The scheme and the colours that replace some of its own, by custom property.
 // Kept in the browser as well, so that the next window starts in them.
 type Look = { theme: string; colors: Record<string, string | undefined> };
@@ -7,13 +50,13 @@ const saved = "rvw.look";
 // What `cssColor` gives. Anything else in the storage is not from this page.
 const written = /^(#[0-9a-f]{8}|transparent|var\(--(green|red|blue|amber)\))$/;
 
-export function applyLook(look: Look) {
+export function applyLook(look: Look, restyled = false) {
   const root = document.documentElement;
-  let changed = root.dataset.theme !== look.theme;
+  let changed = restyled || root.dataset.theme !== look.theme;
   root.dataset.theme = look.theme;
   for (const [name, css = ""] of Object.entries(look.colors)) {
-    if (root.style.getPropertyValue(`--${name}`) === css) continue;
-    root.style.setProperty(`--${name}`, css);
+    if (settingsStyle.getPropertyValue(`--${name}`) === css) continue;
+    settingsStyle.setProperty(`--${name}`, css);
     changed = true;
   }
   root.toggleAttribute("data-gutter", !!look.colors.gutter);
@@ -21,7 +64,7 @@ export function applyLook(look: Look) {
   const [r, g, b] = (look.colors.paper?.match(/\w\w/g) ?? []).map((part) =>
     Number.parseInt(part, 16),
   );
-  root.style.colorScheme =
+  settingsStyle.colorScheme =
     r === undefined ? "" : r * 2 + g * 5 + b > 1020 ? "light" : "dark";
   if (!changed) return false;
   // The desktop window fills with this colour while it is being resized.
@@ -73,15 +116,17 @@ let shownText = "";
 // For what a script has to size itself.
 export const [interfaceScale, setInterfaceScale] = createSignal(1);
 
-export function applyText(text: Text, fontArrived = false) {
+export function applyText(text: Text, force = false) {
   const root = document.documentElement;
   const next = JSON.stringify(text);
-  if (next === shownText && !fontArrived) return;
+  if (next === shownText && !force) return;
   shownText = next;
   for (const [name, value] of Object.entries(text.css))
-    root.style.setProperty(`--${name}`, value);
+    settingsStyle.setProperty(`--${name}`, value);
   Object.assign(root.dataset, text.data);
-  setInterfaceScale(Number(text.css["interface-scale"] ?? 1));
+  // A stylesheet can set any number. Rows without height would never fill a list.
+  const scale = getComputedStyle(root).getPropertyValue("--interface-scale");
+  setInterfaceScale(Math.max(0.1, Number(scale)));
   document.dispatchEvent(new Event("rvw-font"));
   try {
     localStorage.setItem(savedText, next);

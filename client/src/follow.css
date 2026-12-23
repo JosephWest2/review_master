@@ -38,9 +38,6 @@
   font: var(--code-size) / var(--code-line) var(--mono);
   tab-size: var(--tab-width, 4);
 }
-.removedLines .row {
-  position: static;
-}
 .removedCard .hint {
   margin: 0 0.8rem;
 }

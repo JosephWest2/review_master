@@ -39,6 +39,9 @@ pub const BRANCH: &str = "repository.default_branch";
 pub const SET: &str = "options.sets.";
 pub const SECRET: &str = "assistant.api_key";
 pub const EDITOR: &str = "editor.command";
+// Its text is a file of its own beside config.toml.
+pub const STYLESHEET: &str = "viewer.stylesheet";
+pub const STYLESHEET_BYTES: usize = 256 << 10;
 pub const ADDRESS: &str = "assistant.address";
 pub const GUIDELINES: &str = "guidance.guidelines";
 pub const RUBRIC: &str = "review.rubric";
@@ -212,6 +215,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "string" if accepted["font"].is_string() => Some("font"),
             "string" if accepted.is_array() => Some("choice"),
             "string" if prefix == "guidance" => Some("prose"),
+            "string" if key == STYLESHEET => Some("css"),
             "string" => Some("text"),
             "boolean" => Some("switch"),
             "integer" => Some("number"),
@@ -752,6 +756,30 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
+    add(
+        STYLESHEET,
+        In("Appearance / Your own CSS", "Stylesheet"),
+        TEXT,
+        json!(""),
+        json!("CSS, up to 256 KiB"),
+        "Applied after everything else in all windows. It is the file style.css beside config.toml. The user guide lists the names that stay the same between versions.",
+        "css style theme customize user stylesheet appearance",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "viewer.stylesheet_enabled",
+        In("Appearance / Your own CSS", "Use the stylesheet"),
+        SWITCH,
+        json!(true),
+        json!("true or false"),
+        "Turn this off to see the app without your CSS. The text is kept.",
+        "css style disable appearance",
+        "global",
+        false,
+        false,
+    );
     for (key, label, default, [minimum, maximum], description, words, scope) in [
         (
             "viewer.interface_scale",
@@ -1377,6 +1405,7 @@ impl Declaration {
             }),
             "string" => v.as_str().is_some_and(|s| match self.key.as_str() {
                 SECRET => !s.trim().is_empty(),
+                STYLESHEET => s.len() <= STYLESHEET_BYTES,
                 "repository.default_branch" => {
                     !s.contains("..")
                         && s.bytes()

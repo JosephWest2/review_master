@@ -16,6 +16,7 @@ import {
 import { createStore, reconcile } from "solid-js/store";
 import { OwnerError, request } from "./api";
 import { ColorField, type Colors } from "./ColorField";
+import { withoutStylesheet } from "./look";
 
 export interface Setting {
   key: string;
@@ -27,6 +28,7 @@ export interface Setting {
     | "choice"
     | "text"
     | "prose"
+    | "css"
     | "number"
     | "list"
     | "json"
@@ -51,7 +53,13 @@ export interface Setting {
   separate_reset?: string | null;
   // Values to offer beside a typed one.
   suggestions?: { label: string; value: string[] }[];
-  rejected?: { scope: string; value: unknown; reason: string }[];
+  rejected?: {
+    scope?: string;
+    // Not config.toml.
+    file?: string;
+    value?: unknown;
+    reason: string;
+  }[];
   // How many repositories have a value of their own.
   overrides?: number;
   // Removed elsewhere, and kept while it holds unsaved text.
@@ -82,6 +90,19 @@ function hint(s: Setting) {
   if (typeof a === "string") return a === "text" ? "" : `Accepts ${a}.`;
   if (!("minimum" in a)) return "";
   return `Accepts ${a.minimum.toLocaleString()}–${a.maximum.toLocaleString()}${s.unit && ` ${s.unit}`}.`;
+}
+
+// A value can be a whole stylesheet or guide.
+export function shorten(value: string) {
+  const text = value.replace(/\s+/g, " ");
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text || "empty";
+}
+
+// Whether the browser drops all of a stylesheet's text.
+function unreadable(css: string) {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  return !!css.trim() && !sheet.cssRules.length;
 }
 
 // "changes_only" reads "Changes only".
@@ -405,7 +426,7 @@ export function settingsWindow(
         classList={{
           wide:
             !s.suggestions &&
-            ["prose", "json", "list"].includes(s.control ?? ""),
+            ["prose", "css", "json", "list"].includes(s.control ?? ""),
         }}
         onFocusOut={submitted}
       >
@@ -436,17 +457,30 @@ export function settingsWindow(
             <For each={s.rejected}>
               {(issue) => (
                 <div class="warning">
-                  config.toml {issue.scope} · Rejected{" "}
-                  {JSON.stringify(issue.value)}. {issue.reason}
+                  {issue.file
+                    ? `Cannot read ${issue.file}. The last text is in use.`
+                    : `config.toml ${issue.scope} · Rejected ${JSON.stringify(issue.value)}.`}{" "}
+                  {issue.reason}
                 </div>
               )}
             </For>
+            <Show when={s.control === "css" && withoutStylesheet}>
+              <div>
+                This window was opened without your CSS. Open Review Master
+                again to apply it.
+              </div>
+            </Show>
+            <Show when={s.control === "css" && unreadable(String(value()))}>
+              <div class="warning">
+                The browser found no rules in this text, so it changes nothing.
+              </div>
+            </Show>
             <Show when={edit()?.error}>
               <div class="warning" role="alert">
                 {edit()?.error}
                 <Show when={edit()?.refused}>
                   {" "}
-                  Current value: {JSON.stringify(s.value)}
+                  Current value: {shorten(JSON.stringify(s.value))}
                 </Show>
                 <div class="flex">
                   <button
@@ -647,8 +681,10 @@ export function settingsWindow(
               save={change}
             />
           </Match>
-          <Match when={s.control === "prose" || s.control === "json"}>
+          <Match when={["prose", "css", "json"].includes(s.control ?? "")}>
             <textarea
+              class={s.control ?? undefined}
+              spellcheck={s.control === "css" ? false : undefined}
               aria-invalid={!!edit()?.error}
               {...attributes}
               value={

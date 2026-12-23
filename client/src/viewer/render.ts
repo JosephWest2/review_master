@@ -1,10 +1,19 @@
 import type { Interval, Side } from "../api";
+import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { type Marker, markerLayer } from "./markers";
-import { element, Heights, column as letter, paintRow, strip } from "./paint";
+import {
+  element,
+  Heights,
+  column as letter,
+  lineHeight,
+  mostRows,
+  paintRow,
+  strip,
+} from "./paint";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
 import { type Page, Rows } from "./rows";
@@ -48,6 +57,10 @@ document.addEventListener("pointerleave", () => {
   mouse = undefined;
 });
 
+// With lines.css, keeps lines where they are counted in any stylesheet.
+function pin(node: HTMLElement, name: string, px: number) {
+  node.style.setProperty(name, `${px}px`, "important");
+}
 interface Options {
   openingScale: number;
   wrap: boolean;
@@ -110,12 +123,8 @@ export function renderCode(
     String(page.marks?.sign ?? 0),
   );
   host.ariaLabel = page.path;
-  let heights = new Heights(
-    total,
-    parseFloat(getComputedStyle(host).lineHeight),
-    wrap,
-  );
-  let counted = !wrap && letter(host).fixed;
+  let heights = new Heights(total, lineHeight(host), wrap);
+  let counted = !wrap && !ownRules() && letter(host).fixed;
   const restored =
     options.active !== undefined ? options.position?.active : undefined;
   let active = options.active ?? options.start,
@@ -763,7 +772,7 @@ export function renderCode(
     const y = host.scrollTop;
     if (y !== openingScroll || !pinned) openingScroll = undefined;
     const top = heights.row(y);
-    const bottom = heights.row(y + viewport);
+    const bottom = Math.min(top + mostRows, heights.row(y + viewport));
     const movement = top - (previousTop ?? top);
     const scrolling = movement && Math.abs(movement) <= bottom - top;
     // Count travel even during a fetch. A redraw without movement neither
@@ -800,6 +809,7 @@ export function renderCode(
         }
         const open = rows.runs(i).every((r) => r.open);
         node = paintRow(row, i, total, rowLayout, options.range, open);
+        pin(node, wrap ? "min-height" : "height", heights.line);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, counted, heights.line));
@@ -821,7 +831,7 @@ export function renderCode(
             : top);
       const before = heights.top(anchor);
       for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
-      block.style.height = `${heights.top(total)}px`;
+      pin(block, "height", heights.top(total));
       // The opening page can start at the snippet. Its estimated context
       // may clamp at a file edge until the missing rows have wrapped.
       if (openingScroll !== undefined) {
@@ -848,7 +858,7 @@ export function renderCode(
       previousTop = heights.row(host.scrollTop);
     } else previousTop = top;
     if (dirty) {
-      for (const [i, node] of lines) node.style.top = `${heights.top(i)}px`;
+      for (const [i, node] of lines) pin(node, "top", heights.top(i));
       across.settle();
       if (atEnd) host.scrollTop = host.scrollHeight;
       if (selection) shade(rows, lines, selection);
@@ -877,6 +887,13 @@ export function renderCode(
       load(end, Math.min(total, end + 193));
     }
   }
+  // A person's stylesheet can place the two sides of a line differently.
+  function inHead(row: number, x: number) {
+    const cells = Array.from(lines.get(row)?.children ?? []);
+    if (cells.length < 2) return false;
+    const [base, head] = cells.map((cell) => cell.getBoundingClientRect());
+    return head.left < base.left ? x < head.right : x >= base.right;
+  }
   function at(x: number, y: number, force?: Side, boundary = false) {
     const box = host.getBoundingClientRect();
     const row = heights.row(
@@ -895,7 +912,7 @@ export function renderCode(
     const side =
       force && (split || data[force])
         ? force
-        : (split ? x - box.left >= track.clientWidth : data.head)
+        : (split ? inHead(row, x) : data.head)
           ? "head"
           : "base";
     return hits.get(row)?.(x, y, side, boundary);
@@ -1551,7 +1568,7 @@ export function renderCode(
     { signal },
   );
   function size() {
-    block.style.height = `${heights.top(total)}px`;
+    pin(block, "height", heights.top(total));
     rail.draw();
   }
   size();
@@ -1634,8 +1651,8 @@ export function renderCode(
   function layout(fontChanged = false) {
     let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
-    const line = parseFloat(getComputedStyle(host).lineHeight);
-    if (fontChanged) counted = !wrap && letter(host).fixed;
+    const line = lineHeight(host);
+    if (fontChanged) counted = !wrap && !ownRules() && letter(host).fixed;
     const was = edge;
     edge = host.getBoundingClientRect().top;
     let pinnedOffset = 0;
