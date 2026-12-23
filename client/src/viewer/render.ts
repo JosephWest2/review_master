@@ -393,8 +393,6 @@ export function renderCode(
   // order. Only a click is suspended while its text is outside the viewport.
   let peekClick: Range | undefined;
   function selectPeek(range: Range) {
-    selection = undefined;
-    shade(rows, lines);
     const text = getSelection();
     text?.removeAllRanges();
     text?.addRange(range);
@@ -844,6 +842,30 @@ export function renderCode(
     if (text?.anchorNode?.parentElement?.closest(".peek"))
       text.removeAllRanges();
   }
+  // A press can become a drag or land on punctuation. End the old
+  // selection before either pane decides what the new gesture means.
+  function beginCodePress(e: PointerEvent) {
+    if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
+      return false;
+    clearPeekSelection();
+    peekClick = undefined;
+    if (selection) {
+      selection = undefined;
+      shade(rows, lines);
+    }
+    return true;
+  }
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest(".peek .excerpt code")
+      )
+        beginCodePress(e);
+    },
+    { signal },
+  );
   function selectLines(anchor: Point, end: number) {
     clearPeekSelection();
     openingScroll = undefined;
@@ -1133,8 +1155,10 @@ export function renderCode(
     "pointerdown",
     (e) => {
       covered = false;
-      if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
-        return;
+      if (e.target === host && e.offsetY >= host.clientHeight) return;
+      if (e.shiftKey && selection?.pendingSide) return;
+      const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
+      if (!beginCodePress(e)) return;
       if (e.metaKey || e.ctrlKey) {
         pinned = false;
         e.preventDefault();
@@ -1145,20 +1169,12 @@ export function renderCode(
         }
         return;
       }
-      if (e.shiftKey && selection?.pendingSide) return;
-      const anchor = e.shiftKey && e.detail < 2 ? selection?.anchor : undefined;
       const p = at(e.clientX, e.clientY, anchor?.side, true);
-      if (!p) {
-        selection = undefined;
-        shade(rows, lines);
-        return;
-      }
+      if (!p) return;
       pinned = false;
       blank = false;
       e.preventDefault();
-      clearPeekSelection();
       focus();
-      // A custom source drag replaces any native selection left in Peek.
       window.getSelection()?.removeAllRanges();
       host.setPointerCapture(e.pointerId);
       active = p.row;

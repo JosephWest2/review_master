@@ -573,12 +573,64 @@ export async function clickedNames(page, review) {
   };
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   try {
-    for (const key of ["v", "g"]) {
+    const selectTwice = async () => {
       await page.goto(review.items[0].url);
       await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+    };
+    const peekTwice = async () => {
+      await selectTwice();
       await press("v");
-      const line = page.locator(".peek .excerpt code").filter({ hasText: "twice(local)" });
-      const box = await textBox(line, "local");
+      return page.locator(".peek .excerpt code").filter({ hasText: "twice(local)" });
+    };
+    await selectTwice();
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.down(mod);
+    try {
+      await page.mouse.click(...(await point(page, "math.compute", "local")));
+    } finally {
+      await page.keyboard.up(mod);
+    }
+    await page.locator(".code .row.active").filter({ hasText: "const local" }).waitFor();
+
+    const line = await peekTwice();
+    const end = await textBox(line, ";");
+    await page.mouse.click((end.left + end.right) / 2, end.y);
+    const local = await textBox(line, "local");
+    await page.mouse.move((local.left + local.right) / 2, local.y);
+    await press("f");
+    const field = page.getByLabel("Search in the file", { exact: true });
+    await field.waitFor();
+    assert.equal(await field.inputValue(), "local");
+
+    // Scrolling suspends a click, but a native drag is still copyable.
+    const scrollAndCopy = async (clicked) => {
+      const excerpt = page.locator(".peek .excerpt");
+      await excerpt.evaluate((el) => {
+        el.style.maxHeight = "3rem";
+        el.scrollTop = el.scrollHeight;
+      });
+      await frames(page);
+      await page.evaluate(() => navigator.clipboard.writeText("untouched"));
+      await press("ControlOrMeta+c");
+      await frames(page);
+      assert.equal(await read(), clicked ? "untouched" : "local");
+      await excerpt.evaluate((el) => {
+        el.style.maxHeight = "";
+        el.scrollTop = 0;
+      });
+      await frames(page);
+      await copy(/^local$/);
+    };
+    const drag = await textBox(await peekTwice(), "local");
+    await page.mouse.move(drag.left + 1, drag.y);
+    await page.mouse.down();
+    await page.mouse.move(drag.right - 1, drag.y, { steps: 5 });
+    await page.mouse.up();
+    await scrollAndCopy(false);
+    assert.equal(await page.evaluate(() => CSS.highlights.get("selection")?.size), 0);
+
+    for (const key of ["v", "g"]) {
+      const box = await textBox(await peekTwice(), "local");
       await page.mouse.click((box.left + box.right) / 2, box.y);
       await copy(/^local$/);
       assert.equal(await page.evaluate(() => CSS.highlights.get("selection")?.size), 0);
@@ -591,6 +643,10 @@ export async function clickedNames(page, review) {
         await page.locator(".peek .locationHeader").filter({ hasText: "line 5" }).waitFor();
       else await page.locator(".code .row.active").filter({ hasText: "math.compute" }).waitFor();
     }
+    const clicked = await textBox(await peekTwice(), "local");
+    await page.mouse.click((clicked.left + clicked.right) / 2, clicked.y);
+    await scrollAndCopy(true);
+
     await page.goto(review.items[0].url);
     await page.locator(".code .source").first().waitFor();
     await press("Control+p");
