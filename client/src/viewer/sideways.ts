@@ -40,7 +40,8 @@ export function sideways(
     // when it is mounted and measured.
     const x = start[sides[0]] ?? 0;
     // A pane that is wider or narrower for a while can clip the offset.
-    // Remember the one the reader chose and return to it.
+    // Remember the one the reader chose and return to it. At the right end
+    // that is Infinity, which stays at the end when the range changes.
     return { sides, bar, thumb, x, chosen: x, grown: 0, limit: 0 };
   });
   type Pane = (typeof panes)[number];
@@ -52,10 +53,8 @@ export function sideways(
         node.querySelectorAll<HTMLElement>(`[data-side=${side}] .ink`),
       ),
     );
-  // The line numbers and signs beside the code, once a row shows them. A
-  // large count of removed lines makes them wider in its row.
+  // The line numbers and signs beside the code, once a row shows them.
   let gutter = 0;
-  let counted: Element[] = [];
   let unmeasured: [Pane, HTMLElement][] = [];
   let frame = 0;
 
@@ -76,7 +75,7 @@ export function sideways(
   // Whether the pane had room to move.
   function move(pane: Pane, to: number, chosen = true) {
     const x = Math.max(0, Math.min(to, pane.limit));
-    if (chosen) pane.chosen = x;
+    if (chosen) pane.chosen = x && x === pane.limit ? Infinity : x;
     if (x === pane.x) return false;
     pane.x = x;
     for (const node of lines.values())
@@ -89,17 +88,9 @@ export function sideways(
     });
     return true;
   }
-  const beside = (source: Element) =>
-    (source.parentElement?.clientWidth ?? 0) - source.clientWidth;
   // Measure what the server could not know. Whether that needs more room.
   function measure() {
     let more = false;
-    for (const source of counted) {
-      const width = beside(source);
-      if (width > gutter) more = true;
-      gutter = Math.max(gutter, width);
-    }
-    counted = [];
     for (const [pane, ink] of unmeasured) {
       const width = ink.offsetWidth;
       if (width > pane.grown) more = true;
@@ -111,8 +102,8 @@ export function sideways(
   function fit() {
     const source = host.querySelector<HTMLElement>(".source");
     const ink = source?.firstElementChild;
-    if (wrap || !source || !(ink instanceof HTMLElement)) return;
-    gutter = Math.max(gutter, beside(source));
+    if (wrap || !source?.parentElement || !(ink instanceof HTMLElement)) return;
+    gutter = source.parentElement.clientWidth - source.clientWidth;
     measure();
     const padding = 2 * (ink.offsetLeft - source.offsetLeft);
     const pen = document.createElement("canvas").getContext("2d");
@@ -142,9 +133,6 @@ export function sideways(
   }
   function add(node: HTMLElement) {
     if (wrap) return;
-    const count = node.querySelector(".removed");
-    const source = count?.closest(".cell")?.querySelector(".source");
-    if (source) counted.push(source);
     for (const pane of panes)
       for (const ink of inks(node, pane)) {
         if (pane.x) shift(ink, pane.x);
@@ -214,7 +202,6 @@ export function sideways(
     reset() {
       gutter = 0;
       unmeasured = [];
-      counted = [];
       for (const pane of panes) pane.grown = 0;
       for (const node of lines.values()) add(node);
       fit();

@@ -930,21 +930,20 @@ main {
   padding-right: 0.45rem;
   color: var(--muted);
 }
+/* The longest count of removed lines sets the width for the whole file, so
+   the code starts at the same place in every row. The count is smaller than
+   the code, and the last 8px are for the edge of the current range. */
 .sign {
   flex: none;
-  width: 2rem;
+  width: max(2rem, calc(var(--sign, 0) * 0.85ch + 8px));
   text-align: center;
   color: var(--subtle);
 }
 .split .sign {
   max-width: 18%;
 }
-.sign:has(.removed) {
-  width: auto;
-  min-width: 2rem;
-  white-space: nowrap;
-}
 .sign .removed {
+  white-space: nowrap;
   color: var(--deleted, var(--red));
   font-size: 0.8rem;
   line-height: 1.56rem;

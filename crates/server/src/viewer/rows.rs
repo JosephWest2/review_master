@@ -344,6 +344,14 @@ impl Cache {
                 if let Some(v) = row.right {
                     marks.columns.head = marks.columns.head.max(columns(&v.text));
                 }
+                let mut count = removed.get(&i).copied().unwrap_or(0);
+                if i + 1 == total {
+                    count += removed.get(&total).copied().unwrap_or(0);
+                }
+                if count > 0 {
+                    let sign = format!("{}−{count}", if changed(row) { "+" } else { "" });
+                    marks.sign = marks.sign.max(sign.chars().count());
+                }
                 if a {
                     mark(&mut marks.base, i);
                 }
@@ -502,6 +510,8 @@ struct Marks {
     /// The widest line of each side, so that the viewer knows how far the
     /// file scrolls before it has the rows.
     columns: Columns,
+    /// The longest sign that counts removed lines, in characters.
+    sign: usize,
 }
 
 #[derive(Serialize, Default)]

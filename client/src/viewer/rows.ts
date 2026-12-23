@@ -29,6 +29,8 @@ export interface Marks {
   base: Interval[];
   // The widest line of each side, in columns.
   columns: Record<Side, number>;
+  // The longest sign that counts removed lines, in characters.
+  sign: number;
 }
 interface Meta {
   language: string | null;

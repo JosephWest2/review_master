@@ -133,9 +133,10 @@ fn main() { println!("{}", width("ab".into())); }
         `${"n".repeat(400)}();`,
         `${" ".repeat(200)}function far() { return 1; }`,
         `${" ".repeat(110)}far(${n});`,
+        `// ${"w".repeat(5000)}`,
+        ...Array(60).fill("//"),
         ...Array(n === 1 ? 1000 : 0).fill("// deleted"),
         `// ${"w".repeat(5000)}`,
-        ...Array(40).fill("//"),
       ].join("\n"),
     );
     if (n === 2)
@@ -3057,9 +3058,8 @@ export async function wideLines(page) {
       JSON.stringify({ what, name, box }),
     );
   };
-  // The widest line can be scrolled to its end and the padding after it.
-  const reach = async (what) => {
-    await scroll(1e6);
+  // The widest line is at its end and the padding after it.
+  const ended = async (what) => {
     const room = await source("www").evaluate((el) => {
       const right = el.querySelector(".ink").getBoundingClientRect().right;
       const padding = parseFloat(getComputedStyle(el).paddingRight);
@@ -3139,11 +3139,29 @@ export async function wideLines(page) {
   assert.equal(await offset(), reader, "Left in Peek moved the reader");
   await press("Escape");
 
-  // The count of removed lines widens the gutter of the widest line.
+  // A count of removed lines further down does not change the range.
   await page.getByRole("button", { name: "New only", exact: true }).click();
-  await source("www").locator("xpath=..").locator(".removed").waitFor();
-  await reach("removed lines");
-  // The bundled fonts are equally wide, but the system's need not be.
+  await page.locator(".code:not(.split) .source").first().waitFor();
+  await scroll(1e6);
+  await ended("the first line");
+  const range = () => bars.getAttribute("aria-valuemax");
+  const before = await range();
+  const count = file.locator(".removed");
+  assert.equal(await count.count(), 0);
+  await file.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await count.waitFor();
+  await frames(page);
+  assert.equal(await range(), before, "removed lines changed the range");
+  await ended("removed lines");
+  const room = await count.evaluate(
+    (el) => el.closest(".sign").getBoundingClientRect().right - el.getBoundingClientRect().right,
+  );
+  assert.ok(room >= 0, `the count reaches ${-room} px over the code`);
+
+  // The bundled fonts are equally wide, but the system's need not be. A pane
+  // at its right end stays there.
   await page.evaluate(async () => {
     const face = [...document.styleSheets]
       .flatMap((sheet) => [...sheet.cssRules])
@@ -3157,7 +3175,7 @@ export async function wideLines(page) {
     document.dispatchEvent(new Event("rvw-font"));
   });
   await frames(page);
-  await reach("a wider font");
+  await ended("a wider font");
 }
 
 async function pinSettings(page, limit, rows) {

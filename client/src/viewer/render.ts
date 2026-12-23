@@ -97,6 +97,10 @@ export function renderCode(
       Math.max(3, String(Math.max(page.base.lines, page.head.lines)).length),
     ),
   );
+  host.parentElement?.style.setProperty(
+    "--sign",
+    String(page.marks?.sign ?? 0),
+  );
   host.ariaLabel = page.path;
   let heights = new Heights(
     total,
