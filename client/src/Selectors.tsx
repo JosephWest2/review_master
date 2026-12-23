@@ -8,7 +8,7 @@ import {
   Show,
 } from "solid-js";
 import { type Comparison, type Revision, request } from "./api";
-import { closes } from "./commands";
+import { choice, closes } from "./commands";
 import { Icon } from "./Icon";
 import { fades } from "./motion";
 
@@ -294,11 +294,11 @@ export function Selectors(props: {
               setCursor();
             }}
             onKeyDown={(e) => {
-              if (e.isComposing) return;
-              if (e.key === "Enter") {
+              const id = choice(e, "open", "choose_previous", "choose_next");
+              if (id === "open") {
                 confirm();
-              } else if (["ArrowUp", "ArrowDown"].includes(e.key)) {
-                const next = index() + (e.key === "ArrowUp" ? -1 : 1);
+              } else if (id) {
+                const next = index() + (id === "choose_previous" ? -1 : 1);
                 // Scrolling can hide the current row. At either end an arrow
                 // selects that row for Enter without changing the index.
                 if (next < 0 || next >= choices().length) revealChoice();

@@ -1,5 +1,6 @@
 import { createSignal, onCleanup } from "solid-js";
 import { request } from "./api";
+import { control, is } from "./commands";
 import { compactWindow } from "./look";
 
 function size(key: string, initial: number, min: number, max: number) {
@@ -94,7 +95,7 @@ export function Divider(props: {
     });
   }
   function cancelOnEscape(e: KeyboardEvent) {
-    if (e.key !== "Escape") return;
+    if (!is(e, "cancel_drag")) return;
     e.preventDefault();
     e.stopPropagation();
     finish();
@@ -154,6 +155,21 @@ export function Divider(props: {
     const offset = next * unit - initial;
     return offset * Math.sign(delta) > 0.02 ? next : undefined;
   }
+  function nudge(direction: number) {
+    if (drag) return;
+    const bounds = measure();
+    const next = move(bounds, direction * (panel ? 10 : bounds.unit));
+    if (next !== undefined) save(next);
+  }
+  const back = () => nudge(-1);
+  const on = () => nudge(1);
+  const key = control(
+    vertical
+      ? { divider_left: back, divider_right: on }
+      : { divider_up: back, divider_down: on },
+    undefined,
+    props.label,
+  );
   return (
     <hr
       ref={handle}
@@ -197,22 +213,7 @@ export function Divider(props: {
         if (drag?.id === e.pointerId) finish();
       }}
       onDblClick={() => save(pane.initial)}
-      onKeyDown={(e) => {
-        const keys = vertical
-          ? ["ArrowLeft", "ArrowRight"]
-          : ["ArrowUp", "ArrowDown"];
-        const index = keys.indexOf(e.key);
-        if (index < 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (drag) return;
-        const bounds = measure();
-        const next = move(
-          bounds,
-          (index ? 1 : -1) * (panel ? 10 : bounds.unit),
-        );
-        if (next !== undefined) save(next);
-      }}
+      onKeyDown={key}
     />
   );
 }

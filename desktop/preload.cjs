@@ -32,6 +32,11 @@ if (location.pathname === "/health") {
   });
 }
 
+// The page asks for zoom from its own shortcuts and commands.
+for (const way of ["in", "out", "reset"]) {
+  document.addEventListener(`rvw-zoom_${way}`, () => ipcRenderer.send("zoom", way));
+}
+
 // Linux and Windows: draw the window buttons here, so that every page the window
 // shows has them. window.css gives them their look.
 const option = "--window-buttons=";

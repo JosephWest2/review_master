@@ -9,7 +9,7 @@ import {
 } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import { behaviour } from "./behaviour";
-import { type Command, closeKeys } from "./commands";
+import type { Command } from "./commands";
 import {
   type Lists,
   type Location,
@@ -17,7 +17,7 @@ import {
   sameSnapshot,
 } from "./locations";
 import type { Place } from "./navigation";
-import { CloseKeys } from "./Overlay";
+import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
 import {
   attachedDefinition,
@@ -631,26 +631,23 @@ export function followCode(
 
   const commands = (pointed: PeekWord): Command[] => [
     {
-      name: "Go to definition",
-      key: "g",
+      id: "definition",
       enabled: !!viewer(),
       run: () => follow("definition", pointed),
     },
     {
-      name: "Peek definition",
-      key: "v",
+      id: "peek",
       enabled: !!viewer(),
       run: () => follow("peek", pointed),
     },
     {
-      name: "Where used",
-      key: "w",
+      id: "uses",
       enabled: !!viewer(),
       run: () => follow("references", pointed),
     },
     {
+      id: "close",
       name: "Close definition",
-      key: closeKeys,
       enabled: !!peek() || !!message() || !!task,
       run: close,
     },
@@ -704,7 +701,7 @@ export function followCode(
                   viewer()?.focus();
                 }}
               >
-                <CloseKeys />
+                <Keys id="close" />
                 Close
               </button>
             </div>

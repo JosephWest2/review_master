@@ -2,6 +2,7 @@
 mod edit;
 mod layers;
 mod registry;
+mod shortcuts;
 use crate::operations::{self, Action, Operation};
 pub(crate) use layers::agent_rules;
 use layers::{Project, User, View};
@@ -907,7 +908,7 @@ impl Manager {
                     let fields = c
                         .as_object_mut()
                         .ok_or_else(|| invalid("Expected a change object"))?;
-                    let value = fields.remove("value").unwrap_or_default();
+                    let mut value = fields.remove("value").unwrap_or_default();
                     let revision = fields.remove("if_revision");
                     let key = fields
                         .get("key")
@@ -926,6 +927,7 @@ impl Manager {
                     if d.scope == "global" && !scope.is_empty() {
                         return Err(invalid(format!("{key} is global")));
                     }
+                    shortcuts::tidy(key, &mut value)?;
                     if !value.is_null() {
                         d.check(&value)?
                     }

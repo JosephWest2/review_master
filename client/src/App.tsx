@@ -38,10 +38,24 @@ import {
   behaviour,
   loadBehaviour,
   readSettings,
+  shortcutOf,
   starting,
 } from "./behaviour";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
-import { type Command, closeOnce, closes, dispatch } from "./commands";
+import {
+  type Command,
+  closes,
+  desktop,
+  dispatch,
+  firstKey,
+  is,
+  label,
+  leaves,
+  offered,
+  shown,
+  tip,
+  zoomBy,
+} from "./commands";
 import { feedback } from "./comments/Feedback";
 import {
   Divider,
@@ -74,7 +88,7 @@ import {
   type Position,
   remember,
 } from "./navigation";
-import { Overlay } from "./Overlay";
+import { Keys, Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
@@ -419,16 +433,19 @@ export function App() {
     const changes = event.changes;
     if (
       changes?.length &&
-      changes.every((c) => look.includes(c.key)) &&
+      changes.every((c) => look.includes(c.key) || shortcutOf(c.key)) &&
       event.by.startsWith("browser:")
     ) {
-      // Trying several fonts in succession replaces the previous choice.
+      // Trying several fonts or keys in succession replaces the previous choice.
       // Its Undo would conflict with the new value, so keep the current one.
       const keys = changes.map((c) => c.key);
       const text = some(
-        changes.map(
-          (c) => `${look.label(c.key)} · ${shorten(String(c.after))}`,
-        ),
+        changes.map((c) => {
+          const id = shortcutOf(c.key);
+          return id
+            ? `${label(id)} · ${(c.after as string[]).map(shown).join(" ") || "no key"}`
+            : `${look.label(c.key)} · ${shorten(String(c.after))}`;
+        }),
       );
       setMessages((messages) => [
         ...messages.filter(
@@ -1559,73 +1576,64 @@ export function App() {
       ...follow.commands(search.peekWord),
       ...session.commands(),
       ...search.commands(),
-      { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
+      { id: "find_file", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
       {
-        name: "Copy line reference",
-        key: "l",
+        id: "copy_reference",
         enabled: !!viewer() || documentMode(),
         run: () => copyLocation(true),
       },
       {
-        name: "Reviews and repositories",
-        key: "Shift-l",
+        id: "launcher",
         run: () => setLauncher(true),
       },
       {
-        name: "Toggle left panel",
-        key: "[",
+        id: "left_panel",
         run: () => setSidebar(!sidebar()),
       },
       {
-        name: "Repository indexes",
-        key: "Shift-i",
+        id: "indexes",
         enabled: git(),
         run: toggleIndexes,
       },
       {
-        name: "Review summary",
+        id: "summary",
         enabled: !!review(),
-        key: "i",
         run: toggleSummary,
       },
       {
-        name: "Settings",
-        key: "Ctrl-,",
+        id: "settings",
         run: () => modal("settings"),
       },
       {
-        name: "Rubric and policy",
+        id: "policy",
         enabled: !!review(),
         run: () => modal("policy"),
       },
-      { name: "Respond", key: "r", run: () => answer(), enabled: canAnswer() },
-      { name: "Add item", run: () => modal("add"), enabled: editable() },
-      { name: "Next item", key: "j", run: () => step(1) },
-      { name: "Previous item", key: "k", run: () => step(-1) },
+      { id: "respond", run: () => answer(), enabled: canAnswer() },
+      { id: "add_item", run: () => modal("add"), enabled: editable() },
+      { id: "next_item", run: () => step(1) },
+      { id: "previous_item", run: () => step(-1) },
       {
-        name: "Next range",
-        key: "Shift-j",
+        id: "next_range",
         enabled: ranges().length > 1,
         run: () => stepRange(1),
       },
       {
-        name: "Previous range",
-        key: "Shift-k",
+        id: "previous_range",
         enabled: ranges().length > 1,
         run: () => stepRange(-1),
       },
       {
-        name: "Return to current item",
-        key: "b",
+        id: "current_item",
         run: () => {
           const item = selectedItem();
           if (item) go(item);
         },
       },
       {
+        id: "check_off",
         name: checkOff(),
-        key: "x",
         run: () => {
           const item = current();
           if (item) check(item, true, true);
@@ -1633,21 +1641,19 @@ export function App() {
         enabled: !!current(),
       },
       {
-        name: "Open in editor",
-        key: "o",
+        id: "open_editor",
         run: openEditor,
         enabled: !editorReason(),
       },
-      { name: "Reveal file", key: "e", run: () => reveal() },
-      { name: "Filter files", key: "Shift-e", run: () => reveal(true) },
+      { id: "reveal_file", run: () => reveal() },
+      { id: "filter_files", run: () => reveal(true) },
       {
-        name: "Toggle comparison",
-        key: "d",
+        id: "comparison",
         run: toggleComparison,
         enabled: git(),
       },
       {
-        name: "Choose snapshot",
+        id: "snapshot",
         enabled: git(),
         run: () =>
           document
@@ -1655,7 +1661,7 @@ export function App() {
             ?.click(),
       },
       {
-        name: "Return to repository",
+        id: "repository",
         enabled: !!returnTo(),
         run: () => {
           const route = returnTo();
@@ -1663,61 +1669,54 @@ export function App() {
         },
       },
       {
-        name: "Compare with",
-        key: "Shift-d",
+        id: "compare_with",
         run: () => compare?.(),
         enabled: git(),
       },
       {
-        name: "Toggle split",
-        key: "s",
+        id: "split",
         run: () => showLayout(!showingSplit()),
         enabled: compareOn,
       },
       {
-        name: "Toggle new side only",
-        key: "u",
+        id: "new_side",
         run: () => showNew(!showingNew()),
         enabled: compareOn,
       },
       {
-        name: "Toggle changes only",
-        key: "z",
+        id: "changes_only",
         run: () => preserve(() => setChanges(!changes())),
         enabled: compareOn,
       },
       {
-        name: "Next change",
-        key: "Alt-ArrowDown",
+        id: "next_change",
         run: () => change(1),
         enabled: compareOn,
       },
       {
-        name: "Previous change",
-        key: "Alt-ArrowUp",
+        id: "previous_change",
         run: () => change(-1),
         enabled: compareOn,
       },
-      { name: "Wrap lines", key: "y", run: toggleWrap },
+      { id: "wrap", run: toggleWrap },
       {
-        name: "Toggle Markdown",
-        key: "m",
+        id: "markdown",
         run: toggleDocument,
         enabled: markdown(path()),
       },
       {
-        name: "Go to line",
-        key: "Ctrl-g",
+        id: "go_to_line",
         run: () => modal("line"),
         enabled: !!viewer(),
       },
-      { name: "Focus code", key: "Escape", run: () => viewer()?.focus() },
-      { name: "Back", key: "Alt-ArrowLeft", run: () => history.back() },
-      { name: "Forward", key: "Alt-ArrowRight", run: () => history.forward() },
-      ...["?", "Ctrl-Shift-p"].map((key) => ({
-        name: "Commands and keys",
-        key,
-        run: () => modal("commands"),
+      { id: "focus_code", run: () => viewer()?.focus() },
+      { id: "back", run: () => history.back() },
+      { id: "forward", run: () => history.forward() },
+      { id: "commands", run: () => modal("commands") },
+      ...(["zoom_in", "zoom_out", "zoom_reset"] as const).map((id) => ({
+        id,
+        enabled: desktop,
+        run: () => zoomBy(id),
       })),
     ];
   }
@@ -1730,23 +1729,12 @@ export function App() {
       !document.hasFocus()
     )
       return;
-    if (
-      comments.visible() &&
-      (e.ctrlKey || e.metaKey) &&
-      e.shiftKey &&
-      e.key.toLowerCase() === "p"
-    ) {
+    if (comments.visible() && is(e, "commands")) {
       e.preventDefault();
       modal("commands");
       return;
     }
-    if (
-      launcher() &&
-      (e.ctrlKey || e.metaKey) &&
-      !e.altKey &&
-      !e.shiftKey &&
-      e.key === ","
-    ) {
+    if (launcher() && is(e, "settings")) {
       e.preventDefault();
       modal("settings");
       return;
@@ -1769,9 +1757,8 @@ export function App() {
       }
       const covered = compactWindow() && sidebar();
       dismissSidebar();
-      // Only Escape leaves a field when nothing is open.
       if (
-        e.key === "Escape"
+        leaves(e)
           ? document.activeElement?.matches("input,select,textarea")
           : covered
       )
@@ -1792,7 +1779,7 @@ export function App() {
     follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
-    window.addEventListener("keydown", closeOnce, true);
+    window.addEventListener("keydown", firstKey, true);
     follow.settings().catch(fail);
     started = loadBehaviour().catch(fail);
     document.addEventListener("keydown", key);
@@ -1821,7 +1808,7 @@ export function App() {
       controller.abort();
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", resize, true);
-      window.removeEventListener("keydown", closeOnce, true);
+      window.removeEventListener("keydown", firstKey, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
       window.removeEventListener("focus", seenLauncher);
@@ -2201,7 +2188,7 @@ export function App() {
                         <button
                           type="button"
                           aria-pressed={showingNew()}
-                          title="New only (u)"
+                          title={tip("New only", "new_side")}
                           onClick={() => showNew(true)}
                         >
                           New only
@@ -2231,8 +2218,11 @@ export function App() {
                       aria-description={
                         editorReason() ||
                         (payload()?.head.live && !pending()
-                          ? "Open the file from the working tree (O)"
-                          : "Open the file from the working tree (O). You’re reading a snapshot. The file may differ.")
+                          ? tip(
+                              "Open the file from the working tree",
+                              "open_editor",
+                            )
+                          : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
                       }
                       class="editorTip"
                       disabled={!!editorReason()}
@@ -2357,7 +2347,8 @@ export function App() {
             </div>
             <footer class="bar" inert={launcher()}>
               <button type="button" onClick={() => modal("commands")}>
-                <kbd>?</kbd> Commands
+                <Keys id="commands" first />
+                Commands
               </button>
               <comments.Controls />
               <session.Controls />
@@ -2365,7 +2356,8 @@ export function App() {
                 Search
               </button>
               <button type="button" onClick={() => step(1)}>
-                <kbd>j</kbd> Next
+                <Keys id="next_item" first />
+                Next
               </button>
               <button
                 type="button"
@@ -2375,10 +2367,12 @@ export function App() {
                   if (item) check(item, true, true);
                 }}
               >
-                <kbd>x</kbd> {checkOff()}
+                <Keys id="check_off" first />
+                {checkOff()}
               </button>
               <button type="button" onClick={() => reveal()}>
-                <kbd>e</kbd> Explorer
+                <Keys id="reveal_file" first />
+                Explorer
               </button>
               <span class="cut">
                 {status()} {review() ? ` · Revision ${num()}` : ""}
@@ -2387,7 +2381,7 @@ export function App() {
                 <button
                   type="button"
                   class="link indexSource"
-                  title="Repository indexes (Shift-I)"
+                  title={tip("Repository indexes", "indexes")}
                   aria-expanded={!!indexes()}
                   onClick={toggleIndexes}
                 >
@@ -2426,7 +2420,14 @@ export function App() {
                 <Finder snapshot={snapshot()} open={file} close={closePanel} />
               </Match>
               <Match when={panel() === "commands"}>
-                <Palette commands={commands()} close={closePanel} />
+                <Palette
+                  commands={[...commands(), ...offered()]}
+                  change={() => {
+                    look.choose("Shortcuts");
+                    modal("settings");
+                  }}
+                  close={closePanel}
+                />
               </Match>
               <Match when={panel() === "add"}>
                 <AddItem

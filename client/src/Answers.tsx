@@ -15,11 +15,15 @@ import {
   request,
   type View,
 } from "./api";
+import { is } from "./commands";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { fades } from "./motion";
-import { CloseKeys, Overlay } from "./Overlay";
+import { Keys, Overlay } from "./Overlay";
 
+const answers = ([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map(
+  (n) => `answer_${n}` as const,
+);
 export function required(view: View) {
   return (
     view.revision.rules?.policy?.require_read &&
@@ -104,8 +108,8 @@ export function Respond(props: {
   const [flag, setFlag] = createSignal<boolean>();
   const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
-    if (e.isComposing || e.target === note || !/^\d$/.test(e.key)) return;
-    const option = props.view.revision.options[Number(e.key) - 1];
+    const i = answers.findIndex((id) => is(e, id));
+    const option = props.view.revision.options[i];
     if (option) {
       e.preventDefault();
       setChoice(option);
@@ -172,7 +176,7 @@ export function Respond(props: {
               aria-pressed={selected() === option}
               onClick={() => setChoice(option)}
             >
-              <kbd>{index() + 1}</kbd>
+              <Show when={answers[index()]}>{(id) => <Keys id={id()} />}</Show>
               <span>
                 <bdi>{option.label}</bdi>
                 <Show when={option.detail}>
@@ -238,7 +242,7 @@ export function Summary(props: {
       <div class="cap bar">
         <span class="cut">Summary · From {props.view.entry.review.agent}</span>
         <button type="button" onClick={props.close}>
-          <CloseKeys />
+          <Keys id="close" />
           Close
         </button>
       </div>

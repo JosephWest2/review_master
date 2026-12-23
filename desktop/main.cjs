@@ -88,25 +88,18 @@ async function pair(contents, origin, ticket) {
 
 // The installed reader has no application menu. Use native page zoom so
 // the whole window, including text fields and dialogs, scales together.
-function zoomShortcuts(contents) {
-  const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
-  contents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || input.isComposing || input.alt) return;
-    const command = process.platform === "darwin" && input.meta;
-    if (!(input.control || command) || (input.meta && input.control)) return;
-    const plus = input.key === "+" || input.key === "=" || input.code === "NumpadAdd";
-    const minus = input.key === "-" || input.code === "NumpadSubtract";
-    if (!plus && !minus && input.key !== "0") return;
-    event.preventDefault();
-    const current = Math.round(contents.getZoomFactor() * 100);
-    const next = plus
+// The page decides which keys ask for it.
+const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+ipcMain.on("zoom", ({ sender }, way) => {
+  const current = Math.round(sender.getZoomFactor() * 100);
+  const next =
+    way === "in"
       ? levels.find((level) => level > current)
-      : minus
+      : way === "out"
         ? levels.findLast((level) => level < current)
         : 100;
-    if (next !== undefined) contents.setZoomFactor(next / 100);
-  });
-}
+  if (next !== undefined) sender.setZoomFactor(next / 100);
+});
 
 // Which window buttons this desktop shows, as GTK writes it: "left:right".
 // Desktops that keep this in their own settings are asked. Others, such as KDE,
@@ -275,7 +268,6 @@ async function run() {
     },
   });
   restrict(window.webContents, origin);
-  zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
     if (color) window.setBackgroundColor(color);

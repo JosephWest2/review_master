@@ -1,5 +1,6 @@
 import { type Accessor, batch, createSignal } from "solid-js";
 import { request } from "./api";
+import shortcuts from "./shortcuts.json";
 
 // What each setting is until the daemon answers. The registry declares them.
 const initial = {
@@ -27,11 +28,23 @@ const initial = {
   "launcher.show_resolved": false,
   "notify.brief_ms": 3000,
 };
-type Values = typeof initial;
+type Sections = typeof shortcuts;
+export type Shortcut = {
+  [S in keyof Sections]: keyof Sections[S];
+}[keyof Sections];
+type Values = typeof initial & Record<`shortcuts.${Shortcut}`, string[]>;
 type Key = keyof Values;
 
+const keys = Object.values(shortcuts).flatMap((rows) =>
+  Object.entries(rows).map(([id, row]): [string, unknown] => [
+    `shortcuts.${id}`,
+    row[2],
+  ]),
+);
+export const shortcutOf = (key: string) =>
+  key.startsWith("shortcuts.") ? (key.slice(10) as Shortcut) : undefined;
 const signals = new Map(
-  Object.entries(initial).map(([key, value]) => [
+  [...Object.entries(initial), ...keys].map(([key, value]) => [
     key,
     createSignal<unknown>(value),
   ]),

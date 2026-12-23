@@ -3,8 +3,9 @@ import { Flag, Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
 import { starting } from "./behaviour";
 import { Count } from "./Count";
+import { choice } from "./commands";
 import { Icon } from "./Icon";
-import { CloseKeys } from "./Overlay";
+import { Keys } from "./Overlay";
 
 export function Launcher(props: {
   inbox: Inbox;
@@ -161,7 +162,7 @@ export function Launcher(props: {
           placeholder="Jump to a review or a repository…"
           onInput={(e) => setSearch(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.isComposing) {
+            if (choice(e, "open")) {
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
             }
@@ -169,7 +170,7 @@ export function Launcher(props: {
         />
         <Show when={props.active}>
           <button type="button" onClick={props.close}>
-            <CloseKeys />
+            <Keys id="close" />
             Back to code
           </button>
         </Show>
