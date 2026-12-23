@@ -430,6 +430,9 @@ impl Operation {
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
         }
+        if self.viewer() || self.action == Action::Submit {
+            schema["properties"]["standing_instructions"] = json!({"type":"string"});
+        }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =
                 json!({"type":"array","items":{"type":"string"}});

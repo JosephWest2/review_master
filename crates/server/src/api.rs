@@ -97,6 +97,16 @@ impl Api {
         self.settings.snapshot()
     }
 
+    // An agent may have connected before the person last changed these, so the
+    // results that start a piece of work carry the current ones.
+    fn instruct(&self, result: &mut rvw_core::Result<Value>) {
+        if let Ok(value) = result
+            && let Some(text) = self.settings().standing_instructions()
+        {
+            value["standing_instructions"] = json!(text);
+        }
+    }
+
     pub async fn shutdown(self) {
         let store = self.store.clone();
         drop(self);
@@ -358,7 +368,11 @@ async fn agent(
     }
     if command_line && name == "explore" {
         return match parse(&api, &body, false) {
-            Ok(input) => api.respond(api.explore(input).await),
+            Ok(input) => {
+                let mut result = api.explore(input).await;
+                api.instruct(&mut result);
+                api.respond(result)
+            }
             Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", message),
         };
     }
@@ -382,11 +396,16 @@ async fn agent(
     } else {
         None
     };
+    let project = op.viewer() && input.get("repo").is_some();
     let mut result = if let Some(session) = session {
         api.dispatch(op, session, input).await
     } else {
         api.command_line(op, input).await
     };
+    let opened = |v: &Value| op.action == operations::Action::Show || v["opening"] == true;
+    if op.action == operations::Action::Submit || project && result.as_ref().is_ok_and(opened) {
+        api.instruct(&mut result);
+    }
     // Every test that calls an operation also checks its declared format,
     // and fails with this error where it differs.
     if cfg!(debug_assertions)

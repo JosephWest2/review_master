@@ -504,34 +504,45 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
 pub async fn open(target: &str, browser: bool) -> Result<()> {
     launch(target, browser, true).await
 }
-pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
+/// The page that pairs a browser and opens the target, or nothing when a
+/// running window took the target.
+pub async fn page(target: &str, browser: bool) -> Result<Option<PathBuf>> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
     let action = if browser { "pair" } else { "open" };
     let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
     if file == "window" {
-        if announce {
-            println!("Opened in the Review Master window.");
-        }
-        return Ok(());
+        return Ok(None);
     }
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"
     );
+    Ok(Some(dir.join(file)))
+}
+pub fn browse(page: &Path) -> Result<()> {
     let opener = rvw_server::SYSTEM_OPENER;
-    let path = dir.join(file);
+    let status = rvw_server::desktop_command(opener)
+        .arg(page)
+        .status()
+        .with_context(|| format!("Could not run {opener}"))?;
+    ensure!(status.success(), "{opener} failed with {status}");
+    Ok(())
+}
+pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
+    let Some(path) = page(target, browser).await? else {
+        if announce {
+            println!("Opened in the Review Master window.");
+        }
+        return Ok(());
+    };
     if announce {
         println!(
             "To pair manually, open {} in your browser within 60 seconds.",
             path.display()
         );
     }
-    let status = rvw_server::desktop_command(opener)
-        .arg(path)
-        .status()
-        .with_context(|| format!("Could not run {opener}"))?;
-    ensure!(status.success(), "{opener} failed with {status}");
+    browse(&path)?;
     if announce {
         println!("Asked the desktop to open the browser for pairing.");
     }

@@ -326,6 +326,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 ## Settings
 
+- *Your standing instructions* under *Agent guidance* tells every agent what you always want, such
+  as "Always use a SCIP indexer. Install it as needed." Agents get it as your instruction when
+  they connect, open a project or submit a review. An index build starts only when you or an
+  agent asks for it, so this is how to have one every time. Also:
+  `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,
   description or alias. **Modified** marks values that differ from their defaults. Reset one
   setting, a whole group or all settings in the window. Search leaves the scope of each reset
