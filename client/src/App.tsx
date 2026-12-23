@@ -495,9 +495,15 @@ export function App() {
     trackDelivery(null);
     return !!same && review.status === "responded" && !!review.response;
   }
-  function afterAnswer() {
+  async function afterAnswer() {
     const place = behaviour("review.after_answer");
     if (place === "stay") return;
+    if (place === "next_review" && !initialized) {
+      // After a reload the review can arrive before the queue.
+      const here = navigation;
+      await refresh().catch(fail);
+      if (navigation !== here) return;
+    }
     // The queue has blocking reviews first, then the newest.
     const next = inbox().queue.find((e) => e.review.id !== review()?.id);
     if (place === "next_review" && next) open({ review_id: next.review.id });
@@ -556,7 +562,7 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
-      if (completed(updated.view.entry)) afterAnswer();
+      if (completed(updated.view.entry)) void afterAnswer();
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -970,7 +976,7 @@ export function App() {
         setIndexes();
         closePanel();
       });
-      if (completed(data.entry)) afterAnswer();
+      if (completed(data.entry)) void afterAnswer();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
@@ -1358,7 +1364,7 @@ export function App() {
         onward &&
         here === place() &&
         current() &&
-        checked(view()?.checks ?? {}, item)
+        checked(ticks().checks, item)
       ) {
         const next = nextItem(1, true);
         if (next) go(next);

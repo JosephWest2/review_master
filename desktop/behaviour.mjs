@@ -139,12 +139,30 @@ export async function behaviourSettings(page, root, env, rvw) {
   const box = (id) => find(`[data-item="${id}"]`).getByRole("checkbox");
   const range = (n) => find(".items .rangeRow").getByRole("checkbox").nth(n);
   const size = page.viewportSize();
-  // Leave time for a move that should not happen, after the list is read again.
-  const ticked = async (act) => {
-    const read = page.waitForResponse("**/owner/get_review");
+  const savedRanges = (count) =>
+    saved(
+      () =>
+        agent("status", { review_id })
+          .revision.items.flatMap((item) => item.progress?.ranges ?? [])
+          .filter((part) => part.read).length,
+      count,
+    );
+  // Wait until a click's own writes are saved and the list is read again after them.
+  // The window has then gone on if it is going to.
+  const ticked = async (act, writes = 1, delay = 0) => {
+    const again = ["inbox", "get_review"].map((name) =>
+      page.waitForRequest((r) => !writes && r.url().includes(`/owner/${name}`)),
+    );
+    const write = async (route) => {
+      await page.waitForTimeout(delay);
+      const response = await route.fetch();
+      writes--;
+      await route.fulfill({ response });
+    };
+    await page.route(/\/owner\/check_(item|range)$/, write, { times: writes });
     await act();
-    await read;
-    await page.waitForTimeout(200);
+    for (const request of await Promise.all(again)) await (await request.response()).finished();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
   };
   await page.setViewportSize({ width: 1024, height: 677 });
 
@@ -191,6 +209,14 @@ export async function behaviourSettings(page, root, env, rvw) {
     await current("keep");
     await live({ "review.after_check": "always_next" });
     await button("x Check off and next").waitFor();
+    // A box ticked and unticked again before the first write is saved stays.
+    const twice = async () => {
+      await box("keep").click();
+      await box("keep").click();
+    };
+    await ticked(twice, 2, 300);
+    await savedChecks(3);
+    await current("keep");
     await box("keep").click();
     await current("again");
     await box("guide").click();
@@ -199,6 +225,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await savedChecks(4);
     await current("again");
     await ticked(() => range(2).click());
+    await savedRanges(3);
     await find(".items .fold").nth(1).getByText("1/2").waitFor();
     await current("again");
     await range(3).click();
@@ -208,8 +235,10 @@ export async function behaviourSettings(page, root, env, rvw) {
     // Names, Peek and the lists a reader can return to.
     await find('[data-item="last"] .itemLink').click();
     await find(".code:focus").waitFor();
+    const started = performance.now();
     await point(page, "count();", "count");
     await find(".signature").waitFor();
+    const card = performance.now() - started;
     await press("v");
     await find(".peek .excerpt [data-line]").nth(17).waitFor();
     assert.equal(await find(".peek .excerpt [data-line]").count(), 18);
@@ -222,8 +251,8 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".signature").waitFor({ state: "detached" });
     await page.mouse.move(0, 0);
     await point(page, "count();", "count");
-    // A card would have come by now.
-    await page.waitForTimeout(400);
+    // Allow well over the time the card above took from the same start.
+    await page.waitForTimeout(Math.max(400, 3 * card));
     assert.equal(await find(".signature").count(), 0);
     await press("v");
     await find(".peek .excerpt [data-line]").nth(4).waitFor();
@@ -385,6 +414,54 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".top .response").waitFor();
     assert.equal(await find(".launcher").count(), 0);
     agent("withdraw", { review_id: plain.review_id });
+
+    // The answer is delivered during a reload, and the queue is read last.
+    await live({
+      "review.undo_ms": 2000,
+      "review.after_answer": "next_review",
+      "viewer.open_summary": false,
+    });
+    const [last, waits, next] = ["D", "E", "F"].map((name) => submit(`Choice ${name}`));
+    await page.goto(last.url);
+    // A reader who goes back before the queue is read stays there.
+    for (const [from, leaves] of [
+      [last, false],
+      [next, true],
+    ]) {
+      await find(".code .row, .document").first().waitFor();
+      await answer();
+      await find(".top .hold").waitFor();
+      const review = Promise.withResolvers();
+      const queue = Promise.withResolvers();
+      const after = (held) => async (route) => {
+        await held.promise;
+        await route.continue();
+      };
+      await page.route("**/owner/get_review", after(review));
+      await page.route(/\/owner\/inbox/, after(queue));
+      try {
+        await page.reload();
+        const status = () => agent("status", { review_id: from.review_id }).review.status;
+        await saved(() => Number(status() === "responded"), 1);
+        review.resolve();
+        await find(".top .response").waitFor();
+        if (leaves) {
+          await page.goBack();
+          await title("Choice D");
+        }
+      } finally {
+        review.resolve();
+        queue.resolve();
+        await page.unroute("**/owner/get_review");
+        await page.unroute(/\/owner\/inbox/);
+      }
+      if (leaves) {
+        await find(".top .arrivals").waitFor();
+        await page.waitForTimeout(200);
+      }
+      await title(leaves ? "Choice D" : "Choice F");
+    }
+    agent("withdraw", { review_id: waits.review_id });
   } finally {
     await page.setViewportSize(size);
     // A key without a value goes back to its default.
