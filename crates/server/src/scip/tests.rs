@@ -2653,15 +2653,21 @@ async fn same_version_in_two_packages_leaves_definitions_hover_and_uses_to_the_p
 
 #[test]
 fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()> {
-    let f = Fixture::new(&[("main.ts", "a b c d e f g h i")]);
+    let names = [
+        "a", "choose", "choose", "Choose", "e", "f", "g", "h", "i", "Choose", "Choose", "choose",
+    ];
+    let f = Fixture::new(&[("main.ts", &names.join("\n"))]);
     let root = f.dir.path().join("source");
     for dir in ["a", "b"] {
         let dir = root.join(dir);
         fs::create_dir(&dir)?;
         for (file, body) in [
             ("package.json", r#"{"name":"my lib","version":"1"}"#),
-            ("Cargo.toml", "[package]\nname='example'\nversion='1.0.0'"),
-            ("pyproject.toml", "[project]\nname='demo'\nversion='2'"),
+            (
+                "Cargo.toml",
+                "[package]\nname='example'\nversion.workspace=true",
+            ),
+            ("pyproject.toml", "[project]\nname='demo'"),
             ("go.mod", "module example.org/lib\n"),
         ] {
             fs::write(dir.join(file), body)?;
@@ -2673,21 +2679,25 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
     };
     let keys = [
         "scip-typescript npm my  lib 1 a.",
-        "rust-analyzer cargo example 1.0.0 b.",
-        "scip-python python demo 2 c.",
-        "scip-go gomod example.org/lib . d.",
+        "rust-analyzer cargo example 1.0.0 lib/choose().",
+        "scip-python python demo c37de8fdcf1fc5aee54d83b36297eb52b4293c45 api/choose().",
+        "scip-go gomod example.org/lib c37de8fdcf1f `example.org/lib`/Choose().",
         "test npm my  lib 11 e.",
         "test npm my  library 1 f.",
         "test npm example 1.0.0 g.",
         "local 0",
         "other npm my  lib 1 i.",
+        "scip-go gomod example.org/lib v1.2.3 `example.org/lib`/Choose().",
+        "scip-go gomod example.org/other v1.2.3 `example.org/other`/Choose().",
+        "scip-python python other 2 api/choose().",
     ];
     let sites = keys
         .iter()
-        .zip(0..)
-        .map(|(key, i)| record(key, true, &[0, 2 * i, 2 * i + 1]))
+        .enumerate()
+        .map(|(i, key)| record(key, true, &[i as i32, 0, names[i].len() as i32]))
         .collect();
     f.attach(&[doc("main.ts", sites)])?;
+    assert_eq!(f.open().file("main.ts", None)?.links().count(), keys.len());
     let dbs = navigation(
         Database::all(f.dir.path(), "project", &f.snapshot, None),
         &f.reader,
@@ -2695,8 +2705,8 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
     );
     let file = dbs[0].file("main.ts", None)?;
     assert_eq!(
-        file.links().map(|l| l.span.columns[0]).collect::<Vec<_>>(),
-        [9, 11, 13, 15]
+        file.links().map(|l| l.span.line).collect::<Vec<_>>(),
+        [5, 6, 7, 8, 11, 12]
     );
     Ok(())
 }

@@ -197,6 +197,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Possible uses from the parser follow in files without a unique index.
   When two saved manifests declare the same package name and version for the same
   package manager, the parser answers for that package, including hover and *Where used*.
+  Go modules, Python packages without a version and Cargo packages inheriting a workspace
+  version can match any version of the same name.
   Definition jumps use only the index covering the calling file. A declaration or overload
   in a separate index can be missing from the answer.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python

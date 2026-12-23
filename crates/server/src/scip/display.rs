@@ -43,13 +43,13 @@ pub(super) fn package(symbol: &str) -> Option<(&str, &str)> {
 }
 
 // Manifests identify a package independently of the producer's scheme.
-pub(super) fn identity(mut symbol: &str) -> Option<&str> {
+pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
     component(&mut symbol)?;
     let start = symbol;
-    for _ in 0..3 {
-        component(&mut symbol)?;
-    }
-    Some(&start[..start.len() - symbol.len()])
+    component(&mut symbol)?;
+    component(&mut symbol)?;
+    let name = &start[..start.len() - symbol.len() - 1];
+    Some((name, component(&mut symbol)?))
 }
 
 fn simple(b: u8) -> bool {
