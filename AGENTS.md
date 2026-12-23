@@ -101,6 +101,10 @@ own client, is in real use. So nothing from this project may touch the real envi
   once produced about 2,300 lines of navigation code.
 - A known wrong answer gets fixed. Where its fix, or any other piece of work, would add a lot of
   scope, stop and bring the owner what it would cost and why before building it.
+- A parser pull request that is a clear improvement merges when a fresh review's comparison on real
+  projects is clean: no new wrong jump and no correct answer lost. Built examples that still go
+  wrong are written into the follow-ups issue as known wrong answers, with their reproductions,
+  and are fixed later. The checks still have to pass.
 - A fix round fixes blockers and nothing else. Follow-ups go into an issue named for the pull
   request. Bundling small improvements into a fix round has repeatedly produced new regressions,
   and each round's new mechanism is what the next review should look at hardest.
