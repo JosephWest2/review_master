@@ -56,16 +56,21 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
-  Reopen a review from the launcher to go to the first unchecked item. If all or none are checked,
-  you start at the top. A link to a specific item still takes you there.
+  Reopen a review or a repository from the launcher to go to the first unchecked item, at its
+  first unticked range if you have read part of it. If all or none are checked, you start at the top. A link to
+  a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
   Scroll inside it to read a long note, or use *Collapse* to give the code more room.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
+- An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
+  them. Tick each range as you read it. The last one checks the item off, and the item's own box
+  ticks or clears them all. Going to a range does not tick it.
 - `x` checks the item off and moves to the next, and the eye hides checked items. A check means
-  "read", not a verdict; the agent sees only counts.
+  "read", not a verdict. Agents see counts, and which ranges of an item
+  you have ticked. They cannot change them.
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.

@@ -109,10 +109,12 @@ directory. The filesystem root, the home directory and missing directories are r
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
 as `found`, `corrected` or `unverified`. An unverified place cannot be opened.
 
-**What stays with the reader.** Drafts, individual check-offs, held comments and answers still in
-the undo window are private; agents see published comments and delivered answers. An agent may
-record the reader's decision, or resolve and reopen threads, at the reader's request. Items the
-reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners)).
+**What stays with the reader.** Drafts, held comments and answers still in the undo window are
+private; agents see published comments and delivered answers. Check-offs are the reader's to set.
+An item with several ranges has `progress` in `get_review` and `get_reading_list`, which says
+what the reader has ticked ([D39](decisions/reviews.md#d39-agents-can-read-the-readers-ticks)).
+An agent may record the reader's decision, or resolve and reopen threads, at the reader's
+request. Items the reader added stay the reader's ([D33](decisions/reviews.md#d33-an-item-the-owner-added-is-the-owners)).
 
 **Feedback.** Feedback arrives by waiting, the usual way for a blocking review, or later through
 `list_reviews` with `open_threads`, for non-blocking work and comments made outside a review. Run

@@ -13,7 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { flags, installation } from "./installation.mjs";
+import { flags, installation, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { liveBody } from "./responses.mjs";
 
@@ -252,8 +252,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   }
   const item = (id) => find(`.reading [data-item="${id}"]`);
   const check = (id) => item(id).getByRole("checkbox").click();
-  const progress = (n) =>
-    find(".reading .progress").getByText(`${n}/3 read`, { exact: true }).waitFor();
+  const progress = async (n) => {
+    await find(".reading .progress").getByText(`${n}/3 read`, { exact: true }).waitFor();
+    await saved(() => agent("status", { review_id }).review.items.read, n);
+  };
   await check("offset");
   await progress(1);
   await button("Hide read items").click();

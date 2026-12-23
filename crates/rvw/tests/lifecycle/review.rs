@@ -4,6 +4,8 @@ mod actions;
 mod inbox;
 #[path = "mode.rs"]
 mod mode;
+#[path = "range_ticks.rs"]
+mod range_ticks;
 #[path = "saved_revisions.rs"]
 mod saved_revisions;
 #[path = "start_thread.rs"]

@@ -23,6 +23,8 @@ import {
   type Entry,
   type Inbox,
   type Item,
+  type ItemRange,
+  itemRanges,
   removeItem,
   request,
   response,
@@ -588,17 +590,44 @@ export function App() {
     });
     remember(next, initial);
   }
-  function go(item: Item, itemJump = true) {
+  function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     const { review_id, revision, base_revision } = snapshot();
     if (
       item.target.base_lines?.length &&
       review_id &&
       base_revision !== undefined
     ) {
-      void open({ ...itemPlace({ review_id, revision }, item), itemJump });
+      void open({
+        ...itemPlace({ review_id, revision }, item),
+        itemJump,
+        ...at,
+      });
       return;
     }
-    move({ ...itemPlace(snapshot(), item), itemJump });
+    move({ ...itemPlace(snapshot(), item), itemJump, ...at });
+  }
+  // The viewer counts an item's ranges across both sides.
+  function displayed(item: Item, range: ItemRange) {
+    const before = range.side === "base" ? (item.target.lines?.length ?? 0) : 0;
+    return { ...range, index: before + range.index };
+  }
+  function atRange({ index, side, first, last }: NonNullable<Place["range"]>) {
+    return {
+      range: { index, side, first, last },
+      changes: false,
+      split: split(),
+      position: {
+        side,
+        line: first,
+        active: { side, line: first, column: 1, offset: 0 },
+      },
+    };
+  }
+  function goRange(item: Item, range: ItemRange) {
+    batch(() => {
+      go(item, true, atRange(displayed(item, range)));
+      setRendered(false);
+    });
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
@@ -802,10 +831,14 @@ export function App() {
       const revision = data.revision;
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
-        : route.review_id && !route.target
-          ? (revision.items.find((item) => !checked(data.checks, item)) ??
-            revision.items[0])
-          : revision.items[0];
+        : (revision.items.find((item) => !checked(data.checks, item)) ??
+          revision.items[0]);
+      // Take up a partly read item at its first unticked range.
+      const parts =
+        target && !route.item
+          ? itemRanges(target, data.checks, data.partial)
+          : [];
+      const resume = parts.some((r) => r.read) && parts.find((r) => !r.read);
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
       const next: Place =
@@ -825,7 +858,13 @@ export function App() {
               newOnly: route.newOnly,
             }
           : target
-            ? itemPlace(snapshot, target)
+            ? {
+                ...itemPlace(snapshot, target),
+                ...(resume && {
+                  ...atRange(displayed(target, resume)),
+                  split: undefined,
+                }),
+              }
             : snapshot);
       if (enteringReview)
         setReturnTo({
@@ -858,7 +897,11 @@ export function App() {
         setPending();
         setWatchError("");
         setView(data);
-        setRendered(initial?.lines || initial?.base_lines ? false : undefined);
+        setRendered(
+          initial?.lines || initial?.base_lines || next.range
+            ? false
+            : undefined,
+        );
         setExpanded(true);
         setReady(false);
         if (seq === undefined) session.navigate(next);
@@ -1165,15 +1208,8 @@ export function App() {
         : previous + direction;
     const range = list[index];
     if (!range) return;
-    const { side, first: line } = range;
     batch(() => {
-      move({
-        ...here,
-        range,
-        changes: false,
-        split: split(),
-        position: { side, line, active: { side, line, column: 1, offset: 0 } },
-      });
+      move({ ...here, ...atRange(range) });
       setRendered(false);
     });
   }
@@ -1190,21 +1226,67 @@ export function App() {
     const item = nextItem(direction);
     if (item) go(item);
   }
-  async function check(item: Item, read: boolean, advance = false) {
-    if (checking) return;
+  // Check writes go out one after another, in click order. The list shows
+  // them at once, so the next click acts on what the reader sees.
+  let saving: Promise<unknown> = Promise.resolve();
+  const [writes, setWrites] = createSignal<
+    { entry: string; read: boolean; range?: ItemRange }[]
+  >([]);
+  const entryKey = (item: Item) =>
+    JSON.stringify([destination(), item.id, item.target]);
+  const ticks = createMemo(() => {
+    let { checks = {}, partial = {} } = view() ?? {};
+    for (const { entry, read, range } of writes()) {
+      const item = rev()?.items.find((i) => entryKey(i) === entry);
+      if (!item) continue;
+      const parts = itemRanges(item, checks, partial);
+      const left = parts.filter((r) =>
+        r.side === range?.side && r.index === range.index ? read : r.read,
+      );
+      const { [item.id]: _check, ...others } = checks;
+      const { [item.id]: _ticks, ...rest } = partial;
+      checks = others;
+      partial = rest;
+      if (range ? left.length === parts.length : read)
+        checks = { ...checks, [item.id]: { at: 0, carried: false } };
+      else if (range) partial = { ...partial, [item.id]: left };
+    }
+    return { checks, partial };
+  });
+  async function check(
+    item: Item,
+    read: boolean,
+    advance = false,
+    range?: ItemRange,
+  ) {
+    // Holding x waits for each item instead of racing through the list.
+    if (advance && checking) return;
     if (
       read &&
-      item.target.base_lines?.length &&
+      (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
       (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
     ) {
-      go(item);
+      if (range) goRange(item, range);
+      else go(item);
       return;
     }
     const here = place();
-    checking = true;
+    if (advance) checking = true;
+    const write = { entry: entryKey(item), read, range };
+    setWrites((all) => [...all, write]);
+    const to = destination();
+    const save = saving.then(() =>
+      checkItem(
+        to,
+        item,
+        read,
+        range && { side: range.side, index: range.index },
+      ),
+    );
+    saving = save.catch(() => {});
     try {
-      await checkItem(destination(), item, read);
+      await save;
       await refresh();
       if (
         advance &&
@@ -1219,7 +1301,8 @@ export function App() {
       fail(e);
       await refresh().catch(fail);
     } finally {
-      checking = false;
+      setWrites((all) => all.filter((w) => w !== write));
+      if (advance) checking = false;
     }
   }
   async function remove(item: Item) {
@@ -1844,7 +1927,9 @@ export function App() {
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
                     items={items()}
-                    checks={data().checks}
+                    checks={ticks().checks}
+                    partial={ticks().partial}
+                    range={current() ? display()?.current : undefined}
                     changed={data().revision.changed}
                     threads={data().threads}
                     selected={selectedItem()?.id}
@@ -1852,7 +1937,10 @@ export function App() {
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
                     open={go}
-                    check={check}
+                    openRange={goRange}
+                    check={(item, read, range) =>
+                      check(item, read, false, range)
+                    }
                     remove={remove}
                     add={() => modal("add")}
                   />
@@ -2217,6 +2305,7 @@ export function App() {
                   view={data() as View}
                   option={choice()}
                   close={closePanel}
+                  saved={() => saving}
                   sent={(submitted) => {
                     if (
                       submitted.entry.review.id !== review()?.id ||

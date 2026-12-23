@@ -2389,7 +2389,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        6
+        7
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
@@ -2397,7 +2397,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:6 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:7 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
@@ -5305,7 +5305,8 @@ async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_rep
     // Version 3 stored neither the release flag nor the current state's session.
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
-        "ALTER TABLE comments DROP COLUMN push;
+        "ALTER TABLE reading_lists DROP COLUMN partial;
+        ALTER TABLE comments DROP COLUMN push;
         ALTER TABLE threads DROP COLUMN state_session;
          UPDATE calls SET input=json_remove(input,'$.release'), result=json_remove(result,'$.state_session')
          WHERE tool='reply_to_thread';
@@ -5335,6 +5336,13 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let db = clock.open(file.path()).await;
     let id = submit(&db, "old").await;
     db.check(id, 1, "it_1".into(), true).await.unwrap();
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.check_list_item("example".into(), "a".into(), true)
+        .await
+        .unwrap();
+    let list = db.list_view("example".into()).await.unwrap();
     let thread = comment(&db, id).await;
     let reply = Reply {
         thread,
@@ -5352,6 +5360,8 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         r#"
+        DROP TABLE partial_checks;
+        ALTER TABLE reading_lists DROP COLUMN partial;
         ALTER TABLE comments DROP COLUMN push;
         ALTER TABLE threads DROP COLUMN state_session;
         ALTER TABLE threads DROP COLUMN legacy_intent;
@@ -5366,6 +5376,11 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let db = clock.open(file.path()).await;
     let view = db.view(id, None).await.unwrap();
     assert_eq!(json!(view.checks), json!(before.checks));
+    assert_eq!(view.checks.len(), 1);
+    assert_eq!(
+        json!(db.list_view("example".into()).await.unwrap()),
+        json!(list)
+    );
     let mut expected = json!(before.threads[0]);
     expected["intent"] = json!("question");
     assert_eq!(json!(view.threads[0]), expected);

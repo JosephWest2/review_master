@@ -39,6 +39,9 @@ pub enum ItemSource<'a> {
 pub struct ItemChanges {
     /// Stable ids whose target or content changed, whether previously read or unread.
     pub changed: BTreeSet<String>,
+    /// Stable ids with a range whose own text differs from the previous
+    /// revision's, even if the item's content as a whole does not.
+    pub ranges_changed: BTreeSet<String>,
     /// Advice for the submitting agent only, omitted from shared views.
     pub warnings: Vec<Value>,
 }

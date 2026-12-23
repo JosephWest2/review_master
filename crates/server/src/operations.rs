@@ -173,7 +173,7 @@ operations! {
         &["review_id","revision"], &["mode","title","summary","items","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
         &["review_id","head"], &["base","compare","notes","items","options","addresses","key"], RECEIPT;
-    Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. Omit revision for the latest.",
+    Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. An item with several ranges has progress: what the reader has ticked. Omit revision for the latest.",
         &["review_id"], &["revision"], &["review","revision","threads","thread_state","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
         &[], &["reviews","session","repo","until","cursor"], &["events","reviews","removed","cursor","more","timed_out"];
@@ -191,7 +191,7 @@ operations! {
         &["items"], &["review_id","revision","repo","key"], &["items"];
     SetList, "set_reading_list", "reading-list set", "Write the repository's reading list while preserving the reader's additions.",
         &["repo","title","items"], &["key"], &["repo","title","items"];
-    GetList, "get_reading_list", "reading-list get", "Read the repository's current reading list and authors.",
+    GetList, "get_reading_list", "reading-list get", "Read the repository's current reading list and authors. An item with several ranges has progress: what the reader has ticked.",
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
@@ -464,6 +464,20 @@ impl Operation {
                     "section":{"type":"string"}
                 }
             }});
+        }
+        if matches!(self.action, Action::Status | Action::GetList) {
+            properties["items"]["items"]["properties"]["progress"] = json!({
+                "type":"object","required":["read","ranges"],
+                "description":"What the reader has ticked in an item with several ranges. Read only.",
+                "properties":{
+                    "read":{"type":"boolean","description":"The whole item is checked off."},
+                    "ranges":{"type":"array","items":{"type":"object","required":["side","index","lines","read"],"properties":{
+                        "side":{"enum":["head","base"]},
+                        "index":{"type":"integer","description":"Position in the item's lines (head) or base_lines (base), from 0."},
+                        "lines":{"type":"array"},"read":{"type":"boolean"}
+                    }}}
+                }
+            });
         }
         if self.result == RECEIPT || self.action == Action::Status {
             properties["policy_notice"] = json!({"type":["object","null"],"properties":{
