@@ -112,6 +112,98 @@ test("installed Review Master", async (t) => {
   );
 });
 
+const buttonTitles = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll(".windowButtons")].map((group) =>
+      [...group.children].map((button) => button.title),
+    ),
+  );
+
+// The test display has no window manager, so record what the window is asked to do.
+async function windowButtons(app, page, window) {
+  assert.deepEqual(await buttonTitles(page), [[], ["Minimize", "Maximize", "Close window"]]);
+  await window.evaluate((w) => {
+    let maximized = false;
+    let full = false;
+    globalThis.asked = [];
+    w.isMaximized = () => maximized;
+    w.isFullScreen = () => full;
+    w.setFullScreen = (value) => {
+      asked.push(`full screen ${value}`);
+      full = value;
+      w.emit(value ? "enter-full-screen" : "leave-full-screen");
+    };
+    for (const action of ["minimize", "maximize", "unmaximize", "close"]) {
+      w[action] = () => {
+        asked.push(action);
+        if (action.endsWith("maximize")) {
+          maximized = action === "maximize";
+          w.emit(action);
+        }
+      };
+    }
+  });
+  const button = (title) => page.locator(".windowButtons").getByTitle(title, { exact: true });
+  // Page code cannot press them.
+  await page.evaluate(() => {
+    for (const button of document.querySelectorAll(".windowButtons button")) button.click();
+  });
+  await button("Maximize").click();
+  await button("Restore").focus();
+  await page.keyboard.press("Enter");
+  await button("Maximize").waitFor();
+  await window.evaluate((w) => w.setFullScreen(true));
+  await button("Restore").click();
+  await button("Maximize").waitFor();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.locator("dialog[open]").waitFor();
+  await button("Minimize").click();
+  await button("Close window").hover();
+  assert.equal(
+    await button("Close window").evaluate((node) => getComputedStyle(node).cursor),
+    "pointer",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "hidden" });
+  await button("Close window").click();
+  assert.deepEqual(await app.evaluate(() => asked), [
+    "maximize",
+    "unmaximize",
+    "full screen true",
+    "full screen false",
+    "minimize",
+    "close",
+  ]);
+  // A hung or crashed page cannot answer, so the shell offers to close the window.
+  assert.deepEqual(
+    await app.evaluate(
+      ({ BrowserWindow, dialog }) =>
+        new Promise((resolve) => {
+          dialog.showMessageBox = async (_window, { buttons }) => {
+            resolve(buttons);
+            return { response: 0 };
+          };
+          BrowserWindow.getAllWindows()[0].emit("unresponsive");
+        }),
+    ),
+    ["Wait", "Close window"],
+  );
+  const closed = app.waitForEvent("close");
+  await app
+    .evaluate(({ BrowserWindow, dialog }) => {
+      dialog.showMessageBox = async (_window, { buttons }) => ({
+        response: buttons.indexOf("Close window"),
+      });
+      BrowserWindow.getAllWindows()[0].webContents.emit(
+        "render-process-gone",
+        {},
+        { reason: "crashed" },
+      );
+    })
+    .catch(() => {});
+  await closed;
+}
+
 async function installed(t, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
@@ -160,10 +252,10 @@ async function installed(t, phase) {
   }
 
   const actionTimeout = 5000;
-  const launch = async (startup = false) => {
+  const launch = async (startup = false, extra = {}) => {
     app = await _electron.launch({
       executablePath,
-      env,
+      env: { ...env, ...extra },
       args: flags,
       chromiumSandbox: true,
       timeout: 15000,
@@ -220,17 +312,25 @@ async function installed(t, phase) {
       if (compact && Math.abs(innerWidth - 320) > 1) return false;
       const el = document.querySelector(selector);
       if (!el) return false;
+      // macOS draws its own buttons. Elsewhere the shell draws a group on each side.
       const overlay = navigator.windowControlsOverlay;
-      const area = overlay?.getTitlebarAreaRect();
+      const groups = [...document.querySelectorAll(".windowButtons")];
+      const area = groups.length
+        ? {
+            left: groups[0].getBoundingClientRect().right,
+            right: groups[1].getBoundingClientRect().left,
+            bottom: groups[1].getBoundingClientRect().bottom,
+          }
+        : overlay?.visible && overlay.getTitlebarAreaRect();
       const rect = el.getBoundingClientRect();
       const launcher = el.closest(".launcher");
       const controls = [...el.querySelectorAll("input,button,select,a")].filter(
         (node) => node.getClientRects().length,
       );
       return (
-        overlay?.visible &&
-        area.width > 0 &&
-        area.width < innerWidth &&
+        area &&
+        area.right > area.left &&
+        area.right - area.left < innerWidth &&
         rect.top === 0 &&
         (launcher
           ? rect.left === 0 &&
@@ -328,7 +428,9 @@ async function installed(t, phase) {
           .evaluate(() => ({
             size: [innerWidth, innerHeight],
             scale: devicePixelRatio,
-            overlay: navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),
+            buttons: [...document.querySelectorAll(".windowButtons")].map((node) =>
+              node.getBoundingClientRect().toJSON(),
+            ),
           }))
           .then((value) => {
             state.page = value;
@@ -340,6 +442,10 @@ async function installed(t, phase) {
     throw error;
   }
   await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
+  if (!mac) {
+    phase("window buttons");
+    await windowButtons(app, page, launcher);
+  }
   await app.close();
   app = null;
 
@@ -361,7 +467,11 @@ async function installed(t, phase) {
       `const request = new Promise(resolve => socket.once("data", resolve)); ${pair} await request;`,
     ),
   );
-  page = await launch(true);
+  // A stand-in for a GNOME desktop with Close on the left.
+  writeFileSync(join(root, "gsettings"), "#!/bin/sh\necho \"'close:minimize,maximize'\"\n", {
+    mode: 0o700,
+  });
+  page = await launch(true, { XDG_CURRENT_DESKTOP: "GNOME" });
   const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
   const window = await app.browserWindow(page);
   const startupTiming = await page.addInitScript(traceStartup);
@@ -394,6 +504,8 @@ async function installed(t, phase) {
     ]);
   });
   await titleBar(".top");
+  if (!mac)
+    assert.deepEqual(await buttonTitles(page), [["Close window"], ["Minimize", "Maximize"]]);
   const opened = new URL(page.url()).pathname;
   assert.deepEqual(await history(), ["/", opened]);
   await page.goBack();
@@ -1082,11 +1194,9 @@ async function installed(t, phase) {
   await undoButton.click();
   await undoButton.waitFor({ state: "hidden" });
   await window.evaluate((w) => w.setContentSize(916, 520));
-  // On resize the content can reach 916px one frame before the overlay
-  // reports its new safe area. Wait for both to leave the 600px layout.
-  await page.waitForFunction(
-    () => innerWidth === 916 && navigator.windowControlsOverlay.getTitlebarAreaRect().width > 600,
-  );
+  // On resize the content can reach 916px one frame before the macOS overlay
+  // reports its new safe area. titleBar waits for both.
+  await page.waitForFunction(() => innerWidth === 916);
   await titleBar(".top");
   await top.locator(".answers").waitFor();
   assert.ok(
@@ -1163,7 +1273,8 @@ async function installed(t, phase) {
     });
   await search.focus();
   let closers = 0;
-  for (let i = 0; i < 15; i++) {
+  // The first three stops can be the window buttons.
+  for (let i = 0; i < 18; i++) {
     await page.keyboard.press("Shift+Tab");
     if (!(await page.locator(".launcher .resolve:focus").count())) continue;
     closers++;
