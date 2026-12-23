@@ -379,6 +379,49 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 - A repository can set review defaults in `.review-master/` on its default branch. Changes made
   with `--repo` go in your own settings file.
 
+### Your own CSS
+
+*Appearance → Your own CSS* holds one stylesheet for every window. It is the file `style.css`
+beside `config.toml`, so any editor works too, and a saved change shows at once. Agents change it as
+the setting `viewer.stylesheet`. A repository cannot set it.
+
+```css
+:root { --code-paper: #10141c; --interface-font: "Iosevka Aile"; }
+[data-area="side-panel"] { background: #0b0e14; font-size: 0.95em; }
+```
+
+Your rules win over the app's without `!important`. A mistake drops only the rule or declaration it
+is in. These names stay the same from one version to the next. Other class names can change.
+
+| Set on `:root` | Names |
+| --- | --- |
+| Window colours | `--paper` (page), `--panel`, `--raised`, `--bar`, `--status`, `--edge`, `--line`, `--hover`, `--highlight` |
+| Text colours | `--ink`, `--strong`, `--muted` |
+| Meaning | `--blue` (accent), `--green`, `--red`, `--amber` |
+| Code colours | `--code-paper`, `--selection`, `--current-line`, `--added`, `--deleted`, `--keyword`, `--string`, `--comment`, `--function`, `--type`, `--number` |
+| Fonts | `--interface-font`, `--code-font` |
+| Sizes, 1 is normal | `--interface-scale` (0.75 to 1.5), `--code-scale`, `--line-spacing` |
+
+| Area | Selector |
+| --- | --- |
+| Top bar | `[data-area="top-bar"]` |
+| Side panel, and its two lists | `[data-area="side-panel"]`, `[data-area="file-explorer"]`, `[data-area="reading-list"]` |
+| Code view | `[data-area="code-view"]` |
+| Comments | `[data-area="comments"]` |
+| Pop-ups: dialogs, lists and cards | `[data-area="pop-up"]` |
+| Settings | `[data-area="settings"]` |
+| Launcher | `[data-area="launcher"]` |
+
+- In the code view you can change colours, fonts, borders, backgrounds and decoration, and the sizes
+  through the names above. Where each line is stays fixed: rules that move, scale or resize a line,
+  or move the code inside its area, have no effect. Text too tall for its line is cut off.
+- Nothing loads from the network: `@import`, pictures and web fonts from other addresses, and
+  `data:` addresses do not work. Installed fonts do.
+- Diagrams are drawn apart from the page, so your rules do not reach inside them.
+- If a rule hides the window, run `rvw open --without-stylesheet`, or add `?stylesheet=off` to the
+  address in a browser. That window leaves your CSS out until you open or reload it without the
+  option. `rvw config set viewer.stylesheet_enabled=false` turns it off everywhere.
+
 ## Limits you can meet
 
 `rvw config search git` lists the reader limits you can change. A file past the diff limits

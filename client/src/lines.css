@@ -1,0 +1,74 @@
+/* biome-ignore-all lint/complexity/noImportantStyles: a stylesheet of the
+   person's own must not win here. */
+/* The viewer counts where each line of code is instead of looking. The first
+   layer's `!important` wins over every other rule, so a line stays where it is
+   counted. The build puts this file in that layer and gives it no name, as a
+   stylesheet can add to a layer that has one. render.ts sets the top and height
+   of each line. */
+:is(
+  html,
+  body,
+  #root,
+  .app,
+  .workspace,
+  main,
+  .readingSurface,
+  .canvas,
+  #source,
+  .block,
+  .block > .row
+) {
+  /* The build folds `none` in all four into `transform` alone. */
+  transform: initial !important;
+  translate: initial !important;
+  rotate: initial !important;
+  scale: initial !important;
+  offset: none !important;
+  zoom: 1 !important;
+  transition: none !important;
+  pointer-events: auto !important;
+}
+#source {
+  display: block !important;
+  position: relative !important;
+  overflow: hidden auto !important;
+  border: 0 !important;
+  scroll-behavior: auto !important;
+  writing-mode: horizontal-tb !important;
+}
+.block {
+  display: block !important;
+  position: absolute !important;
+  inset: 0 0 auto !important;
+  margin: 0 !important;
+  border: 0 !important;
+  /* Its height is that of the lines. The search bar adds room below them. */
+  box-sizing: content-box !important;
+}
+.block > .row {
+  display: flex !important;
+  flex-flow: row !important;
+  position: absolute !important;
+  inset-inline: 0 !important;
+  bottom: auto !important;
+  margin: 0 !important;
+  min-height: 0 !important;
+  box-sizing: border-box !important;
+  /* The rule where lines were removed starts in the line above. */
+  overflow: clip !important;
+  overflow-clip-margin: 3px !important;
+}
+/* The heights of wrapped lines are measured once. */
+.block * {
+  transition: none !important;
+}
+/* Decoration over a line does not hide its text from the pointer. */
+:where(#source, .block, .block *)::before,
+:where(#source, .block, .block *)::after {
+  pointer-events: none !important;
+}
+.block .removed.before::before,
+.block .removed.after::after,
+.block .marker::after {
+  pointer-events: auto !important;
+}

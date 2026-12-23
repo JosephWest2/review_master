@@ -2079,3 +2079,215 @@ fn a_new_list_does_not_inherit_path_restrictions() {
     list.check(&json!(["/", "Ctrl+K"])).unwrap();
     assert!(list.check(&json!(["/", 1])).is_err());
 }
+
+#[tokio::test]
+async fn the_stylesheet_is_a_file_of_its_own() {
+    use std::{fs, os::unix::fs::symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let target = managed.path().join("mine.css");
+    fs::write(&target, "a{}").unwrap();
+    symlink(&target, dir.path().join("style.css")).unwrap();
+    let config = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let text = || m.snapshot().text(STYLESHEET);
+    let call = |action, input| m.execute(action, "browser:1".into(), None, input);
+    let set = |value: &str| {
+        call(
+            Action::Change,
+            json!({"changes":[{"key":STYLESHEET,"value":value}]}),
+        )
+    };
+    assert_eq!(text(), "a{}");
+
+    // A change goes to the file the link names, and Undo puts the text back.
+    let saved = set("b{}\n").await.unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "b{}\n");
+    assert!(!config.exists());
+    call(Action::Undo, json!({"id":saved["id"]})).await.unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "a{}");
+    fs::write(&target, "c{}").unwrap();
+    m.reload().await.unwrap();
+    assert_eq!(text(), "c{}");
+    // An empty text is no text, so it does not come back as a change to the file.
+    let id = set("").await.unwrap()["id"].as_i64().unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "");
+    m.reload().await.unwrap();
+    assert_eq!(m.snapshot().revision(STYLESHEET), id);
+
+    // Text that cannot be read stays in the file, and the last text in use.
+    set("d{}").await.unwrap();
+    for (bytes, reason, refusal) in [
+        (b"\xff{}".to_vec(), "UTF-8", "Cannot read style.css"),
+        (
+            vec![b' '; STYLESHEET_BYTES + 1],
+            "256 KiB",
+            "style.css changed",
+        ),
+    ] {
+        fs::write(&target, &bytes).unwrap();
+        m.reload().await.unwrap();
+        let rows = call(Action::Find, json!({"keys":[STYLESHEET]}))
+            .await
+            .unwrap();
+        let row = &rows["settings"][0];
+        assert_eq!(row["value"], "d{}");
+        assert_eq!(row["rejected"][0]["file"], "style.css");
+        let shown = row["rejected"][0]["reason"].as_str().unwrap();
+        assert!(shown.contains(reason), "{shown}");
+        assert!(rows["file_error"].is_null());
+        let error = set("e{}").await.unwrap_err().to_string();
+        assert!(error.contains(refusal), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+    }
+    fs::write(&target, "d{}").unwrap();
+    call(
+        Action::Change,
+        json!({"changes":[{"key":"viewer.stylesheet_enabled","value":false},
+            {"key":STYLESHEET,"value":"f{}"}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "f{}");
+    assert!(!fs::read_to_string(&config).unwrap().contains("f{}"));
+
+    assert!(User::parse(dir.path(), "viewer.stylesheet = 'a{}'").is_err());
+    let files = rvw_git::ProjectFiles {
+        contents: BTreeMap::from([(
+            ".review-master/config.toml",
+            "[viewer]\nstylesheet = 'a{}'\nstylesheet_enabled = true\n".to_owned(),
+        )]),
+        ..Default::default()
+    };
+    let project = Project::from_files("/r".into(), "", &User::default(), files).unwrap();
+    assert!(project.values.is_empty());
+    assert_eq!(project.warnings.len(), 2);
+}
+
+#[tokio::test]
+async fn a_batch_with_the_stylesheet_applies_whole_or_not_at_all() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let m = manager_with_vault(dir.path(), vault.clone()).await;
+    let [config, css] = ["config.toml", "style.css"].map(|name| dir.path().join(name));
+    let set = |changes| {
+        m.execute(
+            Action::Change,
+            "cli".into(),
+            None,
+            json!({"changes":changes}),
+        )
+    };
+    let read = || [&config, &css].map(|file| fs::read_to_string(file).ok());
+
+    // Whichever file changed in the meantime, the other keeps what it had.
+    let changes = [
+        json!({"scope":"","key":"review.undo_ms","old":null,"new":42}),
+        json!({"scope":"","key":STYLESHEET,"old":null,"new":"b{}"}),
+    ];
+    let mut user = User::default();
+    put(&mut user, "", "review.undo_ms", json!(42));
+    for base in [None, Some("# mine\n".to_owned())] {
+        if let Some(text) = &base {
+            fs::write(&config, text).unwrap();
+        }
+        for (changed, text) in [(&css, "c{}"), (&config, "# later\n")] {
+            let staged = edit::Staged::new(
+                dir.path(),
+                base.clone(),
+                changes.to_vec(),
+                &Value::Null,
+                user.clone(),
+            )
+            .unwrap();
+            let before = read();
+            fs::write(changed, text).unwrap();
+            let after = read();
+            assert!(staged.publish(dir.path()).is_err());
+            assert_eq!(read(), after);
+            match &before[(changed == &css) as usize] {
+                Some(text) => fs::write(changed, text).unwrap(),
+                None => fs::remove_file(changed).unwrap(),
+            }
+        }
+    }
+
+    // Undoing the first step leaves a file that is no longer the one it wrote.
+    let config_file = layers::CONFIG_FILE;
+    let undo = || edit::put_back(dir.path(), config_file, None, "ours".into());
+    fs::write(&config, "theirs").unwrap();
+    assert!(undo().is_err());
+    assert_eq!(read()[0].as_deref(), Some("theirs"));
+    let elsewhere = dir.path().join("elsewhere.toml");
+    fs::rename(&config, &elsewhere).unwrap();
+    fs::write(&elsewhere, "ours").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
+    assert!(undo().is_err());
+    assert_eq!(read()[0].as_deref(), Some("ours"));
+    fs::remove_file(&config).unwrap();
+
+    // A refused key, and a file that changes while the keyring is asked.
+    m.reload().await.unwrap();
+    set(json!([{"key":STYLESHEET,"value":"a{}"},
+        {"key":"viewer.stylesheet_enabled","value":true}]))
+    .await
+    .unwrap();
+    let log = m.store.settings_changes().await.unwrap().len();
+    let with_key = || {
+        set(json!([
+            {"key":ADDRESS, "value":"https://one.invalid"},
+            {"key":SECRET, "value":"test-value"},
+            {"key":STYLESHEET, "value":"b{}"}
+        ]))
+    };
+    vault.unavailable.store(true, Ordering::Relaxed);
+    let before = read();
+    assert!(with_key().await.is_err());
+    assert_eq!(read(), before);
+    vault.unavailable.store(false, Ordering::Relaxed);
+    *vault.edit.lock().unwrap() = Some(config.clone());
+    assert!(with_key().await.is_err());
+    assert_eq!(read()[1], before[1]);
+    assert!(vault.credential.lock().unwrap().is_none());
+    assert_eq!(m.store.settings_changes().await.unwrap().len(), log);
+    m.reload().await.unwrap();
+    with_key().await.unwrap();
+    assert_eq!(read()[1].as_deref(), Some("b{}"));
+}
+
+#[tokio::test]
+async fn a_stylesheet_is_never_the_configuration_file() {
+    use std::{fs, os::unix::fs::symlink};
+    type Link = fn(&Path, &Path) -> std::io::Result<()>;
+    let links: [(Link, bool); 3] = [
+        (|a, b| symlink(a, b), false),
+        (|a, b| symlink(a, b), true),
+        (|a, b| fs::hard_link(a, b), false),
+    ];
+    for (link, reverse) in links {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = ["config.toml", "style.css"].map(|name| dir.path().join(name));
+        if reverse {
+            files.reverse();
+        }
+        let text = "review.undo_ms=42\n";
+        fs::write(&files[0], text).unwrap();
+        link(&files[0], &files[1]).unwrap();
+        let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+        assert_eq!(at(&m.snapshot().0, "", "review.undo_ms"), 42);
+        assert_eq!(m.snapshot().text(STYLESHEET), "");
+        let error = m
+            .execute(
+                Action::Change,
+                "cli".into(),
+                None,
+                json!({"changes":[{"key":STYLESHEET,"value":"b{}"}]}),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("are the same file"), "{error}");
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), text);
+    }
+}

@@ -53,6 +53,7 @@ import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
+import { ownStylesheet } from "./stylesheet.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
 // the watchdog. Playwright operations still have their own shorter deadlines.
@@ -732,6 +733,11 @@ async function installed(t, phase) {
     (await tab.request.get(review, { headers: { ...headers, "Sec-Fetch-User": "?1" } })).status(),
     200,
   );
+  // The window would leave out what this address asks for.
+  const kept = await tab.request.get(`${review}?stylesheet=off`, {
+    headers: { ...headers, "Sec-Fetch-User": "?1" },
+  });
+  assert.match(await kept.text(), /id="root"/);
   assert.equal(
     (
       await fetch(`${origin}/owner/open_link`, {
@@ -1163,6 +1169,10 @@ async function installed(t, phase) {
   await checkWindow();
   phase("installed diagrams");
   await diagrams(page, root, submission);
+  phase("desktop stylesheet");
+  await ownStylesheet(page, join(root, "restyled"), env, rvw, (...review) =>
+    cli("open", "--without-stylesheet", ...review),
+  );
   phase("compact desktop title bar");
   const queued = submission.agent("submit", {
     repo: join(root, "thread-test"),
@@ -1450,6 +1460,11 @@ async function installed(t, phase) {
   await diagrams(tab, root, submission);
   phase("browser behaviour settings");
   await behaviourSettings(tab, root, env, rvw);
+  phase("browser stylesheet");
+  await ownStylesheet(tab, join(root, "styles"), env, rvw, async (...review) => {
+    cli("open", "--without-stylesheet", ...review);
+    await pairBrowser();
+  });
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative

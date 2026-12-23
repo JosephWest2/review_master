@@ -151,7 +151,7 @@ export function Launcher(props: {
     );
   }
   return (
-    <section class="launcher" aria-label="Launcher">
+    <section class="launcher" data-area="launcher" aria-label="Launcher">
       <header>
         <strong class="brand">rvw</strong>
         <input

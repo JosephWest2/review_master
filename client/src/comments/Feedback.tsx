@@ -569,7 +569,7 @@ export function feedback(
         {count() ? ` · ${count()} held` : ""}
       </button>
       <Show when={menu()}>
-        <div class="feedbackMenu" ref={fades}>
+        <div class="feedbackMenu" data-area="comments" ref={fades}>
           <div class="feedbackHeading">
             <b>Feedback · {threads().length}</b>
             <small>↑ ↓ Choose · Enter Open · Esc or q Close</small>

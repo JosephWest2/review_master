@@ -78,7 +78,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   show their destination as inert text, and opening a document requests nothing.
 - Mermaid diagrams are drawn in one sandboxed frame with no network access, and diagram links
   are inert.
-- The client runs under a content security policy that allows no remote resources.
+- The client runs under a content security policy that allows no remote resources. It also covers
+  your own stylesheet, which only your global settings can hold.
 - Viewer paths are exact keys into saved snapshots, never paths read from disk. Symlinks are
   listed but never opened or followed, and a viewer read never captures a new snapshot.
 - The desktop window loads only the daemon's origin; other web links open in the system

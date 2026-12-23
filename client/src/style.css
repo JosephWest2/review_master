@@ -1,6 +1,22 @@
 /* A person's settings, set on the root by look.ts: --interface-scale,
    --interface-font, --code-scale, --code-font, --line-spacing, --tab-width and
-   the hidden parts of the code view in data-hide. */
+   the hidden parts of the code view in data-hide. A stylesheet of their own can
+   set the numbers to anything, so what is not a number counts as 1. */
+@property --interface-scale {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --code-scale {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --line-spacing {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
 :root {
   --sans: var(--interface-font, Inter), "Segoe UI", system-ui, sans-serif;
   font: calc(81.25% * var(--interface-scale, 1)) / 1.45 var(--sans);
@@ -1128,13 +1144,7 @@ main {
   /* The active line and its gutter already show the keyboard target. */
   outline: none;
 }
-.block {
-  position: relative;
-}
 .row {
-  position: absolute;
-  left: 0;
-  right: 0;
   display: flex;
   min-height: 1lh;
 }

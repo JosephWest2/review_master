@@ -17,6 +17,7 @@ import { Icon } from "./Icon";
 import { rowsInView } from "./look";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
+import { lineHeight, mostRows } from "./viewer/paint";
 import type { FileInfo } from "./viewer/rows";
 
 interface File extends FileInfo {
@@ -251,7 +252,7 @@ export function Explorer(props: {
   onMount(() => {
     const observer = new ResizeObserver(() => {
       setHeight(tree.clientHeight);
-      setSize(parseFloat(getComputedStyle(tree).lineHeight));
+      setSize(lineHeight(tree));
     });
     observer.observe(tree);
     onCleanup(() => observer.disconnect());
@@ -466,10 +467,13 @@ export function Explorer(props: {
   }
   const offset = () => Math.max(0, start() - 4);
   const windowed = createMemo(() =>
-    flat().slice(offset(), start() + Math.ceil(height() / size()) + 5),
+    flat().slice(
+      offset(),
+      start() + Math.min(mostRows, Math.ceil(height() / size()) + 5),
+    ),
   );
   return (
-    <section class="files">
+    <section class="files" data-area="file-explorer">
       <div class="cap bar">
         <Heading
           title="Files"

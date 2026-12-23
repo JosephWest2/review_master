@@ -91,6 +91,9 @@ impl Desktop {
     }
 }
 
+/// Ends a target for a window that opens without the person's own CSS.
+pub const WITHOUT_STYLESHEET: &str = "?stylesheet=off";
+
 impl Api {
     pub async fn desktop(&self, mut stream: BufReader<UnixStream>) -> Result<()> {
         let (tx, mut rx) = mpsc::channel(8);
@@ -127,8 +130,8 @@ impl Api {
     }
 
     pub async fn open_window(&self, target: &str) -> bool {
-        let path = if target.is_empty() {
-            "/".to_owned()
+        let path = if target.is_empty() || target == WITHOUT_STYLESHEET {
+            format!("/{target}")
         } else if target.starts_with("view=vw_") || target.starts_with("explore=") {
             // A fragment-only load can fail while the queue is starting.
             // Give each handoff a fresh document so pagehide retires the old

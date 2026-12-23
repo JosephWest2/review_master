@@ -472,7 +472,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await code.locator(".source").first().waitFor();
   const root = await page.evaluate(() =>
     ["code-scale", "line-spacing", "code-font"].map((name) =>
-      document.documentElement.style.getPropertyValue(`--${name}`),
+      document.adoptedStyleSheets[0].cssRules[0].cssRules[0].style.getPropertyValue(`--${name}`),
     ),
   );
   assert.deepEqual(root, ["2", "", ""]);

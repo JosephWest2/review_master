@@ -810,7 +810,7 @@ async function schemeColors(page, config) {
   const inline = () =>
     page.evaluate(() =>
       ["paper", "bar-height"].map((name) =>
-        document.documentElement.style.getPropertyValue(`--${name}`),
+        document.adoptedStyleSheets[0].cssRules[0].cssRules[0].style.getPropertyValue(`--${name}`),
       ),
     );
   await page.evaluate(() => {

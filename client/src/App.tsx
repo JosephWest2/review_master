@@ -60,6 +60,7 @@ import { type Location, locationLists } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
+import { shorten } from "./Settings";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -425,7 +426,9 @@ export function App() {
       // Its Undo would conflict with the new value, so keep the current one.
       const keys = changes.map((c) => c.key);
       const text = some(
-        changes.map((c) => `${look.label(c.key)} · ${c.after}`),
+        changes.map(
+          (c) => `${look.label(c.key)} · ${shorten(String(c.after))}`,
+        ),
       );
       setMessages((messages) => [
         ...messages.filter(
@@ -443,7 +446,7 @@ export function App() {
     const text = some(
       (changes ?? []).map(
         (c) =>
-          `${c.key} → ${JSON.stringify(c.after)}${c.scope ? ` · ${c.scope}` : ""}`,
+          `${c.key} → ${shorten(JSON.stringify(c.after))}${c.scope ? ` · ${c.scope}` : ""}`,
       ),
     );
     notify(`${event.by} changed ${text}`, "Undo", () =>
@@ -1840,7 +1843,7 @@ export function App() {
       <Show when={view()}>
         {(data) => (
           <>
-            <header class="top bar" inert={launcher()}>
+            <header class="top bar" data-area="top-bar" inert={launcher()}>
               <button
                 type="button"
                 class="panelButton"
@@ -1986,7 +1989,11 @@ export function App() {
                 inert={!sidebar()}
                 onClick={dismissSidebar}
               />
-              <aside hidden={!sidebar()} inert={!sidebar()}>
+              <aside
+                data-area="side-panel"
+                hidden={!sidebar()}
+                inert={!sidebar()}
+              >
                 <Show when={!review() && waiting().length}>
                   <section class="waiting">
                     <div class="cap bar">
@@ -2516,7 +2523,12 @@ export function App() {
         />
       </Show>
       <Show when={panel() === "settings" || panel() === "policy"}>
-        <Overlay title="Settings" class="reviewSettings" close={closePanel}>
+        <Overlay
+          title="Settings"
+          area="settings"
+          class="reviewSettings"
+          close={closePanel}
+        >
           <look.Controls first={panel() !== "policy"}>
             <Show when={!launcher() && reviewing()}>
               {(data) => (

@@ -26,6 +26,7 @@ export function markerLayer(
   signal: AbortSignal,
 ) {
   const preview = element("div", "markPreview");
+  preview.dataset.area = "pop-up";
   preview.hidden = true;
   root.parentElement?.append(preview);
   signal.addEventListener("abort", () => preview.remove());

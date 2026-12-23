@@ -1,4 +1,5 @@
 import type { Side } from "../api";
+import { ownRules } from "../look";
 import { column, element, wheelPixels } from "./paint";
 
 // The offset that shows a name that is cut off. Return to the start of the
@@ -136,7 +137,11 @@ export function sideways(
     for (const pane of panes)
       for (const ink of inks(node, pane)) {
         if (pane.x) shift(ink, pane.x);
-        if (!letter.fixed || /[^\t -~]/.test(ink.textContent ?? ""))
+        if (
+          ownRules() ||
+          !letter.fixed ||
+          /[^\t -~]/.test(ink.textContent ?? "")
+        )
           unmeasured.push([pane, ink]);
       }
   }

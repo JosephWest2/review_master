@@ -197,6 +197,9 @@
   min-height: var(--field);
   max-height: 26rem;
 }
+.setting textarea.css {
+  font-family: var(--code-font);
+}
 /* One line is as tall as the other controls. */
 .setting .line {
   padding-block: calc((var(--field) - 1lh) / 2 - 1px);

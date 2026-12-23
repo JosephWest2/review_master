@@ -11,7 +11,7 @@ pub mod settings;
 mod viewer;
 mod write_deadline;
 pub use api::Api;
-pub use desktop::{SYSTEM_OPENER, desktop_command, desktop_environment};
+pub use desktop::{SYSTEM_OPENER, WITHOUT_STYLESHEET, desktop_command, desktop_environment};
 pub use indexing::{ENVIRONMENT as INDEXER_ENVIRONMENT, navigation_requirements};
 use write_deadline::WriteDeadline;
 
