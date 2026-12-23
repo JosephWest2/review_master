@@ -990,15 +990,11 @@ impl Manager {
                     if !words.split_whitespace().all(|w| text.contains(w)) {
                         continue;
                     }
-                    let (value, layer) = view.public_value(key);
-                    let modified = if value.is_null() {
-                        view.value(key) != d.default
-                    } else {
-                        value != d.default
-                    };
+                    let modified = view.value(key) != d.default;
                     if input["modified"] == true && !modified {
                         continue;
                     }
+                    let (value, layer) = view.public_value(key);
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);

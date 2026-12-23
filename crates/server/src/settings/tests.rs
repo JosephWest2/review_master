@@ -1836,6 +1836,13 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         .unwrap();
     assert_eq!(rows["settings"][0]["rejected"]["value"], 99);
     assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
+    // An invalid user-defined set has no previous row in the registry.
+    std::fs::write(&file, "options.sets.trial = 42").unwrap();
+    let rows = call(Action::Find, json!({"query":"trial"})).await.unwrap();
+    let custom = &rows["settings"][0];
+    assert_eq!(custom["rejected"]["value"], 42);
+    assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
+    assert!(rows["file_error"].is_string());
     std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
     let rows = call(Action::Find, json!({})).await.unwrap();
     assert!(rows["file_error"].is_string());
@@ -1847,4 +1854,12 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             .iter()
             .all(|s| s.get("rejected").is_none())
     );
+}
+
+#[test]
+fn a_new_list_does_not_inherit_path_restrictions() {
+    let mut list = REGISTRY[PATHS].clone();
+    list.key = "shortcuts.search".into();
+    list.check(&json!(["/", "Ctrl+K"])).unwrap();
+    assert!(list.check(&json!(["/", 1])).is_err());
 }
