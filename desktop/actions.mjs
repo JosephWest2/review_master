@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { saved } from "./installation.mjs";
 
 function toolCall(name, args) {
   return {
@@ -1976,6 +1977,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   assert.equal(await whole(page).evaluate((el) => el.indeterminate), true);
   await page.locator(".progress").filter({ hasText: "0/2" }).waitFor();
 
+  const ticked = (items) =>
+    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
+  await saved(() => ticked(agent("status", { review_id }).revision.items), 1);
   execFileSync(rvw, ["open", "--browser", review_id], { env, cwd: repo });
   const second = await browser.newPage();
   second.setDefaultTimeout(5000);
@@ -2041,10 +2045,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     const input = { repo, base: "HEAD", head: "WORKTREE", mode: "blocking", items: [one] };
     const required = agent("submit", input);
     await page.goto(required.url);
-    const saved = Promise.withResolvers();
+    const reply = Promise.withResolvers();
     const hold = async (route) => {
       const response = await route.fetch();
-      await saved.promise;
+      await reply.promise;
       await route.fulfill({ response });
     };
     await page.route("**/owner/check_item", hold, { times: 1 });
@@ -2053,7 +2057,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator(".progress").filter({ hasText: "0/1" }).waitFor();
     await page.locator(".top .answer").filter({ hasText: "Approve" }).click();
     await page.getByRole("button", { name: "Record response" }).click();
-    saved.resolve();
+    reply.resolve();
     await page.locator("dialog").getByText("Read all listed items before answering").waitFor();
     await page.keyboard.press("Escape");
     agent("withdraw", { review_id: required.review_id });
@@ -2065,18 +2069,20 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const names = ["constructor", "__proto__"];
   const lines = [...item.lines, [300, 300]];
   const input = { repo, title: "Explore", items: names.map((id) => ({ id, path, lines })) };
-  const list = (value) =>
-    execFileSync(rvw, ["reading-list", "set", "--input", "-", "--json"], {
-      env: { ...env, RVW_SESSION: "author" },
-      cwd: repo,
-      input: JSON.stringify(value),
-    });
+  const list = (command, value) =>
+    JSON.parse(
+      execFileSync(rvw, ["reading-list", command, "--input", "-", "--json"], {
+        env: { ...env, RVW_SESSION: "author" },
+        cwd: repo,
+        input: JSON.stringify(value),
+      }),
+    );
   const open = async () => {
     await page.goto(new URL("/", url).href);
     await page.locator(".launcher").getByTitle(repo, { exact: true }).click();
     await page.getByRole("button", { name: "Explore thread-test" }).click();
   };
-  list(input);
+  list("set", input);
   await open();
   await row(page, "300").waitFor();
   assert.equal(await page.locator(".items .rangeRow").count(), 3);
@@ -2085,8 +2091,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.locator('[data-item="__proto__"]').getByText("0/3").click();
   await box(page, "1").last().click();
   await count(page, "1/3");
+  await saved(() => ticked(list("get", { repo }).items), 4);
   await open();
   await at(page, "Range 2 of 3");
   await page.locator('[data-item="__proto__"].current').waitFor();
-  list({ ...input, items: [] });
+  list("set", { ...input, items: [] });
 }

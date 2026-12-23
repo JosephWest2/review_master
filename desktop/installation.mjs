@@ -1,5 +1,7 @@
+import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 export const mac = process.platform === "darwin";
 export const flags = ["--password-store=basic", "--use-mock-keychain"];
@@ -43,4 +45,14 @@ export function installation() {
   const resources = join(runtime, mac ? "Resources" : "resources");
   const rvw = join(resources, "rvw");
   return { root, prefix, env, runtime, executablePath, resources, rvw };
+}
+
+// The list shows a check at the click, before it is saved. Wait for the daemon's
+// own count before leaving the page or reading the checks anywhere else.
+export async function saved(read, count) {
+  const until = Date.now() + 10_000;
+  for (let n = read(); n !== count; n = read()) {
+    assert.ok(Date.now() < until, `The daemon has ${n} of ${count} checks`);
+    await setTimeout(50);
+  }
 }

@@ -175,11 +175,13 @@ export async function fileNotes(page, review, window) {
     const painted = await coloured.elementHandle();
     const read = '[data-item="fence"] input';
     const was = await page.locator(read).isChecked();
-    await page.locator(read).click();
-    await page.waitForFunction(
-      ([s, was]) => document.querySelector(s).checked !== was,
-      [read, was],
+    const refreshed = page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/get_review") && !!(await r.json()).checks.fence !== was,
     );
+    await page.locator(read).click();
+    await refreshed;
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await page.locator(read).isChecked(), !was);
     assert.ok(await painted.evaluate((el) => el.isConnected), "a refresh keeps the note");
     await open("brief");
     await bar.locator("h1").waitFor();

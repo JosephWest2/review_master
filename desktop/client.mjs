@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
@@ -1230,6 +1231,7 @@ Count all three.`,
   const press = (key) => page.keyboard.press(key);
   const active = async (row) => find(`.code[aria-activedescendant="row-${row}"]`).waitFor();
   const read = () => agent("status", { review_id }).review;
+  const savedChecks = (count) => saved(() => read().items.read, count);
   // Read exactly the blob passed to the clipboard, without touching an OS
   // clipboard or normalizing CRLF on the host.
   await page.addInitScript(() => {
@@ -1697,6 +1699,7 @@ Count all three.`,
   await find(".code .source").filter({ hasText: "Fruit" }).waitFor();
   await press("x");
   await find(".progress").filter({ hasText: "3/3" }).waitFor();
+  await savedChecks(3);
   await press("Shift+e");
   const include = page.getByLabel("Include");
   const lacks = page.getByLabel("Lacks", { exact: true });
@@ -1780,6 +1783,7 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await press("x");
   await find(".progress").filter({ hasText: "4/4" }).waitFor();
+  await savedChecks(4);
   await press("r");
   await press("1");
   const note = find("dialog textarea");
@@ -1883,6 +1887,7 @@ Count all three.`,
     }
   }
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
+  await savedChecks(3);
   await find(".answers button").first().click();
   assert.equal(await button("Record response").isDisabled(), true);
   await press("Escape");
@@ -1895,8 +1900,10 @@ Count all three.`,
   );
   await press("x");
   await find(".progress").filter({ hasText: "4/4" }).waitFor();
+  await savedChecks(4);
   await missing.locator("input").click();
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
+  await savedChecks(3);
   await find('[data-item="pick"] .itemLink').click();
   await button("Remove extra").click();
   await find(".progress").filter({ hasText: "/3" }).waitFor();
