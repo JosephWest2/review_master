@@ -68,8 +68,8 @@ async function diffViews(page) {
 
 async function diffAppearance(page) {
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const added = dialog.getByLabel("Added lines");
-  const deleted = dialog.getByLabel("Deleted lines");
+  const added = dialog.getByLabel("Added lines", { exact: true });
+  const deleted = dialog.getByLabel("Deleted lines", { exact: true });
   const signs = dialog.getByLabel("Show + and − in comparisons");
   const read = () =>
     page.evaluate(() =>
@@ -91,8 +91,8 @@ async function diffAppearance(page) {
   assert.equal(await added.inputValue(), "Green");
   assert.equal(await deleted.inputValue(), "Red");
   assert.ok(await signs.isChecked());
-  await added.selectOption("Red");
-  await deleted.selectOption("Green");
+  await added.fill("Red");
+  await deleted.fill("Green");
   await signs.uncheck();
   await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "off");
   const changed = await read();
@@ -104,6 +104,72 @@ async function diffAppearance(page) {
   await page.waitForFunction(() => document.documentElement.dataset.diffSigns === "on");
   assert.deepEqual(await read(), original);
   await page.keyboard.press("Escape");
+  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
+  const word = ".code .head .word";
+  const readWord = (selector) =>
+    page
+      .locator(selector)
+      .first()
+      .evaluate((el) => {
+        const { color, backgroundColor, boxShadow } = getComputedStyle(el);
+        return { color, backgroundColor, boxShadow };
+      });
+  for (const mode of ["Unified", "Split", "New only"]) {
+    await layout(mode);
+    await page.locator(word).first().waitFor();
+    const before = await readWord(word);
+    await page.locator(".top .settingsButton").click();
+    await dialog.getByLabel("added word highlight").selectOption("Faint");
+    await dialog.getByLabel("added keep syntax colors").check();
+    const hex = dialog.getByLabel("Pick added underline");
+    await hex.fill("#123abc");
+    await hex.press("Tab");
+    await page.waitForFunction(
+      (selector) =>
+        getComputedStyle(document.querySelector(selector)).boxShadow.includes("18, 58, 188"),
+      word,
+    );
+    const after = await readWord(word);
+    const sample = await readWord(".diffSettings .head .word");
+    assert.notEqual(before.color, after.color);
+    assert.notEqual(before.backgroundColor, after.backgroundColor);
+    assert.equal(after.backgroundColor, sample.backgroundColor);
+    assert.equal(after.boxShadow, sample.boxShadow);
+    if (mode === "Unified") {
+      const base = ".code .base .word";
+      const old = await readWord(base);
+      const highlight = dialog.getByLabel("deleted highlight color", { exact: true });
+      await highlight.fill("rgb(20 60 110)");
+      await highlight.press("Enter");
+      await page.waitForFunction(
+        ([selector, bg]) =>
+          getComputedStyle(document.querySelector(selector)).backgroundColor !== bg,
+        [base, old.backgroundColor],
+      );
+      await dialog.getByLabel("deleted word highlight").selectOption("Off");
+      await dialog
+        .getByRole("group", { name: "Deleted" })
+        .getByRole("button", { name: "Off" })
+        .click();
+      await page.waitForFunction((selector) => {
+        const style = getComputedStyle(document.querySelector(selector));
+        return (
+          style.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          style.boxShadow.includes("rgba(0, 0, 0, 0)")
+        );
+      }, base);
+      assert.deepEqual(await readWord(word), after);
+    }
+    await dialog.getByRole("button", { name: "Reset appearance" }).click();
+    await page.waitForFunction(
+      ([selector, shadow]) =>
+        getComputedStyle(document.querySelector(selector)).boxShadow === shadow,
+      [word, before.boxShadow],
+    );
+    assert.deepEqual(await readWord(word), before);
+    await page.keyboard.press("Escape");
+  }
+  await layout("Unified");
 }
 
 // Exercise the same packaged font files and preferences in both readers.
@@ -242,12 +308,20 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await point(page, "answerForCurrentRequest = lookup", "lookup");
   await page.keyboard.press("Control+,");
   await dialog.waitFor();
-  for (const label of ["Color scheme", "Added lines", "Deleted lines", "Ligatures and arrows"]) {
+  const follow = dialog.getByRole("button", { name: "Follow scheme" });
+  const control = (label) => dialog.getByLabel(label, { exact: true });
+  for (const field of [
+    control("Color scheme"),
+    control("Added lines"),
+    control("Pick Added lines"),
+    follow.first(),
+    control("Deleted lines"),
+    control("Pick Deleted lines"),
+    follow.last(),
+    control("Ligatures and arrows"),
+  ]) {
     await page.keyboard.press("Tab");
-    assert.ok(
-      await dialog.getByLabel(label).evaluate((el) => document.activeElement === el),
-      label,
-    );
+    assert.ok(await field.evaluate((el) => document.activeElement === el));
   }
   await page.keyboard.press("Space");
   await page.waitForFunction(() => document.documentElement.dataset.ligatures === "off");

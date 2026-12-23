@@ -407,29 +407,54 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
-    for (key, default, description) in [
-        (
-            "viewer.added_color",
-            "Green",
-            "Color for added lines and words in comparisons.",
-        ),
-        (
-            "viewer.deleted_color",
-            "Red",
-            "Color for deleted lines and words in comparisons.",
-        ),
-    ] {
-        add(
-            key,
-            "string",
-            json!(default),
-            json!(["Green", "Red", "Blue", "Amber"]),
-            description,
-            "diff colours highlights appearance",
-            "global",
-            false,
-            false,
-        );
+    for (side, default) in [("added", "Green"), ("deleted", "Red")] {
+        let colors = |extra: &[&str]| {
+            let mut choices = extra.to_vec();
+            choices.extend(["Green", "Red", "Blue", "Amber"]);
+            json!({"choices":choices, "color":"CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)"})
+        };
+        let strengths = || json!(["Off", "Faint", "Normal"]);
+        let normal = json!("Normal");
+        let line = json!("Line");
+        for (suffix, value, accepted, description) in [
+            ("color", json!(default), colors(&[]), "Line color"),
+            ("line_tint", normal.clone(), strengths(), "Line tint"),
+            ("highlight", normal, strengths(), "Word highlight strength"),
+            (
+                "highlight_color",
+                line.clone(),
+                colors(&["Line"]),
+                "Word highlight color (Line follows the line color)",
+            ),
+            (
+                "underline",
+                line,
+                colors(&["Line", "Off"]),
+                "Word underline (Line follows the line color)",
+            ),
+            (
+                "keep_syntax",
+                json!(false),
+                json!([true, false]),
+                "Keep syntax colors on changed words",
+            ),
+        ] {
+            add(
+                &format!("viewer.{side}_{suffix}"),
+                if value.is_boolean() {
+                    "boolean"
+                } else {
+                    "string"
+                },
+                value,
+                accepted,
+                &format!("{description} for {side} text in comparisons."),
+                "diff colours highlights appearance",
+                "global",
+                false,
+                false,
+            );
+        }
     }
     add(
         "viewer.color_scheme",
@@ -773,8 +798,24 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     Err(invalid("Unknown setting. See config schema."))
 }
 
+fn is_css_color(value: &str) -> bool {
+    color::parse_color(value).is_ok()
+}
+
 impl Declaration {
     pub fn check(&self, v: &Value) -> Result<()> {
+        if let Some(example) = self.accepted["color"].as_str() {
+            let choices = &self.accepted["choices"];
+            if choices.as_array().is_some_and(|values| values.contains(v))
+                || v.as_str().is_some_and(is_css_color)
+            {
+                return Ok(());
+            }
+            return Err(invalid(format!(
+                "{} accepts {choices} or a {example}",
+                self.key
+            )));
+        }
         let ok = match self.kind {
             "integer" => v.as_u64().is_some_and(|n| {
                 n >= self.accepted["minimum"].as_u64().unwrap()
