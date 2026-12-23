@@ -2332,7 +2332,8 @@ export async function visibleDestinations(page, review, phase, window) {
       const top = Math.max(box.top, row.top);
       const bottom = Math.min(box.bottom, row.bottom);
       if (top >= bottom) throw Error("Expected the draft under the first result");
-      const x = box.left + box.width / 2;
+      // The marker can reach past the list's border, where the wheel scrolls the code.
+      const x = (Math.max(box.left, row.left) + Math.min(box.right, row.right)) / 2;
       const y = (top + bottom) / 2;
       if (document.elementFromPoint(x, y)?.closest("button") !== first)
         throw Error("The marker intercepted the first result");
