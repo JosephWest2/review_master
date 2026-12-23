@@ -13,11 +13,11 @@ export function sideways(
   wrap: boolean,
   signal: AbortSignal,
 ) {
-  const root = element("div", "bars");
+  const root = element("div", "panBars");
   host.parentElement?.append(root);
   const panes = sides.map((sides) => {
-    const bar = element("div", "bar");
-    const thumb = element("div", "thumb");
+    const bar = element("div", "panBar");
+    const thumb = element("div", "panThumb");
     bar.append(thumb);
     root.append(bar);
     // Text the server can only estimate, such as Hebrew, widens the range

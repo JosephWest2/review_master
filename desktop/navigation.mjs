@@ -2966,8 +2966,8 @@ async function sideways(page, measure) {
 // own side alone, and a match off to the right is brought into view.
 async function scrollBars(page) {
   const file = page.locator(".code");
-  const bars = page.locator(".bars .bar");
-  const thumb = () => bars.last().locator(".thumb").boundingBox();
+  const bars = page.locator(".panBars .panBar");
+  const thumb = () => bars.last().locator(".panThumb").boundingBox();
   const scroll = (row) =>
     file.evaluate((el, row) => {
       el.scrollTop = row * parseFloat(getComputedStyle(el).lineHeight);

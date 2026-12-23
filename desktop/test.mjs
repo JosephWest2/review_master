@@ -465,9 +465,10 @@ async function installed(t, phase) {
     // drop input. Tag the actual text before paint, as in measure.mjs.
     const timing = await page.addInitScript(() => {
       new MutationObserver(() => {
-        document
-          .querySelector(".source, .launcher .queue h2")
-          ?.setAttribute("elementtiming", "handoff");
+        const text = document.querySelector(".source, .launcher .queue h2");
+        // Text is reported for its block: the ink, or its box when wrapped.
+        for (const el of [text, text?.querySelector(".ink")])
+          el?.setAttribute("elementtiming", "handoff");
       }).observe(document, { childList: true, subtree: true });
       new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
@@ -481,7 +482,7 @@ async function installed(t, phase) {
     await page.waitForURL((url) => url.hash.startsWith("#explore="));
     state.directoryLoaded = true;
     await page
-      .locator(".source[data-presented]")
+      .locator(".code [data-presented]")
       .filter({ hasText: /^Plain directory$/ })
       .waitFor();
     await checkWindow();
@@ -1371,7 +1372,8 @@ function traceStartup() {
     Element.prototype.replaceChildren = replace;
     HTMLCanvasElement.prototype.getContext = context;
     Node.prototype.insertBefore = insert;
-    source.setAttribute("elementtiming", "startup");
+    for (const el of [source, source.querySelector(".ink")])
+      el?.setAttribute("elementtiming", "startup");
     observer.disconnect();
   });
   observer.observe(document, { childList: true, characterData: true, subtree: true });
@@ -1477,9 +1479,7 @@ async function checkHandoff(t, page, window, run) {
               messages: document.querySelectorAll(".messages > *").length,
               sources: document.querySelectorAll(".source").length,
               expectedSource: document.querySelector(".source")?.textContent === "Plain directory",
-              presented: document
-                .querySelector('[elementtiming="handoff"]')
-                ?.hasAttribute("data-presented"),
+              presented: !!document.querySelector("[data-presented]"),
             };
           }, started),
         ),

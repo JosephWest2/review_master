@@ -808,32 +808,32 @@ main {
   tab-size: 4;
   user-select: none;
 }
-.bars {
+.panBars {
   grid-area: 2 / 1;
   display: flex;
   background: var(--panel);
 }
-.bar {
+.panBar {
   flex: 1;
   position: relative;
   touch-action: none;
 }
-.bars.overflowing .bar {
+.panBars.overflowing .panBar {
   height: 12px;
 }
-.code.split ~ .bars .bar:first-child {
+.code.split ~ .panBars .panBar:first-child {
   flex: none;
   width: var(--left-size);
   margin-right: var(--split-handle);
 }
-.thumb {
+.panThumb {
   position: absolute;
   inset-block: 2px;
   border-radius: 4px;
   background: var(--thumb);
 }
-.thumb:hover,
-.thumb:active {
+.panThumb:hover,
+.panThumb:active {
   background: color-mix(in srgb, var(--ink) 55%, var(--panel));
 }
 .code:focus-visible {
