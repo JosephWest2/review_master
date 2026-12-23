@@ -20,6 +20,7 @@ export function Blurb(props: {
   hold: boolean;
   canPush: boolean;
   push: boolean;
+  heard: boolean;
   togglePush: (value: boolean, body: string) => void;
   active: boolean;
   pending: boolean;
@@ -212,6 +213,17 @@ export function Blurb(props: {
             props.change(value);
           }}
         />
+        <Show when={props.push}>
+          <div class="listening" role="status">
+            {/* Both lines keep their place, so the box fits either. */}
+            <span classList={{ shown: props.heard }}>
+              An agent is listening.
+            </span>
+            <span classList={{ shown: !props.heard }}>
+              No agent is listening. The next one will get this.
+            </span>
+          </div>
+        </Show>
         <div class="blurbActions">
           <span>
             <kbd>Esc</kbd> Keep draft

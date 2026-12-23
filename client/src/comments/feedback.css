@@ -122,6 +122,25 @@
   height: 2.2rem;
   padding: 0 0.65rem;
 }
+.listening {
+  display: grid;
+  color: var(--muted);
+  font-size: 0.91rem;
+  span {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  span.shown {
+    visibility: visible;
+  }
+  span::before {
+    content: "○ ";
+  }
+  span:first-child::before {
+    content: "● ";
+    color: var(--green);
+  }
+}
 .blurb textarea {
   resize: vertical;
   min-height: 3.8rem;
