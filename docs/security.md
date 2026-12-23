@@ -50,11 +50,24 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - A repository's guidance reaches agents only in a part of `get_guidelines` marked as from the
   repository, never in server instructions, tool descriptions or command help. Those are given
   at connect, before any repository is known, and an agent weighs repository text like a README.
-- Not built yet: anything that runs a repository's code (a precise index build, a language
-  server) is off until turned on for that repository, since it runs the change's build scripts
-  and macros. An index found inside a snapshot is repository content: checked against the files
-  at both ends of an answer, labelled as from the repository, and listed beside the parser's
-  answer where they differ through an import.
+  The navigation guidance returned when a project opens also comes from global settings.
+  Reporting it neither downloads an indexer nor runs the project.
+- An index build runs the repository's build scripts and macros, as building it would. It runs
+  only when an agent or the person asks for it. The indexer runs as you, in the repository, with
+  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
+  the network, for dependencies, and any file you can.
+  The daemon runs one build at a time. Cancellation, daemon shutdown, `index.timeout_minutes`
+  and the sampled `index.memory_mb` bound cover the indexer's process group. A child that
+  leaves the group, such as a compiler cache server starting a separate session, can keep running
+  and its memory no longer counts toward the limit. If memory cannot be measured, the build
+  reports that only the time limit is enforced.
+- The installer identifies each part of a release by its version, URL and pinned checksums. It checks the
+  download against its pinned SHA-256 before unpacking and checks the installed program
+  and script packages against their recorded hash before reuse. It bounds expanded size
+  before extraction. Only plain files and directories inside the installation are extracted.
+- Not built yet: a language server, and indexes found inside a snapshot. A found index is
+  repository content: checked against the files at both ends of an answer, labelled as from the
+  repository, and listed beside the parser's answer where they differ through an import.
 
 ## The window
 
@@ -75,10 +88,11 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 
 ## Agents and settings
 
-- A push publishes the selected code, its location and the optional question immediately to
-  any agent holding the agent token that watches the review. The thread stays readable to
-  later listeners. A claim coordinates who answers. It does not restrict who can read.
-  Other held comments stay private.
+- A push immediately shares the selection, path, range, saved commit or content ID and
+  optional question with any agent holding the token that watches the review or, for
+  standalone exploration, the repository. This can include uncommitted code, even in
+  a directory without Git. Later listeners can read the thread. A claim coordinates
+  who answers. It does not restrict who can read. Other held comments stay private.
 - Any agent holding the agents' token can see what you have open and show things in your window.
   That is what the tools are for, and such an agent already runs as you. What it shows names its
   source ([D20](decisions/assistant.md#d20-the-viewers-tools-are-open-to-any-agent)).

@@ -358,9 +358,19 @@ pub struct AgentReview {
     pub threads: Vec<Thread>,
 }
 
+#[derive(Deserialize)]
+pub struct ReaderAnswer {
+    pub option: String,
+    pub displayed: Option<Choice>,
+    pub note: Option<String>,
+    #[serde(default)]
+    pub flag: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Entry {
     pub review: Summary,
+    pub flagged: bool,
     pub held: Option<Held>,
     pub new_activity: bool,
     pub hold_comments: bool,
@@ -398,6 +408,9 @@ pub struct Anchor {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// Saved source of a push, before mapping it onto the review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
     pub data: Value,
 }
 

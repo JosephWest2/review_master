@@ -1,4 +1,5 @@
 //! One registry drives the file, both callers, discovery and runtime settings.
+mod edit;
 mod layers;
 mod registry;
 use crate::operations::{self, Action, Operation};
@@ -60,6 +61,9 @@ impl Snapshot {
     // actual default after the store checks for a keyed replay.
     pub(crate) fn builtin_mode() -> Value {
         REGISTRY["review.default_mode"].default.clone()
+    }
+    pub(crate) fn value(&self, key: &str) -> Value {
+        self.view().value(key)
     }
     pub fn instructions(&self) -> String {
         self.text("guidance.instructions")
@@ -144,7 +148,8 @@ struct Pending {
     cleanup: Cleanup,
     // A mixed batch must fit on disk before it can replace a credential.
     // Independent writers keep this unpublished file up to date.
-    staged: Option<(Vec<Value>, tempfile::NamedTempFile)>,
+    staged: Option<(Vec<Value>, Value, edit::Staged)>,
+    source: Option<String>,
 }
 type Writer<'a> = tokio::sync::MutexGuard<'a, Pending>;
 
@@ -333,7 +338,7 @@ impl Manager {
         }
         lock.reserved.insert(SECRET.into());
         drop(lock);
-        let result = self.keyring.replace(None).await;
+        let result = self.keyring.replace(None, false).await.map(drop);
         let mut lock = self.writer.lock().await;
         lock.reserved.remove(SECRET);
         lock.cleanup = if result.is_ok() {
@@ -344,12 +349,16 @@ impl Manager {
         result
     }
 
-    async fn read_file(&self, old: &User) -> Result<User> {
+    async fn read_file(&self, old: &User, lock: &mut Pending) -> Result<User> {
         let dir = self.dir.clone();
-        let (mut file, retired) =
-            tokio::task::spawn_blocking(move || User::read_noting_retired(&dir))
-                .await
-                .map_err(|_| Error::Panic)??;
+        let (source, (mut file, retired)) = tokio::task::spawn_blocking(move || {
+            let text = layers::source(&dir)?;
+            let parsed = User::parse(&dir, text.as_deref().unwrap_or_default())?;
+            Ok::<_, Error>((text, parsed))
+        })
+        .await
+        .map_err(|_| Error::Panic)??;
+        lock.source = source;
         *self.retired.lock().unwrap() = retired;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
         Ok(file)
@@ -358,7 +367,7 @@ impl Manager {
     async fn refresh<'a>(&'a self, mut lock: Writer<'a>) -> Result<Writer<'a>> {
         loop {
             let Snapshot(old, versions) = self.snapshot();
-            let file = self.read_file(&old).await?;
+            let file = self.read_file(&old, &mut lock).await?;
             if old == file {
                 return Ok(lock);
             }
@@ -383,7 +392,8 @@ impl Manager {
                 .await
                 .map_err(|_| Error::Panic)?;
                 lock = self.writer.lock().await;
-                if self.current.read().unwrap().1 != versions || self.read_file(&old).await? != file
+                if self.current.read().unwrap().1 != versions
+                    || self.read_file(&old, &mut lock).await? != file
                 {
                     continue;
                 }
@@ -515,7 +525,7 @@ impl Manager {
         by: String,
         next: User,
         projects: &[(Project, Project)],
-        id: Option<i64>,
+        id: Option<(i64, Value)>,
     ) -> Result<Value> {
         let mut warnings = Vec::new();
         for (_, after) in projects {
@@ -539,7 +549,7 @@ impl Manager {
         mut next: User,
         secret: Option<String>,
         projects: &[(&Project, &Project)],
-        undo: Option<i64>,
+        undo: Option<(i64, Value)>,
     ) -> Result<Value> {
         let (by, revisions) = match source {
             Source::File(revisions) => ("file".into(), Some(revisions)),
@@ -556,6 +566,8 @@ impl Manager {
         }
         next.validate()?;
 
+        let (undo, restore) = undo.unzip();
+        let restore = restore.unwrap_or_default();
         let mut changes = vec![];
         let pending = revisions.as_ref().is_some_and(|r| !r.is_empty());
         let mut restart = false;
@@ -570,7 +582,7 @@ impl Manager {
         for (scope, key) in keys(&old).union(&keys(&next)) {
             let previous = at(&old, scope, key);
             let new = at(&next, scope, key);
-            if previous == new && !(key == SECRET && replacing) {
+            if previous == new && !(key == SECRET && replacing) && restore[scope][key].is_null() {
                 continue;
             }
             let d = declaration(key)?;
@@ -607,39 +619,61 @@ impl Manager {
         let detached = keyring && by == "file";
         let write_file = by != "file" && write;
         let mut staged = if write_file {
-            Some(self.stage(next.clone()).await?)
+            Some(
+                self.stage(lock.source.clone(), &changes, &restore, next.clone())
+                    .await?,
+            )
         } else {
             None
         };
         let mut merged = None;
+        let mut inverse = Value::Null;
         if keyring && !detached {
             lock.reserved = reserved;
-            lock.staged = staged.take().map(|file| (changes.clone(), file));
+            lock.staged = staged.take().map(|file| (changes.clone(), restore, file));
             drop(lock);
             let result = self
                 .keyring
-                .replace(secret.as_deref().map(|k| (address.as_str().unwrap(), k)))
+                .replace(
+                    secret.as_deref().map(|k| (address.as_str().unwrap(), k)),
+                    write_file,
+                )
                 .await;
             lock = self.writer.lock().await;
+            let staged = lock.staged.take();
             lock.reserved.clear();
-            staged = lock.staged.take().map(|(_, file)| file);
-            result?;
+            let rollback = result?;
+            if let Some((_, _, file)) = staged {
+                match file.publish(&self.dir) {
+                    Ok(saved) => inverse = saved,
+                    Err(error) => {
+                        lock.reserved.insert(SECRET.into());
+                        lock.reserved.insert(ADDRESS.into());
+                        drop(lock);
+                        let restored = rollback.await;
+                        self.writer.lock().await.reserved.clear();
+                        restored?;
+                        return Err(error);
+                    }
+                }
+            }
             lock.cleanup = Cleanup::None;
             // Preserve independent writes completed while the prompt was open.
             next = self.snapshot().0;
             apply_changes(&mut next, &changes);
-        } else if let Some((pending, _)) = &lock.staged {
+        } else if let Some((pending, restore, _)) = &lock.staged {
             let mut combined = next.clone();
             apply_changes(&mut combined, pending);
-            merged = Some(self.stage(combined).await?);
+            let base = staged
+                .as_ref()
+                .map(|f| f.text.clone())
+                .or_else(|| lock.source.clone());
+            merged = Some(self.stage(base, pending, restore, combined).await?);
         }
         if let Some(file) = staged {
-            file.persist(self.dir.join("config.toml"))
-                .map_err(|e| e.error)?;
-            // The file was written from the settings, which hold no retired key.
-            self.retired.lock().unwrap().clear();
+            inverse = file.publish(&self.dir)?;
         }
-        if let (Some((_, file)), Some(merged)) = (&mut lock.staged, merged) {
+        if let (Some((_, _, file)), Some(merged)) = (&mut lock.staged, merged) {
             *file = merged;
         }
         let mut next = Snapshot(next, self.snapshot().1);
@@ -648,9 +682,13 @@ impl Manager {
             data["pending"] = json!(true);
             data["revisions"] = json!(revisions);
         }
+        let mut event = data.clone();
+        if !inverse.is_null() {
+            event["toml"] = inverse;
+        }
         let id = self
             .store
-            .apply_settings(next.runtime(), Some((by, data.clone())))
+            .apply_settings(next.runtime(), Some((by, event)))
             .await?;
         if detached {
             lock.cleanup = Cleanup::Scheduled;
@@ -668,9 +706,17 @@ impl Manager {
         Ok(data)
     }
 
-    async fn stage(&self, user: User) -> Result<tempfile::NamedTempFile> {
+    async fn stage(
+        &self,
+        base: Option<String>,
+        changes: &[Value],
+        restore: &Value,
+        user: User,
+    ) -> Result<edit::Staged> {
         let dir = self.dir.clone();
-        tokio::task::spawn_blocking(move || user.stage(&dir))
+        let changes = changes.to_vec();
+        let restore = restore.clone();
+        tokio::task::spawn_blocking(move || edit::Staged::new(&dir, base, changes, &restore, user))
             .await
             .map_err(|_| Error::Panic)?
     }
@@ -679,12 +725,13 @@ impl Manager {
         &self,
         id: Option<i64>,
         mut next: User,
-    ) -> Result<(i64, User, BTreeSet<String>)> {
+    ) -> Result<(i64, User, BTreeSet<String>, Value)> {
         let log = self.store.settings_batches().await?;
         let index = log
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))
             .ok_or_else(|| invalid("No such settings change"))?;
+        let restore = log[index].get("toml").cloned().unwrap_or(json!({}));
         let mut scopes = BTreeSet::new();
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
@@ -701,10 +748,11 @@ impl Manager {
                         && c["scope"] == scope
                 })
             }) {
-                return Err(Error::SettingsConflict(format!(
-                    "{key} was changed again by change {}",
-                    later["id"]
-                )));
+                let reason = format!("{key} was changed again by change {}", later["id"]);
+                if !restore[scope][key].is_null() {
+                    return Err(edit::undo_conflict(key, &restore[scope][key], &reason));
+                }
+                return Err(Error::SettingsConflict(reason));
             }
             put(
                 &mut next,
@@ -712,23 +760,26 @@ impl Manager {
                 key,
                 if key == SECRET {
                     Value::Null
+                } else if let Some(value) = restore[scope][key]["value"].as_str() {
+                    layers::saved_value(&self.dir, key, value)?
                 } else {
                     change["old"].clone()
                 },
             );
         }
-        Ok((log[index]["id"].as_i64().unwrap(), next, scopes))
+        Ok((log[index]["id"].as_i64().unwrap(), next, scopes, restore))
     }
 
     async fn undo(&self, by: String, mut id: Option<i64>) -> Result<Value> {
         loop {
             let lock = self.refresh(self.writer.lock().await).await?;
             let Snapshot(old, versions) = self.snapshot();
-            let (target, next, scopes) = self.undo_plan(id, old.clone()).await?;
+            let (target, next, scopes, restore) = self.undo_plan(id, old.clone()).await?;
             id = Some(target);
+            let undo = Some((target, restore));
             if scopes.is_empty() {
                 return self
-                    .commit(lock, Source::Caller(by), next, None, &[], id)
+                    .commit(lock, Source::Caller(by), next, None, &[], undo)
                     .await;
             }
             drop(lock);
@@ -738,7 +789,7 @@ impl Manager {
             if self.current.read().unwrap().1 != versions {
                 continue;
             }
-            return self.commit_scoped(lock, by, next, &projects, id).await;
+            return self.commit_scoped(lock, by, next, &projects, undo).await;
         }
     }
 
@@ -950,8 +1001,7 @@ impl Manager {
             let mut list = warnings.map(std::mem::take).unwrap_or_default();
             list.extend(retired.into_iter().map(|key| {
                 json!({"code":"user_settings","message":format!(
-                    "{key}: no longer a setting, so config.toml's value is ignored. \
-                     The next settings change removes it from the file."
+                    "{key}: no longer a setting, so config.toml's value is ignored."
                 )})
             }));
             result["warnings"] = json!(list);

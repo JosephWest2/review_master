@@ -2,6 +2,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Index,
   on,
   onCleanup,
   Show,
@@ -16,7 +17,10 @@ import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
 import {
   type Anchor,
+  answer,
   commentTarget,
+  describe,
+  moved,
   peekAnchor,
   post,
   reply,
@@ -51,6 +55,11 @@ export function feedback(
   active: () => boolean,
   refresh: () => Promise<void>,
   fail: (error: unknown) => void,
+  visit: (
+    at: Comparison,
+    anchor: NonNullable<Anchor>,
+    show: () => void,
+  ) => void,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [push, setPush] = createSignal(false);
@@ -115,11 +124,19 @@ export function feedback(
       fail("Drafts will only last until reload.");
     }
   }
+  let prior: Element | null;
   function close(focus = true) {
+    const restore = focus && menu() ? prior : null;
     setMenu(false);
-    setDrafts(saved);
-    setOpen(undefined);
-    if (focus) viewer()?.focus();
+    if (!restore?.closest(".blurb")) {
+      setDrafts(saved);
+      setOpen(undefined);
+    }
+    if (focus) {
+      if (restore instanceof HTMLElement && restore.isConnected)
+        restore.focus({ preventScroll: true });
+      else viewer()?.focus();
+    }
   }
   createEffect(() => {
     if (!menu()) return;
@@ -150,6 +167,15 @@ export function feedback(
       ...d,
       rect: row === undefined ? undefined : viewer()?.rect(row),
     });
+  }
+  function previousPane(d: Draft) {
+    const previous = snapshot().base_revision;
+    return (
+      !!previous &&
+      !d.destination.exploration_id &&
+      d.destination.revision === previous &&
+      d.anchor?.side === "head"
+    );
   }
   function create(anchor: Anchor, row?: number, push = false) {
     let dest = destination();
@@ -207,7 +233,11 @@ export function feedback(
   }
   function discussion(t: Thread, row?: number) {
     show(
-      { destination: destination(), anchor: t.anchor.data, thread: t.id },
+      {
+        destination: destination(),
+        anchor: (t.outdated ? t.original : t.anchor).data,
+        thread: t.id,
+      },
       row,
     );
   }
@@ -215,7 +245,49 @@ export function feedback(
     const list = threads();
     const t =
       list[(list.findIndex((t) => t.id === open()?.thread) + 1) % list.length];
-    if (t) discussion(t);
+    if (!t) return;
+    select(t);
+  }
+  function original(t: Thread): Comparison | undefined {
+    const { review_id, revision, exploration_id } = snapshot();
+    if (
+      review_id &&
+      t.revision &&
+      (revision !== t.revision ||
+        exploration_id ||
+        snapshot().base_revision !== undefined)
+    )
+      return { review_id, revision: t.revision };
+    const saved = t.original.data?.exploration_id;
+    if (!review_id && saved && saved !== exploration_id)
+      return { exploration_id: saved };
+  }
+  function openOriginal() {
+    const t = current();
+    const at = t?.original.data && original(t);
+    return t && at ? () => select(t, at) : undefined;
+  }
+  function select(t: Thread, at?: Comparison) {
+    const a = (at ? t.original : t.anchor).data;
+    if (!a || (!at && t.outdated)) return discussion(t);
+    close(false);
+    const here = snapshot();
+    // The submitted base may be hidden or replaced by a previous revision.
+    const submitted =
+      a.side === "base" &&
+      here.review_id &&
+      !here.exploration_id &&
+      here.base_revision !== undefined;
+    visit(at ?? (submitted ? destination() : here), a, () => {
+      const found = threads().find((row) => row.id === t.id);
+      if (found)
+        discussion(
+          found,
+          a.lines
+            ? viewer()?.rows.loaded(a.side ?? "head", a.lines[0])
+            : undefined,
+        );
+    });
   }
   async function update(action: Promise<unknown>) {
     try {
@@ -232,7 +304,7 @@ export function feedback(
     try {
       const result = d.thread
         ? await reply(d.thread, body)
-        : await post(d.destination, d.anchor, body, pushing);
+        : await post(d.destination, d.anchor, body, pushing, previousPane(d));
       if (saved[key(d)]?.body === body) {
         save(d, "", false);
         setDrafts(saved);
@@ -319,11 +391,7 @@ export function feedback(
         !matches(a)
       )
         continue;
-      const left =
-        !!base_revision &&
-        !d.destination.exploration_id &&
-        d.destination.revision === base_revision &&
-        a.side === "head";
+      const left = previousPane(d);
       if (
         !left &&
         (d.destination.exploration_id !== snapshot().exploration_id ||
@@ -355,8 +423,43 @@ export function feedback(
     if (mark) mark.open(t.row);
     else fail("No comment on this line.");
   }
+  const [selected, setSelected] = createSignal(0);
+  const [start, setStart] = createSignal(0);
+  // Seven visible rows and a small margin on either side.
+  const height = 62;
+  let list!: HTMLDivElement;
+  function toggleMenu() {
+    if (menu()) return close();
+    prior = document.activeElement;
+    setSelected(0);
+    setStart(0);
+    setMenu(true);
+    list.focus({ preventScroll: true });
+  }
+  function listKey(e: KeyboardEvent) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "Enter" && threads()[selected()]) {
+      e.preventDefault();
+      select(threads()[selected()]);
+      return;
+    }
+    const step =
+      e.key === "ArrowDown" || e.key === "j"
+        ? 1
+        : e.key === "ArrowUp" || e.key === "k"
+          ? -1
+          : 0;
+    if (!step || !threads().length) return;
+    e.preventDefault();
+    const i = Math.max(0, Math.min(threads().length - 1, selected() + step));
+    setSelected(i);
+    const top = i * height;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + height > list.scrollTop + list.clientHeight)
+      list.scrollTop = top + height - list.clientHeight;
+  }
   const commands = (): Command[] => [
-    { name: "Feedback", run: () => setMenu(true) },
+    { name: "Feedback", key: "t", run: toggleMenu },
     {
       name: "Keep draft and close",
       key: "Escape",
@@ -381,7 +484,7 @@ export function feedback(
     {
       name: "Push target to agent",
       key: "p",
-      enabled: active() && !!view()?.entry && !!viewer(),
+      enabled: active() && !!viewer(),
       run: () => comment(true),
     },
     { name: "Comment on file", enabled: active() && !!source(), run: file },
@@ -435,13 +538,90 @@ export function feedback(
         class="feedbackButton"
         classList={{ warning: hold() || threads().some(unread) }}
         aria-expanded={menu()}
-        onClick={() => setMenu(!menu())}
+        onClick={toggleMenu}
       >
         Feedback{hold() ? " · Holding" : ""}
         {count() ? ` · ${count()} held` : ""}
       </button>
       <Show when={menu()}>
         <div class="feedbackMenu">
+          <div class="feedbackHeading">
+            <b>Feedback · {threads().length}</b>
+            <small>↑ ↓ Choose · Enter Open · Esc Close</small>
+          </div>
+          <div
+            class="feedbackRows"
+            role="listbox"
+            aria-label="Feedback"
+            tabindex="0"
+            ref={list}
+            aria-activedescendant={threads()[selected()]?.id}
+            onKeyDown={listKey}
+            onScroll={() =>
+              setStart(Math.max(0, Math.floor(list.scrollTop / height) - 2))
+            }
+          >
+            <div style={{ height: `${threads().length * height}px` }}>
+              <Index each={threads().slice(start(), start() + 12)}>
+                {(t, i) => {
+                  const first = () => t().comments[0];
+                  const answered = createMemo(() => answer(t()) >= 0);
+                  const label = () =>
+                    describe((t().outdated ? t().original : t().anchor).data);
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      tabindex="-1"
+                      id={t().id}
+                      aria-selected={selected() === start() + i}
+                      classList={{
+                        current: selected() === start() + i,
+                        waitingPush: first().push && !answered(),
+                        answered: answered(),
+                      }}
+                      style={{
+                        height: `${height}px`,
+                        top: `${(start() + i) * height}px`,
+                      }}
+                      onClick={() => select(t())}
+                    >
+                      <b>
+                        {first().push
+                          ? "Push"
+                          : first().by === "agent"
+                            ? "Agent"
+                            : "Comment"}
+                      </b>
+                      <small class="cut" title={label()}>
+                        {t().outdated
+                          ? "Outdated · "
+                          : moved(t())
+                            ? "Moved · "
+                            : ""}
+                        {label()}
+                      </small>
+                      <strong>
+                        {first().draft
+                          ? "Held"
+                          : answered()
+                            ? "Answered"
+                            : first().push
+                              ? "Waiting"
+                              : "No answer"}
+                      </strong>
+                      <div class="cut">
+                        {first().body.trim() || t().original.quote}
+                      </div>
+                    </button>
+                  );
+                }}
+              </Index>
+            </div>
+            <Show when={!threads().length}>
+              <div class="hint">No comments</div>
+            </Show>
+          </div>
           <Show when={active()}>
             <button type="button" onClick={file} disabled={!source()}>
               Comment on file
@@ -463,18 +643,10 @@ export function feedback(
               </label>
             </Show>
           </Show>
-          <Show when={threads().length}>
-            <button type="button" onClick={next}>
-              Read threads · {threads().length}
-            </button>
-          </Show>
           <Show when={canPublish()}>
             <button type="button" class="btn primary" onClick={publish}>
               Publish held comments ({count()})
             </button>
-          </Show>
-          <Show when={!threads().length && !active() && !count()}>
-            No comments
           </Show>
         </div>
       </Show>
@@ -484,13 +656,18 @@ export function feedback(
     <Show when={open()} keyed>
       {(d) => (
         <Blurb
-          anchor={d.anchor}
+          anchor={
+            d.anchor && previousPane(d)
+              ? { ...d.anchor, side: "base" }
+              : d.anchor
+          }
           rect={d.rect}
           thread={current()}
+          original={openOriginal()}
           pending={pending()}
           active={active()}
           hold={hold()}
-          canPush={!!d.destination.review_id && !!d.anchor?.lines && !d.thread}
+          canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
           togglePush={(value, body) => {
             setPush(value);

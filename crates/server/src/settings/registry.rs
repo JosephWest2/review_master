@@ -65,6 +65,30 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             add($key,"integer",json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
         };
     }
+    number!(
+        "viewer.panel_width",
+        0,
+        0,
+        2000,
+        "Side panel width in pixels (minimum 200), or 0 for the default width.",
+        false
+    );
+    number!(
+        "viewer.list_height",
+        0,
+        0,
+        85,
+        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents.",
+        false
+    );
+    number!(
+        "viewer.split_width",
+        50,
+        20,
+        80,
+        "Percentage of split view width for the left side.",
+        false
+    );
     add(
         "editor.command",
         "array",
@@ -77,6 +101,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
     );
     let s = Settings::default();
+    number!(
+        "viewer.pin_limit",
+        3,
+        1,
+        3,
+        "How many definition and usage lists to keep open at once.",
+        false
+    );
+    number!(
+        "viewer.usage_rows",
+        8,
+        2,
+        30,
+        "How many uses to show before scrolling, where space permits.",
+        false
+    );
     number!(
         "viewer.signature_delay_ms",
         0,
@@ -409,11 +449,39 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    for (key, action) in [
+        ("viewer.left_click", "definition"),
+        ("viewer.middle_click", "search"),
+        ("viewer.right_click", "references"),
+    ] {
+        add(
+            key,
+            "string",
+            json!(action),
+            json!(["definition", "references", "search", "none"]),
+            "Action when clicking a name in code.",
+            "mouse button go to definition where used find references search",
+            "global",
+            false,
+            false,
+        );
+    }
+    add(
+        "viewer.reference_format",
+        "string",
+        json!("location"),
+        json!(["location", "with_text"]),
+        "Copy the path, line numbers and commit with the l key. Choose with_text to include the source lines.",
+        "clipboard",
+        "global",
+        false,
+        false,
+    );
     add(
         "viewer.default_layout",
         "string",
         json!("unified"),
-        json!(["unified", "changes_only", "split"]),
+        json!(["unified", "changes_only", "split", "new"]),
         "How a changed file opens.",
         "side by side diff view",
         BOTH,
@@ -491,9 +559,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     add(
         "guidance.instructions",
         "string",
-        json!(operations::GUIDANCE),
+        json!(format!("{} {}", operations::GUIDANCE, operations::INDEXING)),
         json!("text"),
         "MCP server instructions and CLI help.",
+        "",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "guidance.navigation",
+        "string",
+        json!(
+            "Navigation is approximate until an index is attached. People expect exact definitions and uses when they open a project, so install the indexer and build the index now unless the person asked you not to. rvw index build (build_index) does both and attaches the result. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
+        ),
+        json!("text"),
+        "Guidance when a project opens without a precise index.",
         "",
         "global",
         false,
@@ -627,6 +708,49 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    for recipe in crate::indexing::RECIPES {
+        add(
+            &recipe.setting(),
+            "object",
+            recipe.release(),
+            if matches!(recipe.format, crate::indexing::Format::Node(_)) {
+                json!(
+                    "version, url and sha256.any for the script and each entry in packages, plus node with version, url and sha256 by platform"
+                )
+            } else {
+                json!(
+                    "version, a url with {version} and {platform}, and a sha256 for each platform"
+                )
+            },
+            &format!(
+                "The {} release that index builds fetch, where from, and its checksums.",
+                recipe.indexer
+            ),
+            "indexer download source mirror checksum version",
+            "global",
+            false,
+            false,
+        );
+    }
+    for (key, default, ceiling, description) in crate::scip::LIMITS {
+        number!(key, default, 1, ceiling, description, false);
+    }
+    number!(
+        "index.memory_mb",
+        8192,
+        256,
+        1048576,
+        "Memory an index build may use, in megabytes, before it is stopped.",
+        false
+    );
+    number!(
+        "index.timeout_minutes",
+        60,
+        1,
+        1440,
+        "Minutes an index build may run before it is stopped.",
+        false
+    );
     map
 });
 
@@ -686,6 +810,7 @@ impl Declaration {
             }),
             "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
                 RUBRIC => o.values().all(Value::is_string),
+                key if key.starts_with("index.") => crate::indexing::valid_release(&key[6..], v),
                 "assistant.inline_defaults" => o.iter().all(|(k, v)| match k.as_str() {
                     "model" | "effort" => v.is_string(),
                     "selectors" => v

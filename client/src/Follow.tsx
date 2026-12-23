@@ -1,10 +1,16 @@
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
-import type { Location, LocationList, Locations } from "./locations";
+import {
+  type Lists,
+  type Location,
+  type LocationList,
+  sameSnapshot,
+} from "./locations";
 import type { Place } from "./navigation";
 import { openReference, reference } from "./reference";
 import {
+  attachedDefinition,
   type Badge,
   badges,
   type Destination,
@@ -12,7 +18,7 @@ import {
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
-import { units, type Viewer } from "./viewer/target";
+import { type Source, units, type Viewer } from "./viewer/target";
 import "./follow.css";
 
 // Parser references carry a position. Reuse text already in this viewer
@@ -62,8 +68,10 @@ function location(
 }
 
 interface Peek {
+  snapshot: Comparison;
   location: Location;
   attachment: string | null;
+  confirm?: LocationList["confirm"];
   origin: () => Place | undefined;
   side: Side;
   // A base cell of an unchanged line carries its head line for Find.
@@ -74,7 +82,7 @@ type Action = "definition" | "peek" | "references";
 export function followCode(
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
-  lists: Locations,
+  lists: Lists,
   originFor: (column: number) => () => Place | undefined,
   visit: (at: Comparison, location: Location, from?: Place) => void,
   fail: (error: unknown) => void,
@@ -82,12 +90,22 @@ export function followCode(
   const [peek, setPeek] = createSignal<Peek>();
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
-  let opening: LocationList | undefined;
+
   const [delay, setDelay] = createSignal<number>();
   createEffect(() => viewer()?.signatureDelay(delay()));
   let generation = 0;
   let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
+  const keys = ["viewer.pin_limit", "viewer.usage_rows"];
+  async function limits() {
+    const { settings } = await request<{
+      settings: { key: string; value: number }[];
+    }>("find_settings", { keys });
+    for (const { key, value } of settings) {
+      if (key === keys[0]) lists.setLimit(value);
+      if (key === keys[1]) lists.setRows(value);
+    }
+  }
   async function settings() {
     const current = ++generation;
     setDelay(undefined);
@@ -104,21 +122,13 @@ export function followCode(
     }
   }
   function moved() {
-    // Crossing the source on the way to an open card is not cancellation.
-    if (opening) return;
     task?.abort();
     task = undefined;
     setMessage("");
   }
-  function cancelLookup() {
-    opening = undefined;
+  function close() {
     moved();
     setPeek();
-  }
-  function close() {
-    const pending = opening;
-    cancelLookup();
-    if (pending && lists.list() === pending) lists.show();
   }
   createEffect(
     on(viewer, (v) => {
@@ -126,13 +136,15 @@ export function followCode(
       if (!v) return;
       const links = v.rows.links;
       links.attachmentChanged = (side, id) => {
-        const list = lists.list();
-        if (
-          list?.source?.side === side &&
-          list.attachment !== undefined &&
-          list.attachment !== id
-        )
-          lists.show();
+        for (const pin of lists.pins()) {
+          const list = pin.list();
+          if (
+            list?.source?.side === side &&
+            list.attachment !== undefined &&
+            list.attachment !== id
+          )
+            lists.close(pin);
+        }
         const current = peek();
         if (current?.side === side && current.attachment !== id) setPeek();
       };
@@ -142,61 +154,180 @@ export function followCode(
     }),
   );
   createEffect(() => {
-    const list = lists.list();
-    viewer()?.holdPreview(!!list?.origin);
-    // An explicit click on a provisional choice wins over a later answer.
-    // Keep the list the reader chose from in its original order.
-    if (opening && (list !== opening || lists.index() >= 0)) cancelLookup();
+    viewer()?.holdPreview(
+      lists
+        .pins()
+        .flatMap((p) => p.list()?.source ?? [])
+        .filter((s) => !s.excerpt),
+    );
   });
   onCleanup(close);
 
-  async function follow(action: Action = "definition") {
+  // Peek replaces whatever Peek shows. A stale index never fills it.
+  async function showPeek(
+    at: Comparison,
+    found: Location,
+    side: Side,
+    origin: () => Place | undefined,
+    attachment: string | null,
+    signal: AbortSignal,
+    confirm?: LocationList["confirm"],
+  ) {
+    const page = await request<Page>(
+      "file_rows",
+      { ...at, ...found.target, layout: "unified", limit: 18 },
+      signal,
+    );
+    const links = viewer()?.rows.links;
+    if (signal.aborted || (links && links.attachment(side) !== attachment))
+      return;
+    const cells = page.rows.flatMap((row) => {
+      const cell = row[side];
+      if (!cell) return [];
+      const same = side === "base" && row.head && !row.changed;
+      return [{ ...cell, head: same ? row.head?.line : undefined }];
+    });
+    setPeek({
+      snapshot: at,
+      location: found,
+      origin,
+      side,
+      cells,
+      attachment,
+      confirm,
+    });
+  }
+
+  // The mounted excerpt can change without changing the origin of a list.
+  function anchor(list?: LocationList) {
+    const source = list?.source;
+    if (!list || !source) return;
+    if (!source.excerpt) return sameSnapshot(list.snapshot, snapshot());
+    const shown = peek();
+    if (
+      shown &&
+      shown.location.target.path === source.path &&
+      shown.side === source.side &&
+      sameSnapshot(list.snapshot, shown.snapshot)
+    )
+      return shown;
+  }
+
+  // A row under the pointer, or focused, is the place g and v act on.
+  function chosenRow() {
+    const row =
+      document.querySelector<HTMLElement>(
+        ".navigationResults [data-index]:hover",
+      ) ??
+      document.activeElement?.closest<HTMLElement>(
+        ".navigationResults [data-index]",
+      );
+    const pin = lists.command();
+    if (!row || !pin?.panel?.contains(row)) return;
+    const list = pin.list();
+    const index = Number(row.dataset.index);
+    const found = list?.locations[index];
+    if (found && found.status !== "unverified")
+      return { pin, list, index, found };
+  }
+
+  async function follow(
+    action: Action = "definition",
+    excerpt?: Source,
+    prior?: Omit<LocationList, "locations">,
+  ): Promise<boolean | undefined> {
+    if (!excerpt && document.querySelector(".peek .excerpt:hover")) return;
+    const chosen =
+      !excerpt && action !== "references" ? chosenRow() : undefined;
+    if (chosen) {
+      const { list, index, found } = chosen;
+      if (action === "definition") return chosen.pin.select(index);
+      if (list.confirm && !(await list.confirm())) return;
+      moved();
+      const controller = new AbortController();
+      task = controller;
+      const side = found.target.base_lines ? "base" : "head";
+      const attachment = list.attachment ?? null;
+      const origin = list.origin ?? (() => undefined);
+      try {
+        await showPeek(
+          list.snapshot,
+          found,
+          side,
+          origin,
+          attachment,
+          controller.signal,
+          list.confirm,
+        );
+      } catch (e) {
+        if (!controller.signal.aborted) fail(e);
+      } finally {
+        if (task === controller) task = undefined;
+      }
+      return;
+    }
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
-    const list = lists.list();
-    if (
-      list?.source &&
-      lists.index() < 0 &&
-      document.querySelector(".navigationResults:hover")
-    ) {
+    const list = excerpt ? undefined : lists.command()?.list();
+    if (list?.source?.excerpt) excerpt = list.source;
+    else if (list?.source) {
       const { side, line, columns } = list.source;
-      if (!list.origin?.() || !v?.restoreName(side, line, columns[0])) return;
+      if (!anchor(list)) return;
+      if (!v?.nameRect(list.source) || !v.restoreName(side, line, columns[0]))
+        return;
     }
-    const point = v?.target();
-    if (!v || !point) return close();
-    const at = snapshot();
-    const { cell, path, side } = point;
-    const { link, column, complete } = v.rows.links.name(point);
-    const preview = v.takePreview(column);
+    // A Peek can be in another file, even on the other side of the comparison.
+    // Only the main viewer's target can use its cached links and preview.
+    const saved = prior ?? (list?.source?.excerpt ? list : undefined);
+    const shown = peek();
+    const point = excerpt ? undefined : v?.target();
+    const target = excerpt ?? point;
+    if (!v || !target) return;
+    const { path, side } = target;
+    const cell =
+      point?.cell ??
+      saved?.source ??
+      (shown?.location.target.path === path && shown.side === side
+        ? shown.cells.find((c) => c.line === excerpt?.line)
+        : undefined);
+    if (!cell) return;
+    const from = excerpt && (saved ?? shown);
+    const at = from?.snapshot ?? snapshot();
+    const { link, column, complete } = point
+      ? v.rows.links.name(point)
+      : { link: undefined, column: excerpt?.columns[0] ?? 1, complete: false };
+    const preview = point && v.takePreview(column);
     if (complete && !link) {
       close();
       setMessage("Point at a name or use the arrow keys to select one.");
       return;
     }
     const uses = action === "references";
-    // Switching between lists cancels the request but keeps its card.
-    if (uses || link?.answer.kind === "matches") cancelLookup();
+    if (excerpt) moved();
     else close();
-    const origin = originFor(column);
-    function describe(columns?: Interval) {
-      const name = columns
-        ? cell.text.slice(
-            units(cell.text, columns[0]),
-            units(cell.text, columns[1] + 1),
-          )
-        : "";
+    let opening: LocationList | undefined;
+    const origin = from?.origin ?? originFor(column);
+    const describe = (columns?: Interval) => {
+      const name =
+        columns && "text" in cell
+          ? cell.text.slice(
+              units(cell.text, columns[0]),
+              units(cell.text, columns[1] + 1),
+            )
+          : (saved?.usage ?? saved?.definition ?? "");
       return {
         snapshot: at,
         origin,
         usage: uses ? name : undefined,
         definition: uses ? undefined : name,
-        source: columns && { path, side, line: cell.line, columns },
+        source:
+          excerpt ?? (columns && { path, side, line: cell.line, columns }),
         title: [uses ? "Where used" : "Definitions", name, side]
           .filter(Boolean)
           .join(" · "),
       };
-    }
+    };
     const controller = new AbortController();
     task = controller;
     const { signal } = controller;
@@ -220,8 +351,11 @@ export function followCode(
           signal,
         );
         const after = links.attachment(side);
-        if (signal.aborted || before === after || result.attachment === after)
+        if (signal.aborted || result.attachment === after) return result;
+        if (before === after) {
+          if (links.attached(side)) links.invalidate();
           return result;
+        }
       }
     };
     try {
@@ -232,12 +366,15 @@ export function followCode(
         !uses && link?.provisional && link.answer.kind === "matches"
           ? link.answer
           : undefined;
-      if (uses || partial) {
+      if ((uses && !prior) || partial) {
         const start = describe(
-          link?.columns ?? v.rows.links.occurrence(point)?.columns,
+          excerpt?.columns ??
+            link?.columns ??
+            (point && v.rows.links.occurrence(point)?.columns),
         );
         opening = {
           ...start,
+          pending: controller,
           badge: partial && badges[partial.badge],
           locations:
             partial?.targets.map((target) =>
@@ -245,87 +382,92 @@ export function followCode(
             ) ?? [],
           status: uses ? "Finding uses…" : "Partial results",
         };
+        task = undefined;
         lists.show(opening, preview);
       }
-      if (!uses) {
+      if (!uses && point) {
         const current = await links.definition(side, cell.line, column, signal);
         if (signal.aborted) return;
         if (!current) {
           setMessage("Point at a name or use the arrow keys to select one.");
           return;
         }
-        // The streamed list holds only what the card shows. Pin all of it.
+        // Hover is local. A precise jump needs the server's current inputs.
         result =
-          current.answer.kind === "matches" && current.answer.preview
+          attachedDefinition(current.answer) ||
+          current.answer.kind === "external" ||
+          (current.answer.kind === "matches" && current.answer.preview)
             ? await lookup()
             : current;
+      } else result = await lookup();
+      let retry = 125;
+      while (result.pending && !signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, retry));
         if (signal.aborted) return;
-      } else {
+        retry = Math.min(1500, retry * 2);
         result = await lookup();
-        let retry = 125;
-        while (result.pending && !signal.aborted) {
-          await new Promise((resolve) => setTimeout(resolve, retry));
-          if (signal.aborted) return;
-          retry = Math.min(1500, retry * 2);
-          result = await lookup();
-        }
       }
       if (signal.aborted) return;
+      if (prior && prior.attachment === result.attachment) return true;
       setMessage("");
-      const description = describe(result.columns ?? link?.columns);
+      const description = describe(
+        result.columns ?? link?.columns ?? excerpt?.columns,
+      );
       const name = description.usage ?? description.definition ?? "";
       const answer = result.answer;
+      // Recheck a pinned choice at its original name. On a mismatch, show
+      // the new answer instead of visiting a destination from the old list.
+      const { attachment } = result;
+      const confirm =
+        attachment && "badge" in answer && answer.badge.startsWith("scip")
+          ? () =>
+              follow(uses ? "references" : "definition", description.source, {
+                ...description,
+                attachment,
+              })
+          : undefined;
       if (uses && answer.kind !== "matches") {
-        opening = undefined;
-        lists.update({
-          ...description,
-          attachment: result.attachment,
-          locations: [],
-          status: result.incomplete
-            ? "Index incomplete · No uses found"
-            : "No uses found",
-        });
+        if (opening)
+          lists.replace(opening, {
+            ...description,
+            attachment: result.attachment,
+            locations: [],
+            status: result.incomplete
+              ? "Index incomplete · No uses found"
+              : "No uses found",
+          });
+        else setMessage("No uses found");
         return;
       }
-      if (answer.kind !== "matches" && lists.list()?.origin) {
-        opening = undefined;
-        lists.show();
+      if (answer.kind !== "matches" && opening) {
+        const pin = lists.find(opening);
+        if (pin) {
+          pin.update({ ...opening, pending: undefined });
+          lists.close(pin);
+        }
       }
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
         if (action !== "peek") {
+          if (excerpt) setPeek();
           visit(at, found, origin());
           return;
         }
-        const page = await request<Page>(
-          "file_rows",
-          { ...at, ...found.target, layout: "unified", limit: 18 },
-          signal,
-        );
-        if (signal.aborted || links.attachment(side) !== result.attachment)
-          return;
-        const cells = page.rows.flatMap((row) => {
-          const cell = row[side];
-          if (!cell) return [];
-          const same = side === "base" && row.head && !row.changed;
-          return [{ ...cell, head: same ? row.head?.line : undefined }];
-        });
-        setPeek({
-          location: found,
-          origin,
-          side,
-          cells,
-          attachment: result.attachment,
-        });
+        await showPeek(at, found, side, origin, attachment, signal, confirm);
       } else if (answer.kind === "matches") {
         const { badge } = answer;
+        // The excerpt or a recalled list can be from a different revision.
+        const cachedRows = () =>
+          sameSnapshot(snapshot(), at) ? viewer()?.rows : undefined;
+        const cached = cachedRows();
         const rows = answer.targets.map((t) =>
-          location(t, side, badge, name, v.rows),
+          location(t, side, badge, name, cached),
         );
         const limited = result.incomplete ? "Index incomplete" : "";
         let list: LocationList = {
           ...description,
-          attachment: result.attachment,
+          attachment,
+          confirm,
           badge:
             badge === "scip_uses" || badge === "scip"
               ? undefined
@@ -343,9 +485,9 @@ export function followCode(
         // it does not cover. Those rows carry the parser's badge.
         let pageBadge = badge;
         async function more() {
-          if (lists.list() !== list || !list.more) return;
+          if (!lists.find(list) || !list.more) return;
           const loading = { ...list, more: undefined, status: "Loading…" };
-          lists.update(loading);
+          lists.replace(list, loading);
           try {
             const result = await request<Lookup>("navigation", {
               ...input,
@@ -368,11 +510,7 @@ export function followCode(
             } else {
               const next = result.answer;
               pageBadge = next.badge;
-              // An earlier list can be reopened in another revision.
-              const cached =
-                JSON.stringify(snapshot()) === JSON.stringify(at)
-                  ? viewer()?.rows
-                  : undefined;
+              const cached = cachedRows();
               list = {
                 ...list,
                 status: limited,
@@ -396,10 +534,8 @@ export function followCode(
           lists.replace(loading, list);
         }
         if (uses && answer.truncated) list.more = more;
-        task = undefined;
         if (opening) {
-          opening = undefined;
-          lists.update(list);
+          lists.replace(opening, list);
         } else lists.show(list, preview);
       } else if (answer.kind === "external") {
         setMessage(
@@ -435,34 +571,37 @@ export function followCode(
     } catch (e) {
       if (!signal.aborted) {
         setMessage("");
+        const pin = opening && lists.find(opening);
+        if (pin) lists.close(pin);
         fail(e);
       }
     } finally {
       if (task === controller) {
         task = undefined;
-        if (opening) close();
       }
     }
   }
 
-  const commands = (): Command[] => [
+  const commands = (
+    pointed: () => { source: Source } | undefined,
+  ): Command[] => [
     {
       name: "Go to definition",
       key: "g",
       enabled: !!viewer(),
-      run: () => follow(),
+      run: () => follow("definition", pointed()?.source),
     },
     {
       name: "Peek definition",
       key: "v",
       enabled: !!viewer(),
-      run: () => follow("peek"),
+      run: () => follow("peek", pointed()?.source),
     },
     {
       name: "Where used",
       key: "w",
       enabled: !!viewer(),
-      run: () => follow("references"),
+      run: () => follow("references", pointed()?.source),
     },
     {
       name: "Close definition",
@@ -479,7 +618,7 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ location, origin, side, cells }) => (
+        {({ snapshot: at, location, origin, side, cells, confirm }) => (
           <section
             class="peek"
             aria-label="Peek definition"
@@ -498,9 +637,10 @@ export function followCode(
               <button
                 type="button"
                 class="link"
-                onClick={() => {
+                onClick={async () => {
+                  if (confirm && !(await confirm())) return;
                   close();
-                  visit(snapshot(), location, origin());
+                  visit(at, location, origin());
                 }}
               >
                 Open definition
@@ -534,11 +674,14 @@ export function followCode(
   );
   return {
     commands,
+    anchor,
     Panel,
     follow,
     moved,
     close,
     settings,
     setting,
+    keys,
+    limits,
   };
 }

@@ -227,9 +227,40 @@
   border-radius: 0.45rem;
   box-shadow: 0 5px 17px #0006;
 }
-.locations.anchored {
+.locations.popover {
+  position: fixed;
   right: auto;
   bottom: auto;
+  z-index: 4;
+}
+/* Keep scrolling code and a following list on separate paint layers. */
+.popover.usagePanel {
+  contain: layout;
+  will-change: transform;
+}
+:where(.popover.usagePanel) > .usageDeclaration,
+.popover .usageResults > div {
+  will-change: transform;
+}
+.popover .results {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+/* In a short pane the declaration gives way to two rows of uses. */
+.usageDeclaration {
+  flex: none;
+  max-height: max(0px, var(--room, 100vh) - 9rem);
+  overflow: hidden;
+  padding: 0.55rem 0.85rem;
+  background: var(--raised);
+  border-bottom: 1px solid var(--line);
+  border-radius: 0.45rem 0.45rem 0 0;
+}
+.short .usageDeclaration {
+  display: none;
+}
+.usageDeclaration + .locationHeader {
+  border-radius: 0;
 }
 .locations.definitionPanel {
   width: min(29rem, 94%);
@@ -238,7 +269,7 @@
   gap: 0.45rem;
   padding: 0.55rem 0.85rem;
 }
-.definitionPanel:not(.anchored) {
+.definitionPanel:not(.popover) {
   row-gap: 0.3rem;
   padding-block: 0.45rem;
 }
@@ -271,21 +302,36 @@
 .usagePanel .locationHeader::after {
   display: none;
 }
+.usagePanel .locationHeader .provenance {
+  min-height: 1.85rem;
+  display: inline-flex;
+  align-items: center;
+}
 .usagePanel .locationHeader select {
   flex: 1 1 4rem;
-}
-.usagePanel.shortList .locationHeader {
-  row-gap: 0;
-  padding-block: 0.15rem;
-}
-.usagePanel.shortList .locationHeader :is(select, button) {
-  padding-block: 0;
 }
 .usagePanel .locationHeader .spacer {
   display: none;
 }
 .usagePanel .locationHeader:has(.provenance, small, select, .link)::after {
   display: block;
+}
+.locations.navigationResults button[aria-label="Close locations"] {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  justify-content: center;
+  background: var(--highlight);
+  color: var(--strong);
+  font-size: 18px;
+  z-index: 1;
+}
+.navigationResults:is(.popover, .locations)
+  :is(.candidateHeading, .usageDeclaration, .locationHeader:first-child),
+.usagePanel.short .locationHeader {
+  padding-right: 32px;
 }
 .usagePanel .usageResults {
   border-radius: 0 0 0.45rem 0.45rem;

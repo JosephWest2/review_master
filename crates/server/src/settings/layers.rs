@@ -1,7 +1,7 @@
 use super::*;
 use rvw_core::{Mode, OptionSets};
 use rvw_git::{Policy, Reader};
-use std::{fs, io::Read, path::Path};
+use std::{fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub type Values = BTreeMap<String, Value>;
 #[derive(Default, Clone, PartialEq)]
@@ -9,9 +9,14 @@ pub struct User(pub BTreeMap<String, Values>);
 
 fn read(path: &Path) -> Result<String> {
     let mut content = String::new();
-    fs::File::open(path)?
-        .take((2 << 20) + 1)
-        .read_to_string(&mut content)?;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Expected a regular settings file"));
+    }
+    file.take((2 << 20) + 1).read_to_string(&mut content)?;
     if content.len() > 2 << 20 {
         return Err(invalid("Settings file exceeds 2 MiB"));
     }
@@ -67,7 +72,12 @@ fn flatten(
             if values.insert(key, v).is_some() {
                 return Err(invalid("Duplicate setting"));
             }
-        } else if v.is_object() && !v.as_object().unwrap().is_empty() {
+        } else if v.is_object()
+            && (!v.as_object().unwrap().is_empty()
+                || REGISTRY
+                    .keys()
+                    .any(|name| name.starts_with(&format!("{key}."))))
+        {
             flatten(
                 &key,
                 serde_json::from_value(v)?,
@@ -83,18 +93,32 @@ fn flatten(
     Ok(())
 }
 
+pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
+    let mut values = Values::new();
+    flatten(
+        "",
+        table(&format!("{key} = {value}"))?,
+        &mut values,
+        dir,
+        false,
+        &mut BTreeSet::new(),
+    )?;
+    values
+        .remove(key)
+        .ok_or_else(|| invalid("Cannot restore setting"))
+}
+
 impl User {
     pub fn read(dir: &Path) -> Result<Self> {
         Self::read_noting_retired(dir).map(|(user, _)| user)
     }
     /// Also names the retired settings the file still holds.
     pub fn read_noting_retired(dir: &Path) -> Result<(Self, BTreeSet<String>)> {
-        let path = dir.join("config.toml");
+        Self::parse(dir, &source(dir)?.unwrap_or_default())
+    }
+    pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
         let mut retired = BTreeSet::new();
-        if !path.try_exists()? {
-            return Ok((Self::default(), retired));
-        }
-        let mut raw = table(&read(&path)?)?;
+        let mut raw = table(text)?;
         let mut user = Self::default();
         if let Some(repos) = raw.remove("repo") {
             let repos: BTreeMap<String, Values> =
@@ -134,51 +158,27 @@ impl User {
         }
         Ok(())
     }
-    pub fn stage(&self, dir: &Path) -> Result<tempfile::NamedTempFile> {
-        use std::io::Write;
-        fs::create_dir_all(dir)?;
-        let mut root = json!({});
-        for (scope, values) in &self.0 {
-            for (key, value) in values {
-                if key == SECRET {
-                    continue;
-                }
-                let mut dest = if scope.is_empty() {
-                    &mut root
-                } else {
-                    &mut root["repo"][scope]
-                };
-                for k in key.split('.') {
-                    dest = &mut dest[k]
-                }
-                *dest = if key.starts_with("guidance.")
-                    && value
-                        .as_str()
-                        .is_some_and(|s| s.len() > 512 || s.contains('\n'))
-                {
-                    let text = value.as_str().unwrap();
-                    let name = format!(
-                        "{key}-{}.md",
-                        blake3::hash(format!("{scope}\0{text}").as_bytes())
-                    );
-                    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-                    tmp.write_all(text.as_bytes())?;
-                    tmp.persist(dir.join(&name)).map_err(|e| e.error)?;
-                    json!({"markdown":name})
-                } else {
-                    value.clone()
-                };
-            }
-        }
-        let text = toml::to_string_pretty(&root)
-            .map_err(|_| invalid("Cannot store these settings in TOML"))?;
-        if text.len() > 2 << 20 {
-            return Err(invalid("Settings file exceeds 2 MiB"));
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(text.as_bytes())?;
-        tmp.as_file().sync_all()?;
-        Ok(tmp)
+}
+
+pub(super) fn target(dir: &Path) -> Result<PathBuf> {
+    let path = dir.join("config.toml");
+    if !path.is_symlink() {
+        return Ok(path);
+    }
+    path.canonicalize()
+        .ok()
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            Error::SettingsConflict(
+                "Fix the config.toml link so it points to an existing regular file.".into(),
+            )
+        })
+}
+
+pub(super) fn source(dir: &Path) -> Result<Option<String>> {
+    match read(&target(dir)?) {
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
     }
 }
 

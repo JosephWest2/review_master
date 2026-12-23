@@ -1,5 +1,6 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   Index,
   onCleanup,
@@ -8,7 +9,7 @@ import {
 } from "solid-js";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
-import { type Anchor, describe, type Thread } from "./model";
+import { type Anchor, answer, describe, moved, type Thread } from "./model";
 
 export function Blurb(props: {
   anchor: Anchor;
@@ -26,9 +27,11 @@ export function Blurb(props: {
   send: (body: string) => void;
   state: (resolved: boolean) => void;
   next?: () => void;
+  original?: () => void;
 }) {
   let box!: HTMLElement, input!: HTMLTextAreaElement, log!: HTMLDivElement;
   const [body, setBody] = createSignal(props.draft);
+  const answered = createMemo(() => (props.thread ? answer(props.thread) : -1));
   const initial = props.thread?.comments.length ?? 0;
   const published = () => props.thread?.comments.some((c) => !c.draft);
   const held = () => props.hold || (!!props.thread && !published());
@@ -60,7 +63,7 @@ export function Blurb(props: {
       if (
         e.target instanceof Element &&
         !box.contains(e.target) &&
-        !e.target.closest("dialog")
+        !e.target.closest("dialog,.feedbackMenu,.feedbackButton")
       )
         props.close();
     };
@@ -133,6 +136,12 @@ export function Blurb(props: {
               <Show when={t().outdated}>
                 Outdated{t().revision ? ` · r${t().revision}` : ""}
               </Show>
+              <Show when={moved(t())}>Moved</Show>
+              <Show when={props.original}>
+                <button type="button" onClick={props.original}>
+                  Open original
+                </button>
+              </Show>
               <div class="spacer" />
               <Show when={published() && props.active}>
                 <Show when={t().state !== "resolved"}>
@@ -157,6 +166,7 @@ export function Blurb(props: {
                     <b>
                       {comment().by === "agent" ? comment().session : "You"}
                       {comment().push ? " · Push" : ""}
+                      {i === answered() ? " · Answer" : ""}
                       {comment().draft ? " · Held" : ""}
                     </b>
                     <Show

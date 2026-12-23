@@ -149,8 +149,16 @@ struct Documentation {
     lines: Option<Box<str>>,
 }
 
+#[derive(Clone, Copy)]
+enum JavaAccess {
+    Private,
+    Package,
+    PublicOrProtected,
+}
+
 #[derive(Clone)]
 struct Definition {
+    java_access: JavaAccess,
     pos: u32,
     kind: Kind,
     scope: std::ops::Range<u32>,
@@ -162,6 +170,8 @@ struct Definition {
     exception_alias: bool,
     // Only Python has the closure rule in hidden_at.
     closure: bool,
+    // A Python module suite can skip this declaration.
+    conditional: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
@@ -286,6 +296,11 @@ pub struct Symbols {
     js_exports_cut: bool,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
+    // Python `from M import *`, which binds the names M exports.
+    python_stars: Vec<Import>,
+    python_all: Option<Box<python::All>>,
+    // Names a module-level `del` statement removes.
+    python_deleted: Vec<Box<str>>,
     // Python parameter defaults of a function with type parameters, and the
     // function's start: they are evaluated outside its type parameters.
     python_defaults: Vec<(std::ops::Range<u32>, u32)>,
@@ -308,9 +323,11 @@ pub struct Symbols {
     // Java classes, including anonymous ones, with the supertypes they name
     // (`Outer.Inner` without type arguments): an inherited member can hide
     // a static import there.
-    java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
+    // And where each one's body starts.
+    java_derived: Vec<(std::ops::Range<u32>, u32, Vec<Name>)>,
     // Where a Java `case` label is a name, which can be an enum constant.
     java_cases: Vec<u32>,
+    java_excluded: Vec<std::ops::Range<u32>>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -392,7 +409,17 @@ impl Symbols {
             + self
                 .imports
                 .iter()
+                .chain(&self.python_stars)
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self
+                .python_all
+                .as_ref()
+                .map_or(0, |all| all.estimated_bytes())
+            + self
+                .python_deleted
+                .iter()
+                .map(|d| 16 + d.len())
                 .sum::<usize>()
             + self
                 .js_exports
@@ -432,9 +459,10 @@ impl Symbols {
             + self
                 .java_derived
                 .iter()
-                .map(|(_, s)| 32 + s.capacity() * 16)
+                .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
+            + self.java_excluded.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -533,9 +561,12 @@ struct RankKey<'a> {
     scope: Option<u32>,
 }
 
+type JavaMembers<'a> = HashMap<(&'a str, u32, &'a str), Option<Vec<(&'a File, &'a Definition)>>>;
+
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
 pub struct Candidates<'a> {
+    java_members: JavaMembers<'a>,
     ids: HashMap<RankKey<'a>, usize>,
     answers: Vec<Answer<'a>>,
 }
@@ -549,6 +580,7 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
+    Batch(&'b mut JavaMembers<'a>),
 }
 
 #[derive(Debug, Serialize)]
@@ -665,6 +697,8 @@ pub struct Index {
     rust_module_paths: bool,
     rust_unseen_root: bool,
     rust_packages: HashSet<String>,
+    // What Python modules bind through imports, filled in by lookups.
+    python_exports: std::sync::Mutex<resolve::PythonExports>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
     // The files by name, for an include path no directory above resolves.
@@ -832,6 +866,10 @@ impl Index {
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        *self
+            .python_exports
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.js_exports.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
@@ -1014,6 +1052,13 @@ impl Index {
         self.links_from(path, 0)
     }
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        self.identifiers(path, offset).map(Identifier::basic)
+        let mut members = JavaMembers::default();
+        self.identifiers(path, offset).map(move |id| {
+            if id.file.symbols.grammar == Grammar::Java {
+                id.link(Expansion::Batch(&mut members))
+            } else {
+                id.basic()
+            }
+        })
     }
 }

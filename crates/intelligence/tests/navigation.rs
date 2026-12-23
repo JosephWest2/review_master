@@ -360,6 +360,35 @@ fn cpp_module_directives_are_outside_ordinary_lookup() {
 }
 
 #[test]
+fn java_member_lookup_reuses_only_the_same_file_class_and_name() {
+    let mut index = Index::default();
+    let source = "package p; class Outer { class C {} class D {}
+        C first; D second; <C> void f(C local) {}
+        class Inner { class C {} C nested; } C again; }";
+    for path in ["One.java", "Two.java"] {
+        add(
+            &mut index,
+            path,
+            &source.replace("Outer", &path[..3]),
+            false,
+        );
+    }
+    let mut page = Candidates::default();
+    for path in ["One.java", "Two.java"] {
+        for (id, link) in index.identifiers(path, 0).zip(index.links(path)) {
+            let s = id.span();
+            let answer = index.lookup(path, s.line, s.columns[0]);
+            if let Answer::Jump { target, .. } = answer {
+                for candidate in [link.answer, id.preload(&mut page).answer] {
+                    assert!(matches!(candidate, Answer::Jump { target: t, .. }
+                        if t.path == target.path && t.span == target.span));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn java() {
     check(
         "A.java",
@@ -588,6 +617,146 @@ fn references_rank_changed_files_and_filter_languages() {
         targets.iter().map(|t| t.path).collect::<Vec<_>>(),
         ["b.py", "a.py"]
     );
+}
+
+#[test]
+fn python_where_used_includes_aliases_with_a_competing_submodule() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "pkg/__init__.py",
+        "def x(): pass\ndef y(): pass",
+        false,
+    );
+    let source = "from pkg import x as alias\nr=alias\ndef f():\n    from pkg import y as alias\n    return alias";
+    add(&mut index, "one.py", source, false);
+    assert!(matches!(index.lookup("one.py", 2, 3), Answer::Jump { .. }));
+    add(&mut index, "pkg/x.py", "def run(): pass", false);
+    add(&mut index, "pkg/y.py", "def run(): pass", false);
+    let Answer::Matches { targets, .. } = index.references("pkg/__init__.py", 1, 5, 0) else {
+        panic!()
+    };
+    let mut sites = targets
+        .iter()
+        .map(|t| (t.path, t.span.line, t.span.columns[0]))
+        .collect::<Vec<_>>();
+    sites.sort();
+    assert_eq!(
+        sites,
+        [("one.py", 1, 17), ("one.py", 1, 22), ("one.py", 2, 3)]
+    );
+}
+
+// A use through a package's re-export, even under another name, is a use
+// of the declaration, as go to definition says.
+#[test]
+fn python_where_used_follows_a_package_reexport() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "shop/models.py",
+        "class Model:\n    pass",
+        false,
+    );
+    add(
+        &mut index,
+        "shop/__init__.py",
+        "from .models import Model",
+        false,
+    );
+    let main = "from shop import Model as Renamed\nRenamed()";
+    add(&mut index, "main.py", main, false);
+    let Answer::Jump { target, .. } = lookup(&index, "main.py", main, "Renamed()") else {
+        panic!()
+    };
+    assert_eq!((target.path, target.span.line), ("shop/models.py", 1));
+    let Answer::Matches { targets, .. } = index.references("shop/models.py", 1, 7, 0) else {
+        panic!()
+    };
+    let mut uses = (targets.iter())
+        .map(|t| (t.path, t.span.line, t.span.columns[0]))
+        .collect::<Vec<_>>();
+    uses.sort();
+    assert_eq!(
+        uses,
+        [
+            ("main.py", 1, 18),
+            ("main.py", 1, 27),
+            ("main.py", 2, 1),
+            ("shop/__init__.py", 1, 21),
+        ]
+    );
+}
+
+// A submodule the package takes by name before it rebinds that name is not
+// a use of the later binding.
+#[test]
+fn python_where_used_skips_a_submodule_the_package_rebinds() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "orm/mapper.py",
+        "class Mapper:\n    pass",
+        false,
+    );
+    let constructors = "def mapper_fn():\n    pass";
+    add(&mut index, "orm/constructors.py", constructors, false);
+    let init = "from . import mapper as mapperlib\nfrom .constructors import mapper_fn as mapper";
+    add(&mut index, "orm/__init__.py", init, false);
+    let Answer::Matches { targets, .. } = index.references("orm/constructors.py", 1, 5, 0) else {
+        panic!()
+    };
+    let uses = (targets.iter())
+        .map(|t| (t.path, t.span.line))
+        .collect::<Vec<_>>();
+    assert!(uses.contains(&("orm/__init__.py", 2)), "{uses:?}");
+    assert!(!uses.contains(&("orm/__init__.py", 1)), "{uses:?}");
+}
+
+// A module that binds a name twice, as a class and again under a condition,
+// gives both as best matches: which one runs is not known.
+#[test]
+fn python_reexport_bound_twice_is_a_best_matches_list() {
+    let mut index = Index::default();
+    let backends = "class run:\n    pass\nif FLAG:\n    def run():\n        pass";
+    add(&mut index, "pkg/backends.py", backends, false);
+    add(
+        &mut index,
+        "pkg/__init__.py",
+        "from .backends import *",
+        false,
+    );
+    let main = "from pkg import run\nrun()";
+    add(&mut index, "main.py", main, false);
+    let Answer::Matches { badge, targets, .. } = lookup(&index, "main.py", main, "run()") else {
+        panic!()
+    };
+    assert_eq!((badge, targets.len()), (Badge::BestMatches, 2));
+}
+
+// A chain too long to follow from one module is still followed from a
+// module nearer its end: an answer cut short is not kept for later lookups.
+#[test]
+fn python_reexport_chain_cut_by_depth_is_not_kept() {
+    let mut index = Index::default();
+    for i in 0..13 {
+        let next = format!("from .m{} import X", i + 1);
+        add(&mut index, &format!("pkg/m{i}.py"), &next, false);
+    }
+    add(&mut index, "pkg/m13.py", "class X:\n    pass", false);
+    add(&mut index, "other.py", "class X:\n    pass", false);
+    let far = "from pkg.m0 import X\nX()";
+    let near = "from pkg.m5 import X\nX()";
+    add(&mut index, "far.py", far, false);
+    add(&mut index, "near.py", near, false);
+    assert!(matches!(
+        lookup(&index, "far.py", far, "X()"),
+        Answer::Matches { .. }
+    ));
+    let Answer::Jump { target, .. } = lookup(&index, "near.py", near, "X()") else {
+        panic!()
+    };
+    assert_eq!(target.path, "pkg/m13.py");
 }
 
 // A field named in a struct pattern is not a use of the local it is spelled like.
@@ -5504,5 +5673,63 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
             .parse(source, Instant::now() + Duration::from_secs(5))
             .unwrap();
         assert!(!tree.root_node().has_error(), "{path} has a parse error");
+    }
+}
+
+#[test]
+fn python_collision_survives_cached_reexports_without_duplicate_modules() {
+    let mut index = Index::default();
+    add(&mut index, "p/__init__.pyi", "from .impl import x", false);
+    add(&mut index, "p/impl.py", "def x(): pass", false);
+    add(&mut index, "bridge.py", "from p import x as y", false);
+    let src = "from bridge import y\nfrom bridge import y\nresult = y";
+    add(&mut index, "use.py", src, false);
+    assert!(matches!(
+        lookup(&index, "use.py", src, "y"),
+        Answer::Jump { .. }
+    ));
+    add(&mut index, "p/x.py", "", false);
+    for _ in 0..2 {
+        let Answer::Matches { targets, .. } = lookup(&index, "use.py", src, "y") else {
+            panic!("expected both the re-export and the submodule");
+        };
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].path, "p/impl.py");
+        assert_eq!(targets[1].path, "p/x.py");
+        assert!(targets[1].kind.is_none());
+    }
+}
+
+#[test]
+fn python_reexported_type_alias_keeps_annotation_uses() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "p/types.py",
+        "Mode = Literal[False, 'auto']",
+        false,
+    );
+    add(
+        &mut index,
+        "p/__init__.py",
+        "from .types import Mode",
+        false,
+    );
+    add(
+        &mut index,
+        "use.py",
+        "from p import Mode\ndef run(mode: Mode): pass",
+        false,
+    );
+    for (path, col) in [("p/types.py", 1), ("use.py", 15)] {
+        let Answer::Matches { targets, .. } = index.references(path, 1, col, 0) else {
+            panic!()
+        };
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.path == "use.py" && t.span.line == 2),
+            "{targets:?}"
+        );
     }
 }

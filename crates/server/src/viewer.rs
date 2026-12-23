@@ -34,9 +34,18 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
-    importing: Arc<tokio::sync::Semaphore>,
+    pub(crate) importing: Arc<tokio::sync::Semaphore>,
     indexes: tokio::sync::watch::Sender<(u64, String)>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
+}
+
+impl Viewer {
+    pub(crate) fn index_changed(&self, scope: &str) {
+        self.indexes.send_modify(|(version, repo)| {
+            *version += 1;
+            *repo = scope.into();
+        });
+    }
 }
 
 impl Default for Viewer {
@@ -71,36 +80,146 @@ fn read_error(e: anyhow::Error) -> Error {
     }
 }
 
+enum IndexTarget {
+    Named(String),
+    Saved(Box<Revision>, Which),
+}
+
+impl IndexTarget {
+    fn read(self, reader: &Reader) -> Result<rvw_git::Snapshot> {
+        match self {
+            Self::Named(at) => reader.snapshot(&at).map_err(read_error),
+            Self::Saved(revision, side) => {
+                let (head, base) = reader.saved(&revision).map_err(read_error)?;
+                match side {
+                    Which::Head => Ok(head),
+                    Which::Base => base.ok_or_else(|| invalid("No comparison base")),
+                }
+            }
+        }
+    }
+}
+
 impl Api {
+    pub(super) async fn window_indexes(
+        &self,
+        action: crate::operations::Action,
+        scope: String,
+        revision: Revision,
+        mut input: Value,
+    ) -> Result<Value> {
+        let side = decode(input["side"].take())?;
+        let target = IndexTarget::Saved(Box::new(revision), side);
+        if action == crate::operations::Action::DetachIndex {
+            let language = match input["language"].as_str() {
+                Some("prebuilt") => "prebuilt",
+                Some(name) => {
+                    crate::indexing::recipe(name)
+                        .ok_or_else(|| invalid("Unknown language"))?
+                        .language
+                }
+                None => return Err(invalid("Choose an index to detach")),
+            };
+            return self
+                .change_target(scope, target, None, Some(language))
+                .await;
+        }
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&scope).map_err(read_error)?;
+            let snapshot = target.read(&reader)?;
+            let builds = api.builds.list(Some(&scope))?;
+            let indexes = api.snapshot_indexes(&scope, &snapshot, false);
+            Ok(serde_json::json!({
+                "indexers":api.indexers(), "indexes":indexes, "builds":builds,
+                "commit":snapshot.commit(), "tree":snapshot.tree()
+            }))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
     pub(crate) async fn change_index(
         &self,
         scope: String,
         at: String,
         file: Option<std::path::PathBuf>,
+        language: Option<&'static str>,
     ) -> Result<Value> {
-        let viewer = self.viewer.clone();
-        let permit = viewer
+        self.change_target(scope, IndexTarget::Named(at), file, language)
+            .await
+    }
+
+    async fn change_target(
+        &self,
+        scope: String,
+        at: IndexTarget,
+        file: Option<std::path::PathBuf>,
+        language: Option<&'static str>,
+    ) -> Result<Value> {
+        let permit = self
+            .viewer
             .importing
             .clone()
             .try_acquire_owned()
             .map_err(|_| invalid("Another SCIP import is in progress"))?;
+        self.import(permit, scope, at, file, language, None).await
+    }
+
+    /// Attach a built index to the working tree as it is now, after any
+    /// import already running.
+    pub(crate) async fn attach_built(
+        &self,
+        scope: String,
+        file: std::path::PathBuf,
+        inputs: crate::scip::Inputs,
+    ) -> Result<Value> {
+        let permit = self.viewer.importing.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| Error::Panic)?;
+        self.import(
+            permit,
+            scope,
+            IndexTarget::Named("WORKTREE".into()),
+            Some(file),
+            None,
+            Some(inputs),
+        )
+        .await
+    }
+
+    async fn import(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        scope: String,
+        at: IndexTarget,
+        file: Option<std::path::PathBuf>,
+        language: Option<&'static str>,
+        inputs: Option<crate::scip::Inputs>,
+    ) -> Result<Value> {
+        let viewer = self.viewer.clone();
         let code = self.code.clone();
         let directory = self.directory.clone();
+        let settings = self.settings();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
-            let snapshot = reader.snapshot(&at).map_err(read_error)?;
-            let result =
-                crate::scip::change(&directory, &scope, &reader, &snapshot, file.as_deref())
-                    .map_err(|e| invalid(format!("{e:#}")));
+            let snapshot = at.read(&reader)?;
+            let result = crate::scip::change(
+                &directory,
+                &scope,
+                &reader,
+                &snapshot,
+                file.as_deref(),
+                inputs.as_ref(),
+                language,
+                &settings,
+            )
+            .map_err(|e| invalid(format!("{e:#}")));
             if let Ok(value) = &result
                 && value["removed"] != false
             {
                 viewer.background.invalidate(&scope);
-                viewer.indexes.send_modify(|(version, repo)| {
-                    *version += 1;
-                    *repo = scope;
-                });
+                viewer.index_changed(&scope);
             }
             trim();
             result
@@ -159,9 +278,10 @@ impl Api {
                     .document(&reader, &revision, decode(input)?)
                     .map(reply);
             }
+            let owner = Arc::downgrade(&viewer);
             let job = viewer
                 .background
-                .schedule(scope, &reader, &revision, !tree, directory)?;
+                .schedule(scope, &reader, &revision, !tree, directory, owner)?;
             if lookup {
                 let _permit = permit;
                 job.request(decode(input)?).map(reply)

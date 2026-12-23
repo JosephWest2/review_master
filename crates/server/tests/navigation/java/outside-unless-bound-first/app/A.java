@@ -31,7 +31,7 @@ class B extends Base {
         assertThat("x");
         // ^ list base-assert
         Entry e = null;
-        // ^ list base-entry
+        // ^ jump base-entry
         int y = Logger;
         //      ^ list base-logger
         Log.Inner i = null;

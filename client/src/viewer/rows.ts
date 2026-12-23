@@ -19,6 +19,8 @@ export interface Row {
   head: Cell | null;
   base: Cell | null;
   head_anchor?: number;
+  removed_before?: number;
+  removed_after?: number;
   changed: boolean;
 }
 export interface Marks {
@@ -51,7 +53,7 @@ export interface Page extends FileInfo {
   notices: string[];
 }
 export interface Layout {
-  layout: "unified" | "split";
+  layout: "unified" | "split" | "new";
   changes_only: boolean;
 }
 export type Query = Comparison &
@@ -146,6 +148,7 @@ export class Rows {
     return row;
   }
   async locate(side: Side, line: number) {
+    if (this.input.layout === "new" && side === "base") return;
     const local = this.loaded(side, line);
     if (local !== undefined) return local;
     const page = await request<Page>("file_rows", {

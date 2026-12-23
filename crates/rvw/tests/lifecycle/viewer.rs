@@ -234,6 +234,9 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
     let first = row("split", 1);
     assert_eq!(first["base"]["words"], json!([[5, 9], [13, 13]]));
     assert_eq!(first["head"]["words"], first["base"]["words"]);
+    let new = row("new", 1);
+    assert!(new["base"].is_null());
+    assert_eq!(new["head"], first["head"]);
     assert_eq!(row("unified", 1)["base"], first["base"]);
     assert_eq!(row("unified", 3)["head"], first["head"]);
     // Each one-row page inside the deletion points to the same head line.
@@ -476,6 +479,24 @@ fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
     let dir = dir.to_str().unwrap();
     let list = h.rvw(&["list", "--repo", dir, "--open-threads"]);
     assert_eq!(list["threads"][0]["original"]["quote"], "plain");
+    h.owner(
+        "comment",
+        json!({"exploration_id":id,"push":true,"body":"",
+        "anchor":{"path":"file","side":"head","lines":[1,1],"columns":[2,4]}}),
+    );
+    let pushed = h.rvw(&["wait", "--repo", dir, "--until", "push"]);
+    assert_eq!(pushed["events"].as_array().unwrap().len(), 1);
+    let original = &pushed["events"][0]["thread"]["original"];
+    assert_eq!(original["quote"], "lai");
+    assert!(original["source"]["commit"].is_null());
+    assert!(original["source"]["content_id"].is_string());
+    let all = h.rvw(&["wait", "--repo", dir]);
+    assert!(
+        all["events"]
+            .as_array()
+            .unwrap()
+            .contains(&pushed["events"][0])
+    );
     h.rvw(&[
         "reading-list",
         "set",
@@ -516,11 +537,35 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         (&attached["skipped"], &attached["skipped_files"]),
         (&json!(0), &json!([]))
     );
+    let index = |args: &[&str]| {
+        parse(&success(
+            h.agent()
+                .env_remove("RVW_SESSION")
+                .arg("index")
+                .args(args)
+                .output()
+                .unwrap(),
+        ))
+    };
     let revision = attached["commit"].as_str().unwrap();
-    assert_eq!(
-        h.rvw(&["index", "attach", revision, "../index.scip"]),
-        attached
+    assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
+    h.rvw(&["config", "set", "index.max_occurrences=1"]);
+    let refused = h.refused(&["index", "attach", revision, "../index.scip"]);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("index.max_occurrences=1"),
+        "{refused}"
     );
+    agent.start("attach_index", args.clone());
+    let reply = agent.mcp.as_mut().unwrap().receive();
+    assert_eq!(reply["isError"], true);
+    assert_eq!(
+        parse(reply["content"][0]["text"].as_str().unwrap())["error"],
+        refused
+    );
+    h.rvw(&["config", "unset", "index.max_occurrences"]);
     // A clean working copy can use the commit's index, a change anywhere
     // in the tree (even outside a.rs) must not carry the answer along.
     let clean = h.rvw(&["submit", "--head", "WORKTREE"]);
@@ -558,7 +603,470 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         true
     );
     assert_ne!(query(&clean["review_id"], "head")["badge"], "scip");
-    assert_eq!(h.rvw(&["index", "detach", revision])["removed"], false);
+    assert_eq!(index(&["detach", revision])["removed"], false);
+}
+
+#[test]
+#[ignore = "Live test in an isolated environment with rustup and network access"]
+fn real_indexer_attaches_generated_sources() {
+    let h = Home::repo();
+    let root = h.root.path();
+    let repo = root.join("repo");
+    let build = |dir: &Path| {
+        let run = |args: &[&str]| {
+            let mut cmd = h.agent();
+            for key in ["RUSTUP_HOME", "RUSTUP_TOOLCHAIN"] {
+                if let Some(value) = std::env::var_os(key) {
+                    cmd.env(key, value);
+                }
+            }
+            cmd.env("CARGO_HOME", root.join("cargo")).current_dir(dir);
+            parse(&success(cmd.args(args).output().unwrap()))
+        };
+        let started = run(&["index", "build"]);
+        let listing = run(&["index", "list", "--wait"]);
+        let built = listing["builds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == started["build"]["id"])
+            .unwrap();
+        assert_eq!(built["state"], "attached", "{built}");
+        assert_eq!(built["attached"]["tool"], "rust-analyzer", "{built}");
+        assert!(built["attached"]["occurrences"].as_u64().unwrap() > 0);
+    };
+    fs::create_dir(repo.join("src")).unwrap();
+    fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname='generated'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    fs::write(repo.join(".gitignore"), "src/generated.rs\ntarget/\n").unwrap();
+    fs::write(
+        repo.join("src/lib.rs"),
+        "mod generated; pub use generated::pick;",
+    )
+    .unwrap();
+    let generated = repo.join("src/generated.rs");
+    fs::write(&generated, "pub fn pick() {}").unwrap();
+    fs::write(
+        repo.join("build.rs"),
+        r#"
+        fn main() {
+            println!("cargo:rerun-if-changed=always-missing");
+            std::fs::write("src/generated.rs", "pub fn pick() {}").unwrap();
+        }
+    "#,
+    )
+    .unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "Generated source"]);
+    for _ in 0..2 {
+        let before = fs::metadata(&generated).unwrap().modified().unwrap();
+        build(&repo);
+        assert_ne!(
+            before,
+            fs::metadata(&generated).unwrap().modified().unwrap()
+        );
+        assert_eq!(h.rvw(&["index", "detach", "WORKTREE"])["removed"], true);
+    }
+
+    h.git(&[
+        "clone",
+        "-q",
+        "--depth=1",
+        "--branch=2.0.17",
+        "--no-checkout",
+        "https://github.com/dtolnay/thiserror.git",
+        "../thiserror",
+    ]);
+    h.git(&[
+        "-C",
+        "../thiserror",
+        "checkout",
+        "-q",
+        "72ae716e6d6a7f7fdabdc394018c745b4d39ca45",
+    ]);
+    let project = root.join("thiserror");
+    build(&project);
+    let generated_module = |dir: PathBuf| {
+        fs::read_dir(dir.join("debug/build"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("thiserror-")
+                    && entry.path().join("out/private.rs").is_file()
+            })
+    };
+    assert!(
+        generated_module(project.join("target"))
+            || std::env::var_os("CARGO_BUILD_BUILD_DIR")
+                .is_some_and(|dir| generated_module(dir.into()))
+    );
+}
+
+#[test]
+fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
+    use sha2::Digest;
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("Cargo.toml"), "[package]\nname = \"a\"\n").unwrap();
+    fs::write(repo.join("a.rs"), "fn add() {}\nfn go() { add() }\n").unwrap();
+    fs::write(repo.join(".gitignore"), "generated.rs\n").unwrap();
+    fs::write(repo.join("generated.rs"), "pub use crate::a::pick;").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "Rust"]);
+    // The released "indexer" writes the attach test's SCIP to its output.
+    let fixture = h.root.path().join("fixture.scip");
+    fs::write(&fixture, b"\x12\x28\x0a\x04a.rs\x12\x10\x0a\x03\0\x03\x06\x12\x07local 1\x18\x01\x12\x0e\x0a\x03\x01\x0a\x0d\x12\x07local 1\x12\x0e\x0a\x0cgenerated.rs").unwrap();
+    // With a file named slow in the repository it waits, leaving its pid.
+    let pid = h.root.path().join("pid");
+    let script = format!(
+        "#!/bin/sh\nif [ -e \"$2/slow\" ]; then /bin/sleep 30 & echo $! > '{}'; wait; fi\n/bin/cp '{}' \"$4\"\nif [ -e \"$2/edit\" ]; then printf 'fn add() {{}}\\nfn go() {{ add() }} // changed\\n' > \"$2/a.rs\"; fi\n",
+        pid.display(),
+        fixture.display()
+    );
+    let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    gzip.write_all(script.as_bytes()).unwrap();
+    let body = gzip.finish().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!(
+        "http://{}/{{version}}/{{platform}}.gz",
+        listener.local_addr().unwrap()
+    );
+    let downloads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (served, count) = (body.clone(), downloads.clone());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 4096]);
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                served.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &served].concat());
+        }
+    });
+    let hash = format!("{:x}", sha2::Sha256::digest(&body));
+    let platforms = [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+    ];
+    let sha256: serde_json::Map<_, _> = platforms
+        .iter()
+        .map(|p| (p.to_string(), json!(hash)))
+        .collect();
+    let release = json!({"version":"test","url":url,"sha256":sha256});
+    // A daemon whose PATH holds only Git builds with the caller's PATH.
+    let git = h.root.path().join("git-only");
+    fs::create_dir(&git).unwrap();
+    let found = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    symlink(found, git.join("git")).unwrap();
+    success(
+        h.command()
+            .env("PATH", &git)
+            .args(["index", "list"])
+            .output()
+            .unwrap(),
+    );
+    // A fresh CLI caller per command and one unnamed MCP connection.
+    let mut command = h.agent();
+    command.env_remove("RVW_SESSION");
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(command)),
+        pending: None,
+    };
+    let mut cli = Agent {
+        home: &h,
+        mcp: None,
+        pending: None,
+    };
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":"index.rust","value":release}]}),
+    );
+    let settle = |agent: &mut Agent| {
+        let builds =
+            agent.call("list_indexers", json!({"repo":repo,"wait":true}))["builds"].clone();
+        assert_eq!(builds.as_array().unwrap().len(), 1, "{builds}");
+        builds[0].clone()
+    };
+
+    // With no cargo where the caller or rustup would put it, the build
+    // fetches the indexer, then says what is missing.
+    let empty = h.root.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    fs::write(empty.join("cargo"), "not executable").unwrap();
+    let started = mcp.call(
+        "build_index",
+        json!({"repo":repo,"environment":{"PATH":empty}}),
+    );
+    assert_eq!(started["build"]["language"], "rust");
+    let failed = settle(&mut mcp);
+    assert_eq!(
+        (&failed["state"], &failed["missing"]),
+        (&json!("failed"), &json!("cargo, from a Rust toolchain"))
+    );
+    assert!(failed["supply"].as_str().unwrap().contains("rustup"));
+    let index = |args: &[&str]| {
+        parse(&success(
+            h.agent()
+                .env_remove("RVW_SESSION")
+                .env("PATH", "../bin")
+                .arg("index")
+                .args(args)
+                .output()
+                .unwrap(),
+        ))
+    };
+    let listed = index(&["list"])["indexers"][0].clone();
+    assert_eq!(
+        (&listed["installed"], &listed["version"]),
+        (&json!(true), &json!("test"))
+    );
+
+    // Attachments belong to the snapshot across both interfaces.
+    mcp.call(
+        "attach_index",
+        json!({"repo":repo,"commit":"HEAD","file":fixture}),
+    );
+    assert_eq!(index(&["detach", "HEAD"])["removed"], true);
+    index(&[
+        "attach",
+        "HEAD",
+        "../fixture.scip",
+        "--language",
+        "javascript",
+    ]);
+    mcp.call(
+        "attach_index",
+        json!({"repo":repo,"commit":"HEAD","file":fixture,"language":"python"}),
+    );
+    assert_eq!(
+        index(&["detach", "HEAD", "--language", "typescript"])["removed"],
+        true
+    );
+    assert_eq!(
+        index(&["detach", "HEAD", "--language", "javascript"])["removed"],
+        false
+    );
+    assert_eq!(
+        mcp.call(
+            "detach_index",
+            json!({"repo":repo,"commit":"HEAD","language":"python"})
+        )["removed"],
+        true
+    );
+
+    // Supplied, the next build attaches to the working tree.
+    let bin = h.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::write(bin.join("cargo"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(bin.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    // Relative entries refer to the caller's working directory.
+    let started = index(&["build"]);
+    let built = &index(&["list", "--wait"])["builds"][0];
+    assert_eq!(built["id"], started["build"]["id"]);
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(built["attached"]["occurrences"], 2);
+    let opener = git.join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
+    fs::write(&opener, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let open = || success(h.agent().env("PATH", &git).arg(".").output().unwrap());
+    let text = open();
+    assert!(text.contains("Precise index attached."), "{text}");
+    assert!(!text.contains("rustup"));
+    let review = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
+    assert_eq!(answer["answer"]["badge"], "scip", "{answer}");
+
+    // Asking again keeps that index; installing again fetches nothing.
+    let again = mcp.call("build_index", json!({"repo":repo}))["build"].clone();
+    assert_eq!(again["state"], "attached");
+    assert_eq!(
+        mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
+        true
+    );
+    assert_eq!(downloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Detach through each interface and immediately ask both, without restarting.
+    for via_mcp in [false, true] {
+        let removed = if via_mcp {
+            mcp.call("detach_index", json!({"repo":repo,"commit":"WORKTREE"}))
+        } else {
+            index(&["detach", "WORKTREE"])
+        };
+        assert_eq!(removed["removed"], true);
+        assert_eq!(index(&["list"])["builds"], json!([]));
+        assert_eq!(
+            mcp.call("list_indexers", json!({"repo":repo}))["builds"],
+            json!([])
+        );
+        index(&["build"]);
+        assert_eq!(settle(&mut mcp)["state"], "attached");
+    }
+
+    // The installed program belongs to the language, even across callers.
+    assert_eq!(
+        mcp.call("remove_indexer", json!({"language":"rust"}))["removed"],
+        true
+    );
+    assert_eq!(index(&["install", "rust"])["indexer"]["installed"], true);
+    assert_eq!(index(&["remove", "rust"])["removed"], true);
+    assert_eq!(
+        mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
+        true
+    );
+
+    // A generated module is missing from the saved tree but can change
+    // the resolution of names in it. Even the reader's warm cache must yield.
+    fs::write(repo.join("generated.rs"), "pub use crate::b::pick;").unwrap();
+    let stale = open();
+    assert!(stale.contains("rvw index build"), "{stale}");
+    assert!(stale.contains("generated.rs"), "{stale}");
+    let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
+    assert_ne!(answer["answer"]["badge"], "scip", "{answer}");
+    let start_build = |agent: &mut Agent| {
+        agent.call(
+            "build_index",
+            json!({"repo":repo,"environment":{"PATH":bin}}),
+        )["build"]
+            .clone()
+    };
+    assert_eq!(start_build(&mut mcp)["state"], "installing");
+    assert_eq!(settle(&mut cli)["state"], "attached");
+
+    // The script changes a source after writing an otherwise usable export.
+    fs::write(repo.join("edit"), "").unwrap();
+    start_build(&mut cli);
+    let result = settle(&mut mcp);
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(result["error"].as_str().unwrap().contains("Build again"));
+    fs::remove_file(repo.join("edit")).unwrap();
+
+    // Cancel a CLI build over MCP, then stop the daemon during the next build.
+    fs::write(repo.join("slow"), "").unwrap();
+    let start = Instant::now();
+    for cancel in [true, false] {
+        let started = index(&["build"]);
+        while !pid.exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if cancel {
+            let cancelled = mcp.call("cancel_index_build", json!({"repo":repo}));
+            assert_eq!(cancelled["build"]["id"], started["build"]["id"]);
+            assert_eq!(settle(&mut mcp)["state"], "cancelled");
+            fs::remove_file(&pid).unwrap();
+        }
+    }
+    drop(mcp);
+    h.stop();
+    let pid: i32 = fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    while kill_process(Pid::from_raw(pid).unwrap(), Signal::CONT).is_ok() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the indexer outlived the daemon"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+
+    assert!(
+        h.refused(&["index", "cancel"])["message"]
+            .as_str()
+            .unwrap()
+            .contains("No index build")
+    );
+
+    // A release that does not match its pin installs nothing.
+    let mut changed = release.clone();
+    changed["sha256"][platforms[0]] = json!("0".repeat(64));
+    changed["sha256"][platforms[2]] = json!("0".repeat(64));
+    changed["sha256"][platforms[1]] = json!("0".repeat(64));
+    changed["sha256"][platforms[3]] = json!("0".repeat(64));
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":"index.rust","value":changed}]}),
+    );
+    let refused = h.refused(&["index", "install", "rust"]);
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("pinned checksum"),
+        "{refused}"
+    );
+    assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+    start_build(&mut mcp);
+    let failed = settle(&mut cli);
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("pinned checksum"),
+        "{failed}"
+    );
+    assert_eq!(h.rvw(&["index", "remove", "rust"])["removed"], true);
+    // Hold a valid release just after its headers. Cancellation and shutdown
+    // must close the socket even when the server never sends another byte.
+    drop(mcp);
+    for stop in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut stalled = release.clone();
+        stalled["url"] = json!(format!(
+            "http://{}/{{version}}/{{platform}}.gz",
+            listener.local_addr().unwrap()
+        ));
+        cli.call(
+            "change_settings",
+            json!({"changes":[{"key":"index.rust","value":stalled}]}),
+        );
+        let (ready, pending) = std::sync::mpsc::channel();
+        let len = body.len();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = BufReader::new(&stream);
+            while request.read_line(&mut String::new()).unwrap() > 2 {}
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n").unwrap();
+            ready.send(()).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        });
+        assert_eq!(index(&["build"])["build"]["state"], "installing");
+        pending.recv_timeout(Duration::from_secs(5)).unwrap();
+        if stop {
+            h.stop();
+        } else {
+            index(&["cancel"]);
+            assert_eq!(
+                index(&["list", "--wait"])["builds"][0]["state"],
+                "cancelled"
+            );
+        }
+        server.join().unwrap();
+        assert_eq!(h.rvw(&["index", "list"])["indexers"][0]["installed"], false);
+    }
 }
 
 #[test]
@@ -806,5 +1314,118 @@ async fn navigation_idle_memory() {
             println!("Idle after eviction: {idle} bytes resident");
             assert!(idle < 50_000_000);
         }
+    }
+}
+
+#[test]
+fn the_installed_binary_does_not_require_a_system_openssl() {
+    let (tool, option) = if cfg!(target_os = "macos") {
+        ("otool", "-L")
+    } else {
+        ("readelf", "-d")
+    };
+    let output = Command::new(tool)
+        .args([option, env!("CARGO_BIN_EXE_rvw")])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let libraries = String::from_utf8(output.stdout).unwrap();
+    for name in ["libssl.", "libcrypto."] {
+        assert!(!libraries.contains(name), "{libraries}");
+    }
+}
+
+#[test]
+fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let main =
+        "import { calculate } from './core';\ncalculate();\nconst clean = 0;\nconst used = 0;\n";
+    let mut core = "// core\nexport function calculate() { return used; }\n".to_owned();
+    core.push_str(&" ".repeat((2 << 20) - core.len()));
+    fs::write(repo.join("main.ts"), main).unwrap();
+    fs::write(repo.join("core.ts"), &core).unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "At the saved source limit"]);
+    core.push('\n');
+    fs::write(repo.join("core.ts"), &core).unwrap();
+    h.git(&["commit", "-qam", "One byte over"]);
+
+    fn field(tag: u8, bytes: &[u8]) -> Vec<u8> {
+        let mut len = bytes.len();
+        let mut result = vec![tag];
+        while len >= 128 {
+            result.push(len as u8 | 128);
+            len >>= 7;
+        }
+        result.push(len as u8);
+        result.extend(bytes);
+        result
+    }
+    let site = |name: &str, line, column, def| {
+        let key = format!("scip-typescript npm fixture 1 core/{name}.");
+        let mut record = field(10, &[line, column, column + name.len() as u8]);
+        record.extend(field(18, key.as_bytes()));
+        record.extend([24, def]);
+        field(18, &record)
+    };
+    let main = [
+        field(10, b"main.ts"),
+        site("calculate", 0, 9, 0),
+        site("calculate", 1, 0, 0),
+        site("clean", 2, 6, 1),
+        site("used", 3, 6, 1),
+    ]
+    .concat();
+    let core = [
+        field(10, b"core.ts"),
+        site("calculate", 1, 16, 1),
+        site("calculate", 1, 16, 0),
+        site("used", 1, 37, 0),
+    ]
+    .concat();
+    let data = [field(18, &main), field(18, &core)].concat();
+    fs::write(h.root.path().join("index.scip"), data).unwrap();
+    for rev in ["HEAD~1", "HEAD"] {
+        let result = h.rvw(&["index", "attach", rev, "../index.scip"]);
+        assert_eq!(result["skipped"], usize::from(rev == "HEAD"), "{result}");
+    }
+    let review = h.rvw(&["submit", "--head", "HEAD", "--base", "HEAD~1"]);
+    let query = |side: &str, action: &str, line, column| {
+        let start = Instant::now();
+        loop {
+            let result=h.owner("navigation",json!({"review_id":review["review_id"],"revision":1,"action":action,"path":"main.ts","side":side,"line":line,"column":column}));
+            if result["pending"] == false {
+                return result;
+            }
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    for (side, skipped) in [("base", false), ("head", true)] {
+        query(side, "links", 1, 1);
+        let result = query(side, "definition", 2, 1);
+        let answer = &result["answer"];
+        assert_eq!(answer["kind"], "jump", "{result}");
+        assert_eq!(answer["target"]["path"], "core.ts");
+        assert_eq!(answer["target"]["line"], if skipped { 1 } else { 2 });
+        assert_eq!(
+            answer["target"]["signature"]
+                .to_string()
+                .contains("too large"),
+            skipped
+        );
+        let uses = query(side, "references", 2, 1);
+        assert_eq!(
+            uses["answer"]["targets"].as_array().unwrap().len(),
+            if skipped { 2 } else { 3 },
+            "{uses}"
+        );
+        assert_eq!(uses["incomplete"], skipped, "{uses}");
+        assert_eq!(query(side, "references", 3, 7)["incomplete"], false);
+        let used = query(side, "definition", 4, 7);
+        assert_eq!(used["answer"]["kind"], "jump", "{used}");
+        assert_eq!(used["answer"]["target"]["path"], "main.ts");
+        assert_eq!(query(side, "references", 4, 7)["incomplete"], skipped);
     }
 }
