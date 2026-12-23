@@ -520,6 +520,9 @@ async fn run() -> Result<ExitCode> {
                 .unwrap_or("Cannot open this path")
                 .to_owned(),
         )?;
+        if let Some(text) = value["standing_instructions"].as_str() {
+            println!("{text}\n");
+        }
         for entry in value["navigation"].as_array().into_iter().flatten() {
             let language = entry["language"].as_str().unwrap_or_default();
             println!(
@@ -538,7 +541,12 @@ async fn run() -> Result<ExitCode> {
             if entry["guidance"].is_string()
                 && let Some(reason) = entry["reason"].as_str()
             {
-                println!("{reason}");
+                // It can quote a build's output. On one line, that cannot pass
+                // for text of ours or the person's.
+                println!(
+                    "{}",
+                    reason.split(char::is_control).collect::<Vec<_>>().join(" ")
+                );
             }
             if let Some(missing) = entry["missing"].as_str() {
                 println!(

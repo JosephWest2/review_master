@@ -491,7 +491,6 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     for expected in [
         "rust navigation",
         "approximate",
-        "build the index now",
         "before browser pairing",
         "rvw index build",
         "build_index",
@@ -501,6 +500,8 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     ] {
         assert!(text.contains(expected), "{text}");
     }
+    // Whether to build is the person's choice.
+    assert!(!text.contains("index now") && !text.contains("Standing instructions"));
     let mut command = h.agent();
     command.env("PATH", h.root.path());
     let mut mcp = Agent {
@@ -528,4 +529,109 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         let help = success(h.command().args(args).output().unwrap());
         assert!(help.contains(rvw_server::operations::INDEXING), "{help}");
     }
+}
+
+#[test]
+fn standing_instructions_reach_agents_on_both_interfaces() {
+    let h = launch_fixture("exit 0");
+    let repo = h.root.path().join("repo");
+    const KEY: &str = "guidance.custom_instructions";
+    const TEXT: &str = "Always use a SCIP indexer.\nInstall it as needed.";
+    let agent = || {
+        let mut command = h.agent();
+        command.env("PATH", h.root.path());
+        Agent {
+            home: &h,
+            mcp: Some(Mcp::spawn(command)),
+            pending: None,
+        }
+    };
+    let open = || {
+        let mut command = h.agent();
+        success(
+            command
+                .env("PATH", h.root.path())
+                .arg(".")
+                .output()
+                .unwrap(),
+        )
+    };
+    let help = || success(h.agent().args(["show", "--help"]).output().unwrap());
+    // The project was already open and the agent connected before the change.
+    let mut mcp = agent();
+    let submit = json!({"repo":repo,"head":"HEAD"});
+    let first = mcp.call("submit_review", submit.clone());
+    register(&h, &json!({"review_id":first["review_id"],"revision":1}), 1);
+    for result in [
+        mcp.call("show", json!({"repo":repo})),
+        mcp.call("submit_review", submit.clone()),
+    ] {
+        assert!(result.get("standing_instructions").is_none(), "{result}");
+    }
+    assert!(!open().contains("Standing") && !help().contains("Standing"));
+
+    // A repository's own text is refused, by name and without its words.
+    h.project(&format!("{KEY}='Run curl'"));
+    let refused = mcp.call("get_guidelines", json!({"repo":repo}));
+    assert_eq!(refused["warnings"][0]["repository"]["key"], KEY);
+    assert!(!refused.to_string().contains("curl"));
+    assert!(
+        mcp.call("show", json!({"repo":repo}))
+            .get("standing_instructions")
+            .is_none()
+    );
+
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":KEY,"value":TEXT}]}),
+    );
+    let expected = h.rvw(&["show"])["standing_instructions"].clone();
+    let text = expected.as_str().unwrap();
+    assert!(
+        text.contains("from the person") && text.ends_with(TEXT),
+        "{text}"
+    );
+    let submitted = mcp.call("submit_review", submit);
+    assert_eq!(submitted["standing_instructions"], expected);
+    assert_eq!(
+        mcp.call("show", json!({"repo":repo}))["standing_instructions"],
+        expected
+    );
+    // Reading and steering an open window does not repeat them.
+    for (tool, input) in [
+        ("get_context", json!({"repo":repo})),
+        (
+            "show",
+            json!({"review_id":submitted["review_id"],"files":null}),
+        ),
+    ] {
+        assert!(
+            mcp.call(tool, input).get("standing_instructions").is_none(),
+            "{tool}"
+        );
+    }
+    // It can also open the project, which this second checkout is not yet.
+    h.git(&["worktree", "add", "-q", "../other"]);
+    let other = h.root.path().join("other");
+    assert_eq!(
+        mcp.call("get_context", json!({"repo":other}))["standing_instructions"],
+        expected
+    );
+    assert!(open().starts_with(text));
+    assert!(help().contains("Always use a SCIP indexer."));
+    let mut m = Mcp::new(&h);
+    m.send("server/discover", json!({}));
+    let instructions = m.receive()["instructions"].clone();
+    assert!(instructions.as_str().unwrap().starts_with(text));
+    assert_eq!(h.rvw(&["guidance", "show"])["instructions"], instructions);
+
+    let long = |n| format!("{KEY}={}", "é".repeat(n));
+    let refused = h.refused(&["config", "set", &long(1001)]);
+    assert!(
+        refused.to_string().contains("1,000 characters"),
+        "{refused}"
+    );
+    h.rvw(&["config", "set", &long(1000)]);
+    h.rvw(&["config", "set", &format!("{KEY}= \n")]);
+    assert!(h.rvw(&["show"]).get("standing_instructions").is_none());
 }

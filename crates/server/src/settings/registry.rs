@@ -43,6 +43,10 @@ pub const EDITOR: &str = "editor.command";
 pub const STYLESHEET: &str = "viewer.stylesheet";
 pub const STYLESHEET_BYTES: usize = 256 << 10;
 pub const ADDRESS: &str = "assistant.address";
+// What the person tells every agent. It is passed on as their own words, so no
+// repository may set it.
+pub const STANDING: &str = "guidance.custom_instructions";
+const STANDING_CHARS: usize = 1000;
 pub const GUIDELINES: &str = "guidance.guidelines";
 pub const RUBRIC: &str = "review.rubric";
 // Settings an earlier build declared. Its `rvw config set` wrote them to the user
@@ -1078,6 +1082,18 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
     );
     add(
+        STANDING,
+        Named("Your standing instructions"),
+        TEXT,
+        json!(""),
+        json!("text of up to 1,000 characters"),
+        "What you want every agent to do when it works through Review Master. Agents get it as your instruction when they connect, open a project or submit a review. For example: \"Always use a SCIP indexer. Install it as needed.\"",
+        "custom prompt context rules always index",
+        "global",
+        false,
+        false,
+    );
+    add(
         "guidance.instructions",
         Auto,
         TEXT,
@@ -1094,7 +1110,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "Navigation is approximate until an index is attached. People expect exact definitions and uses when they open a project, so install the indexer and build the index now unless the person asked you not to. rvw index build (build_index) does both and attaches the result. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
+            "Navigation is approximate until an index is attached. When the person wants exact definitions and uses, rvw index build (build_index) fetches the indexer, builds the index and attaches it. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
@@ -1435,6 +1451,7 @@ impl Declaration {
             "string" => v.as_str().is_some_and(|s| match self.key.as_str() {
                 SECRET => !s.trim().is_empty(),
                 STYLESHEET => s.len() <= STYLESHEET_BYTES,
+                STANDING => s.chars().count() <= STANDING_CHARS,
                 "repository.default_branch" => {
                     !s.contains("..")
                         && s.bytes()

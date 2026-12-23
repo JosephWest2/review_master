@@ -147,6 +147,14 @@ withdrawal and removal.
 instructions and tool descriptions reach clients that connect afterwards; changed guidelines are
 seen at once.
 
+**The person's standing instructions** are the text in `guidance.custom_instructions`, empty by
+default and up to 1,000 characters. They come first in the MCP server instructions and in command
+help, as last saved when a client connects. `standing_instructions` in the result of
+`submit_review`, of `show` with `repo` and of any other call that opens a project always has the
+current text; `rvw .` prints it first. Other results leave it out, so reading and
+steering cost nothing extra. Without it, whether to build an index is the person's choice, and
+the navigation guidance only says how.
+
 **Settings.** A batch is validated whole and applied together; a refused value comes with the
 accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait
 for a restart and say `restart: true`. `repo` (`--repo`) scopes a change to that repository. Undo
