@@ -166,7 +166,7 @@ export async function testEditor(page, root, env, run, repo, path) {
     await choice.selectOption("VS Code");
     await field.getByRole("textbox").first().waitFor({ state: "detached" });
     await field.getByText("Modified").waitFor();
-    await page.keyboard.press("Escape");
+    await dialog.getByRole("button", { name: /Close/ }).click();
     await dialog.waitFor({ state: "detached" });
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
