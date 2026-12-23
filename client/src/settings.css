@@ -60,7 +60,7 @@
   color: var(--strong);
 }
 .settingsGroups label:has(:focus-visible) {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 .settingsGroups label:has(:disabled) {
@@ -274,35 +274,6 @@
   padding: 3px;
   cursor: pointer;
 }
-.samples {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  margin-bottom: 0.6rem;
-  border: 1px solid var(--line);
-  border-radius: 0.45rem;
-  overflow: hidden;
-}
-.appearancePreview {
-  background: var(--paper);
-  color: var(--ink);
-  padding: 0.7rem 1rem;
-  margin: 0;
-  font-size: 0.98rem;
-  line-height: 1.56rem;
-}
-@media (min-height: 40rem) {
-  .samples {
-    position: sticky;
-    top: -1rem;
-    z-index: 1;
-  }
-  .settings:has(.samples) {
-    scroll-padding-top: 9rem;
-  }
-}
-.diffSettings code {
-  display: block;
-}
 @media (max-width: 48rem) {
   .reviewSettings .contents {
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
@@ -324,8 +295,7 @@
   }
 }
 @media (max-width: 38rem) {
-  .setting,
-  .samples {
+  .setting {
     grid-template-columns: minmax(0, 1fr);
   }
   .settings,

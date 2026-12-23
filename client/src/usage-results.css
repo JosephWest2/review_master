@@ -57,7 +57,7 @@
   flex: 1 1 0;
 }
 .usageResults mark {
-  background: color-mix(in srgb, var(--blue) 15%, transparent);
+  background: var(--use);
   color: var(--strong);
   border-radius: 0.2rem;
 }

@@ -4,7 +4,7 @@
   padding: 0;
   z-index: 1;
   color: var(--paper);
-  background: var(--amber);
+  background: var(--note);
   font:
     700 0.78rem / 1 system-ui,
     sans-serif;
@@ -22,8 +22,8 @@
   top: 90%;
   left: 0;
   border: 0.19rem solid transparent;
-  border-left-color: var(--amber);
-  border-top-color: var(--amber);
+  border-left-color: var(--note);
+  border-top-color: var(--note);
 }
 .code .number:first-child {
   width: var(--first-gutter);
@@ -42,11 +42,11 @@
 .code .marker.draft,
 .threadMarks .marker.draft {
   background: var(--panel);
-  border: 1px dashed var(--amber);
-  color: var(--amber);
+  border: 1px dashed var(--note);
+  color: var(--note);
 }
 .marker.resolved {
-  --amber: var(--muted);
+  --note: var(--muted);
 }
 .marker.unread {
   box-shadow: 0 0 0 2px var(--blue);
@@ -93,7 +93,7 @@
 }
 .blurbTitle b {
   flex: 1;
-  color: var(--amber);
+  color: var(--note);
   font-weight: 570;
 }
 .blurbActions,
