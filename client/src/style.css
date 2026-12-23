@@ -1146,6 +1146,43 @@ main {
 :where(.marks.dragging) * {
   cursor: grabbing;
 }
+.autoscroll {
+  position: fixed;
+  inset: auto;
+  translate: -50% -50%;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+  background: radial-gradient(var(--ink) 2px, var(--panel) 3px);
+  pointer-events: none;
+}
+.autoscroll::before,
+.autoscroll::after {
+  position: absolute;
+  inset: 0;
+  display: none;
+  place-content: center;
+  color: var(--ink);
+  font: 8px / 1 var(--mono);
+}
+.autoscroll.down::before {
+  content: "▲\a\a▼";
+  white-space: pre;
+  display: grid;
+}
+.autoscroll.across::after {
+  content: "◀  ▶";
+  white-space: pre;
+  display: grid;
+}
+.autoscrolling * {
+  /* biome-ignore lint/complexity/noImportantStyles: every cursor gives way. */
+  cursor: all-scroll !important;
+}
 .marks.dragging .viewport {
   background: color-mix(in srgb, var(--ink) 40%, transparent);
 }
