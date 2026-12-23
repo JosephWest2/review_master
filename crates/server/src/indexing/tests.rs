@@ -1785,6 +1785,32 @@ async fn a_build_that_attached_its_index_is_listed_once() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
+async fn every_index_attached_by_hand_is_listed() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("go.mod", "module example\n"),
+        ("a.go", "package a\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    let fake = Fake::new(&root).await?;
+    for (language, file) in [("go", "a.go"), ("python", "a.py")] {
+        fake_index(&root, "..", &[file])?;
+        let (scope, index) = (fake.scope.clone(), root.join("../index"));
+        let only = (Some(language), None);
+        let change = fake
+            .api
+            .change_index(scope, "WORKTREE".into(), Some(index), only);
+        change.await?;
+    }
+    let list = fake.settled().await;
+    let mut listed = names(&list["builds"]);
+    listed.sort();
+    assert_eq!(listed, ["go .", "python ."], "{list}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_project_detached_during_a_request_is_not_built_again() -> anyhow::Result<()> {
     let add = "fn add() {}\n";
     // Each index leaves out what is below it, which follows from it. The

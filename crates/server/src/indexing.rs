@@ -443,6 +443,7 @@ impl crate::Api {
                         Some(repo) => [repo.to_owned()].into(),
                         None => crate::scip::repositories(&data),
                     };
+                    let builds = entries.len();
                     let mut parser = vec![];
                     for repo in repos {
                         let path = Path::new(&repo);
@@ -462,7 +463,7 @@ impl crate::Api {
                             // A build keeps running after it attaches its index,
                             // until what follows from it is chosen.
                             if row["state"] != "parser"
-                                && !entries.iter().any(|b| b["id"] == row["id"])
+                                && !entries[..builds].iter().any(|b| b["id"] == row["id"])
                             {
                                 entries.push(row)
                             }
