@@ -27,7 +27,7 @@ export function ColorField(props: {
   value: string;
   line?: Setting;
   edit: (text: string) => void;
-  save: (value?: string) => void;
+  save: (value?: string, draft?: string) => void;
 }) {
   const colors = props.setting.accepted as Colors;
   const follow = colors.follows ? "Follow line" : "Follow scheme";
@@ -61,7 +61,9 @@ export function ColorField(props: {
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.isComposing) e.currentTarget.blur();
           }}
-          onChange={(e) => props.save(e.currentTarget.value.trim())}
+          onChange={(e) =>
+            props.save(e.currentTarget.value.trim(), e.currentTarget.value)
+          }
         />
         <input
           type="color"
@@ -71,7 +73,7 @@ export function ColorField(props: {
           onChange={(e) => {
             const value = e.currentTarget.value;
             e.currentTarget.value = resolved();
-            props.save(value);
+            props.save(value, value);
           }}
         />
       </div>

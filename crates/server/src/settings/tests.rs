@@ -287,6 +287,32 @@ async fn write_only_replacement_undo_and_address_binding() {
     );
     vault.unavailable.store(false, Ordering::Relaxed);
     call(Action::Change, key("secret-three")).await.unwrap();
+    // Bulk resets are built from the public rows, including after a save.
+    call(
+        Action::Change,
+        json!({"changes":[{"key":"assistant.model","value":"small"}]}),
+    )
+    .await
+    .unwrap();
+    let rows = call(Action::Find, json!({"modified":true})).await.unwrap();
+    let batch = rows["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| !s["control"].is_null() && s["separate_reset"].is_null())
+        .map(|s| json!({"key":s["key"]}))
+        .collect::<Vec<_>>();
+    call(Action::Change, json!({"changes":batch}))
+        .await
+        .unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert!(vault.credential.lock().unwrap().is_some());
+    call(Action::Unset, json!({"setting":ADDRESS}))
+        .await
+        .unwrap();
+    call(Action::Undo, json!({})).await.unwrap();
+    assert!(vault.credential.lock().unwrap().is_none());
+    call(Action::Change, key("secret-four")).await.unwrap();
     call(Action::Change, address("https://other.invalid"))
         .await
         .unwrap();
@@ -1767,6 +1793,12 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         ),
         (PATHS, "list", json!(["src"]), json!(["../src"])),
         (RUBRIC, "json", json!({"tip":"Hello"}), json!({"tip":1})),
+        (
+            "future.shortcuts",
+            "json",
+            json!({"jump":"Ctrl+K"}),
+            json!(["Ctrl+K"]),
+        ),
     ];
     let schema = call(Action::Schema, json!({})).await.unwrap();
     for key in [
@@ -1815,7 +1847,25 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         assert_eq!(reset["settings"][0]["modified"], false);
     }
     let file = dir.path().join("config.toml");
-    std::fs::write(&file, "[viewer]\nusage_rows = 99\ncode_font = 'not a font'").unwrap();
+    std::fs::write(
+        &file,
+        r#"
+        review.require_read = 1
+        [viewer]
+        usage_rows = 99
+        code_font = "not a font"
+        [repo."/example".review]
+        require_read = 2
+    "#,
+    )
+    .unwrap();
+    let rows = call(Action::Find, json!({"keys":["review.require_read"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        rows["settings"][0]["rejected"],
+        json!([{"scope":"","value":1},{"scope":"/example","value":2}])
+    );
     let rows = call(
         Action::Find,
         json!({"query":"appearance TYPEFACE code font"}),
@@ -1823,7 +1873,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     .await
     .unwrap();
     let font = &rows["settings"][0];
-    assert_eq!(font["rejected"]["value"], "not a font");
+    assert_eq!(font["rejected"][0]["value"], "not a font");
     assert_eq!(font["value"], font["default"]);
     assert!(
         font["accepted"]
@@ -1834,13 +1884,13 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let rows = call(Action::Find, json!({"keys":["viewer.usage_rows"]}))
         .await
         .unwrap();
-    assert_eq!(rows["settings"][0]["rejected"]["value"], 99);
+    assert_eq!(rows["settings"][0]["rejected"][0]["value"], 99);
     assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
     // An invalid user-defined set has no previous row in the registry.
     std::fs::write(&file, "options.sets.trial = 42").unwrap();
     let rows = call(Action::Find, json!({"query":"trial"})).await.unwrap();
     let custom = &rows["settings"][0];
-    assert_eq!(custom["rejected"]["value"], 42);
+    assert_eq!(custom["rejected"][0]["value"], 42);
     assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
     assert!(rows["file_error"].is_string());
     std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();

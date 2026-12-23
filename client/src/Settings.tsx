@@ -1,4 +1,5 @@
 import {
+  batch,
   type Component,
   createMemo,
   createSignal,
@@ -35,10 +36,13 @@ export interface Setting {
   default: unknown;
   layer: string;
   modified: boolean;
-  rejected?: { scope: string; value: unknown };
+  separate_reset?: string | null;
+  rejected?: { scope: string; value: unknown }[];
 }
 
 type Change = { key: string; value?: unknown };
+type Draft = string | string[];
+type Edit = { draft?: Draft; pending?: Change; error?: string };
 
 function message(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -54,11 +58,7 @@ function hint(s: Setting) {
 
 export function settingsWindow(Preview: Component) {
   const [all, setAll] = createStore<Setting[]>([]);
-  const [pending, setPending] = createSignal<Record<string, Change>>({});
-  const [drafts, setDrafts] = createStore<Record<string, string | undefined>>(
-    {},
-  );
-  const [errors, setErrors] = createStore<Record<string, string>>({});
+  const [edits, setEdits] = createSignal<Record<string, Edit>>({});
   const [error, setError] = createSignal("");
   const fail = (e: unknown) => setError(message(e));
   let open = false;
@@ -83,74 +83,86 @@ export function settingsWindow(Preview: Component) {
     }
   }
 
-  // A native select can send several arrow-key changes while the first
-  // is in flight. Keep the last choice visible even across close and reopen.
+  // Every keystroke replaces the edit. A queued save can only clear or
+  // report an error on the edit it submitted, even across close and reopen.
   let writes = Promise.resolve();
-  function save(changes: Change[]) {
-    const next = { ...pending() };
+  function save(changes: Change[], draft?: Draft) {
+    const submitted = { ...edits() };
     for (const change of changes) {
-      next[change.key] = change;
-      setDrafts(change.key, undefined);
-      setErrors(change.key, "");
+      submitted[change.key] = { pending: change, draft };
     }
-    setPending(next);
+    setEdits(submitted);
     writes = writes.then(async () => {
+      let failure: string | undefined;
       try {
         await request("change_settings", { changes });
         await refresh();
       } catch (e) {
-        if (changes.length === 1) {
-          const [change] = changes;
-          if (pending()[change.key] === change)
-            setErrors(change.key, message(e));
-        } else fail(e);
+        if (changes.length === 1) failure = message(e);
+        else fail(e);
       }
-      const remaining = { ...pending() };
-      for (const change of changes) {
-        if (remaining[change.key] === change) delete remaining[change.key];
+      const next = { ...edits() };
+      for (const { key } of changes) {
+        if (next[key] !== submitted[key]) continue;
+        if (failure) next[key] = { draft, error: failure };
+        else delete next[key];
       }
-      setPending(remaining);
+      setEdits(next);
     });
   }
-  function Reset(props: { rows: Setting[]; label: string }) {
-    const saved = () => props.rows.filter((s) => s.layer !== "default");
+
+  function Reset(props: { rows: Setting[]; label: string; bulk?: boolean }) {
+    const rows = () =>
+      props.rows.filter((s) => !props.bulk || !s.separate_reset);
+    const note = () =>
+      props.bulk && props.rows.find((s) => s.separate_reset)?.separate_reset;
+    const id = `reset-${props.label.replaceAll(" ", "-")}`;
     function reset() {
-      for (const s of props.rows) {
-        setDrafts(s.key, undefined);
-        setErrors(s.key, "");
-      }
-      if (saved().length) save(saved().map(({ key }) => ({ key })));
+      const next = { ...edits() };
+      for (const s of rows()) delete next[s.key];
+      setEdits(next);
+      const changes = rows()
+        .filter((s) => s.layer !== "default")
+        .map(({ key }) => ({ key }));
+      if (changes.length) save(changes);
     }
     return (
-      <button
-        type="button"
-        class="btn"
-        disabled={
-          props.rows.some((s) => pending()[s.key]) ||
-          !props.rows.some((s) => s.layer !== "default" || errors[s.key])
-        }
-        onClick={reset}
-      >
-        {props.label}
-      </button>
+      <>
+        <button
+          type="button"
+          class="btn"
+          aria-describedby={note() ? id : undefined}
+          disabled={
+            rows().some((s) => edits()[s.key]?.pending) ||
+            !rows().some((s) => s.layer !== "default" || edits()[s.key]?.error)
+          }
+          onClick={reset}
+        >
+          {props.label}
+        </button>
+        <Show when={note()}>
+          <small id={id}>{note()}</small>
+        </Show>
+      </>
     );
   }
 
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
-  function displayed(s?: Setting) {
-    if (!s) return undefined;
-    return pending()[s.key] ? (pending()[s.key]?.value ?? s.default) : s.value;
-  }
-
   function Field(s: Setting) {
-    const value = createMemo(() => displayed(s));
+    const edit = createMemo(() => edits()[s.key]);
+    const value = createMemo(() => {
+      const pending = edit()?.pending;
+      return pending ? (pending.value ?? s.default) : s.value;
+    });
     const colors = s.accepted as Colors;
-    const change = (value: unknown) => save([{ key: s.key, value }]);
-    const draft = () => drafts[s.key];
-    const setDraft = (text: string) => setDrafts(s.key, text);
+    const change = (value: unknown, draft?: Draft) =>
+      save([{ key: s.key, value }], draft);
+    const draft = () => edit()?.draft as string | undefined;
+    const setDraft = (draft: Draft, error?: string) =>
+      setEdits({ ...edits(), [s.key]: { draft, error } });
     const description = `hint-${s.key}`;
     const range = s.accepted as { minimum: number; maximum: number };
-    const list = () => value() as string[];
+    const list = () => (edit()?.draft ?? value()) as string[];
     const [adding, setAdding] = createSignal(false);
     const attributes = {
       "aria-label": s.label,
@@ -166,9 +178,9 @@ export function settingsWindow(Preview: Component) {
               ? JSON.parse(field.value)
               : field.value;
         if (parsed === null) throw Error("Enter a JSON object.");
-        change(parsed);
+        change(parsed, field.value);
       } catch (e) {
-        setErrors(s.key, message(e));
+        setDraft(field.value, message(e));
       }
     }
     return (
@@ -190,17 +202,17 @@ export function settingsWindow(Preview: Component) {
             {" "}
             ({hint(s)})
           </Show>
-          <Show when={s.rejected}>
+          <For each={s.rejected}>
             {(issue) => (
               <div class="warning">
-                config.toml {issue().scope} · Rejected{" "}
-                {JSON.stringify(issue().value)}. Accepted values: {hint(s)}
+                config.toml {issue.scope} · Rejected{" "}
+                {JSON.stringify(issue.value)}. Accepted values: {hint(s)}
               </div>
             )}
-          </Show>
-          <Show when={errors[s.key]}>
+          </For>
+          <Show when={edit()?.error}>
             <div class="warning" role="alert">
-              {errors[s.key]}
+              {edit()?.error}
             </div>
           </Show>
         </div>
@@ -235,7 +247,7 @@ export function settingsWindow(Preview: Component) {
               min={range.minimum}
               max={range.maximum}
               required
-              aria-invalid={!!errors[s.key]}
+              aria-invalid={!!edit()?.error}
               value={draft() ?? String(value())}
               onInput={(e) => setDraft(e.currentTarget.value)}
               onChange={(e) => commit(e.currentTarget)}
@@ -251,19 +263,22 @@ export function settingsWindow(Preview: Component) {
                       aria-label={`${s.label} ${i + 1}`}
                       aria-describedby={description}
                       value={item()}
-                      onChange={(e) => {
+                      onInput={(e) => {
                         const items = [...list()];
                         items[i] = e.currentTarget.value;
-                        change(items);
-                        setAdding(false);
+                        batch(() => {
+                          setDraft(items);
+                          setAdding(false);
+                        });
                       }}
+                      onChange={() => change(list(), list())}
                     />
                     <button
                       type="button"
                       onClick={() => {
-                        if (i < list().length)
-                          change(list().filter((_, j) => j !== i));
-                        else setAdding(false);
+                        if (i === list().length) return setAdding(false);
+                        const items = list().filter((_, j) => j !== i);
+                        change(items, items);
                       }}
                     >
                       Remove
@@ -290,7 +305,7 @@ export function settingsWindow(Preview: Component) {
             <ColorField
               setting={s}
               description={description}
-              invalid={!!errors[s.key]}
+              invalid={!!edit()?.error}
               value={draft() ?? String(value())}
               edit={setDraft}
               line={colors.follows ? byKey().get(colors.follows) : undefined}
@@ -299,7 +314,7 @@ export function settingsWindow(Preview: Component) {
           </Match>
           <Match when={s.control === "text" || s.control === "json"}>
             <textarea
-              aria-invalid={!!errors[s.key]}
+              aria-invalid={!!edit()?.error}
               {...attributes}
               value={
                 draft() ??
@@ -375,7 +390,7 @@ export function settingsWindow(Preview: Component) {
               )}
             </For>
           </select>
-          <Reset rows={all} label="Reset all settings" />
+          <Reset bulk rows={all} label="Reset all settings" />
         </div>
         <Show when={error()}>
           <div class="warning" role="alert">
@@ -408,6 +423,7 @@ export function settingsWindow(Preview: Component) {
                 <h2>{name}</h2>
                 <div class="spacer" />
                 <Reset
+                  bulk
                   rows={all.filter((s) => s.group === name)}
                   label={`Reset ${name.toLowerCase()}`}
                 />

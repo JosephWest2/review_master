@@ -97,7 +97,8 @@ async function generatedSettings(page) {
     aliases: "unfamiliar",
   }));
   settings[6].color_hex = "#101010ff";
-  settings[2].rejected = { scope: "", value: 999 };
+  settings[2].rejected = [{ scope: "", value: 999 }];
+  settings[1].separate_reset = "Keeps the connection.";
   const extra = Array.from({ length: 300 }, (_, i) => ({
     ...settings[0],
     key: `extra.${i}`,
@@ -148,19 +149,19 @@ async function generatedSettings(page) {
     for (const [i, [kind]] of declarations.entries()) {
       const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
       const control = row.getByLabel(`Example ${i}`, { exact: true });
+      const input = kind === "list" ? row.getByLabel(`Example ${i} 1`) : control;
+      const refused = { list: "bad", text: "bad", json: '{"n":1}', number: "8", color: "invalid" }[
+        kind
+      ];
       async function edit() {
         const value = declarations[i][2];
         if (kind === "choice") return control.selectOption(value);
         if (kind === "switch") return control.press("Space");
-        if (kind === "list") {
-          await row.getByRole("button", { name: "Add item" }).click();
-          await page.keyboard.type(value[0]);
-        } else if (kind === "color") {
-          await row.getByLabel(`Pick Example ${i}`).fill(value);
-          return;
-        } else {
-          await control.fill(kind === "json" ? JSON.stringify(value) : String(value));
-        }
+        if (kind === "list" && refuse) await row.getByRole("button", { name: "Add item" }).click();
+        if (kind === "color" && !refuse) return row.getByLabel(`Pick Example ${i}`).fill(value);
+        await input.fill(
+          refuse ? refused : kind === "json" ? JSON.stringify(value) : String(value),
+        );
         await page.keyboard.press("Tab");
       }
       if (kind === "number") {
@@ -172,6 +173,7 @@ async function generatedSettings(page) {
       refuse = true;
       await edit();
       await row.getByText("Refused").waitFor();
+      if (refused) assert.equal(await input.inputValue(), refused);
       refuse = false;
       await edit();
       await row.getByText("Modified").waitFor();
@@ -182,12 +184,18 @@ async function generatedSettings(page) {
     await first.getByText("Modified").waitFor({ state: "detached" });
     assert.equal(settings[0].value, false);
     await search.fill("future.2");
+    assert.equal(await dialog.getByText("Keeps the connection.").count(), 2);
     await button("Reset examples").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");
     await button("Reset all settings").click();
     await dialog.locator("button:disabled").filter({ hasText: "Reset all settings" }).waitFor();
     await search.fill("unfamiliar");
+    assert.equal(settings[1].value, "Second");
+    await dialog
+      .getByRole("group", { name: "Example 1" })
+      .getByRole("button", { name: "Reset" })
+      .click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
     assert.deepEqual(
       settings.map((s) => s.value),
@@ -200,6 +208,46 @@ async function generatedSettings(page) {
     await page.unroute(find, read);
     await page.unroute(change, write);
   }
+}
+
+async function outsideEdits(page, env, config) {
+  const dir =
+    process.platform === "darwin"
+      ? join(env.HOME, "Library/Application Support")
+      : env.XDG_CONFIG_HOME;
+  const file = join(dir, "review-master", "config.toml");
+  config("set", 'editor.command=["editor","old"]');
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox");
+  await page.locator(".top .settingsButton").click();
+  await search.fill("editor.command");
+  const argument = dialog.getByLabel("Command 2");
+  await argument.fill("draft");
+  config("unset", "editor.command");
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await argument.inputValue(), "draft");
+  await argument.press("Tab");
+  await dialog.getByText("Modified").waitFor();
+  await dialog.getByRole("button", { name: "Reset editor", exact: true }).click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+
+  await search.fill("viewer.usage_rows");
+  const original = readFileSync(file, "utf8");
+  const write = (n) => writeFileSync(file, `viewer.usage_rows = ${n}\n${original}`);
+  try {
+    write(16);
+    await dialog.getByText("Modified").waitFor();
+    const warning = dialog.getByText(/Rejected 99.*2–30/);
+    write(99);
+    await warning.waitFor();
+    assert.equal(await dialog.getByLabel("Usage rows").inputValue(), "16");
+    write(16);
+    await warning.waitFor({ state: "detached" });
+  } finally {
+    writeFileSync(file, original);
+  }
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.getByRole("button", { name: /Close/ }).click();
 }
 
 async function diffAppearance(page) {
@@ -802,6 +850,7 @@ Count all three.`,
   await reviewSettings(page);
   await diffAppearance(page);
   await generatedSettings(page);
+  await outsideEdits(page, env, (...args) => run(rvw, ["config", ...args]));
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await button("Policy files changed").click();
   await settings.locator(".warning").filter({ hasText: ".review-master/rubric.md" }).waitFor();

@@ -295,6 +295,10 @@ export function App() {
     },
   );
   function setting(event: Notice) {
+    if (event.file_diagnostics) {
+      void look.refresh();
+      return;
+    }
     const panes = sizes.filter((pane) =>
       event.changes?.some((c) => c.key === pane.key),
     );

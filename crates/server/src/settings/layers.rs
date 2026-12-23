@@ -4,6 +4,7 @@ use rvw_git::{Policy, Reader};
 use std::{fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 pub type Values = BTreeMap<String, Value>;
+pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
 #[derive(Default, Clone, PartialEq)]
 pub struct User(pub BTreeMap<String, Values>);
 
@@ -33,7 +34,7 @@ fn flatten(
     values: &mut Values,
     dir: &Path,
     scope: &str,
-    rejected: &mut Values,
+    rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
     let mut failure = None;
@@ -71,7 +72,10 @@ fn flatten(
             }
             rvw_core::normalize_saved_option_set(&key, &mut v);
             if let Err(error) = d.check(&v) {
-                rejected.insert(key, json!({"scope":scope, "value":v}));
+                rejected
+                    .entry(key)
+                    .or_default()
+                    .push(json!({"scope":scope, "value":v}));
                 failure = Some(error);
                 continue;
             }
@@ -110,7 +114,7 @@ pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
         &mut values,
         dir,
         "",
-        &mut Values::new(),
+        &mut Rejected::new(),
         &mut BTreeSet::new(),
     )?;
     values
@@ -127,17 +131,28 @@ impl User {
         Self::parse(dir, &source(dir)?.unwrap_or_default())
     }
     pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
-        Self::parse_noting(dir, text, &mut Values::new())
+        Self::parse_noting(dir, text, &mut Rejected::new())
     }
     pub(super) fn parse_noting(
         dir: &Path,
         text: &str,
-        rejected: &mut Values,
+        rejected: &mut Rejected,
     ) -> Result<(Self, BTreeSet<String>)> {
         let mut retired = BTreeSet::new();
         let mut raw = table(text)?;
         let mut user = Self::default();
-        if let Some(repos) = raw.remove("repo") {
+        // Collect rejected values across scopes, but still apply the file atomically.
+        let repos = raw.remove("repo");
+        let mut result = flatten(
+            "",
+            raw,
+            user.0.entry(String::new()).or_default(),
+            dir,
+            "",
+            rejected,
+            &mut retired,
+        );
+        if let Some(repos) = repos {
             let repos: BTreeMap<String, Values> =
                 serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
             for (scope, values) in repos {
@@ -146,7 +161,7 @@ impl User {
                         "Use the absolute main worktree or bare repository path",
                     ));
                 }
-                flatten(
+                result = result.and(flatten(
                     "",
                     values,
                     user.0.entry(scope.clone()).or_default(),
@@ -154,18 +169,10 @@ impl User {
                     &scope,
                     rejected,
                     &mut retired,
-                )?;
+                ));
             }
         }
-        flatten(
-            "",
-            raw,
-            user.0.entry(String::new()).or_default(),
-            dir,
-            "",
-            rejected,
-            &mut retired,
-        )?;
+        result?;
         user.0.retain(|_, values| !values.is_empty());
         user.validate()?;
         Ok((user, retired))
