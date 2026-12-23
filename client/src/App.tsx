@@ -52,6 +52,7 @@ import {
   label,
   leaves,
   shown,
+  tellZoomKeys,
   tip,
   zoomBy,
 } from "./commands";
@@ -377,6 +378,7 @@ export function App() {
   );
   createEffect(on(scope, () => void look.load(), { defer: true }));
   createEffect(on(interfaceScale, resize, { defer: true }));
+  createEffect(tellZoomKeys);
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
@@ -2340,7 +2342,11 @@ export function App() {
               </Show>
             </div>
             <footer class="bar" inert={launcher()}>
-              <button type="button" onClick={() => modal("commands")}>
+              <button
+                type="button"
+                class="commandsButton"
+                onClick={() => modal("commands")}
+              >
                 <Keys id="commands" first />
                 Commands
               </button>
@@ -2415,7 +2421,7 @@ export function App() {
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette
-                  commands={[...commands(), ...search.matching()]}
+                  commands={commands()}
                   change={() => {
                     look.choose("Shortcuts");
                     modal("settings");

@@ -409,13 +409,15 @@ async function installed(t, phase) {
       },
       { keyCode, modifiers },
     );
+    // On a timer, because the page can be holding its animation frames.
     await page.waitForFunction(
       (wanted) => Math.abs(devicePixelRatio - wanted) < 0.015,
       ratio * factor,
+      { polling: 20 },
     );
   };
   await zoom("=", 1.1);
-  await zoom("+", 1.25);
+  await zoom("+", 1.25, [mac ? "meta" : "control", "shift"]);
   await zoom("-", 1.1);
   await zoom("0", 1);
   await zoom("-", 0.9, ["control", "isKeyPad"]);

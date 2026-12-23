@@ -850,14 +850,17 @@ export function searchTools(
         locations.show(locations.earlier()[0]);
       },
     },
-  ];
-  // Their keys are for the search field, and `key` handles them.
-  const matching = (): Command[] =>
-    ([1, -1] as const).map((by) => ({
-      id: by > 0 ? "next_match" : "previous_match",
+    {
+      id: "next_match",
       enabled: !!mode(),
-      run: () => step(by).catch(fail),
-    }));
+      run: () => step(1).catch(fail),
+    },
+    {
+      id: "previous_match",
+      enabled: !!mode(),
+      run: () => step(-1).catch(fail),
+    },
+  ];
   // The bar takes its height from the top of the code. Scroll by the same
   // amount, with room at the end of a short file, so the text stays put.
   function steady(bar: HTMLElement) {
@@ -1004,7 +1007,6 @@ export function searchTools(
   );
   return {
     commands,
-    matching,
     peekWord,
     start,
     Bar,

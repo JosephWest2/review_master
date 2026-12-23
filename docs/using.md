@@ -394,8 +394,8 @@ once, and so do the hints. Find a command by its name or its key, such as `ctrl+
 - Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
   between controls. Typing in a field and its own editing keys stay as they are, so a letter
   does nothing there.
-- A browser tab keeps a few keys for itself, such as `Ctrl-w`. Settings marks them. They work
-  in the desktop window.
+- A browser tab keeps the keys that open, close and change tabs for itself, such as `Ctrl-w` and
+  `Ctrl-PageDown`. Settings marks them. They work in the desktop window.
 - The command list has every command that acts on the code, the review or the window, with or
   without a key, whenever it can run. Commands that act only inside something open or in progress,
   such as picking an answer, moving in a list or cancelling a drag, are not in it: click, or drag

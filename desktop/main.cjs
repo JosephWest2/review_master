@@ -88,18 +88,47 @@ async function pair(contents, origin, ticket) {
 
 // The installed reader has no application menu. Use native page zoom so
 // the whole window, including text fields and dialogs, scales together.
-// The page decides which keys ask for it.
 const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
-ipcMain.on("zoom", ({ sender }, way) => {
-  const current = Math.round(sender.getZoomFactor() * 100);
+function zoom(contents, way) {
+  const current = Math.round(contents.getZoomFactor() * 100);
   const next =
     way === "in"
       ? levels.find((level) => level > current)
       : way === "out"
         ? levels.findLast((level) => level < current)
         : 100;
-  if (next !== undefined) sender.setZoomFactor(next / 100);
+  if (next !== undefined) contents.setZoomFactor(next / 100);
+}
+ipcMain.on("zoom", ({ sender }, way) => zoom(sender, way));
+
+// The page says which keys zoom. They work whatever it is doing, and also on a
+// page that failed to load.
+let zoomKeys = new Map();
+ipcMain.on("zoom-keys", (_event, keys) => {
+  zoomKeys = new Map(JSON.parse(keys));
 });
+
+// The name of a key, as `pressed` in the client writes it.
+function pressed({ key, code, alt, control, meta, shift }) {
+  if (mac && alt && (key === "Dead" || /^[^ -~]$/u.test(key)))
+    key = /^(?:Key|Digit)(.)$/.exec(code)?.[1] ?? key;
+  const cased = key === " " || key.toLowerCase() !== key.toUpperCase();
+  const name = key === " " ? "Space" : [...key].length === 1 ? key.toLowerCase() : key;
+  return `${alt ? "Alt-" : ""}${control || meta ? "Ctrl-" : ""}${shift && cased ? "Shift-" : ""}${name}`;
+}
+
+function zoomShortcuts(contents) {
+  // A held key goes on with what its first press began.
+  let zooming = false;
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isComposing) return;
+    const way = zoomKeys.get(pressed(input));
+    zooming = !!way && (zooming || !input.isAutoRepeat);
+    if (!zooming) return;
+    event.preventDefault();
+    zoom(contents, way);
+  });
+}
 
 // Which window buttons this desktop shows, as GTK writes it: "left:right".
 // Desktops that keep this in their own settings are asked. Others, such as KDE,
@@ -268,6 +297,7 @@ async function run() {
     },
   });
   restrict(window.webContents, origin);
+  zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
     if (color) window.setBackgroundColor(color);

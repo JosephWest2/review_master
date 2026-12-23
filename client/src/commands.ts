@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { behaviour, type Shortcut } from "./behaviour";
 import sections from "./shortcuts.json";
 
@@ -100,10 +101,9 @@ export function keepOpen(e: KeyboardEvent) {
 }
 
 // While a shortcut is being recorded, every key goes to the recorder.
-let recorder: ((e: KeyboardEvent) => void) | undefined;
-export const record = (next?: typeof recorder) => {
-  recorder = next;
-};
+const [recorder, setRecorder] = createSignal<(e: KeyboardEvent) => void>();
+export const record = (next?: (e: KeyboardEvent) => void) =>
+  setRecorder(() => next);
 
 // Holding a key closes one thing, or is recorded once. Its repeats would
 // otherwise close the next, or be typed in the field that gets the focus back.
@@ -117,26 +117,40 @@ export function firstKey(e: KeyboardEvent) {
   };
   if (!e.repeat)
     held =
-      recorder || (e.key !== "Escape" && closes(e))
+      recorder() || (e.key !== "Escape" && closes(e))
         ? e.key.toLowerCase()
         : undefined;
   else if (held === e.key.toLowerCase()) return stop();
-  if (recorder) {
+  const recording = recorder();
+  if (recording) {
     stop();
-    recorder(e);
+    recording(e);
     return;
   }
   if (!desktop) return;
-  const zoom = (["zoom_in", "zoom_out", "zoom_reset"] as const).find((id) =>
-    is(e, id),
-  );
+  const zoom = zooms.find((id) => is(e, id));
   if (!zoom) return;
   stop();
   zoomBy(zoom);
 }
 // The desktop window listens for these. A browser tab has zoom of its own.
+const zooms = ["zoom_in", "zoom_out", "zoom_reset"] as const;
 export const zoomBy = (id: Shortcut) =>
   document.dispatchEvent(new Event(`rvw-${id}`));
+// The window itself takes the zoom keys, because a page misses keys until it
+// has loaded and painted. Keys that a text field may need stay with the page.
+export function tellZoomKeys() {
+  const taken = recorder()
+    ? []
+    : zooms.flatMap((id) =>
+        keys(id)
+          .filter((key) => !edits(key))
+          .map((key) => [key, id.slice(5)]),
+      );
+  document.dispatchEvent(
+    new CustomEvent("rvw-zoom_keys", { detail: JSON.stringify(taken) }),
+  );
+}
 
 export function dispatch(commands: Command[], event: KeyboardEvent) {
   const { target } = event;
@@ -154,7 +168,7 @@ export function dispatch(commands: Command[], event: KeyboardEvent) {
   )
     return;
   const command = commands.find(
-    (c) => c.id && c.enabled !== false && is(event, c.id, key),
+    (c) => c.id && c.enabled !== false && !inside(c.id) && is(event, c.id, key),
   );
   if (!command) return;
   event.preventDefault();
@@ -178,6 +192,8 @@ export function control(
 // These share a key on purpose. Each press does the first that applies.
 const inTurn = ["close", "clear_selection", "focus_code", "cancel_drag"];
 const places = (id: Shortcut) => table[id][1].split(" ");
+// The search bar and the comment box handle keys that act only there.
+const inside = (id: Shortcut) => /^(find|comment)$/.test(table[id][1]);
 // The search bar and the comment box add their keys to those of the reader.
 // Any other place takes a key before the reader sees it.
 const together = (a: string, b: string) =>
@@ -195,8 +211,14 @@ export function clashes(id: Shortcut, key: string) {
   );
 }
 
-const firefox = navigator.userAgent.includes("Firefox");
-// A page never sees these, or cannot stop what the browser does with them.
+// A page never sees these, or cannot stop what the browser does with them: they
+// open, close and change tabs and windows.
+const kept = [
+  /^Ctrl-([ntw]|Shift-w|F4|PageUp|PageDown)$/,
+  navigator.userAgent.includes("Firefox")
+    ? /^Ctrl-(q|Shift-(p|PageUp|PageDown))$/
+    : /^(Ctrl-Shift-[nt]|Alt-F4)$/,
+  ...(mac ? [/^(Ctrl-[q{}]|Alt-Ctrl-Arrow(Left|Right))$/] : []),
+];
 export const browserKeeps = (key: string) =>
-  !desktop &&
-  (/^Ctrl-(Shift-)?[nqtw]$/.test(key) || (firefox && key === "Ctrl-Shift-p"));
+  !desktop && kept.some((keys) => keys.test(key));

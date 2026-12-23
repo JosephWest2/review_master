@@ -123,11 +123,13 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const settings = dialog("Settings");
   const row = (name) => settings.getByRole("group", { name, exact: true });
   const keys = (name) => row(name).locator(".shortcutKey > .btn");
-  const showKeys = async () => {
-    await page
+  const openPalette = () =>
+    page
       .locator("footer")
       .getByRole("button", { name: /Commands/ })
       .click();
+  const showKeys = async () => {
+    await openPalette();
     await button("Change shortcuts").click();
     await row("Next item").waitFor();
   };
@@ -163,6 +165,25 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.deepEqual(read("next_item"), ["q"]);
   await live(() => config({ next_item: ["Alt-n"] }));
   await keys("Next item").first().getByText("Alt-n", { exact: true }).waitFor();
+  // Keys as the keyboard sends them. The window sees those before the page does.
+  const strike = (keyCode, types = ["keyDown", "keyUp"], modifiers = []) =>
+    window.evaluate(
+      (w, events) => {
+        for (const event of events) w.webContents.sendInputEvent(event);
+      },
+      types.map((type) => ({ type, keyCode, modifiers })),
+    );
+  const scale = () => window.evaluate((w) => w.webContents.getZoomFactor());
+  const start = window && (await scale());
+  if (window) {
+    // A key that zooms can be recorded, and holding it does not zoom.
+    await row("Focus code").locator(".about strong").click();
+    await live(() => strike("=", ["keyDown"], ["control"]));
+    assert.deepEqual(read("focus_code"), ["Ctrl-="]);
+    await strike("=", ["keyDown", "keyUp"], ["control", "isAutoRepeat"]);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await scale(), start);
+  }
   // Escape can still be the key of a command that has it by default.
   for (const key of ["F9", "Escape"]) {
     await row("Focus code").locator(".about strong").click();
@@ -303,7 +324,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       settings: ["F2"],
       tree_down: ["s"],
       tree_open: ["a"],
-      zoom_in: ["F10"],
+      zoom_in: ["F10", "Ctrl-+"],
+      zoom_out: ["y"],
       zoom_reset: ["F11"],
     }),
   );
@@ -323,6 +345,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await search.fill("w");
   await press("z");
   assert.equal(await search.inputValue(), "wz");
+  if (window) {
+    await strike("y", ["keyDown", "char", "keyUp"]);
+    await page.waitForFunction((el) => el.value === "wzy", await search.elementHandle());
+  }
   await press("Escape");
   assert.equal(await search.inputValue(), "");
   await press("Escape");
@@ -488,12 +514,19 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await gone(launcher);
   await current("code.js");
   if (window) {
-    const zoom = () => window.evaluate((w) => w.webContents.getZoomFactor());
-    const start = await zoom();
-    await press("F10");
-    while ((await zoom()) <= start) await page.waitForTimeout(20);
-    await press("F11");
-    while ((await zoom()) !== 1) await page.waitForTimeout(20);
+    const zoom = async (key, done, ...how) => {
+      await strike(key, ...how);
+      for (let i = 0; i < 100 && !done(await scale()); i++) await page.waitForTimeout(20);
+      assert.ok(done(await scale()), `${key} zooms, now ${await scale()} from ${start}`);
+    };
+    await zoom("F10", (now) => now > start);
+    await zoom("y", (now) => now === start);
+    // The keys also work on a page that does not run the client.
+    await page.goto(new URL("/health", review.url).href);
+    await zoom("+", (now) => now > start, ["keyDown", "keyUp"], ["control", "shift"]);
+    await zoom("F11", (now) => now === 1);
+    await page.goBack();
+    await shown("code.js");
     await window.evaluate((w, start) => w.webContents.setZoomFactor(start), start);
   }
 
@@ -503,13 +536,23 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   for (const key of ["j", "Shift+?", "Control+p", "Escape"]) await press(key);
   assert.equal(await page.locator("dialog").count(), 0);
   await current("code.js");
-  await page
-    .locator("footer")
-    .getByRole("button", { name: /Commands/ })
-    .click();
-  await page.getByLabel("Find a command").fill("next item");
-  await page.locator("dialog .option").first().click();
+  const pick = async (name) => {
+    await openPalette();
+    await page.getByLabel("Find a command").fill(name);
+    await page.locator("dialog .option").first().click();
+  };
+  await pick("next item");
   await current("sales.py");
+  // A draft and a discussion stay open for the commands that act on them.
+  await shown("sales.py");
+  await pick("comment on target");
+  await draft.fill("Too few pears");
+  await pick("post comment");
+  await gone(draft);
+  await pick("open thread");
+  await page.locator(".threadLog").getByText("Too few pears").waitFor();
+  await pick("resolve thread");
+  await button("Reopen").waitFor();
   await showKeys();
   await live(() => button("Reset shortcuts").click());
   assert.deepEqual(read("next_item"), ["j"]);
@@ -526,7 +569,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await fresh();
   const listed = new Set();
   const offers = async () => {
-    await press("Control+Shift+p");
+    await openPalette();
     await palette.waitFor();
     for (const name of await palette
       .locator(".option")
@@ -583,20 +626,30 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await palette.waitFor();
   await hold("Escape");
   await gone(field);
+  // A key that posts does so only in the box, not from the code or the search beside it.
+  const choose = async (name) => {
+    await press("Control+Shift+p");
+    await page.getByLabel("Find a command").fill(name);
+    await press("Enter");
+  };
+  await press("Control+f");
+  await field.fill("weigh");
+  await count(0);
+  await page.locator(".code").focus();
   await press("c");
   await draft.fill("Which pears?");
+  await choose("Focus code");
+  await focused(".code");
+  for (const shiftKey of [true, false])
+    assert.ok(await left({ key: "Enter", ctrlKey: true, shiftKey }));
   await offers();
+  await draft.focus();
   await press("Control+Shift+Enter");
   await gone(draft);
   await press("t");
   await feedback.getByRole("option").getByText("Which pears?").click();
   await page.locator(".threadLog").getByText("Which pears?").waitFor();
   await offers();
-  const choose = async (name) => {
-    await press("Control+Shift+p");
-    await page.getByLabel("Find a command").fill(name);
-    await press("Enter");
-  };
   await choose("Resolve thread");
   await button("Reopen").waitFor();
   await offers();
@@ -639,10 +692,19 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     ),
   );
   assert.ok(free);
-  await live(() => config({ add_item: ["Ctrl-w"] }));
+  const taken =
+    "Ctrl-w Ctrl-t Ctrl-n Ctrl-F4 Ctrl-PageUp Ctrl-PageDown Ctrl-Shift-w Ctrl-Shift-n Ctrl-Shift-t Alt-F4".split(
+      " ",
+    );
+  await live(() => config({ add_item: [...taken, "Ctrl-1", "Ctrl-Shift-PageUp"] }));
   await other.keyboard.press("Control+,");
   await other.getByLabel("Search settings").fill("add item");
-  await other.getByText(/The browser keeps (Ctrl|⌘)-w for itself\./).waitFor();
+  const kept = other.getByText(/^The browser keeps/);
+  await kept.first().waitFor();
+  assert.deepEqual(
+    (await kept.allTextContents()).map((text) => /keeps (\S+)/.exec(text)[1].replace("⌘", "Ctrl")),
+    taken,
+  );
   await live(() => change([{ key: "shortcuts.add_item" }]));
   await other.keyboard.press("Escape");
   // Later phases start from the settings that this one found.
