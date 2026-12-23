@@ -1,7 +1,7 @@
 # Using Review Master
 
 Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
-started. Work that is decided but not built is in [planned.md](planned.md).
+started, and you can [change any of them](#shortcuts). Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -249,7 +249,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   caller's environment and rebuilds for different settings, even after a restart.
   The window sends no shell environment.
   The list shows the current working tree's attachments separately from a running, failed
-  or cancelled attempt. Use `--repo` to check one working tree. Without it, list checks
+  or cancelled attempt. A build attaches its index before it finishes and is listed once, as
+  running, until then. Use `--repo` to check one working tree. Without it, list checks
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
@@ -326,6 +327,11 @@ started. Work that is decided but not built is in [planned.md](planned.md).
 
 ## Settings
 
+- *Your standing instructions* under *Agent guidance* tells every agent what you always want, such
+  as "Always use a SCIP indexer. Install it as needed." Agents get it as your instruction when
+  they connect, open a project or submit a review. An index build starts only when you or an
+  agent asks for it, so this is how to have one every time. Also:
+  `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,
   description or alias. **Modified** marks values that differ from their defaults. Reset one
   setting, a whole group or all settings in the window. Search leaves the scope of each reset
@@ -378,6 +384,30 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   `team.md` in that file.
 - A repository can set review defaults in `.review-master/` on its default branch. Changes made
   with `--repo` go in your own settings file.
+
+### Shortcuts
+
+*Shortcuts* in Settings lists every command with its keys. Click a command and press the new keys.
+**+** adds another, **×** removes one and *Reset* returns to the default. Open windows follow at
+once, and so do the hints. Find a command by its name or its key, such as `ctrl+j`.
+
+- Ctrl also means Cmd, and a Mac shows ⌘. So `Ctrl-k` answers to both keys on every system. A key
+  works only with exactly the modifiers written for it.
+- When two commands that can apply at once have the same key, both say so. **Swap** gives the other
+  command your old key. **Keep both** leaves it, and the first that can run does. An open search or
+  comment box counts together with the code. The tree and lists have keys of their own that win while
+  one of them has the focus.
+- Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
+  between controls. Typing in a field and its own editing keys stay as they are, so a letter
+  does nothing there.
+- A browser tab keeps the keys that open, close and change tabs for itself, such as `Ctrl-w` and
+  `Ctrl-PageDown`. Settings marks them. They work in the desktop window.
+- The command list has every command that acts on the code, the review or the window, with or
+  without a key, whenever it can run. Commands that act only inside something open or in progress,
+  such as picking an answer, moving in a list or cancelling a drag, are not in it: click, or drag
+  back. *Commands* at the bottom of the window opens the list, and the gear opens Settings.
+- Agents and `rvw config set 'shortcuts.next_item=["n", "Alt-ArrowDown"]'` change them too, and `[]`
+  removes every key. A repository cannot set them.
 
 ### Your own CSS
 

@@ -218,11 +218,14 @@ impl Database {
     pub(crate) fn changed(&self, scope: &str, seen: &mut Seen) -> Option<String> {
         if let Some(built) = &self.built {
             if built.language != "rust" && built.resolution.environment.is_empty() {
-                return Some("Index out of date. Rebuild to check dependencies.".into());
+                return Some(
+                    "Index out of date. It has no record of the dependencies it was built with."
+                        .into(),
+                );
             }
             if self.outdated {
                 return Some(
-                    "Index out of date. Rebuild to check nested TypeScript projects.".into(),
+                    "Index out of date. It has no record of nested TypeScript projects.".into(),
                 );
             }
             if let Some(reason) = built.resolution.changed(seen) {
@@ -234,7 +237,7 @@ impl Database {
             .as_ref()?
             .iter()
             .find(|(name, expected)| digest(root, name).as_ref().ok() != Some(*expected))
-            .map(|(name, _)| format!("Index out of date. {name} changed. Rebuild."))
+            .map(|(name, _)| format!("Index out of date. {name} changed."))
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {

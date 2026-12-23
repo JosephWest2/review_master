@@ -253,6 +253,33 @@
 .switch input:focus-visible {
   outline-offset: 2px;
 }
+.setting:has(> .shortcut) {
+  cursor: pointer;
+}
+.shortcut {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  > :is(small, .warning) {
+    width: 100%;
+  }
+  > small {
+    color: var(--muted);
+  }
+}
+.shortcutKey {
+  display: flex;
+  .btn {
+    min-width: var(--field);
+    font-family: var(--mono);
+    font-weight: 400;
+  }
+  .btn[aria-pressed="true"] {
+    --rest: var(--highlight);
+    border-color: var(--blue);
+    color: var(--strong);
+  }
+}
 .colorField {
   display: flex;
   gap: 0.45rem;

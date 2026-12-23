@@ -1,4 +1,5 @@
-import { closes } from "../commands";
+import { createEffect, createRoot } from "solid-js";
+import { closes, is, keepOpen, keys, shown } from "../commands";
 import { fadeOut } from "../motion";
 import { element } from "../viewer/paint";
 import { signatureCode } from "../viewer/signature";
@@ -186,10 +187,19 @@ export async function openReference(
   button("Back", leave);
   const foot = add(modal, "footer", "refFoot");
   add(foot, "span", "", "Offline reference · Read-only");
-  add(foot, "span", "", "Esc, q or Alt+← to return");
+  const help = add(foot, "span", "");
+  createRoot((dispose) => {
+    signal.addEventListener("abort", dispose, { once: true });
+    modal.addEventListener("close", dispose, { once: true });
+    createEffect(() => {
+      const ways = [...keys("close"), ...keys("back")].map(shown);
+      help.textContent = ways.length ? `${ways.join(" or ")} to return` : "";
+    });
+  });
   modal.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (closes(e) || (e.key === "ArrowLeft" && e.altKey)) {
+    keepOpen(e);
+    if (closes(e) || is(e, "back")) {
       e.preventDefault();
       leave();
     }

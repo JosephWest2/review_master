@@ -40,7 +40,8 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 
 A new operation goes into `crates/server/src/operations.rs` and into this table.
 
-Opening a path with `rvw .` reports navigation before the window or browser handoff.
+Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
+the browser after that, and nothing waits for pairing.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, and says
 whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
@@ -149,6 +150,14 @@ withdrawal and removal.
 ([D19](decisions/principles.md#d19-mechanism-in-the-core-behaviour-in-configuration)). Changed
 instructions and tool descriptions reach clients that connect afterwards; changed guidelines are
 seen at once.
+
+**The person's standing instructions** are the text in `guidance.custom_instructions`, empty by
+default and up to 1,000 characters. They come first in the MCP server instructions and in command
+help, as last saved when a client connects. `standing_instructions` in the result of
+`submit_review`, of `show` with `repo` and of any other call that opens a project always has the
+current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
+results leave it out, so reading and steering cost nothing extra. Without it, whether to build
+an index is the person's choice, and what `navigation` reports only says how, what is missing and what is out of date.
 
 **Settings.** A batch is validated whole and applied together; a refused value comes with the
 accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait

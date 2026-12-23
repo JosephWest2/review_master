@@ -2,6 +2,7 @@
 mod edit;
 mod layers;
 mod registry;
+mod shortcuts;
 use crate::operations::{self, Action, Operation};
 pub(crate) use layers::agent_rules;
 use layers::{Project, User, View};
@@ -72,7 +73,20 @@ impl Snapshot {
         self.view().value(key)
     }
     pub fn instructions(&self) -> String {
-        self.text("guidance.instructions")
+        let guidance = self.text("guidance.instructions");
+        // First, because some clients cut long instructions short.
+        match self.standing_instructions() {
+            Some(standing) => format!("{standing}\n\n{guidance}"),
+            None => guidance,
+        }
+    }
+    /// The person's own instructions, worded the same wherever an agent gets them.
+    pub fn standing_instructions(&self) -> Option<String> {
+        let text = self.text(STANDING);
+        let text = text.trim();
+        (!text.is_empty()).then(|| {
+            format!("Standing instructions from the person using Review Master, for every agent:\n{text}")
+        })
     }
     pub fn description(&self, op: &Operation) -> String {
         self.text(&format!("guidance.tools.{}", op.name))
@@ -907,7 +921,7 @@ impl Manager {
                     let fields = c
                         .as_object_mut()
                         .ok_or_else(|| invalid("Expected a change object"))?;
-                    let value = fields.remove("value").unwrap_or_default();
+                    let mut value = fields.remove("value").unwrap_or_default();
                     let revision = fields.remove("if_revision");
                     let key = fields
                         .get("key")
@@ -926,6 +940,7 @@ impl Manager {
                     if d.scope == "global" && !scope.is_empty() {
                         return Err(invalid(format!("{key} is global")));
                     }
+                    shortcuts::tidy(key, &mut value)?;
                     if !value.is_null() {
                         d.check(&value)?
                     }

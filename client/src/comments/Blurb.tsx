@@ -7,10 +7,11 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { closes } from "../commands";
+import { closes, is } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { fadeOut } from "../motion";
+import { Keys } from "../Overlay";
 import { type Anchor, answer, describe, moved, type Thread } from "./model";
 
 export function Blurb(props: {
@@ -67,7 +68,9 @@ export function Blurb(props: {
       if (
         e.target instanceof Element &&
         !box.contains(e.target) &&
-        !e.target.closest("dialog,.feedbackMenu,.feedbackButton")
+        !e.target.closest(
+          "dialog,.feedbackMenu,.feedbackButton,.commandsButton",
+        )
       )
         props.close();
     };
@@ -96,12 +99,11 @@ export function Blurb(props: {
       tabindex="-1"
       aria-label={props.thread ? "Discussion" : "Comment"}
       onKeyDown={(e) => {
-        if (e.isComposing) return;
         if (closes(e)) {
           e.preventDefault();
           e.stopPropagation();
           props.close();
-        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        } else if (is(e, "post")) {
           e.preventDefault();
           e.stopPropagation();
           submit();
@@ -229,7 +231,8 @@ export function Blurb(props: {
         </Show>
         <div class="blurbActions">
           <span>
-            <kbd>Esc</kbd> Keep draft
+            <Keys id="close" first />
+            Keep draft
           </span>
           <div class="spacer" />
           <Show when={props.canPush}>
@@ -258,7 +261,7 @@ export function Blurb(props: {
                 : props.thread
                   ? "Reply"
                   : "Post"}{" "}
-            <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} Enter</kbd>
+            <Keys id="post" first />
           </button>
         </div>
       </Show>

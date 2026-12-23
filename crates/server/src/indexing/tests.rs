@@ -1808,7 +1808,7 @@ async fn a_project_detached_during_a_request_is_not_built_again() -> anyhow::Res
     std::fs::write(root.join("b/wait"), "")?;
     let fake = Fake::new(&root).await?;
     let detach = async |project: Option<&str>| {
-        let only = (Some("python".into()), project.map(str::to_owned));
+        let only = (Some("python"), project.map(str::to_owned));
         let scope = fake.scope.clone();
         let change = fake.api.change_index(scope, "WORKTREE".into(), None, only);
         change.await.is_ok_and(|v| v["removed"] == true)

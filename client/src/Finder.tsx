@@ -1,5 +1,6 @@
 import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
 import { type Comparison, request } from "./api";
+import { choice } from "./commands";
 import { candidate, find } from "./fuzzy";
 import { Overlay } from "./Overlay";
 import type { FileInfo } from "./viewer/rows";
@@ -75,16 +76,17 @@ export function Finder(props: {
           setIndex(0);
         }}
         onKeyDown={(e) => {
-          if (e.isComposing) return;
-          if (e.key === "Enter") choose(index());
-          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-            e.preventDefault();
+          const id = choice(e, "open", "choose_previous", "choose_next");
+          if (!id) return;
+          e.preventDefault();
+          if (id === "open") choose(index());
+          else {
             moved = true;
             setIndex((i) =>
               Math.max(
                 0,
                 Math.min(
-                  i + (e.key === "ArrowUp" ? -1 : 1),
+                  i + (id === "choose_previous" ? -1 : 1),
                   matches().length - 1,
                 ),
               ),

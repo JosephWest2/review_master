@@ -25,7 +25,6 @@ Wanted, design not settled:
 - Moved-block detection.
 - Suggested changes in comments: a comment carries a replacement for its lines, and the agent
   applies it.
-- Rebindable keys.
 - Rules for notifications.
 - Starting the daemon from a service manager.
 - Signed installers and automatic updates.

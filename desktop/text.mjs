@@ -15,10 +15,10 @@ const looks = {
   around: { interface_scale: 130 },
 };
 
-// Where two pictures of an element differ, and what is there now.
-function difference(element, ...pictures) {
-  return element.evaluate(
-    async (el, pictures) => {
+// Where two pictures of a part of the page differ, and what is there now.
+function difference(page, box, ...pictures) {
+  return page.evaluate(
+    async ([box, ...pictures]) => {
       const [a, b] = await Promise.all(
         pictures.map(async (data) => {
           const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
@@ -29,9 +29,6 @@ function difference(element, ...pictures) {
           return context.getImageData(0, 0, width, height);
         }),
       );
-      if (a.width !== b.width || a.height !== b.height)
-        return `${a.width}x${a.height} became ${b.width}x${b.height}`;
-      const box = el.getBoundingClientRect();
       const xs = [];
       const ys = [];
       const found = new Set();
@@ -42,8 +39,8 @@ function difference(element, ...pictures) {
         // One pixel in 50 is enough to name what is there.
         if (xs.push(x) % 50 === 1) {
           const at = document.elementFromPoint(
-            box.left + (x * box.width) / a.width,
-            box.top + (y * box.height) / a.height,
+            box.x + (x * box.width) / a.width,
+            box.y + (y * box.height) / a.height,
           );
           const cell = at?.closest(".number, .sign, .source, .marks") ?? at;
           found.add(`${at?.closest(".row")?.id ?? ""} ${cell?.className}`.trim());
@@ -53,7 +50,7 @@ function difference(element, ...pictures) {
       const ends = (all) => all.reduce(([l, h], n) => [Math.min(l, n), Math.max(h, n)], [1e9, 0]);
       return `${xs.length} pixels, x ${ends(xs).join("-")}, y ${ends(ys).join("-")}: ${[...found].slice(0, 20).join(", ")}`;
     },
-    pictures.map((picture) => picture.toString("base64")),
+    [box, ...pictures.map((picture) => picture.toString("base64"))],
   );
 }
 
@@ -314,16 +311,22 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     await code.elementHandle(),
   );
   await frames();
-  const canvas = page.locator(".canvas");
-  const whole = await canvas.screenshot();
+  // The edge of the side panel lies over the first pixels of the code. Chrome
+  // may round the colours there differently when it draws them again.
+  const edge = await page.locator(".panelEdge").boundingBox();
+  const { x, y, width, height } = await page.locator(".canvas").boundingBox();
+  const left = edge.x + edge.width;
+  const clip = { x: left, y, width: x + width - left, height };
+  const picture = () => page.screenshot({ clip });
+  const whole = await picture();
   for (const part of parts) {
     await wear({ [part]: false });
-    assert.ok(!whole.equals(await canvas.screenshot()), `${part} is still drawn`);
+    assert.ok(!whole.equals(await picture()), `${part} is still drawn`);
   }
   await wear({});
-  const again = await canvas.screenshot();
+  const again = await picture();
   if (!whole.equals(again))
-    assert.fail(`a part did not come back: ${await difference(canvas, whole, again)}`);
+    assert.fail(`a part did not come back: ${await difference(page, clip, whole, again)}`);
 
   // Without anything beside the code, keys and the mouse still choose lines
   // to comment on, and the marks of the comments stay clear of the code.

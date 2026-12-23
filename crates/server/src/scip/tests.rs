@@ -1801,7 +1801,10 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
         .resolution
         .environment
         .clear();
-    assert!(legacy.changed(scope, &mut Default::default()).is_some());
+    assert_eq!(
+        legacy.changed(scope, &mut Default::default()).unwrap(),
+        "Index out of date. It has no record of the dependencies it was built with."
+    );
     let shot = api.explore(json!({"repo":root})).await?;
     let nav = Navigation {
         api,
@@ -1841,7 +1844,7 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
         opened["navigation"][0]["reason"]
             .as_str()
             .unwrap()
-            .contains("base.json")
+            .ends_with("base.json changed.")
     );
     nav.api.shutdown().await;
     Ok(())

@@ -88,23 +88,45 @@ async function pair(contents, origin, ticket) {
 
 // The installed reader has no application menu. Use native page zoom so
 // the whole window, including text fields and dialogs, scales together.
-function zoomShortcuts(contents) {
-  const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
-  contents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || input.isComposing || input.alt) return;
-    const command = process.platform === "darwin" && input.meta;
-    if (!(input.control || command) || (input.meta && input.control)) return;
-    const plus = input.key === "+" || input.key === "=" || input.code === "NumpadAdd";
-    const minus = input.key === "-" || input.code === "NumpadSubtract";
-    if (!plus && !minus && input.key !== "0") return;
-    event.preventDefault();
-    const current = Math.round(contents.getZoomFactor() * 100);
-    const next = plus
+const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+function zoom(contents, way) {
+  const current = Math.round(contents.getZoomFactor() * 100);
+  const next =
+    way === "in"
       ? levels.find((level) => level > current)
-      : minus
+      : way === "out"
         ? levels.findLast((level) => level < current)
         : 100;
-    if (next !== undefined) contents.setZoomFactor(next / 100);
+  if (next !== undefined) contents.setZoomFactor(next / 100);
+}
+ipcMain.on("zoom", ({ sender }, way) => zoom(sender, way));
+
+// The page says which keys zoom. They work whatever it is doing, and also on a
+// page that failed to load.
+let zoomKeys = new Map();
+ipcMain.on("zoom-keys", (_event, keys) => {
+  zoomKeys = new Map(JSON.parse(keys));
+});
+
+// The name of a key, as `pressed` in the client writes it.
+function pressed({ key, code, alt, control, meta, shift }) {
+  if (mac && alt && (key === "Dead" || /^[^ -~]$/u.test(key)))
+    key = /^(?:Key|Digit)(.)$/.exec(code)?.[1] ?? key;
+  const cased = key === " " || key.toLowerCase() !== key.toUpperCase();
+  const name = key === " " ? "Space" : [...key].length === 1 ? key.toLowerCase() : key;
+  return `${alt ? "Alt-" : ""}${control || meta ? "Ctrl-" : ""}${shift && cased ? "Shift-" : ""}${name}`;
+}
+
+function zoomShortcuts(contents) {
+  // A held key goes on with what its first press began.
+  let zooming = false;
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isComposing) return;
+    const way = zoomKeys.get(pressed(input));
+    zooming = !!way && (zooming || !input.isAutoRepeat);
+    if (!zooming) return;
+    event.preventDefault();
+    zoom(contents, way);
   });
 }
 

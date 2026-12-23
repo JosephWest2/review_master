@@ -75,6 +75,8 @@ pub(crate) struct Need {
     /// for a daemon started without them on PATH.
     pub homes: &'static [&'static str],
     pub missing: &'static str,
+    /// Also reported when a project opens, before anyone has asked for a
+    /// build, so it states the need and asks for nothing.
     pub supply: &'static str,
 }
 
@@ -107,8 +109,6 @@ pub(crate) struct Recipe {
     pub sha256: &'static [(&'static str, &'static str)],
 }
 
-const RUSTUP: &str = "Install Rust with rustup (https://rustup.rs), then build again.";
-
 pub(crate) static RECIPES: &[Recipe] = &[
     RUST,
     languages::TYPESCRIPT,
@@ -134,7 +134,7 @@ const RUST: Recipe = Recipe {
         program: "cargo",
         homes: &[".cargo/bin"],
         missing: "cargo, from a Rust toolchain",
-        supply: RUSTUP,
+        supply: "An index needs cargo, which rustup installs (https://rustup.rs).",
     }],
     causes: &[
         Cause {

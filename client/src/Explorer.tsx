@@ -11,7 +11,7 @@ import {
 import { basename, type Comparison, request } from "./api";
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
-import { closes } from "./commands";
+import { closes, control } from "./commands";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { rowsInView } from "./look";
@@ -427,44 +427,28 @@ export function Explorer(props: {
     });
     void membership;
   });
-  function key(e: KeyboardEvent) {
-    const i = cursor(),
-      node = flat()[i];
-    if (!node || e.altKey) return;
-    switch (e.key) {
-      case "Enter":
-      case " ":
-        toggle(node);
-        break;
-      case "Home":
-        scroll(0);
-        break;
-      case "End":
-        scroll(flat().length - 1);
-        break;
-      case "ArrowUp":
-        scroll(i - 1);
-        break;
-      case "ArrowDown":
-        scroll(i + 1);
-        break;
-      case "ArrowRight":
-        if (!node.file && !opened(node)) toggle(node);
-        else scroll(i + 1);
-        break;
-      case "ArrowLeft":
-        if (!node.file && opened(node)) toggle(node);
-        else {
-          let j = i - 1;
-          while (j > 0 && flat()[j].depth >= node.depth) j--;
-          scroll(j);
-        }
-        break;
-      default:
-        return;
-    }
-    e.preventDefault();
-  }
+  const row = () => flat()[cursor()];
+  const key = control(
+    {
+      tree_open: () => toggle(row()),
+      tree_first: () => scroll(0),
+      tree_last: () => scroll(flat().length - 1),
+      tree_up: () => scroll(cursor() - 1),
+      tree_down: () => scroll(cursor() + 1),
+      tree_expand() {
+        if (!row().file && !opened(row())) toggle(row());
+        else scroll(cursor() + 1);
+      },
+      tree_collapse() {
+        const node = row();
+        if (!node.file && opened(node)) return toggle(node);
+        let j = cursor() - 1;
+        while (j > 0 && flat()[j].depth >= node.depth) j--;
+        scroll(j);
+      },
+    },
+    () => !!row(),
+  );
   const offset = () => Math.max(0, start() - 4);
   const windowed = createMemo(() =>
     flat().slice(

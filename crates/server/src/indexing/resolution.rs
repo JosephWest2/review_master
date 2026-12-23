@@ -181,6 +181,6 @@ impl Resolution {
                 }
                 seen[*p].as_ref() != Some(*h)
             })
-            .map(|(p, _)| format!("Index out of date. {} changed. Rebuild.", p.display()))
+            .map(|(p, _)| format!("Index out of date. {} changed.", p.display()))
     }
 }
