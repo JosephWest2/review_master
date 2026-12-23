@@ -1540,7 +1540,9 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         let program = dir.join(r.program);
         let script = format!(
             "#!/bin/sh\nset -e\ntest ! -f fail\nfor last; do :; done\n\
-             if test -d site; then /bin/grep -q /web/app/site \"$last\"; fi\nif test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
+             if test -d site; then found=; while read -r line || test \"$line\"; do\n\
+             case $line in */web/app/site*) found=1 ;; esac; done < \"$last\"; test \"$found\"; fi\n\
+             if test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
              echo '{{}}' > \"${{RVW_CONFIGS-/dev/null}}\"\n/bin/cp index \"${arg}\"\n"
         );
         executable(&program, &script)?;
