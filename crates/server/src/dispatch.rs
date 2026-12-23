@@ -728,12 +728,16 @@ impl Api {
                 .await;
         }
         if action == "refs" {
-            let (repo, _) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
+            let details = v["details"] == true;
+            let (repo, revision) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
             let code = self.code.clone();
             return tokio::task::spawn_blocking(move || {
                 let reader = code
                     .reader(&repo)
                     .map_err(|_| invalid("Cannot open repository"))?;
+                if details {
+                    return Ok(reader.comparison_details(&revision.payload));
+                }
                 Ok(json!(reader.refs()?))
             })
             .await
@@ -841,11 +845,15 @@ impl Api {
         let id = review(&v["review_id"])?;
         if matches!(
             action,
-            "opened" | "unflag" | "close_review" | "undo_response" | "hold_comments" | "publish"
+            "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
                 "opened" => self.store.opened(id).await?,
-                "unflag" => self.store.unflag(id).await?,
+                "set_flag" => {
+                    self.store
+                        .set_flag(id, decode(v["flagged"].take())?)
+                        .await?
+                }
                 "close_review" => self.store.close(id).await?,
                 "hold_comments" => {
                     self.store
