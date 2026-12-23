@@ -21,6 +21,8 @@ pub(crate) struct Build {
     pub id: u64,
     pub repo: String,
     pub language: &'static str,
+    /// Its directory in the repository, "." for the root.
+    pub project: String,
     pub indexer: &'static str,
     pub version: String,
     /// installing, running, attaching, attached, failed or cancelled.
@@ -53,6 +55,7 @@ impl Build {
             id: 0,
             repo,
             language: recipe.language,
+            project: ".".into(),
             indexer: recipe.indexer,
             version,
             state: "installing",
@@ -66,6 +69,12 @@ impl Build {
             resolution: Default::default(),
             started: Some(Instant::now()),
         }
+    }
+    pub(super) fn key(&self) -> super::Key {
+        (self.language, self.project.clone())
+    }
+    fn same(&self, other: &Self) -> bool {
+        self.repo == other.repo && self.language == other.language && self.project == other.project
     }
     pub(crate) fn finished(&self) -> bool {
         matches!(self.state, "reused" | "attached" | "failed" | "cancelled")
@@ -89,9 +98,11 @@ struct State {
     /// Failed or cancelled attempts. Successful builds live in the attachment.
     builds: Vec<Build>,
     // Last build outcomes for the window, separate from the live attachments.
-    reused: Vec<(String, &'static str)>,
-    running: VecDeque<(Build, Arc<Transfer>)>,
+    reused: Vec<Build>,
+    running: VecDeque<Job>,
 }
+
+type Job = (Build, Arc<Transfer>);
 
 impl State {
     fn transfer(&mut self) -> rvw_core::Result<Arc<Transfer>> {
@@ -102,6 +113,27 @@ impl State {
         self.downloads.retain(|d| d.strong_count() > 0);
         self.downloads.push(Arc::downgrade(&transfer));
         Ok(transfer)
+    }
+
+    fn forget(&mut self, build: &Build) {
+        self.builds.retain(|b| !b.same(build));
+        self.reused.retain(|b| !b.same(build));
+    }
+
+    fn reserve(&mut self, build: &mut Build) -> rvw_core::Result<Job> {
+        self.forget(build);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        self.next = (self.next + 1).max(now.as_micros() as u64);
+        build.id = self.next;
+        if !self.running.is_empty() {
+            build.state = "queued";
+            build.started = None;
+        }
+        let job = (build.clone(), self.transfer()?);
+        self.running.push_back(job.clone());
+        Ok(job)
     }
 }
 
@@ -122,6 +154,7 @@ impl Default for Builds {
 /// Everything a build needs, chosen before it starts.
 pub(crate) struct Plan {
     pub recheck: bool,
+    pub project: String,
     pub recipe: &'static Recipe,
     pub release: Value,
     pub data: PathBuf,
@@ -167,20 +200,25 @@ impl Builds {
             })
             .collect())
     }
-    pub(crate) fn reused(&self, repo: &str) -> rvw_core::Result<Vec<&'static str>> {
+    pub(crate) fn reused(&self, repo: &str) -> rvw_core::Result<Vec<super::Key>> {
         let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        Ok(state
-            .reused
-            .iter()
-            .filter_map(|(r, l)| (r == repo).then_some(*l))
-            .collect())
+        let reused = state.reused.iter().filter(|b| b.repo == repo);
+        Ok(reused.map(Build::key).collect())
     }
 
-    pub(crate) fn clear_reuse(&self, repo: &str, language: Option<&str>) {
+    pub(super) fn failed(&self, repo: &str) -> std::collections::HashSet<super::Key> {
+        let builds = self.list(Some(repo)).unwrap_or_default();
+        let failed = builds.iter().filter(|b| b.state == "failed");
+        failed.map(Build::key).collect()
+    }
+
+    pub(crate) fn clear_reuse(&self, repo: &str, language: Option<&str>, project: Option<&str>) {
         if let Ok(mut state) = self.state.lock() {
-            state
-                .reused
-                .retain(|(r, l)| r != repo || language.is_some_and(|name| name != *l));
+            state.reused.retain(|b| {
+                b.repo != repo
+                    || language.is_some_and(|l| l != b.language)
+                    || project.is_some_and(|p| p != b.project)
+            });
         }
     }
 
@@ -212,21 +250,14 @@ impl Builds {
         Ok((build, transfer))
     }
 
-    // Reserve the entire batch so waiters never see a gap between languages.
-    pub(super) fn start(
-        &self,
-        requests: &mut [Build],
-    ) -> rvw_core::Result<Vec<(Build, Arc<Transfer>)>> {
+    // Reserve the entire batch so waiters never see a gap between projects.
+    pub(super) fn start(&self, requests: &mut [Build]) -> rvw_core::Result<Vec<Job>> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         let existing = !state.running.is_empty();
         let mut jobs = vec![];
         for build in requests {
             if !build.finished() && existing {
-                if let Some((running, _)) = state
-                    .running
-                    .iter()
-                    .find(|(b, _)| b.repo == build.repo && b.language == build.language)
-                {
+                if let Some((running, _)) = state.running.iter().find(|(b, _)| b.same(build)) {
                     *build = running.clone();
                     continue;
                 }
@@ -235,32 +266,38 @@ impl Builds {
                     state.running[0].0.repo
                 )));
             }
-            state
-                .builds
-                .retain(|b| b.repo != build.repo || b.language != build.language);
-            state
-                .reused
-                .retain(|(r, l)| *r != build.repo || *l != build.language);
             if build.finished() {
+                state.forget(build);
                 if build.state == "attached" {
-                    state.reused.push((build.repo.clone(), build.language));
+                    state.reused.push(build.clone());
                 }
                 continue;
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default();
-            state.next = (state.next + 1).max(now.as_micros() as u64);
-            build.id = state.next;
-            if !jobs.is_empty() {
-                build.state = "queued";
-                build.started = None;
-            }
-            let transfer = state.transfer()?;
-            state.running.push_back((build.clone(), transfer.clone()));
-            jobs.push((build.clone(), transfer));
+            jobs.push(state.reserve(build)?);
         }
         Ok(jobs)
+    }
+
+    /// Record how the running build ended and queue what follows from it.
+    pub(super) fn finish(&self, done: Build, more: Vec<Build>) -> Vec<Job> {
+        let mut jobs = vec![];
+        if let Ok(mut state) = self.state.lock()
+            && let Some((_, transfer)) = state.running.pop_front_if(|(b, _)| b.id == done.id)
+        {
+            if !transfer.cancelled() {
+                jobs.extend(
+                    more.into_iter()
+                        .filter_map(|mut b| state.reserve(&mut b).ok()),
+                );
+            }
+            match done.state {
+                "attached" => {}
+                "reused" => state.reused.push(done),
+                _ => state.builds.push(done),
+            }
+        }
+        self.changed.send_modify(|v| *v += 1);
+        jobs
     }
 
     fn update(&self, id: u64, change: impl FnOnce(&mut Build)) {
@@ -274,19 +311,20 @@ impl Builds {
             if let Some(start) = build.started {
                 build.seconds = start.elapsed().as_secs();
             }
-            if build.finished() {
-                build.started = None;
-                if let Some((done, _)) = state.running.pop_front() {
-                    match done.state {
-                        "reused" => state.reused.push((done.repo, done.language)),
-                        "attached" => {}
-                        _ => state.builds.push(done),
-                    }
-                }
-            }
         }
         drop(state);
         self.changed.send_modify(|v| *v += 1);
+    }
+
+    /// The running build as it ends. It keeps its place until `finish`.
+    fn end(&self, id: u64, change: impl FnOnce(&mut Build)) -> Option<Build> {
+        let state = self.state.lock().ok()?;
+        let mut build = state.running.front().filter(|(b, _)| b.id == id)?.0.clone();
+        change(&mut build);
+        if let Some(start) = build.started.take() {
+            build.seconds = start.elapsed().as_secs();
+        }
+        Some(build)
     }
 
     /// Cancel the running build for a repository. Returns it if there was one.
@@ -301,8 +339,8 @@ impl Builds {
         Ok(first)
     }
 
-    /// Install if needed, run the indexer, then hand its output to `attach`.
-    pub(crate) async fn run<F, Fut>(
+    #[cfg(test)]
+    pub(super) async fn run<F, Fut>(
         self: Arc<Self>,
         id: u64,
         cancel: Arc<Transfer>,
@@ -312,8 +350,24 @@ impl Builds {
         F: FnOnce(PathBuf, crate::scip::Inputs) -> Fut,
         Fut: Future<Output = Result<Value, String>>,
     {
+        let done = self.attempt(id, &cancel, plan, attach).await.unwrap();
+        self.finish(done, vec![]);
+    }
+
+    /// Install if needed, run the indexer, then hand its output to `attach`.
+    pub(super) async fn attempt<F, Fut>(
+        &self,
+        id: u64,
+        cancel: &Arc<Transfer>,
+        plan: Plan,
+        attach: F,
+    ) -> Option<Build>
+    where
+        F: FnOnce(PathBuf, crate::scip::Inputs) -> Fut,
+        Fut: Future<Output = Result<Value, String>>,
+    {
         if cancel.cancelled() {
-            return self.update(id, |b| b.state = "cancelled");
+            return self.end(id, |b| b.state = "cancelled");
         }
         self.update(id, |b| {
             b.started = Some(Instant::now());
@@ -321,6 +375,7 @@ impl Builds {
         });
         let Plan {
             recheck,
+            project,
             reader,
             recipe,
             release,
@@ -330,7 +385,14 @@ impl Builds {
             memory,
             time,
         } = plan;
+        let within = |root: &Path| match project.as_str() {
+            "." => root.to_owned(),
+            project => root.join(project),
+        };
+        let directory = within(&root);
         let installing = tokio::task::spawn_blocking({
+            let directory = directory.clone();
+            let expected = within(&root.canonicalize().unwrap_or_default());
             let data = data.clone();
             let transfer = cancel.clone();
             let env = environment.clone();
@@ -340,34 +402,46 @@ impl Builds {
                     let snapshot = reader.snapshot("WORKTREE")?;
                     let scope = root.to_str().unwrap();
                     let all = crate::scip::Database::all(&data, scope, &snapshot, None);
-                    if super::reusable(&all, scope, &snapshot, recipe.language, &env).is_some() {
+                    if all.iter().any(|db| {
+                        db.language == recipe.language
+                            && db.project() == project
+                            && super::reusable(db, scope, &snapshot, &env).is_some()
+                    }) {
                         return Ok(None);
                     }
                 }
+                // A link could have replaced a directory since it was saved.
+                anyhow::ensure!(
+                    directory.canonicalize().ok() == Some(expected),
+                    "{project:?} is no longer a directory in this repository. Build again."
+                );
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
-                let mut inputs = crate::scip::Inputs::capture(
-                    &root,
-                    reader.snapshot("WORKTREE")?,
-                    transfer,
-                    recipe.language,
-                )?;
+                let snapshot = reader.snapshot("WORKTREE")?;
+                let mut separate = vec![];
+                if recipe.language == "typescript" {
+                    let below = super::projects::separate(&snapshot, &project);
+                    separate.extend(below.iter().map(|d| root.join(d)));
+                }
+                let mut inputs =
+                    crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
+                inputs.built.project = project;
                 inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
                     .resolution
-                    .capture(&root, recipe.language, &env)?;
-                anyhow::Ok(Some((program, inputs)))
+                    .capture(&root, &directory, recipe.language, &env)?;
+                anyhow::Ok(Some((program, inputs, separate)))
             }
         });
-        let (program, mut inputs) = tokio::select! {
+        let (program, mut inputs, separate) = tokio::select! {
             biased;
-            _ = cancel.notify.notified() => return self.update(id, |b| b.state = "cancelled"),
+            _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
                 Ok(Ok(Some(program))) => program,
-                Ok(Ok(None)) => return self.update(id, |b| b.state = "reused"),
-                Ok(Err(e)) => return self.update(id, |b| b.fail(format!("{e:#}"))),
-                Err(_) => return self.update(id, |b| b.fail("The install stopped")),
+                Ok(Ok(None)) => return self.end(id, |b| b.state = "reused"),
+                Ok(Err(e)) => return self.end(id, |b| b.fail(format!("{e:#}"))),
+                Err(_) => return self.end(id, |b| b.fail("The install stopped")),
             },
         };
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
@@ -382,7 +456,7 @@ impl Builds {
                     dirs.extend(std::env::split_paths(&path));
                     path = std::env::join_paths(dirs).unwrap_or(path);
                 }
-                None => return self.update(id, |b| b.lack(need.missing, need.supply)),
+                None => return self.end(id, |b| b.lack(need.missing, need.supply)),
             }
         }
         self.update(id, |b| {
@@ -400,7 +474,8 @@ impl Builds {
                 &program,
                 &mut inputs.built.resolution,
                 recipe,
-                &root,
+                &directory,
+                &separate,
                 &output,
                 &environment,
                 memory,
@@ -426,7 +501,7 @@ impl Builds {
         };
         let dir = output.parent().unwrap().display();
         let _ = std::fs::remove_file(&output);
-        self.update(id, |b| match result {
+        self.end(id, |b| match result {
             Ok(_) => b.state = "attached",
             Err(Outcome::Cancelled) => b.state = "cancelled",
             Err(Outcome::Failed(e)) => b.fail(e),
@@ -438,7 +513,7 @@ impl Builds {
                     b.error.take().unwrap_or_default()
                 ));
             }
-        });
+        })
     }
 
     pub(super) async fn measure(
@@ -465,6 +540,7 @@ impl Builds {
         resolution: &mut super::Resolution,
         recipe: &'static Recipe,
         root: &Path,
+        separate: &[PathBuf],
         output: &Path,
         environment: &[(String, String)],
         memory: u64,
@@ -602,16 +678,21 @@ impl Builds {
                 let report = config(Value::Null)?;
                 command.env("RVW_CONFIGS", &report);
                 trace = Some(report);
-                if !root.join("node_modules").is_dir() && root.join("package.json").is_file() {
+                // A workspace can install at its root, above this project.
+                if !root.ancestors().any(|d| d.join("node_modules").is_dir())
+                    && root.join("package.json").is_file()
+                {
                     warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
                 }
                 if !root.join("tsconfig.json").is_file() {
                     // --infer-tsconfig writes into the repository. The indexer
                     // also treats jsconfig as tsconfig without implicit allowJs.
+                    let mut exclude = separate.to_vec();
+                    exclude.push(root.join("**/node_modules"));
                     let defaults = config(serde_json::json!({
                         "compilerOptions":{"allowJs":true,"noEmit":true},
                         "include":[root.join("**/*")],
-                        "exclude":[root.join("**/node_modules")]
+                        "exclude":exclude
                     }))?;
                     let js = root.join("jsconfig.json");
                     command.arg(if js.is_file() {

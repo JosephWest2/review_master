@@ -1,0 +1,167 @@
+//! Find what to index in a saved tree: a directory with a project file and
+//! source of that language. Links, ignored files and submodules are not
+//! regular saved files, so they never count.
+use super::{RECIPES, Recipe};
+use rvw_git::Snapshot;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+
+/// Directories whose projects support other code or are copies of it.
+/// Naming one in a build request still builds it.
+const SKIPPED: &[&str] = &[
+    "node_modules",
+    "vendor",
+    "third_party",
+    "dist",
+    "test",
+    "tests",
+    "__tests__",
+    "testdata",
+    "fixtures",
+    "example",
+    "examples",
+    "templates",
+];
+
+pub(crate) struct Project {
+    pub recipe: &'static Recipe,
+    /// Relative to the repository, "." for its root.
+    pub directory: String,
+    /// Saved source files an index of this project should hold.
+    pub sources: usize,
+    /// The directory whose TypeScript configuration it falls under. A
+    /// package.json has none of its own.
+    config: Option<String>,
+}
+
+/// Whether a file or directory is this directory or below it.
+pub(crate) fn inside(path: &str, directory: &str) -> bool {
+    directory == "."
+        || path
+            .strip_prefix(directory)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub(crate) fn parent(path: &str) -> Option<&str> {
+    (path != ".").then(|| path.rsplit_once('/').map_or(".", |(dir, _)| dir))
+}
+
+impl Project {
+    pub(crate) fn new(recipe: &'static Recipe, directory: &str) -> Self {
+        Self {
+            recipe,
+            directory: directory.into(),
+            sources: 0,
+            config: None,
+        }
+    }
+    pub(crate) fn key(&self) -> super::Key {
+        (self.recipe.language, self.directory.clone())
+    }
+    /// Whether an index of this project normally holds the other one too.
+    /// Go leaves nested modules out. Default TypeScript options would be
+    /// wrong for a project with its own.
+    pub(crate) fn covers(&self, other: &Self) -> bool {
+        self.recipe.language == other.recipe.language
+            && self.directory != other.directory
+            && inside(&other.directory, &self.directory)
+            && match self.recipe.language {
+                "go" => false,
+                "typescript" => {
+                    self.config == other.config || self.config.as_ref() == Some(&self.directory)
+                }
+                _ => true,
+            }
+    }
+}
+
+fn is_source(language: &str, name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    match language {
+        "rust" => ext == "rs",
+        "go" => ext == "go",
+        "python" => matches!(ext, "py" | "pyi"),
+        _ => matches!(
+            ext,
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+        ),
+    }
+}
+
+/// TypeScript projects below this one that its own index leaves to them.
+pub(crate) fn separate(snapshot: &Snapshot, directory: &str) -> Vec<String> {
+    let mut found = projects(snapshot, None);
+    found.retain(|p| p.recipe.language == "typescript" && inside(&p.directory, directory));
+    let outer = Project::new(&super::languages::TYPESCRIPT, directory);
+    let outer = found
+        .iter()
+        .find(|p| p.directory == directory)
+        .unwrap_or(&outer);
+    found
+        .iter()
+        .filter(|p| p.directory != directory && !outer.covers(p))
+        .map(|p| p.directory.clone())
+        .collect()
+}
+
+/// Every project with source, largest first. A selected directory counts
+/// even if it is skipped otherwise or holds no source.
+pub(crate) fn projects(snapshot: &Snapshot, selected: Option<&str>) -> Vec<Project> {
+    let mut found: Vec<Project> = vec![];
+    let mut at = HashMap::new();
+    let files = || {
+        let saved = snapshot.files().iter();
+        saved.filter(|(_, e)| matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable())
+    };
+    for (path, _) in files() {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let Some(i) = RECIPES.iter().position(|r| r.markers.contains(&name)) else {
+            continue;
+        };
+        let directory = parent(path).unwrap_or(".");
+        let skipped = |s: &str| s.starts_with('.') || SKIPPED.contains(&s);
+        if selected.map_or_else(
+            || directory != "." && directory.split('/').any(skipped),
+            |s| s != directory,
+        ) {
+            continue;
+        }
+        let index = *at.entry((i, directory)).or_insert_with(|| {
+            found.push(Project::new(&RECIPES[i], directory));
+            found.len() - 1
+        });
+        if matches!(name, "tsconfig.json" | "jsconfig.json") {
+            found[index].config = Some(directory.into());
+        }
+    }
+    let configs: HashSet<_> = found.iter().filter_map(|p| p.config.clone()).collect();
+    for p in &mut found {
+        if p.recipe.language == "typescript" {
+            p.config = std::iter::successors(Some(p.directory.as_str()), |d| parent(d))
+                .find(|d| configs.contains(*d))
+                .map(str::to_owned);
+        }
+    }
+    for (path, _) in files() {
+        let Some(i) = RECIPES.iter().position(|r| is_source(r.language, path)) else {
+            continue;
+        };
+        let mut nearest = None;
+        let mut directory = path.as_str();
+        while let Some(up) = parent(directory) {
+            directory = up;
+            if let Some(&index) = at.get(&(i, directory)) {
+                let nearest = *nearest.get_or_insert(index);
+                if nearest == index || found[index].covers(&found[nearest]) {
+                    found[index].sources += 1;
+                }
+            }
+        }
+    }
+    found.retain(|p| p.sources > 0 || selected.is_some());
+    let order = |p: &Project| RECIPES.iter().position(|r| r.language == p.recipe.language);
+    found.sort_by_cached_key(|p| (Reverse(p.sources), p.directory.clone(), order(p)));
+    found
+}

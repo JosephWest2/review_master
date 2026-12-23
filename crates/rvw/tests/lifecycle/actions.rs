@@ -486,10 +486,12 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         )
     };
     assert!(!open().contains("index build"));
-    fs::write(repo.join("Cargo.toml"), "[package]\nname = 'example'\n").unwrap();
+    fs::create_dir(repo.join("native")).unwrap();
+    fs::write(repo.join("native/Cargo.toml"), "").unwrap();
+    fs::write(repo.join("native/lib.rs"), "").unwrap();
     let text = open();
     for expected in [
-        "rust navigation",
+        "rust navigation in native",
         "approximate",
         "build the index now",
         "before browser pairing",

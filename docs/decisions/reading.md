@@ -172,9 +172,18 @@ see. Calling `cargo metadata`: needs a toolchain and can run build code.
 **Decision.** Each language's indexer is a release Review Master fetches itself, at the version,
 URL and SHA-256 its `index.<language>` setting pins, into its data directory. Changing any
 part of the release selects a separate installation. A runtime needed by the indexer is pinned and
-installed with it. The project supplies its own toolchain and dependencies. The daemon runs one build at a time with the caller's toolchain variables.
+installed with it. The project supplies its own toolchain and dependencies. The daemon runs one build at a
+time with the caller's toolchain variables.
 Cancelling a build or stopping the daemon ends the indexer's process group and prevents
 publication of an index still being imported.
+
+A build request finds the projects in the saved tree by their manifest and their source, at the
+root and below, and runs each in its own directory. Directories are passed over by name
+([the list](../using.md#precise-index-projects)), because a manifest in a test, example or
+vendored tree looks like any other. Whether an outer project covers an inner one is read from
+the finished outer index, since manifests do not say it reliably: Cargo, npm, pnpm and Python
+workspaces each have their own rules, and the indexers do not all follow them.
+Builds do not run side by side: one indexer can take several gigabytes.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
@@ -206,6 +215,10 @@ A changed import can redirect a name in an untouched file, even when the file co
 the import is ignored by Git. The daemon's environment is kept short,
 so the caller sends where its toolchain lives. A build that outlived the daemon would have
 nobody bounding it.
+
+**Alternatives.** Reading workspace members from each manifest format: four parsers, and still
+only a guess at what the indexer does. One index merged from all projects: a change in one would
+rebuild the others, and one failure would cost them all.
 
 **What would change it.** An indexer the toolchain ships that release binaries cannot match, or
 measurements showing reviews need indexes of commits other than the one checked out.

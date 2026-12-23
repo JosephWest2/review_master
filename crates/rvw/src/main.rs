@@ -522,8 +522,12 @@ async fn run() -> Result<ExitCode> {
         )?;
         for entry in value["navigation"].as_array().into_iter().flatten() {
             let language = entry["language"].as_str().unwrap_or_default();
+            let place = match entry["project"].as_str() {
+                None | Some(".") => String::new(),
+                Some(project) => format!(" in {project}"),
+            };
             println!(
-                "{language} navigation: {}",
+                "{language} navigation{place}: {}",
                 entry["guidance"]
                     .as_str()
                     .or_else(|| entry["reason"].as_str())

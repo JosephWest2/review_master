@@ -199,17 +199,17 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
-  *Detach* removes one language's index from the selected snapshot. *Build* and *Rebuild*
-  always use the working tree on disk. The panel says when it reuses a current index.
-  Only matching snapshots gain its answers. *Cancel build* also cancels queued languages
+  Each language lists its projects by directory. *Detach* removes one project's index from the
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel says when it reuses a current index.
+  Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
-  Where exactly one current index covers a file, it answers for the names it knows and
-  the status line shows **SCIP**. Elsewhere, including files held by two indexes, the
-  parser answers. *Where used* combines uses across indexes only for identical global
+  A current index that covers a file answers for the names it knows and the status line shows
+  **SCIP**. Of several, the one built in the closest directory around the file answers.
+  Elsewhere, including files held by two equally close indexes, the parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
-  Possible uses from the parser follow in files without a unique index.
+  Possible uses from the parser follow in files no index answers for.
   With current index files, when two readable manifests in the saved tree declare the same
   package manager, name and version, the parser answers for that package, including hover
   and *Where used*.
@@ -218,10 +218,10 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   Definition jumps use only the index covering the calling file. A declaration or overload
   in a separate index can be missing from the answer.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
-  and Go project recognized at the root, one at a time. The first build fetches the
+  and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
-  to build or detach with `--language`. `rvw index detach <rev>` clears them all.
+  to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
@@ -435,9 +435,25 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 - A file over 1 MiB, or with a line over 16 KiB, shows as plain text with the reason.
 - A diagram that cannot be drawn, or is too large, stays as source.
 
+### Precise index projects
+
+A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
+`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` and `go.mod` in the saved tree and
+builds the directories that also hold source of that language.
+
+- Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
+  `tests`, `__tests__`, `testdata`, `fixtures`, `example`, `examples` or `templates` are passed
+  over. Name one with `--project` to build it.
+- Ignored files, submodules and links are not in the saved tree as files, so they never count.
+- A project inside another of its language is built with the outer one. It gets its own index
+  when that build fails or leaves most of its files out. Go modules, and TypeScript projects with
+  their own config below a directory without one, are always separate.
+- One request builds up to `index.max_projects`, largest first. Current indexes do not count
+  towards it, so building again continues with the rest.
+
 ### Precise index limits
 
-Each language's index has its own allowance. `rvw config search index.max` finds the settings.
+Each project's index has its own allowance. `rvw config search index.max` finds the settings.
 They apply on the next import, including an automatic build. A failed import leaves the
 previous index in place.
 

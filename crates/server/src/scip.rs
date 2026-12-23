@@ -9,6 +9,7 @@ pub(crate) use packages::navigation;
 #[cfg(test)]
 mod tests;
 mod wire;
+use crate::indexing::inside;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use rvw_git::{Reader, Snapshot};
@@ -139,7 +140,7 @@ pub(crate) fn change(
     snapshot: &Snapshot,
     file: Option<&Path>,
     inputs: Option<&Inputs>,
-    language: Option<&str>,
+    (language, project): (Option<&str>, Option<&str>),
     settings: &crate::settings::Snapshot,
 ) -> Result<Value> {
     ensure!(
@@ -165,19 +166,26 @@ pub(crate) fn change(
                 value: settings.number(key),
                 ceiling,
             });
-            let stats = import::compile(input, reader, snapshot, conn, limits)?;
+            let project = inputs.map_or(".", |i| i.built.project.as_str());
+            let stats = import::compile(input, project, reader, snapshot, conn, limits)?;
             let language = inputs
                 .map(|i| i.built.language.as_str())
                 .or(language)
                 .unwrap_or_else(|| producer(&stats.tool));
             result["language"] = json!(language);
+            result["project"] = json!(project);
             // Keep replacing an older, unsuffixed publication in its original slot.
             let target = existing
                 .iter()
-                .find(|db| db.language == language)
+                .find(|db| db.language == language && db.project() == project)
                 .map(|db| db.path.clone())
                 .unwrap_or_else(|| {
-                    if target.exists() {
+                    if project != "." {
+                        let name = blake3::hash(project.as_bytes());
+                        target
+                            .with_extension("projects")
+                            .join(format!("{language}-{name}.sqlite"))
+                    } else if target.exists() {
                         target.with_extension(format!("{language}.sqlite"))
                     } else {
                         target
@@ -205,6 +213,7 @@ pub(crate) fn change(
             Ok(target)
         })?;
         tmp.as_file().sync_all()?;
+        fs::create_dir_all(target.parent().unwrap())?;
         if let Some(inputs) = inputs {
             inputs.transfer.attach(tmp, &target)?;
         } else {
@@ -213,7 +222,9 @@ pub(crate) fn change(
     } else {
         let mut removed = false;
         for db in existing {
-            if language.is_none_or(|l| l == db.language) {
+            if language.is_none_or(|l| l == db.language)
+                && project.is_none_or(|p| p == db.project())
+            {
                 fs::remove_file(db.path)?;
                 removed = true;
             }
@@ -221,6 +232,13 @@ pub(crate) fn change(
         result["removed"] = json!(removed);
     }
     Ok(result)
+}
+
+fn project_files(directory: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+    let mut files: Vec<_> = entries.map(|e| e.path()).collect();
+    files.sort();
+    files
 }
 
 pub(crate) struct Database {
@@ -311,8 +329,24 @@ impl Database {
                     .chain(["prebuilt"])
                     .map(|l| base.with_extension(format!("{l}.sqlite"))),
             )
+            .chain(project_files(&base.with_extension("projects")))
             .filter_map(|p| Self::read(p, snapshot, other))
             .collect()
+    }
+
+    /// The directory it was built in, "." for the root and prebuilt files.
+    pub(crate) fn project(&self) -> &str {
+        self.built
+            .as_ref()
+            .map(|b| b.project.as_str())
+            .filter(|p| !p.is_empty())
+            .unwrap_or(".")
+    }
+
+    /// How many files at or below this directory it holds.
+    pub(crate) fn holds(&self, directory: &str) -> usize {
+        let paths = self.paths.iter();
+        paths.filter(|(p, ..)| inside(p, directory)).count()
     }
 
     fn read(path: PathBuf, snapshot: &Snapshot, other: Option<&Snapshot>) -> Option<Self> {
@@ -580,8 +614,17 @@ impl Database {
     }
 }
 
+/// The index that answers for a file: of those that hold it, the one built
+/// closest around it. The parser answers where two are equally close.
 pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Database> {
-    let mut owners = indexes.iter().copied().filter(|db| db.covers(path));
+    let depth = |db: &Database| match db.project() {
+        "." => 1,
+        p if inside(path, p) => 1 + p.len(),
+        _ => 0,
+    };
+    let owners = || indexes.iter().copied().filter(|db| db.covers(path));
+    let closest = owners().map(depth).max()?;
+    let mut owners = owners().filter(|db| depth(db) == closest);
     let first = owners.next()?;
     owners.next().is_none().then_some(first)
 }
@@ -667,12 +710,19 @@ impl<'db> File<'db> {
         let Some(fallback) = &symbol.fallback else {
             return false;
         };
+        // TypeScript names files from the project it was run in.
+        let path = match self.db.project() {
+            "." => Some(target.path),
+            project => target
+                .path
+                .strip_prefix(project)
+                .and_then(|p| p.strip_prefix('/')),
+        };
         // A file descriptor can be followed by namespace descriptors.
         if symbol.owner.is_some() && symbol.owner.as_deref() != target.container
             || !fallback.path.is_empty()
-                && !fallback
-                    .path
-                    .strip_prefix(target.path)
+                && !path
+                    .and_then(|p| fallback.path.strip_prefix(p))
                     .is_some_and(|tail| tail.starts_with('/'))
             || !fallback.name.is_empty()
                 && index.target_name(target).map(import::spelling) != Some(fallback.name.as_str())
@@ -744,7 +794,10 @@ impl<'db> File<'db> {
                 && let Some(row) = rows.next().ok()?
             {
                 let file: usize = row.get(3).ok()?;
-                if self.indexes.len() > 1 && owner(self.indexes, &db.paths[file].0).is_none() {
+                let path = &db.paths[file].0;
+                if self.indexes.len() > 1
+                    && !owner(self.indexes, path).is_some_and(|o| std::ptr::eq(o, db))
+                {
                     continue;
                 }
                 count += 1;

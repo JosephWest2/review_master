@@ -56,6 +56,10 @@ fn read_input(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// Fingerprints taken in one pass over the attachments. Projects share
+/// lock files, which can be large.
+pub(crate) type Seen = BTreeMap<PathBuf, Option<String>>;
+
 type Env = [(String, String)];
 pub(super) fn identity(language: &str, env: &Env) -> String {
     let mut vars: Vec<_> = env
@@ -82,12 +86,18 @@ impl Resolution {
         Ok(())
     }
 
-    pub(crate) fn capture(&mut self, root: &Path, lang: &str, env: &Env) -> Result<()> {
+    pub(crate) fn capture(
+        &mut self,
+        repo: &Path,
+        root: &Path,
+        lang: &str,
+        env: &Env,
+    ) -> Result<()> {
         self.environment = identity(lang, env);
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v);
         let names = match lang {
             "typescript" => "tsconfig.json jsconfig.json package.json package-lock.json npm-shrinkwrap.json
-                yarn.lock pnpm-lock.yaml node_modules/.package-lock.json node_modules/.yarn-integrity
+                yarn.lock pnpm-lock.yaml pnpm-workspace.yaml node_modules/.package-lock.json node_modules/.yarn-integrity
                 node_modules/.yarn-state.yml node_modules/.modules.yaml .yarn/install-state.gz",
             "python" => {
                 self.settings = json!({"VIRTUAL_ENV":get("VIRTUAL_ENV")});
@@ -118,16 +128,30 @@ impl Resolution {
             }
             _ => "",
         };
-        for name in names.split_whitespace() {
-            self.record(root.join(name))?;
+        // A TypeScript workspace can keep its packages and options above
+        // the project.
+        let above = if lang == "typescript" { usize::MAX } else { 1 };
+        for dir in root
+            .ancestors()
+            .take(above)
+            .take_while(|d| d.starts_with(repo))
+        {
+            for name in names.split_whitespace() {
+                self.record(dir.join(name))?;
+            }
         }
         Ok(())
     }
 
-    pub(crate) fn changed(&self) -> Option<String> {
+    pub(crate) fn changed(&self, seen: &mut Seen) -> Option<String> {
         self.files
             .iter()
-            .find(|(p, h)| fingerprint(p).as_ref().ok() != Some(*h))
+            .find(|(p, h)| {
+                if !seen.contains_key(*p) {
+                    seen.insert(p.to_path_buf(), fingerprint(p).ok());
+                }
+                seen[*p].as_ref() != Some(*h)
+            })
             .map(|(p, _)| format!("Index out of date. {} changed. Rebuild.", p.display()))
     }
 }

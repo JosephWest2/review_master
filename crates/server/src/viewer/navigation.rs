@@ -219,9 +219,10 @@ impl Subject {
     }
 
     fn current<'a>(&self, all: &'a [scip::Database]) -> Vec<&'a scip::Database> {
+        let mut seen = crate::indexing::Seen::new();
         all.iter()
             .filter(|db| {
-                let stale = !db.current(&self.scope);
+                let stale = db.changed(&self.scope, &mut seen).is_some();
                 if db.stale.swap(stale, Ordering::Relaxed) != stale
                     && let Some(viewer) = self.viewer.upgrade()
                 {
