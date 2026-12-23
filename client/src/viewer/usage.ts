@@ -228,17 +228,7 @@ export function placeNavigation(
   }
 
   // The list's place in the scrolled content, from the top of its line.
-  let fixed:
-    | {
-        left: number;
-        top: number;
-        cut: [number, number];
-        from: number;
-      }
-    | undefined;
-  // The line's own horizontal scroller, and how far it was scrolled.
-  let text: HTMLElement | null | undefined;
-  let across = 0;
+  let fixed: number | undefined;
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
@@ -246,22 +236,18 @@ export function placeNavigation(
     fixed = undefined;
     stale = false;
     panel.classList.remove("attached");
-    Object.assign(style, { height: "", display: "", clipPath: "" });
+    Object.assign(style, { height: "", display: "" });
   }
   function attach(name: DOMRect, strict: boolean) {
     release();
     put(host);
     const pane = paneOf(host, side);
-    const edges = [pane.left - 8, pane.right + 8];
     pane.top = Math.min(pane.top, name.top);
     pane.bottom = Math.max(pane.bottom, name.bottom);
     panel.classList.toggle("short", pane.bottom - pane.top < 360);
     if (!atName(name, pane, strict)) return false;
     const box = panel.getBoundingClientRect();
     const view = host.getBoundingClientRect();
-    const at = line();
-    text = at?.text;
-    across = text?.scrollLeft ?? 0;
     spot = {
       arrow: panel.dataset.arrow ?? "",
       left: box.left,
@@ -269,14 +255,9 @@ export function placeNavigation(
       dy: box.top - name.top,
       width: box.width,
     };
-    fixed = {
-      left: box.left - view.left + host.scrollLeft,
-      top: box.top - view.top + host.scrollTop - (at?.top ?? 0),
-      cut: [edges[0] - box.left, box.right - edges[1]],
-      from: across,
-    };
+    fixed = box.top - view.top + host.scrollTop - (line()?.top ?? 0);
     Object.assign(style, {
-      left: `${fixed.left}px`,
+      left: `${box.left - view.left + host.scrollLeft}px`,
       width: `${box.width}px`,
       height: `${box.height}px`,
       maxWidth: "none",
@@ -290,25 +271,9 @@ export function placeNavigation(
   }
   // Wrapped lines above take their measured heights as they are painted.
   function follow() {
-    if (!fixed) return;
-    const at = line();
-    const top = `${fixed.top + (at?.top ?? 0)}px`;
+    if (fixed === undefined) return;
+    const top = `${fixed + (line()?.top ?? 0)}px`;
     if (style.top !== top) style.top = top;
-    if (!at?.text || at.text === text) return;
-    // A line painted again starts at its left edge.
-    text = at.text;
-    if (across) text.scrollLeft = across;
-  }
-  // Each line of an unwrapped comparison scrolls sideways on its own. The
-  // list is outside the line, so move it and cut it off at the column.
-  function slide() {
-    if (!fixed || !text) return;
-    across = text.scrollLeft;
-    const by = across - fixed.from;
-    const cut = [fixed.cut[1] - by, fixed.cut[0] + by];
-    const [right, left] = cut.map((px) => `${Math.max(-24, px)}px`);
-    style.left = `${fixed.left - by}px`;
-    style.clipPath = by ? `inset(-24px ${right} -24px ${left})` : "";
   }
 
   // The pane's bottom right, or its top right if that covers the reader's
@@ -359,7 +324,7 @@ export function placeNavigation(
 
   // Whether the list is still whole and right by its name.
   function fits(name: DOMRect) {
-    if (!fixed || !spot) return false;
+    if (fixed === undefined || !spot) return false;
     const box = panel.getBoundingClientRect();
     return (
       Math.abs(box.left - name.left - spot.dx) < 1 &&
@@ -377,13 +342,14 @@ export function placeNavigation(
     away = !name;
     if (name) {
       const clear = !covers(destination());
-      if (fixed && clear && (wants === "place" || fits(name))) return;
+      if (fixed !== undefined && clear && (wants === "place" || fits(name)))
+        return;
       if (fresh) spot = undefined;
       // The next row to try and the place of the last one both have to show.
       if (attach(name, strict || !!panel.querySelector(".chosen"))) return;
     }
     if (name || strict || lost || wants === "list") dock();
-    else if (fixed) stale ||= wants !== "place";
+    else if (fixed !== undefined) stale ||= wants !== "place";
     else {
       release();
       put(host);
@@ -393,7 +359,7 @@ export function placeNavigation(
 
   // The name coming into view brings back a list that is not beside it.
   function returned() {
-    if (fixed && !stale) return;
+    if (fixed !== undefined && !stale) return;
     const at = line();
     const top = code?.scrollTop ?? 0;
     const near =
@@ -402,10 +368,6 @@ export function placeNavigation(
     if (!near || !inView(nameRect(), host)) away = true;
     else if (away || stale) place();
   }
-  const scrolled = (e: Event) => {
-    if (e.target === host) returned();
-    else if (e.target === text) slide();
-  };
   const painted = () => {
     follow();
     returned();
@@ -453,7 +415,7 @@ export function placeNavigation(
   names.add(nameRect);
   place();
   watch();
-  host.addEventListener("scroll", scrolled, true);
+  host.addEventListener("scroll", returned);
   code.addEventListener("rvw-rows", painted);
   document.addEventListener("rvw-font", refont);
   return {
@@ -478,7 +440,7 @@ export function placeNavigation(
       closed = true;
       names.delete(nameRect);
       observer?.disconnect();
-      host.removeEventListener("scroll", scrolled, true);
+      host.removeEventListener("scroll", returned);
       code.removeEventListener("rvw-rows", painted);
       document.removeEventListener("rvw-font", refont);
     },

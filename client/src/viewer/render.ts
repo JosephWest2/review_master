@@ -1682,10 +1682,7 @@ export function renderCode(
     lineAt(source) {
       const row = rowOf(source);
       if (row === undefined) return;
-      const text = lines
-        .get(row)
-        ?.querySelector<HTMLElement>(`[data-side=${source.side}] .source`);
-      return { top: heights.top(row), bottom: heights.top(row + 1), text };
+      return { top: heights.top(row), bottom: heights.top(row + 1) };
     },
     nameRect(source) {
       const row = rowOf(source);

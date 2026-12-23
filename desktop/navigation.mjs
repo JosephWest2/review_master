@@ -3560,41 +3560,13 @@ async function fixedLists(page, review) {
     await press("Escape");
   }
   await press("y");
-  // Sideways the whole file moves, or in a split only the name's line. The
-  // list is then cut off at its column.
-  for (const split of [false, true]) {
-    if (split) await press("s");
-    await page
-      .locator(`.code${split ? ".split" : ":not(.split)"}:not(.wrap) .source`)
-      .first()
-      .waitFor();
-    await place(50, 0.5);
-    await pin("countCalls(50)", "countCalls");
-    const [x, y] = await moveToName(page, "countCalls(50)", "countCalls", "head");
-    await travel(`sideways, split ${split}`, [50], wheel(40, 0), wheel(-40, 0), 6);
-    if (split) {
-      await page.mouse.wheel(200, 0);
-      await frames(page);
-      const list = await panels.boundingBox();
-      const column = await file.locator(".row [data-side=head]").first().boundingBox();
-      assert.ok(list.x < column.x - 20, JSON.stringify({ list, column }));
-      assert.equal(
-        await page.evaluate(
-          ([x, y]) => !!document.elementFromPoint(x, y).closest(".navigationResults"),
-          [column.x - 10, list.y + list.height / 2],
-        ),
-        false,
-        "the list covered the other side",
-      );
-      await page.mouse.move(x, y);
-      await page.mouse.wheel(-200, 0);
-    }
-    await rest();
-    await press("Escape");
-  }
-  await press("s");
-  await page.locator(".code:not(.split) .source").first().waitFor();
-
+  await page.locator(".code:not(.split):not(.wrap) .source").first().waitFor();
+  await place(50, 0.5);
+  await pin("countCalls(50)", "countCalls");
+  await moveToName(page, "countCalls(50)", "countCalls", "head");
+  await travel("sideways", [50], wheel(40, 0), wheel(-40, 0), 6);
+  await rest();
+  await press("Escape");
   await place(36, 0.5);
   for (const line of [30, 36, 42]) await pin(`countCalls(${line})`, "countCalls");
   await rest();
