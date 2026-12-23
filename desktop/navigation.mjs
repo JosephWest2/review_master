@@ -3578,19 +3578,25 @@ async function fixedLists(page, review) {
     return top().map((y, i) => before[i] - y);
   });
   assert.deepEqual(moved, [30, 30, 30]);
-  // The oldest docks and returns. It stays below the newer ones.
+  // The oldest docks and returns. It stays below the newer ones, also when a
+  // second jump finds the banner in place and leaves them where they are.
   const oldest = await panels.first().elementHandle();
   const from = await file.evaluate((code) => code.scrollTop);
-  await panels.first().hover({ position: { x: 200, y: 5 } });
-  await press("Shift+F8");
-  await file.locator(".row.active").filter({ hasText: "countCalls(1200)" }).waitFor();
-  await page.waitForFunction((el) => !el.dataset.arrow, oldest);
-  await rest();
-  await file.evaluate((code, y) => {
-    code.scrollTop = y;
-  }, from);
-  await page.waitForFunction((el) => el.dataset.arrow, oldest);
-  assert.ok(await panels.first().evaluate((el, oldest) => el === oldest, oldest));
+  for (const n of [1200, 1199]) {
+    await panels.first().hover({ position: { x: 200, y: 5 } });
+    await press("Shift+F8");
+    await file
+      .locator(".row.active")
+      .filter({ hasText: `countCalls(${n})` })
+      .waitFor();
+    await page.waitForFunction((el) => !el.dataset.arrow, oldest);
+    await rest();
+    await file.evaluate((code, y) => {
+      code.scrollTop = y;
+    }, from);
+    await page.waitForFunction((el) => el.dataset.arrow, oldest);
+    assert.ok(await panels.first().evaluate((el, oldest) => el === oldest, oldest));
+  }
   for (let i = 0; i < 3; i++) await press("Escape");
 
   // Rows that arrive while the name is out of view leave the list there.
@@ -3642,6 +3648,76 @@ async function fixedLists(page, review) {
     await page.unroute("**/owner/navigation", hold);
   }
   await press("Escape");
+
+  // Going to a line beside a list the pane cuts off leaves the list there.
+  await place(30, 0.3);
+  await pin("countCalls(30)", "countCalls");
+  await rest();
+  await file.evaluate((code) => {
+    code.scrollTop -= 330;
+  });
+  await frames(page);
+  const cut = await panels.boundingBox();
+  await press("Control+g");
+  await page.keyboard.type("25");
+  await press("Enter");
+  await file.locator(".row.active").filter({ hasText: "countCalls(24)" }).waitFor();
+  await frames(page);
+  assert.deepEqual(await panels.boundingBox(), cut);
+  await press("Escape");
+
+  // Moving onto a list closes the card of another name.
+  await place(30, 0.3);
+  await pin("countCalls(30)", "countCalls");
+  await point(page, "countCalls(28)", "countCalls");
+  await page.locator(".signature").waitFor();
+  await panels.locator(".usageDeclaration").hover();
+  await page.locator(".signature").waitFor({ state: "hidden" });
+  // Enter on a row opens it, also while Find would step to its next match.
+  await press("f");
+  await page.getByLabel("Search in the file", { exact: true }).waitFor();
+  await panels.locator(".results button").nth(3).focus();
+  await press("Enter");
+  await panels.locator(".results button").nth(3).and(page.locator(".chosen")).waitFor();
+  await file.focus();
+  for (let i = 0; i < 2; i++) await press("Escape");
+
+  // A name the edge of the pane cuts through still gets its list beside it.
+  await place(36, 0);
+  await file.evaluate((code) => {
+    code.scrollTop += 8;
+  });
+  await frames(page);
+  const sliver = await nameBox(file, "countCalls(36)", "countCalls", "head");
+  await page.mouse.move(sliver.x, sliver.bottom - 3);
+  await press("w");
+  await panels.locator(".results button").first().waitFor();
+  assert.equal(await panels.getAttribute("data-arrow"), "left");
+  await press("Escape");
+
+  // Peek can take the room the name was in. The list stays for its next row.
+  await place(40, 0.9);
+  await pin("countCalls(40)", "countCalls");
+  await panels.locator(".results button").first().hover();
+  await press("v");
+  await page.locator(".peek").waitFor();
+  await page.waitForFunction(() => !document.querySelector(".navigationResults").dataset.arrow);
+  for (let i = 0; i < 2; i++) await press("Escape");
+
+  // A short window still has room for a list inside Peek.
+  await resize(1000, 520);
+  await place(36, 0.2);
+  await point(page, "countCalls(36)", "countCalls");
+  await press("v");
+  const excerpt = page.locator(".peek .excerpt");
+  const inner = await textBox(excerpt.locator("[data-line] > code").first(), "countCalls");
+  await page.mouse.move((inner.left + inner.right) / 2, inner.y);
+  await press("w");
+  await panels.locator(".results button").first().waitFor();
+  await frames(page);
+  const [shown, room] = [await panels.boundingBox(), await excerpt.boundingBox()];
+  assert.ok(shown.y + shown.height <= room.y + room.height, JSON.stringify({ shown, room }));
+  for (let i = 0; i < 2; i++) await press("Escape");
 }
 
 // Each occurrence has its own card, cursor, request and attachment.
@@ -3930,7 +4006,7 @@ export async function pinnedLists(page, review, window) {
     // Jumping changes Back history. The pin still belongs to the same name.
     await panels.first().locator(".locationCount").hover();
     await press("w");
-    await panels.last().locator(".results button").first().waitFor();
+    await panels.last().filter({ hasText: "lineTotal · head" }).waitFor();
     assert.deepEqual(await labels(), [
       "Where used · salesTax · head",
       "Where used · lineTotal · head",

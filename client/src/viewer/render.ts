@@ -1051,7 +1051,6 @@ export function renderCode(
   host.addEventListener(
     "scroll",
     (event) => {
-      if (!inCode(event.target as Element)) return;
       // An event can arrive after the pointer has already moved to the
       // new position or to a different line with its own scroll offset.
       // A split cell can scroll to reveal a pinned destination without a
