@@ -643,15 +643,54 @@ Count all three.`,
     const [info, line, answer] = await Promise.all(
       [summary, separator, control].map((el) => el.boundingBox()),
     );
-    assert.ok(info.x + info.width < line.x && line.x + line.width < answer.x);
+    assert.ok(info.x + info.width <= line.x + 0.1 && line.x + line.width <= answer.x + 0.1);
     assert.ok(line.height > info.height / 2 && line.width === 1);
     const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
     assert.notEqual(await background(summary), await background(control));
   };
+  // Every control fills its row and meets the next one. Labels and the free
+  // space beside the path are the only places without a control.
+  const checkBars = () =>
+    page.evaluate(() => {
+      const height = 3.1 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const problems = [];
+      for (const bar of document.querySelectorAll(".top, .toolbar")) {
+        const controls = [...bar.querySelectorAll("button, select")].filter(
+          (el) => el.getClientRects().length,
+        );
+        if (controls.length < 4) problems.push("missing controls");
+        const boxes = controls.map((el) => el.getBoundingClientRect());
+        const { top } = bar.getBoundingClientRect();
+        boxes.forEach((box, i) => {
+          const name = controls[i].ariaLabel ?? controls[i].textContent;
+          const row = (box.top - top) / height;
+          if (Math.abs(box.height - height) > 1 || Math.abs(row - Math.round(row)) > 0.05)
+            problems.push(`${name}: ${box.top - top}, ${box.height}`);
+          const next = boxes[i + 1];
+          // A label such as "vs" may stand between two controls.
+          const joined =
+            controls[i].nextElementSibling === controls[i + 1] &&
+            !controls[i].nextSibling.data?.trim();
+          if (next && joined && Math.abs(next.top - box.top) < 1 && next.left - box.right > 1)
+            problems.push(`gap after ${name}`);
+        });
+      }
+      const path = document.querySelector(".path");
+      const name = path.querySelector(".name");
+      if (name.scrollWidth > name.clientWidth) problems.push("file name cut");
+      const [box, slot] = [path, path.parentElement].map((el) => el.getBoundingClientRect());
+      if (Math.abs(box.left + box.right - slot.left - slot.right) > 2)
+        problems.push("path off centre");
+      return problems;
+    });
   await checkHeader(find(".answers button").first());
+  // With a single revision there is nothing to choose.
+  assert.equal(await page.getByLabel("Revision", { exact: true }).count(), 0);
+  assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 620, height: 740 });
   await checkHeader(button("Respond"));
+  assert.deepEqual(await checkBars(), []);
   await page.setViewportSize({ width: 1440, height: 900 });
   await button("Summary").click();
   assert.equal(await button("Summary").getAttribute("aria-expanded"), "true");
@@ -1210,8 +1249,26 @@ Count all three.`,
   await settings.getByRole("button", { name: /Close/ }).click();
   await page.setViewportSize({ width: 360, height: 480 });
   const selectRevision = page.getByLabel("Revision", { exact: true });
+  assert.deepEqual(await selectRevision.locator("option").allTextContents(), [
+    "Revision 2",
+    "Revision 1",
+  ]);
+  assert.match(await selectRevision.getAttribute("title"), /2 is the newest/);
+  // The list is native, but reads as one more picker in the row.
+  const look = (label) =>
+    page.getByLabel(label, { exact: true }).evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { height } = el.getBoundingClientRect();
+      return [Math.round(height), style.fontSize, style.fontWeight, style.paddingLeft].concat([
+        style.borderRadius,
+        style.borderWidth,
+        style.backgroundColor,
+        style.color,
+      ]);
+    });
+  assert.deepEqual(await look("Revision"), await look("At"));
   await selectRevision.selectOption("1");
-  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  await find(".top .link").filter({ hasText: "Revision 1 · Open newer revision 2" }).waitFor();
   assert.ok(await find(".top").evaluate((el) => el.scrollWidth <= el.clientWidth));
   assert.equal(await button("Settings").getAttribute("aria-description"), "Policy files changed");
   await button("Settings").click();

@@ -15,6 +15,7 @@ import { AnswerButtons, Hold, Respond, ReviewPolicy, Summary } from "./Answers";
 import { appearance } from "./Appearance";
 import { agents } from "./agents";
 import {
+  basename,
   type Choice,
   type Comparison,
   checked,
@@ -1494,7 +1495,7 @@ export function App() {
       <Show when={view()}>
         {(data) => (
           <>
-            <header class="top" inert={launcher()}>
+            <header class="top bar" inert={launcher()}>
               <button
                 type="button"
                 class="panelButton"
@@ -1502,7 +1503,7 @@ export function App() {
                 aria-pressed={sidebar()}
                 onClick={() => setSidebar(!sidebar())}
               >
-                <Icon name="panel" />
+                <Icon name={sidebar() ? "panelOpen" : "panel"} />
               </button>
               <button
                 type="button"
@@ -1526,12 +1527,12 @@ export function App() {
               <Show when={returnTo()}>
                 {(here) => (
                   <button
-                    class="link cut"
+                    class="link"
                     type="button"
                     title="Back to repository"
                     onClick={() => open(here())}
                   >
-                    Back to repository
+                    <span class="cut">Back to repository</span>
                   </button>
                 )}
               </Show>
@@ -1542,7 +1543,9 @@ export function App() {
                   title={`r${num()} · Open newer revision ${latest()}`}
                   onClick={() => switchTo(latest())}
                 >
-                  <span class="cut">r{num()} · Open newer revision</span>{" "}
+                  <span class="cut">
+                    Revision {num()} · Open newer revision
+                  </span>{" "}
                   {latest()}
                 </button>
               </Show>
@@ -1722,31 +1725,38 @@ export function App() {
               </Show>
               <main>
                 <div class="readerHead">
-                  <div class="toolbar">
+                  <div class="toolbar bar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
                     </h1>
                     <Show when={review()}>
-                      <select
-                        aria-label="Revision"
-                        value={num()}
-                        onChange={(e) =>
-                          switchTo(Number(e.currentTarget.value))
-                        }
-                      >
-                        <For
-                          each={Array.from(
-                            { length: latest() },
-                            (_, i) => latest() - i,
-                          )}
-                        >
-                          {(n) => (
-                            <option value={n} selected={n === num()}>
-                              r{n}
-                            </option>
-                          )}
-                        </For>
-                      </select>
+                      <Show when={latest() > 1}>
+                        <span class="revision">
+                          <select
+                            class="selector btn"
+                            aria-label="Revision"
+                            title={`Versions of this review the agent has sent. ${latest()} is the newest.`}
+                            value={num()}
+                            onChange={(e) =>
+                              switchTo(Number(e.currentTarget.value))
+                            }
+                          >
+                            <For
+                              each={Array.from(
+                                { length: latest() },
+                                (_, i) => latest() - i,
+                              )}
+                            >
+                              {(n) => (
+                                <option value={n} selected={n === num()}>
+                                  Revision {n}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                          <Icon name="down" />
+                        </span>
+                      </Show>
                       <Show when={num() > 1}>
                         <button
                           type="button"
@@ -1782,18 +1792,29 @@ export function App() {
                         Submitted
                       </button>
                     </Show>
-                    <button
-                      type="button"
-                      class="path cut"
-                      title={path()}
-                      onClick={() => copyLocation(false)}
-                    >
-                      <span class="cut">
-                        <bdi dir="ltr">
-                          {path()?.split("/").join(" / ") ?? "Files"}
-                        </bdi>
-                      </span>
-                    </button>
+                    <div class="pathSlot">
+                      <button
+                        type="button"
+                        class="path"
+                        title={path()}
+                        aria-description={
+                          path() ? "Copy the full path" : undefined
+                        }
+                        onClick={() => copyLocation(false)}
+                      >
+                        <Show when={path()?.includes("/")}>
+                          <span class="folders">
+                            <bdi dir="ltr">
+                              {`${path()?.split("/").slice(0, -1).join(" / ")} /`}
+                            </bdi>
+                          </span>
+                        </Show>
+                        <span class="name">{basename(path() ?? "Files")}</span>
+                        <Show when={path()}>
+                          <Icon name="copy" />
+                        </Show>
+                      </button>
+                    </div>
                     <Show when={markdown(path())}>
                       <button type="button" onClick={toggleDocument}>
                         {documentMode() ? "Source" : "Rendered"}

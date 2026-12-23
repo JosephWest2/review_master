@@ -20,9 +20,28 @@
   flex: none;
   max-width: clamp(6rem, 16vw, 14rem);
   color: var(--ink);
-  padding: 0.15rem 0.55rem;
-  min-height: 1.9rem;
   background: var(--panel);
+}
+/* A native list that looks like the pickers beside it. */
+.revision {
+  display: grid;
+  align-self: stretch;
+  align-items: center;
+  flex: none;
+  color: var(--ink);
+}
+.revision > * {
+  grid-area: 1 / 1;
+}
+.revision > .selector {
+  appearance: none;
+  max-width: none;
+  padding-right: calc(var(--bar-inset) + 1.85rem);
+}
+.revision > svg {
+  justify-self: end;
+  margin-right: var(--bar-inset);
+  pointer-events: none;
 }
 .toolbar .none {
   color: var(--muted);

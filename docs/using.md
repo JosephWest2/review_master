@@ -76,8 +76,8 @@ started. Work that is decided but not built is in [planned.md](planned.md).
   the launcher opens in the window where you answered, even if you reload or move around
   the review during the undo window. If you undo, switch reviews or answer an older revision,
   you stay in the reader.
-- *Revision* chooses the submission to read; a newer one arrives as a notice, and you can still
-  answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
+- *Revision* appears once the agent has sent a second version and chooses which one to read.
+  A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
   submitted one. A comment made there anchors to the review's head or base when its line exists,
