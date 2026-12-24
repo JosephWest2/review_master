@@ -2,6 +2,7 @@
 //! Count manifests by path, even if Git stored the same blob twice or the
 //! producer omitted one package entirely.
 use super::*;
+use std::collections::HashSet;
 
 // Count an inferred version against any version of that manager and name.
 // Go and Python can use a Git revision, Cargo can inherit a workspace version.
@@ -76,18 +77,30 @@ fn declared(
 /// scip-typescript names a file from the closest package.json with a name.
 /// These are the directories of those. Where two have one identity, no index
 /// answers for their names.
-pub(super) struct Directories {
-    root: PathBuf,
-    /// Where this project's files can have packages installed.
-    around: Vec<PathBuf>,
-    saved: HashMap<(String, String), Package>,
-}
+pub(super) struct Directories(HashMap<(String, String), Package>);
 
 struct Package {
     directory: String,
     /// Installed packages with this name and version that are not a link to
-    /// the saved one. An import reads those. Looked up when first needed.
-    copies: Option<Vec<PathBuf>>,
+    /// a saved one. An import reads those.
+    copies: Vec<PathBuf>,
+}
+
+/// The names installed in a node_modules directory.
+fn installed(modules: &Path) -> Vec<String> {
+    let list = |directory: &Path| -> Vec<String> {
+        let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+        entries
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
+    };
+    let mut names = list(modules);
+    let scopes: Vec<_> = names.extract_if(.., |n| n.starts_with('@')).collect();
+    for scope in scopes {
+        let scoped = list(&modules.join(&scope));
+        names.extend(scoped.iter().map(|name| format!("{scope}/{name}")));
+    }
+    names
 }
 
 impl Directories {
@@ -100,7 +113,7 @@ impl Directories {
         let mut saved = HashMap::new();
         declared(reader, snapshot, &["package.json"], |path, key, version| {
             let directory = path.trim_end_matches("package.json").to_owned();
-            let copies = None;
+            let copies = vec![];
             saved.insert((key, version), Package { directory, copies });
         })?;
         // Without a name too.
@@ -108,40 +121,39 @@ impl Directories {
         let manifests = manifests.filter(|path| path.rsplit('/').next() == Some("package.json"));
         let directories = manifests.filter_map(|path| parent(path));
         let around = directories.filter(|d| inside(d, project) || inside(project, d));
-        Ok(Self {
-            root: root.to_owned(),
-            around: around.map(|d| root.join(d).join("node_modules")).collect(),
-            saved,
-        })
+        // Go by what is installed. Looking for each package in each place
+        // takes too long in a repository with many.
+        let names: HashSet<_> = saved.keys().map(|(name, _)| name.clone()).collect();
+        let base = root.canonicalize().unwrap_or_default();
+        let own = saved.values().map(|package| base.join(&package.directory));
+        let own: HashSet<_> = own.collect();
+        for modules in around.map(|d| root.join(d).join("node_modules")) {
+            for name in installed(&modules) {
+                let copy = modules.join(&name);
+                if names.contains(&format!("npm {name}"))
+                    && copy.canonicalize().is_ok_and(|real| !own.contains(&real))
+                    && let Ok(manifest) = fs::read(copy.join("package.json"))
+                    && let Some(key) = identity("package.json", &manifest)
+                    && let Some(package) = saved.get_mut(&key)
+                {
+                    package.copies.push(copy);
+                }
+            }
+        }
+        Ok(Self(saved))
     }
 
     /// The saved file this symbol was declared in. Namespaces can follow
     /// the file in its descriptor.
-    pub(super) fn file(
-        &mut self,
-        snapshot: &Snapshot,
-        symbol: &str,
-        named: &str,
-    ) -> Option<String> {
+    pub(super) fn file(&self, snapshot: &Snapshot, symbol: &str, named: &str) -> Option<String> {
         let (package, version) = display::identity(symbol)?;
         let key = (package.to_owned(), version.to_owned());
-        let Package { directory, copies } = self.saved.get_mut(&key)?;
+        let Package { directory, copies } = self.0.get(&key)?;
         let (file, path) = named.match_indices('/').find_map(|(end, _)| {
             let path = format!("{directory}{}", &named[..end]);
             let entry = snapshot.files().get(&path)?;
             matches!(entry.mode, 0o100644 | 0o100755).then_some((&named[..end], path))
         })?;
-        let copies = copies.get_or_insert_with(|| {
-            let name = package.strip_prefix("npm ").unwrap_or(package);
-            let own = self.root.join(&*directory).canonicalize().ok();
-            let all = self.around.iter().map(|modules| modules.join(name));
-            all.filter(|copy| {
-                let manifest = fs::read(copy.join("package.json"));
-                manifest.is_ok_and(|m| identity("package.json", &m).as_ref() == Some(&key))
-                    && copy.canonicalize().ok() != own
-            })
-            .collect()
-        });
         let installed = copies.iter().any(|copy| copy.join(file).is_file());
         (!installed).then_some(path)
     }

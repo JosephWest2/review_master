@@ -676,7 +676,7 @@ pub(super) fn compile(
                 packages.entry(scheme).or_default().insert(package);
             }
         }
-        let mut directories = if import.typescript {
+        let directories = if import.typescript {
             Some(Directories::new(reader, snapshot, root, project)?)
         } else {
             None
@@ -696,7 +696,7 @@ pub(super) fn compile(
             // Another project of this repository can own the declaration.
             let file = &mut symbol.display.file;
             if let Some(path) = directories
-                .as_mut()
+                .as_ref()
                 .and_then(|d| d.file(snapshot, key, file))
             {
                 *file = format!("/{path}/");
