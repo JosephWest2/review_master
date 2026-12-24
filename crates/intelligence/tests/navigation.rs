@@ -6622,3 +6622,13 @@ fn commonjs_export_of_a_class_merged_with_a_namespace_jumps_to_the_class() {
         matches!(lookup(&index, "app.ts", app, "Bar()"), Answer::Jump { target, .. } if target.path == "dep.ts" && target.span.line == 1)
     );
 }
+
+#[test]
+fn references_cross_files_for_members_of_a_declaration_file_namespace() {
+    let mut index = Index::default();
+    let types = "export namespace Lin { interface G { x: string } }";
+    add(&mut index, "t.d.ts", types, false);
+    let app = "import { Lin } from './t';\nlet g: Lin.G;";
+    add(&mut index, "app.ts", app, false);
+    assert_eq!(uses(&index, "t.d.ts", types, "G {"), ["app.ts:2:12"]);
+}

@@ -3062,7 +3062,15 @@ impl<'t, 's> Site<'_, 't, 's> {
                     break;
                 }
                 (Typescript, "nested_type_identifier", "module") => {
-                    n.kind = OccurrenceKind::TypeQualifier;
+                    // The start of a longer path is an ordinary member, which
+                    // an unplaced package answers as one outside.
+                    let start = (self.ancestors.last())
+                        .is_some_and(|p| p.node.kind() == "member_expression");
+                    n.kind = if start {
+                        OccurrenceKind::Other
+                    } else {
+                        OccurrenceKind::TypeQualifier
+                    };
                     break;
                 }
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
