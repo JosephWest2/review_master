@@ -1399,7 +1399,7 @@ fn what_cargo_writes_during_a_build_is_allowed_but_then_part_of_the_index() {
 // rust-analyzer runs the build scripts and then loads what they wrote.
 #[test]
 fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<()> {
-    let f = Fixture::new(&[("a.rs", "pick();"), (".gitignore", "target/\nwt/\n")]);
+    let f = Fixture::new(&[("a.rs", "pick();"), (".gitignore", "target/\nclone/\n")]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
     let a = doc("a.rs", vec![record("local 1", true, &[0, 0, 4])]);
@@ -1449,29 +1449,139 @@ fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<(
     build(&idle, &|| write("debug", "two"))?;
     // Another build has a directory of its own.
     build(&idle, &|| write("release", "one"))?;
+    clean()?;
+    build(&|| write("debug", "one"), &|| write("release", "two"))?;
+    // cargo clean and a script that empties its output directory both make
+    // that again. The code can be known from before or from this first run.
+    let empty = || {
+        fs::remove_dir_all(root.join("target/debug/build/fruit-1/out"))?;
+        write("debug", "two")
+    };
+    let again = || clean().and_then(|()| write("debug", "two"));
+    let profile = || {
+        fs::remove_dir_all(root.join("target/debug"))?;
+        write("debug", "two")
+    };
+    // Another build's directory from before says nothing about the first.
+    for (remake, release) in [(&empty as Step, true), (&again, false)] {
+        for first in [false, true] {
+            clean()?;
+            if release {
+                write("release", "one")?;
+            }
+            if !first {
+                write("debug", "one")?;
+            }
+            let error = build(&|| write("debug", "one"), remake).unwrap_err();
+            let error = error.to_string();
+            assert!(error.contains("out/generated.rs changed"), "{error}");
+            // Building again is enough.
+            build(&|| write("debug", "two"), &idle)?;
+        }
+    }
+    // Known from before, whatever other builds left.
+    write("release", "one")?;
+    write("debug", "one")?;
+    assert!(build(&idle, &profile).is_err());
     // cargo clean leaves nothing to compare, until the code returns.
     build(&idle, &clean)?;
     assert!(open().reusable(scope, &f.snapshot));
     write("debug", "one")?;
     assert!(!open().reusable(scope, &f.snapshot));
-    // A worktree inside the repository builds for itself.
-    let worktree = root.join("wt/a");
-    let out = worktree.join("target/debug/build/fruit-1/out");
+    // A clone inside the repository builds for itself.
+    let out = root.join("clone/target/debug/build/fruit-1/out");
     fs::create_dir_all(&out)?;
-    fs::write(out.join("generated.rs"), "")?;
-    fs::write(worktree.join("Cargo.toml"), "")?;
-    fs::write(worktree.join(".git"), "gitdir: /r/.git/worktrees/a\n")?;
-    build(&idle, &idle)?;
     fs::write(out.join("generated.rs"), "one")?;
-    assert!(open().reusable(scope, &f.snapshot));
-    fs::write(worktree.join("Cargo.toml"), "[package]")?;
-    assert!(open().reusable(scope, &f.snapshot));
-    // So does a clone.
-    fs::remove_file(worktree.join(".git"))?;
-    fs::create_dir(worktree.join(".git"))?;
+    fs::create_dir(root.join("clone/.git"))?;
     build(&idle, &idle)?;
     fs::write(out.join("generated.rs"), "two")?;
     assert!(open().reusable(scope, &f.snapshot));
+    Ok(())
+}
+
+// Git keeps the submodules of a worktree below .git/worktrees, and the
+// worktrees of a submodule below .git/modules.
+#[test]
+fn a_worktree_has_its_submodules_and_leaves_out_the_worktrees_inside_it() -> Result<()> {
+    let ignore = (".gitignore", "copies/\n");
+    let f = Fixture::new(&[("a.rs", "pick();"), ("Cargo.toml", ""), ignore]);
+    let at = |name: &str| f.dir.path().join(name);
+    let add = |repo: &str, submodule: &str| {
+        let root = at(repo);
+        let git = git_at(&root);
+        let url = format!("../{submodule}");
+        let path = format!("deps/{submodule}");
+        let allow = ["-c", "protocol.file.allow=always"];
+        git(&[&allow[..], &["submodule", "add", "-q", &url, &path]].concat());
+    };
+    for repo in ["stone", "plum", "source"] {
+        let root = at(repo);
+        fs::create_dir_all(&root)?;
+        let git = git_at(&root);
+        git(&["init", "-q", "-b", "main"]);
+        git(&["remote", "add", "origin", root.to_str().unwrap()]);
+        fs::write(root.join("Cargo.toml"), "")?;
+        fs::write(root.join("lib.rs"), "")?;
+        match repo {
+            "plum" => add("plum", "stone"),
+            "source" => add("source", "plum"),
+            _ => {}
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+    }
+    git_at(&at("source"))(&["worktree", "add", "-q", "../linked", "-b", "feat"]);
+    for checkout in ["source", "linked"] {
+        let root = at(checkout).canonicalize()?;
+        let git = git_at(&root);
+        let update = "-c protocol.file.allow=always submodule --quiet update --init --recursive";
+        git(&update.split(' ').collect::<Vec<_>>());
+        let copies = [("copies/top", "."), ("copies/plum", "deps/plum")];
+        for (copy, from) in copies {
+            let to = root.join(copy);
+            let add = ["worktree", "add", "-q", "--detach", to.to_str().unwrap()];
+            git(&[&["-C", from], &add[..]].concat());
+        }
+        // One of another repository can be a dependency.
+        let to = root.join("copies/stone");
+        let add = ["worktree", "add", "-q", "--detach", to.to_str().unwrap()];
+        git_at(&at("stone"))(&add);
+        let store = Arc::new(DirectoryStore::new(f.dir.path())?);
+        let snapshot = Reader::new(&root, store.clone())?.snapshot("WORKTREE")?;
+        let reader = Reader::new(&root, store)?;
+        let inputs = Inputs::capture(&root, snapshot.clone(), Default::default(), "rust")?;
+        let sources = [
+            "deps/plum/lib.rs",
+            "deps/plum/deps/stone/lib.rs",
+            "copies/stone/lib.rs",
+        ];
+        let mut docs = vec![doc("a.rs", vec![record("local 1", true, &[0, 0, 4])])];
+        docs.extend(sources.map(|path| doc(path, vec![])));
+        let file = f.write_index(&docs, None, &[])?;
+        let scope = root.to_str().unwrap();
+        change(
+            f.dir.path(),
+            scope,
+            &reader,
+            &snapshot,
+            Some(&file),
+            Some(&inputs),
+            (None, None),
+            &Default::default(),
+        )?;
+        let db = Database::open(f.dir.path(), scope, &snapshot, None).unwrap();
+        for (copy, _) in copies {
+            fs::write(root.join(copy).join("Cargo.toml"), "[package]")?;
+            assert!(db.reusable(scope, &snapshot), "{checkout}/{copy}");
+        }
+        for source in sources {
+            let before = fs::read(root.join(source))?;
+            fs::write(root.join(source), "edited")?;
+            let reason = db.changed(scope, &mut Default::default()).unwrap();
+            assert!(reason.contains(source), "{reason}");
+            fs::write(root.join(source), before)?;
+        }
+    }
     Ok(())
 }
 

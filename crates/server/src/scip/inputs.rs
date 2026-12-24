@@ -113,15 +113,35 @@ fn relevant(language: &str, name: &str) -> bool {
     }
 }
 
-/// Whether this is another worktree of a repository, as agents keep inside
-/// it. Its manifests are copies that no build here reads.
-fn worktree(directory: &Path) -> bool {
-    fs::read_to_string(directory.join(".git")).is_ok_and(|link| link.contains("git/worktrees/"))
+/// The directory where Git keeps this checkout's history, and whether it is
+/// a linked worktree. Only those have a commondir file. The path of the Git
+/// directory does not tell: a submodule of a worktree is below worktrees/,
+/// and a worktree of a submodule is below modules/.
+fn history(checkout: &Path) -> Option<(PathBuf, bool)> {
+    let git = checkout.join(".git");
+    let git = match fs::read_to_string(&git) {
+        Ok(link) => checkout.join(link.strip_prefix("gitdir:")?.trim()),
+        Err(_) if git.is_dir() => git,
+        Err(_) => return None,
+    };
+    let common = fs::read_to_string(git.join("commondir"));
+    let linked = common.is_ok();
+    let shared = common.map_or(git.clone(), |common| git.join(common.trim()));
+    Some((shared.canonicalize().ok()?, linked))
 }
 
 fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes> {
     let mut ignored = Hashes::new();
     let mut dirs = vec![root.to_owned()];
+    // Agents keep worktrees of a repository inside it. The manifests there
+    // are copies that no Cargo build here reads.
+    let own = (language == "rust").then(|| history(root)).flatten();
+    let copy = |directory: &Path| {
+        let (Some((own, _)), Some((shared, linked))) = (&own, history(directory)) else {
+            return false;
+        };
+        linked && shared.starts_with(own)
+    };
     while let Some(dir) = dirs.pop() {
         let listing = || format!("Cannot list index inputs in {dir:?}");
         for entry in fs::read_dir(&dir).with_context(listing)? {
@@ -130,7 +150,7 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
             let context = || format!("Cannot read index input {path:?}");
             let kind = entry.file_type().with_context(context)?;
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                if language != "rust" || !worktree(&path) {
+                if !copy(&path) {
                     dirs.push(path);
                 }
             } else if kind.is_file()
@@ -161,21 +181,48 @@ fn cleaned(root: &Path, name: &str) -> bool {
     generated(name) && root.join(name).symlink_metadata().is_err()
 }
 
-/// Whether this was written once rust-analyzer had finished running build
-/// scripts. It loads their code next. A new output directory belongs to a
-/// build of someone else's, such as one for release.
-fn rewritten(root: &Path, name: &str, loaded: SystemTime) -> bool {
-    let later = |time: SystemTime| time > loaded;
-    let Ok(file) = fs::metadata(root.join(name)) else {
-        return false;
+/// Generated code that is not what rust-analyzer loaded. It loads the code
+/// once it has run the build scripts, and those can write it first.
+fn rewritten<'a>(
+    root: &Path,
+    before: &Hashes,
+    now: &'a Hashes,
+    loaded: SystemTime,
+) -> Option<&'a str> {
+    // Cargo's directory for one run of a script, such as build/fruit-0f1e.
+    // A script can make the output directory in it again.
+    let run = |name: &'a str| output(name)?.strip_suffix("/out");
+    let package = |name: &'a str| {
+        let (_, directory) = run(name)?.rsplit_once('/')?;
+        Some(directory.rsplit_once('-').map_or(directory, |(p, _)| p))
     };
-    // A copy can bring an old modification time along.
-    let changed = Duration::new(file.ctime().max(0) as u64, file.ctime_nsec() as u32);
-    let new = || {
-        let directory = output(name).map(|out| fs::metadata(root.join(out)));
-        directory.is_some_and(|d| d.and_then(|d| d.created()).is_ok_and(later))
+    let new = |name: &'a str| {
+        let directory = run(name).map(|run| fs::metadata(root.join(run)));
+        directory.is_some_and(|d| d.and_then(|d| d.created()).is_ok_and(|t| t > loaded))
     };
-    later(SystemTime::UNIX_EPOCH + changed) && !new()
+    let later = |name: &str| {
+        fs::metadata(root.join(name)).is_ok_and(|file| {
+            // A copy can bring an old modification time along.
+            let changed = Duration::new(file.ctime().max(0) as u64, file.ctime_nsec() as u32);
+            SystemTime::UNIX_EPOCH + changed > loaded
+        })
+    };
+    let names = || now.keys().map(String::as_str);
+    let written: Vec<_> = names()
+        .filter(|name| before.get(*name) != now.get(*name) && later(name))
+        .collect();
+    // Another build, such as one for release, has a new directory beside the
+    // one rust-analyzer used. Without that one, this can be its replacement.
+    let mut kept = None;
+    written.into_iter().find(|name| {
+        before.contains_key(*name)
+            || !new(name)
+            || !kept
+                .get_or_insert_with(|| -> std::collections::HashSet<_> {
+                    names().filter(|name| !new(name)).map(package).collect()
+                })
+                .contains(&package(name))
+    })
 }
 
 /// rust-analyzer reads these for its answers and leaves them out of its export.
@@ -368,12 +415,9 @@ impl Inputs {
             // Build scripts can have written these after the capture. The
             // code itself must not change once it is loaded.
             let now = generated_sources(root, snapshot);
-            let loaded = self.built.resolution.loaded;
-            let changes = |(name, hash): &(&String, &String)| {
-                let before = self.ignored.get(*name);
-                before != Some(hash) && loaded.is_some_and(|at| rewritten(root, name, at))
-            };
-            if let Some((name, _)) = now.iter().find(changes) {
+            if let Some(loaded) = self.built.resolution.loaded
+                && let Some(name) = rewritten(root, &self.ignored, &now, loaded)
+            {
                 return Err(changed(name, "changed"));
             }
             // What cargo clean removed meanwhile was read all the same.
