@@ -402,6 +402,17 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     rest.resolve();
     await options.nth(5).waitFor();
     await active("nested/untracked.txt", 5);
+    // A list that scrolls ignores the keyboard, so Tab must not stop on it.
+    const size = page.viewportSize();
+    await page.setViewportSize({ ...size, height: 300 });
+    await page.waitForFunction(() => {
+      const list = document.querySelector(".finder");
+      return list.scrollHeight > list.clientHeight;
+    });
+    await press("Tab");
+    assert.equal(await page.locator(".finder:focus, .finder :focus").count(), 0);
+    await page.setViewportSize(size);
+    await field.focus();
     await press("Enter");
     await source("Changed on disk").waitFor();
   } finally {

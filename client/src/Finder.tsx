@@ -119,6 +119,8 @@ export function Finder(props: {
         class="finder"
         id={listId}
         role="listbox"
+        // Otherwise a list that scrolls is a Tab stop of its own.
+        tabindex="-1"
         aria-label="Matching files"
         ref={list}
       >
