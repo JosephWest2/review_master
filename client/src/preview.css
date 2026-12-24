@@ -104,18 +104,15 @@
     overflow-wrap: anywhere;
   }
 }
+/* The sample stays in sight, but slides up as far as it takes to leave room
+   for a setting below it. A focused control stops at its lower edge. */
 @media (min-height: 46rem) {
   .appearancePreview {
     position: sticky;
-    top: -1rem;
+    top: min(-1rem, 100% - var(--sample) - 8rem);
     z-index: 1;
   }
   .settings:has(.appearancePreview) {
-    scroll-padding-top: 20rem;
-  }
-  @container window (max-width: 46.77rem) {
-    .settings:has(.appearancePreview) {
-      scroll-padding-top: 29rem;
-    }
+    scroll-padding-top: min(var(--sample), 100% - 8rem);
   }
 }

@@ -861,6 +861,54 @@ async function schemeColors(page, config) {
       .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]),
     [0, 0],
   );
+  // It never covers the control that the keyboard is on, nor one typed in,
+  // even where a larger interface leaves less room than it takes.
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const query = settings.getByRole("searchbox");
+  const covered = () =>
+    page.evaluate(() => {
+      const control = document.activeElement;
+      if (!control.closest(".setting")) return;
+      const { top, bottom } = control.getBoundingClientRect();
+      const list = control.closest(".settings").getBoundingClientRect();
+      const sample = control
+        .closest("section")
+        .querySelector(".appearancePreview")
+        .getBoundingClientRect();
+      const visible = top >= Math.max(list.top, sample.bottom) - 1 && bottom <= list.bottom + 1;
+      return visible ? "" : control.closest(".setting").textContent;
+    });
+  for (const [scale, width, height] of [
+    [150, 720, 800],
+    [125, 360, 780],
+  ]) {
+    await page.setViewportSize({ width, height });
+    config("set", `viewer.interface_scale=${scale}`);
+    await page.waitForFunction(
+      (scale) =>
+        getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") === scale,
+      String(scale / 100),
+    );
+    await query.fill("appearance");
+    let visits = 0;
+    for (const key of ["Tab", "Shift+Tab"]) {
+      for (let i = 0; i < 40; i++) {
+        await page.keyboard.press(key);
+        const setting = await covered();
+        if (setting !== undefined) visits++;
+        assert.ok(!setting, `${key} at ${scale}%, ${width} px: ${setting}`);
+      }
+    }
+    assert.ok(visits > 50);
+    const size = settings.getByLabel("Code size", { exact: true });
+    await size.click();
+    await size.press("End");
+    await size.press("0");
+    assert.equal(await covered(), "", `Typing at ${scale}%, ${width} px`);
+    await size.press("Backspace");
+  }
+  config("unset", "viewer.interface_scale");
+  await query.fill("");
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.keyboard.press("Escape");
   // The outline of what the keyboard is on has a colour of its own.
