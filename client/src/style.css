@@ -409,7 +409,7 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: var(--bar-height) minmax(0, 1fr) 2rem;
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) minmax(2rem, auto);
 }
 aside {
   background: var(--panel);
@@ -1449,9 +1449,13 @@ footer.bar {
   --bar-row: 2rem;
   --bar-inset: 0.7rem;
   --bar-text: inherit;
+  /* Long shortcuts in large text take a second row. */
+  flex-wrap: wrap;
 }
+/* The status only takes the room that is left. */
 footer span {
-  margin-left: auto;
+  flex: 1 1 0;
+  text-align: right;
   padding-inline: var(--bar-inset);
 }
 .summary,
@@ -1962,7 +1966,10 @@ textarea {
     display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) 2rem;
+    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) minmax(
+        2rem,
+        auto
+      );
   }
   .bar {
     --bar-inset: 0.6rem;
