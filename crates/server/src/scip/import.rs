@@ -198,7 +198,7 @@ fn macros(
                 && let Some((rest, column)) = name.terminal.rsplit_once(':')
                 && let Some((path, line)) = rest.rsplit_once(':')
                 && let (Ok(line @ 1..), Ok(column @ 1..)) = (line.parse(), column.parse())
-                && let Some(entry) = snapshot.files().get(path).filter(|e| saved_source(e))
+                && let Some(entry) = snapshot.files().get(path)
             {
                 let file = places.entry(path.to_owned()).or_default();
                 file.0 = entry.size;
@@ -348,7 +348,8 @@ impl Import {
         let mut spaces: HashMap<&str, (usize, isize)> = HashMap::new();
         for (key, &id) in &self.globals {
             let symbol = &self.symbols[id];
-            if key.ends_with('/') && symbol.external && !symbol.declaration.is_empty() {
+            if self.clang && key.ends_with('/') && symbol.external && !symbol.declaration.is_empty()
+            {
                 spaces.insert(key, (id, 0));
             }
         }
@@ -748,7 +749,9 @@ pub(super) fn compile(
         for (key, &id) in &import.globals {
             save.execute(params![id, key])?;
             let symbol = &mut import.symbols[id];
-            symbol.elsewhere = symbol.external && !symbol.declaration.is_empty();
+            // scip-clang lists a name defined here as external only if it is
+            // defined outside too. Its symbols name no package to tell by.
+            symbol.elsewhere = import.clang && symbol.external && !symbol.declaration.is_empty();
             // A references-only export can still name the missing file.
             // Otherwise a matching declaration spelling alone is insufficient.
             symbol.external |= match display::package(key) {

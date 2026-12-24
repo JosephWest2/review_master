@@ -512,7 +512,7 @@ fn a_local_that_a_macro_declares_leaves_the_macros_word_to_the_parser() -> Resul
 #define USE (void)value
 #define SELF SELF
 void a() { VAR(1); USE; value; }
-void b() { int VAR = 1; VAR; }
+void b() { int VAR = 1; VAR; VAR(2); }
 void c() { int SELF = 1; SELF; }
 ";
     let f = Fixture::new(&[("a.cc", source)]);
@@ -525,7 +525,8 @@ void c() { int SELF = 1; SELF; }
         record("local 0", false, &[3, 19, 22]),
         record(used, false, &[3, 19, 22]),
         record("local 0", false, &[3, 24, 29]),
-        // Without parentheses this is no use of VAR.
+        // Without parentheses this is no use of VAR, also beside one.
+        record(var, false, &[4, 29, 32]),
         record("local 1", true, &[4, 15, 18]),
         record("local 1", false, &[4, 24, 27]),
         // SELF expands to itself, so the local is called that.
