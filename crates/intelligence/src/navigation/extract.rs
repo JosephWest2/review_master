@@ -483,6 +483,11 @@ impl Grammar {
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
             rust_unread: Vec::new(),
+            rust_open: 0,
+            rust_inline: Vec::new(),
+            rust_paths: Vec::new(),
+            rust_vague: Vec::new(),
+            rust_attributes: Vec::new(),
             rust_module_paths: false,
             rust_exports: RustScope::default(),
             uncertain_names: HashSet::new(),
@@ -576,9 +581,7 @@ impl Grammar {
             if self == Grammar::Rust {
                 if kind == "mod_item" {
                     if let Some(body) = node.child_by_field_name("body") {
-                        if let Some(methods) = &mut out.rust_methods {
-                            methods.inline_modules.push(range(body));
-                        }
+                        out.rust_inline.push(range(body));
                     } else {
                         out.rust_exports.modules = true;
                         rust_modules.declare(node, &stack, source, &mut out);
@@ -590,6 +593,7 @@ impl Grammar {
                 {
                     methods.includes.push((rust::scope(&stack), path));
                 }
+                out.rust_open |= rust::opens(node, &stack, source);
                 rust::record_root(&mut out, node, &stack, source);
             }
             if self == Grammar::CSharp {
@@ -640,9 +644,7 @@ impl Grammar {
                     }
                 }
             }
-            if self == Grammar::Rust && kind == "use_wildcard"
-                || self == Grammar::Go && kind == "dot"
-            {
+            if self == Grammar::Go && kind == "dot" {
                 out.uncertain_bindings = true;
             }
             if kind == "for_statement"
@@ -921,6 +923,9 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
+                    if self == Grammar::Rust {
+                        rust::namespace(&mut out, node, field, &stack, source);
+                    }
                     if let Some(methods) = &mut out.rust_methods {
                         if let Some(raw) = token.strip_prefix("r#") {
                             // The same binding can be spelled with or without r#.

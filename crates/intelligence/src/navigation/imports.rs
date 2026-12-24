@@ -224,6 +224,10 @@ impl Symbols {
                         scope: scope.clone(),
                         path: path.take(),
                         imported: imported.take(),
+                        reach: match self.grammar {
+                            Grammar::Rust => Reach::of(node, src),
+                            _ => Reach::Module,
+                        },
                     });
                 } else {
                     self.uncertain_bindings = true;
@@ -267,8 +271,38 @@ impl Symbols {
                     if items.contains(['{', '}']) {
                         // Not read, so a name it may bind is not looked up in
                         // other crates.
-                        let words = path.split(|c: char| !c.is_alphanumeric() && c != '_');
-                        (self.rust_unread).extend(words.map(|w| (scope.clone(), w.into())));
+                        // In an inline module, only there. A segment before
+                        // `::` binds nothing, unless `self` binds it.
+                        let inline =
+                            std::iter::successors(node.parent(), |p| p.parent()).find(|p| {
+                                p.kind() == "declaration_list"
+                                    && p.parent().is_some_and(|m| m.kind() == "mod_item")
+                            });
+                        let scope = match inline {
+                            Some(p) if scope.start == 0 => {
+                                p.start_byte() as u32..p.end_byte() as u32
+                            }
+                            _ => scope.clone(),
+                        };
+                        let flat = path.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let word = |c: char| c.is_alphanumeric() || c == '_';
+                        let mut rest = &flat[..];
+                        while let Some(start) = rest.find(word) {
+                            let end = rest[start..]
+                                .find(|c| !word(c))
+                                .map_or(rest.len(), |e| start + e);
+                            let (w, after) = (&rest[start..end], &rest[end..]);
+                            // `a as b` binds only `b`.
+                            if (flat.contains("self") || !after.starts_with("::"))
+                                && !after.starts_with(" as ")
+                            {
+                                self.rust_unread.push((scope.clone(), w.into()));
+                            }
+                            rest = after;
+                        }
+                        if path.contains('*') {
+                            self.rust_unread.push((scope.clone(), "*".into()));
+                        }
                         continue;
                     }
                     for item in items.split(',') {

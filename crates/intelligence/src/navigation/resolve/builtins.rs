@@ -38,6 +38,7 @@ pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'stati
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
     let scope = f.rust_at(n.byte);
+    let rust = symbols.grammar == Grammar::Rust;
     // A missing source can change the prelude for its entire crate,
     // independently of the names that source spells.
     if scope.prelude_overridden {
@@ -50,7 +51,7 @@ pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'stati
         || symbols.imports.iter().any(|i| {
             i.visible_at(n)
                 && (i.alias == *n.name
-                    || i.alias == "*"
+                    || i.alias == "*" && !rust
                     || symbols.grammar == Grammar::Python && python::binding(&i.alias) == &*n.name)
         })
         || f.named(&n.name)
@@ -62,7 +63,32 @@ pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'stati
 }
 
 impl Index {
-    pub(super) fn rust_method(&self, f: &File, n: &Occurrence) -> Option<&'static str> {
+    /// Whether a glob visible at `n` in `f` may supply the type `name`. One in
+    /// a file that includes `f` is not followed, so it may.
+    fn rust_glob_may<'a>(
+        &'a self,
+        f: &'a File,
+        n: &Occurrence,
+        name: &'static str,
+        expand: &mut Expansion<'a, '_>,
+    ) -> bool {
+        let s = &f.symbols;
+        let own = s.imports.iter().any(|i| i.alias == "*" && i.visible_at(n));
+        let unread = s
+            .rust_unread
+            .iter()
+            .any(|(r, w)| &**w == "*" && r.contains(&n.byte));
+        unread
+            || f.rust_at(n.byte).glob && !own
+            || !(self.rust_globs(f, n, name, expand)).is_some_and(|e| e.lacks(rust_modules::TYPES))
+    }
+
+    pub(super) fn rust_method<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        expand: &mut Expansion<'a, '_>,
+    ) -> Option<&'static str> {
         let symbols = &f.symbols;
         let methods = symbols.rust_methods.as_ref()?;
         let receiver = methods.calls.get(&n.byte)?;
@@ -129,6 +155,9 @@ impl Index {
                     RustString::Slice { .. } | RustString::Owned
                         if binding_scope.prelude_overridden =>
                     {
+                        return None;
+                    }
+                    RustString::Slice { .. } if self.rust_glob_may(f, at, "str", expand) => {
                         return None;
                     }
                     // A trait on String or &mut str can win before the

@@ -133,7 +133,6 @@ struct RustMethods {
     trait_imports: Vec<RustTraitImport>,
     type_imports: Vec<(std::ops::Range<u32>, &'static str)>,
     includes: Vec<(std::ops::Range<u32>, Box<str>)>,
-    inline_modules: Vec<std::ops::Range<u32>>,
     module_paths: Vec<RustModulePath>,
     uncertain: HashSet<Name>,
 }
@@ -196,6 +195,7 @@ struct Definition {
     documentation: Option<Box<Documentation>>,
     local: bool,
     exported: bool,
+    reach: Reach,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
     js_inline_object: bool,
@@ -239,6 +239,33 @@ impl Definition {
     }
 }
 
+/// How far a Rust item or `use` can be named from: inside its own module, in
+/// the parent (`pub(super)`), in its crate (`pub(…)`), or anywhere (`pub`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    #[default]
+    Module,
+    Parent,
+    Crate,
+    Public,
+}
+
+impl Reach {
+    /// A Rust item's or `use`'s, from its visibility.
+    fn of(item: crate::tree_sitter::Node<'_>, source: &str) -> Self {
+        let mut cursor = item.walk();
+        let visibility = item
+            .children(&mut cursor)
+            .find(|c| c.kind() == "visibility_modifier");
+        match visibility.map(|v| &source[v.byte_range()]) {
+            Some("pub") => Reach::Public,
+            Some("pub(super)") => Reach::Parent,
+            Some(v) if !v.contains("self") => Reach::Crate,
+            _ => Reach::Module,
+        }
+    }
+}
+
 struct Import {
     module: String,
     name: String,
@@ -263,6 +290,7 @@ struct Import {
     // The name a Python `from` import takes from the module, or the name a
     // Rust `use` binds.
     imported: std::ops::Range<u32>,
+    reach: Reach,
 }
 
 impl Import {
@@ -322,6 +350,19 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
+    // The namespaces a module-level Rust macro or attribute can add items
+    // in, as bits, with 8 for a macro call.
+    rust_open: u8,
+    // The bodies of Rust inline modules.
+    rust_inline: Vec<std::ops::Range<u32>>,
+    // Rust names before `::`, which name a module or type, by position.
+    rust_paths: Vec<u32>,
+    // Rust names whose namespace is not known: in a macro's tokens or a
+    // pattern, where a name is often not a path at all.
+    rust_vague: Vec<u32>,
+    // Rust attribute names and derive arguments: paths to a macro, which
+    // can be a function or share a name with items in other namespaces.
+    rust_attributes: Vec<u32>,
     js_exports: Vec<JsExport>,
     js_ambient: Vec<(Name, u32)>,
     // A limit dropped part of the module's exports when it was read.
@@ -500,6 +541,11 @@ impl Symbols {
             + self.member_writes.capacity() * size_of::<(Name, u32)>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
+            + self.rust_inline.capacity() * size_of::<std::ops::Range<u32>>()
+            + (self.rust_paths.capacity()
+                + self.rust_vague.capacity()
+                + self.rust_attributes.capacity())
+                * 4
             + self.rust_unread.capacity() * 48
             + self.rust_methods.as_ref().map_or(0, |m| {
                 size_of::<RustMethods>()
@@ -508,7 +554,6 @@ impl Symbols {
                     + m.type_imports.capacity() * size_of::<(std::ops::Range<u32>, &str)>()
                     + m.includes.capacity() * size_of::<(std::ops::Range<u32>, Box<str>)>()
                     + m.includes.iter().map(|(_, path)| path.len()).sum::<usize>()
-                    + m.inline_modules.capacity() * size_of::<std::ops::Range<u32>>()
                     + m.module_paths.capacity() * size_of::<RustModulePath>()
                     + m.module_paths
                         .iter()
@@ -636,10 +681,18 @@ struct RankKey<'a> {
 type JavaMembers<'a> =
     HashMap<(&'a str, u32, &'a str), (Option<Vec<(&'a File, &'a Definition)>>, bool)>;
 
+/// Lookups that many names of a file share, reused only within a single
+/// response from the same index. The index cannot change meanwhile.
+#[derive(Default)]
+struct Kept<'a> {
+    java_members: JavaMembers<'a>,
+    rust_exports: resolve::RustExports<'a>,
+}
+
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
 pub struct Candidates<'a> {
-    java_members: JavaMembers<'a>,
+    kept: Kept<'a>,
     ids: HashMap<RankKey<'a>, usize>,
     answers: Vec<Answer<'a>>,
     ordered: HashMap<(usize, Vec<bool>), usize>,
@@ -683,7 +736,17 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
-    Batch(&'b mut JavaMembers<'a>),
+    Batch(&'b mut Kept<'a>),
+}
+
+impl<'a> Expansion<'a, '_> {
+    fn kept(&mut self) -> Option<&mut Kept<'a>> {
+        match self {
+            Expansion::Batch(kept) => Some(kept),
+            Expansion::Page(page) => Some(&mut page.kept),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -751,6 +814,8 @@ struct RustScope {
     modules: bool,
     no_std: bool,
     prelude_overridden: bool,
+    // A glob import, also of a file that includes this one.
+    glob: bool,
     slice_shadowed: bool,
     owned_shadowed: bool,
     extension: bool,
@@ -1250,10 +1315,10 @@ impl Index {
         self.links_from(path, 0)
     }
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        let mut members = JavaMembers::default();
+        let mut kept = Kept::default();
         self.identifiers(path, offset).map(move |id| {
-            if id.file.symbols.grammar == Grammar::Java {
-                id.link(Expansion::Batch(&mut members))
+            if matches!(id.file.symbols.grammar, Grammar::Java | Grammar::Rust) {
+                id.link(Expansion::Batch(&mut kept))
             } else {
                 id.basic()
             }

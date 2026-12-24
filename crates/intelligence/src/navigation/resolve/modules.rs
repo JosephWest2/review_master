@@ -249,6 +249,7 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         receiver: Option<&str>,
+        expand: &mut Expansion<'a, '_>,
     ) -> Option<Answer<'a>> {
         // A JSX attribute or a destructuring key names a property, never
         // an imported binding of the same spelling.
@@ -269,7 +270,7 @@ impl Index {
                 && (i.global || i.visible_at(n))
                 && (i.alias == "*" || self.binds(f, i, name, renamed, spelled))
         });
-        self.resolve_imports(f, n, receiver, imports, Vec::new())
+        self.resolve_imports(f, n, receiver, imports, Vec::new(), expand)
     }
 
     /// The module file that a Python `from pkg import sub` names, when the
@@ -362,7 +363,14 @@ impl Index {
         n: &'a Occurrence,
         i: &'a Import,
     ) -> Option<Answer<'a>> {
-        let own = self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+        let own = self.resolve_imports(
+            f,
+            n,
+            None,
+            std::iter::once((f, i)),
+            Vec::new(),
+            &mut Expansion::Names,
+        );
         let here = || {
             let stems = python_stems(directory(&f.path), &i.module);
             stems.iter().any(|s| {
@@ -385,6 +393,7 @@ impl Index {
         receiver: Option<&str>,
         imports: impl Iterator<Item = (&'a File, &'a Import)>,
         mut hits: Vec<Hit<'a>>,
+        expand: &mut Expansion<'a, '_>,
     ) -> Option<Answer<'a>> {
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -392,6 +401,13 @@ impl Index {
         // A competing local binding remains ambiguous even if the import
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
+        // A Rust type parameter hides every import of its name.
+        if g == Grammar::Rust
+            && receiver.is_none()
+            && (f.named(name)).any(|d| d.type_parameter && d.scope.contains(&n.byte))
+        {
+            return None;
+        }
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
@@ -399,6 +415,11 @@ impl Index {
             && python_import_at(f, n).is_some_and(|i| i.path.contains(&n.byte));
         let mut statics = false;
         let mut crossed = false;
+        let (mut globs, mut named) = (false, false);
+        // What a name in a macro's tokens or a pattern is, is unknown, and
+        // an attribute's name is a macro that can be a function.
+        let vague = (f.symbols.rust_vague).binary_search(&n.byte).is_ok();
+        let attribute = (f.symbols.rust_attributes).binary_search(&n.byte).is_ok();
         let mut unsure = matches!(g, Grammar::C | Grammar::Cpp) && self.unsure(g, name);
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
@@ -410,6 +431,15 @@ impl Index {
             .filter(|u| u.0.contains(&n.byte));
         let unread =
             (f.symbols.rust_unread.iter()).any(|(s, w)| s.contains(&n.byte) && &**w == name);
+        // An imported macro is named only by `name!` or in a `use` (only Rust
+        // macros are found here), and a Rust type is never a module: `&str`
+        // with a module `str` imported is the primitive.
+        let takes = |d: &Definition| {
+            let bare = n.role != Role::Macro && statement.is_none();
+            accepts_use(g, n, d.kind)
+                && !(bare && d.kind == Kind::Macro)
+                && !(g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module)
+        };
         for (origin, i) in imports {
             let uses = &origin.symbols.rust_uses;
             let own = uses.binary_search_by_key(&i.byte, |u| u.0.start).ok();
@@ -474,8 +504,10 @@ impl Index {
                 &i.name
             };
             if wild && g == Grammar::Rust {
+                globs = true;
                 continue;
             }
+            named |= g == Grammar::Rust;
             // A module binding names the module itself, never a declaration
             // that happens to share the local alias.
             if receiver.is_none() && i.name == "*" && !wild {
@@ -500,7 +532,7 @@ impl Index {
                 }
                 continue;
             }
-            let mut found = false;
+            let (mut found, mut unfollowed) = (false, false);
             if family(g) == Grammar::Typescript {
                 // A default import takes the module's `default`, under any
                 // local name.
@@ -553,14 +585,7 @@ impl Index {
                 .candidates(f, wanted)
                 .filter(|_| family(g) != Grammar::Typescript)
             {
-                // An imported macro is named only by `name!` or in a `use`
-                // (only Rust macros are found here), and a Rust type is never
-                // a module: `&str` with a module `str` imported is the primitive.
-                let bare = n.role != Role::Macro && statement.is_none();
-                if !accepts_use(g, n, d.kind)
-                    || bare && d.kind == Kind::Macro
-                    || g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module
-                {
+                if !takes(d) {
                     continue;
                 }
                 if g == Grammar::Go {
@@ -580,19 +605,19 @@ impl Index {
                 }
                 found = true;
                 statics |= g == Grammar::Java && i.name == "static";
-                // The module the path names can also bind the name through a
-                // `use`, which is not followed, to an item in another
-                // namespace. A call, type or `name!` takes only one namespace.
                 if g == Grammar::Rust
                     && crates
                     && let Some(lib) =
                         self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
                 {
+                    // Where the module cannot be followed, its own `use` of
+                    // the name, to an item in another namespace, keeps the
+                    // list. A macro's is the crate root's.
                     let module = match d.kind {
                         Kind::Macro => self.file_at(lib).map(|id| &self.files[id]),
                         _ => Some(other),
                     };
-                    reexported |=
+                    unfollowed |=
                         n.role == Role::Read && module.is_some_and(|m| rust_binds(m, wanted));
                     crossed = true;
                 }
@@ -604,6 +629,33 @@ impl Index {
                 }
                 if hits.len() > LIMIT {
                     return Some(answer(hits, Badge::BestMatches));
+                }
+            }
+            // The module the path names also binds names through its own
+            // `use` declarations and globs, which can be followed, or not.
+            let module = (g == Grammar::Rust && crates && !vague)
+                .then(|| self.rust_export(origin, i, wanted, expand))
+                .flatten();
+            // A name that may not be a path at all is not followed.
+            reexported |= unfollowed && module.is_none();
+            if let Some((module, export)) = module {
+                // Where the module binds the name through a `use`, following
+                // it settles the answer, or keeps the list when it cannot. An
+                // attribute names a macro.
+                let binds = |j: &Import| {
+                    Self::rust_outside(module, j.byte) && (j.alias == wanted || j.alias == "*")
+                };
+                let spaces = rust_modules::spaces(f, n, statement.is_some());
+                // Code that compiles has the macro an attribute names.
+                let macros = !attribute || export.hits.iter().any(|(_, d)| d.kind == Kind::Macro);
+                reexported |=
+                    module.symbols.imports.iter().any(binds) && !(export.settles(spaces) && macros);
+                let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
+                for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
+                    found = true;
+                    if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
+                        hits.push((other, d));
+                    }
                 }
             }
             if !found && !wild {
@@ -694,6 +746,38 @@ impl Index {
         // name that a `pub use` re-exports, which is not followed.
         reexported |=
             crossed && statement.is_some() && hits.iter().all(|(_, d)| d.kind == Kind::Macro);
+        // Without an import of the name, the file's globs can supply it,
+        // but not to a name in a `use`, one a nested group that is not read
+        // may import, or a macro, which a `macro_rules!` may name first.
+        let spaces = rust_modules::spaces(f, n, false);
+        if globs
+            && !vague
+            && !attribute
+            && !named
+            && statement.is_none()
+            && !unread
+            && n.role != Role::Macro
+            && receiver.is_none()
+            && let Some(export) = self.rust_globs(f, n, name, expand)
+            && export.settles(spaces)
+        {
+            let found = export
+                .hits
+                .into_iter()
+                .filter(|(_, d)| takes(d) && rust_modules::space(d) & spaces != 0)
+                .collect::<Vec<_>>();
+            if !found.is_empty() {
+                let one = found.len() == 1 && !unsure;
+                return Some(answer(
+                    found,
+                    if one {
+                        Badge::Resolved
+                    } else {
+                        Badge::BestMatches
+                    },
+                ));
+            }
+        }
         if !modules.is_empty() {
             if let [module] = modules[..]
                 && hits.is_empty()
@@ -889,7 +973,7 @@ fn module_matches(
 /// layout, whether its `main.rs` is the root, and another it may name. Under
 /// `src/bin/`, `examples/`, `tests/` and `benches/`, a directory with a
 /// `main.rs` is one target; any other can be a module of the targets beside it.
-fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
+pub(super) fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
     let parts = dir.split('/').collect::<Vec<_>>();
     let package = |i: usize| index.rust_packages.contains(&parts[..i].join("/"));
     let srcs = || (0..parts.len()).filter(|&i| parts[i] == "src");

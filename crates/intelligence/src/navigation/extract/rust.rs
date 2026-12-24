@@ -11,6 +11,94 @@ pub(super) fn scope(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
         .map_or(0..u32::MAX, |e| range(e.node))
 }
 
+/// The namespaces, as bits (types 1, values 2, macros 4), in which a
+/// module-level macro call or attribute can add items that are not in the
+/// source: any macro, or an attribute other than the built-in ones that mark
+/// or check an item, or derive a standard trait. Bit 8 marks a macro call,
+/// which can also declare a module.
+pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
+    const MARKS: &str = "allow cfg cold deny deprecated doc expect forbid ignore inline \
+        macro_export macro_use must_use no_mangle non_exhaustive path repr should_panic test \
+        track_caller warn";
+    const DERIVES: &str = "Clone Copy Debug Default Eq Hash Ord PartialEq PartialOrd";
+    let kind = node.kind();
+    if kind != "macro_invocation" && kind != "attribute_item" {
+        return 0;
+    }
+    // `name!();` at module level is an expression statement.
+    let mut up = stack.iter().rev().map(|e| e.node);
+    let parent = up
+        .next()
+        .filter(|p| p.kind() != "expression_statement")
+        .or_else(|| up.next());
+    let module = parent.is_some_and(|p| p.kind() == "source_file");
+    if !module || kind == "macro_invocation" {
+        return if module { 15 } else { 0 };
+    }
+    let text = &source[node.byte_range()];
+    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'));
+    let words = words
+        .filter(|w| !w.is_empty())
+        .map(|w| w.rsplit("::").next().unwrap_or(w));
+    let has = |list: &str, w: &str| list.split_whitespace().any(|m| m == w);
+    match words.collect::<Vec<_>>()[..] {
+        ["derive", ref traits @ ..] => 7 * traits.iter().any(|t| !has(DERIVES, t)) as u8,
+        // A procedural macro is a function: the macro is not a declaration.
+        [
+            "proc_macro" | "proc_macro_attribute" | "proc_macro_derive",
+            ..,
+        ] => 4,
+        [head, ..] if !has(MARKS, head) && !text.contains("rustfmt::") => 7,
+        _ => 0,
+    }
+}
+
+/// Records a name whose namespace its role does not say. In a macro's tokens,
+/// a name before `::` is a path, and one before `!`, `(` or `::<` a macro or
+/// call. Any other could be a field or a binding, and a name in a pattern is
+/// usually a new binding. An attribute's name is a macro or built in.
+pub(super) fn namespace(
+    out: &mut Symbols,
+    node: Node<'_>,
+    field: &str,
+    stack: &[Edge<'_>],
+    source: &str,
+) {
+    let mut up = stack.iter().rev().map(|e| e.node);
+    let parent = up.next().map_or("", |p| p.kind());
+    let tokens = matches!(parent, "token_tree" | "token_repetition");
+    let derive = tokens
+        && up.next().is_some_and(|a| {
+            a.kind() == "attribute" && source[a.start_byte()..].starts_with("derive")
+        });
+    // Like a name that a `use` which is not read may bind, a const
+    // parameter hides an import wherever it is in scope.
+    if parent == "const_parameter"
+        && field == "name"
+        && let Some(item) = stack.iter().rev().nth(2)
+    {
+        out.rust_unread
+            .push((range(item.node), source[node.byte_range()].into()));
+    }
+    let next = source[node.end_byte()..].trim_start();
+    let segment = next.starts_with("::") && !next.starts_with("::<");
+    let list = if field == "path"
+        && matches!(parent, "scoped_identifier" | "scoped_type_identifier")
+        || tokens && segment
+    {
+        &mut out.rust_paths
+    } else if derive || parent == "attribute" {
+        &mut out.rust_attributes
+    } else if tokens && !next.starts_with(['!', '(']) && !next.starts_with("::<")
+        || (field == "pattern" || parent.ends_with("_pattern")) && field != "type"
+    {
+        &mut out.rust_vague
+    } else {
+        return;
+    };
+    list.push(node.start_byte() as u32);
+}
+
 // Read the bound name, not every path component. Only root declarations
 // can redirect a child's import, but a literal include! can use a local name.
 pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>], source: &str) {

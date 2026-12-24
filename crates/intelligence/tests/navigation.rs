@@ -5828,6 +5828,99 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
 }
 
 #[test]
+fn rust_glob_answers_are_lists_in_an_incomplete_index() {
+    let user = "use crate::model::*;\nfn sell() { price(); }";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "src/lib.rs", "mod model;\nmod user;", false);
+        add(&mut index, "src/model.rs", "pub fn price() {}", false);
+        add(&mut index, "src/user.rs", user, false);
+        let badge = match lookup(&index, "src/user.rs", user, "price") {
+            Answer::Jump { badge, .. } | Answer::Matches { badge, .. } => badge,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(badge == Badge::BestMatches, incomplete);
+    }
+}
+
+/// The links of a response keep what a file's imports supply for a name. Two
+/// files with one parse, in two crates, and two functions with globs of their
+/// own must not take each other's.
+#[test]
+fn rust_kept_lookups_stay_with_their_file_and_imports() {
+    let user = "use crate::shelf::*;\nuse crate::bin::Lid;\nfn a(_: Lid) { use crate::bin::*; price(); }\nfn b() { use crate::tub::*; price(); }\nfn c() { label(); }";
+    let symbols = std::sync::Arc::new(
+        Grammar::Rust
+            .symbols(user, Instant::now() + Duration::from_secs(5))
+            .unwrap(),
+    );
+    let mut index = Index::default();
+    let krates = ["one", "two"];
+    for krate in krates {
+        let root = "mod shelf;\nmod bin;\nmod tub;\nmod user;";
+        add(&mut index, &format!("{krate}/src/lib.rs"), root, false);
+        for (module, text) in [
+            ("shelf", "pub fn label() {}"),
+            ("bin", "pub struct Lid;\npub fn price() {}"),
+            ("tub", "pub fn price() {}"),
+        ] {
+            add(&mut index, &format!("{krate}/src/{module}.rs"), text, false);
+        }
+        index.insert(format!("{krate}/src/user.rs"), symbols.clone(), false);
+    }
+    let mut names = Vec::new();
+    for krate in krates {
+        let path = format!("{krate}/src/user.rs");
+        names.extend(index.identifiers(&path, 0).map(|id| (krate, id)));
+    }
+    for _ in 0..2 {
+        let mut page = Candidates::default();
+        for (krate, id) in &names {
+            let span = id.span();
+            let module = match (span.line, span.columns[0]) {
+                (3, 9) | (3, 35) => "bin",
+                (4, 29) => "tub",
+                (5, 10) => "shelf",
+                _ => continue,
+            };
+            let link = id.preload(&mut page);
+            let Answer::Jump { target, .. } = link.answer else {
+                panic!("{link:?}")
+            };
+            assert_eq!(target.path, format!("{krate}/src/{module}.rs"), "{span:?}");
+        }
+        names.reverse();
+    }
+}
+
+/// A `use` over 8 KiB is not read, so a module that globs this one cannot
+/// rule out another `price`.
+#[test]
+fn rust_a_module_with_unread_imports_may_supply_any_name() {
+    let names = (0..1024)
+        .map(|i| format!("price as p{i}"))
+        .collect::<Vec<_>>();
+    let big = format!("pub use crate::other::{{price, {}}};\n", names.join(", "));
+    let user = "use crate::big::*;\nuse crate::model::*;\nfn sell() { price(); }";
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "src/lib.rs",
+        "mod big;\nmod model;\nmod other;\nmod user;",
+        false,
+    );
+    add(&mut index, "src/big.rs", &big, false);
+    add(&mut index, "src/model.rs", "pub fn price() {}", false);
+    add(&mut index, "src/other.rs", "pub fn price() {}", false);
+    add(&mut index, "src/user.rs", user, false);
+    assert!(matches!(
+        lookup(&index, "src/user.rs", user, "price"),
+        Answer::Matches { .. }
+    ));
+}
+
+#[test]
 fn skipped_headers_still_compete_for_an_include() {
     for skipped in ["decl.hpp", "alt/decl.hpp"] {
         let mut index = Index::default();
