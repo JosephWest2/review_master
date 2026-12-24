@@ -456,7 +456,13 @@ impl Api {
                 let submitted = (!submitted.is_empty())
                     .then(|| decode(submitted.into()))
                     .transpose()?;
-                self.receipt(db.amend_with(session, key, decode(v)?, submitted).await?)
+                let receipt = db.amend_with(session, key, decode(v)?, submitted).await?;
+                // Show which of the two reasons the call set.
+                let reasons =
+                    [&receipt.revision.why, &receipt.revision.notes_why].map(|r| json!(r));
+                let mut result = self.receipt(receipt);
+                [result["why"], result["notes_why"]] = reasons;
+                result
             }
             Add => {
                 let (target, url) = if scope.is_empty() {

@@ -273,6 +273,9 @@ pub struct Amendment {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The revision's own reason. `why` is the reason for the whole change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_why: Option<String>,
     pub summary: Option<String>,
     pub items: Option<Vec<Item>>,
 }

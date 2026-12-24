@@ -164,6 +164,8 @@ pub(crate) async fn request(
     session: Option<&str>,
     command_line: Option<&str>,
 ) -> Result<Value> {
+    let body = serde_json::to_vec(&args)?;
+    ensure!(body.len() <= crate::INPUT_LIMIT, "Input exceeds 2 MiB");
     let repair = (name == "change_settings")
         .then(|| {
             let change = args["changes"]
@@ -197,7 +199,7 @@ pub(crate) async fn request(
         request.header(name, value)
     })
     .header("content-type", "application/json")
-    .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
+    .body(Full::new(Bytes::from(body)))?;
     let budget = rvw_server::request_timeout(request.uri().path()) + Duration::from_secs(5);
     let mut value: Value = timeout(budget, async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;

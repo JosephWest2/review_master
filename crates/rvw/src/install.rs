@@ -301,7 +301,7 @@ fn apply(changes: &[Change], verify_claude: Option<(PathBuf, Value)>) -> Result<
                     .stage(&done.before)
                     .and_then(|f| done.publish(f, &done.after))
                 {
-                    eprintln!("Could not restore {}: {err}", done.path.display());
+                    note!("Could not restore {}: {err}", done.path.display());
                 }
             }
             return Err(e).with_context(|| format!("Updating {}", change.path.display()));
@@ -321,7 +321,7 @@ fn apply(changes: &[Change], verify_claude: Option<(PathBuf, Value)>) -> Result<
             "Could not verify {NAME} in {}. Quit Claude Code and rerun rvw install",
             path.display()
         );
-        println!(
+        say!(
             "Verified {NAME} by reading back {}. Restart Claude Code if it is running. A running client may rewrite this file.",
             path.display()
         );
@@ -396,7 +396,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
                 .symlink_metadata()
                 .is_ok_and(|m| !m.is_file() || m.nlink() != 1)
         {
-            println!("Skipped {} (linked or special file)", path.display());
+            say!("Skipped {} (linked or special file)", path.display());
             continue;
         }
         let key = path
@@ -432,7 +432,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             verify_claude = Some((path.clone(), server.clone()));
         }
         let Some(next) = next else {
-            println!("Unchanged {}", path.display());
+            say!("Unchanged {}", path.display());
             continue;
         };
         let delete = remove && receipt["created"] == true && next.is_empty();
@@ -448,9 +448,9 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             } else {
                 "Would add or repair"
             };
-            println!("{action} {NAME} in {}", path.display());
+            say!("{action} {NAME} in {}", path.display());
             if !remove {
-                println!("  {server}");
+                say!("  {server}");
             }
         }
         actions.push(if remove {
@@ -466,11 +466,11 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         });
     }
     if !remove && !detected {
-        println!("No supported MCP clients detected.");
+        say!("No supported MCP clients detected.");
     }
     if dry {
         if !remove {
-            println!("Would start the daemon on demand and open the browser for pairing");
+            say!("Would start the daemon on demand and open the browser for pairing");
         }
         return Ok(());
     }
@@ -492,7 +492,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     }
     apply(&changes, verify_claude)?;
     for (change, action) in changes.iter().zip(actions) {
-        println!("{action} {NAME} in {}", change.path.display());
+        say!("{action} {NAME} in {}", change.path.display());
     }
     if !remove {
         open("", true).await.context(
@@ -532,19 +532,19 @@ pub fn browse(page: &Path) -> Result<()> {
 pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
     let Some(path) = page(target, browser).await? else {
         if announce {
-            println!("Opened in the Review Master window.");
+            say!("Opened in the Review Master window.");
         }
         return Ok(());
     };
     if announce {
-        println!(
+        say!(
             "To pair manually, open {} in your browser within 60 seconds.",
             path.display()
         );
     }
     browse(&path)?;
     if announce {
-        println!("Asked the desktop to open the browser for pairing.");
+        say!("Asked the desktop to open the browser for pairing.");
     }
     Ok(())
 }

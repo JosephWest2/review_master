@@ -745,6 +745,7 @@ async fn amendments_distinguish_identical_edits_at_different_targets() {
         mode: None,
         title: None,
         why: None,
+        notes_why: None,
         summary: None,
         items: Some(one.revision.items),
     };
@@ -782,6 +783,7 @@ async fn amendments_keep_checks_for_oversized_worktree_targets() {
         mode: None,
         title: None,
         why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![moved]),
     };
@@ -1236,6 +1238,7 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         mode: None,
         title: None,
         why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![addition]),
     };
@@ -1726,6 +1729,7 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                         mode: None,
                         title: None,
                         why: None,
+                        notes_why: None,
                         summary: None,
                         items: Some(items),
                     },

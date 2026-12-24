@@ -14,7 +14,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | --- | --- | --- |
 | Read the rubric, policy and default answers | `get_guidelines` | `rvw guidelines` |
 | Ask for a reading of a snapshot or comparison | `submit_review` | `rvw submit` |
-| Change mode, title, reason, summary or items of the pending revision | `amend_review` | `rvw amend` |
+| Change mode, title, reasons, summary or items of the pending revision | `amend_review` | `rvw amend` |
 | Send fixes as a new revision | `submit_revision` | `rvw revise` |
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
@@ -103,7 +103,7 @@ always returns the current state. A failed call changes nothing it touched. A ca
 replaced in the meantime fails as a conflict and changes nothing.
 
 **Amending from a submission.** `amend_review` takes everything `submit_review` does, so one file
-serves both. An amendment changes the mode, title, `why`, summary and items, and only
+serves both. An amendment changes the mode, title, both reasons, summary and items, and only
 the ones it gives. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
 does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
@@ -113,7 +113,8 @@ base. On the command line, a flag and the file that give the same field have to 
 
 **The reason for a change.** `why` on a submission is stored beside its summary, and the reader sees
 it first. Later revisions keep both. `why` on a revision is the reason for that revision, shown before its
-notes and returned as `notes_why`.
+notes and returned as `notes_why`. An amendment corrects each under its own name: `why` is always the
+reason for the change, whichever revision it names, and `notes_why` that revision's own. Its reply gives both.
 
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
@@ -206,7 +207,8 @@ Snapshots with omissions follow [requirements.md](requirements.md). `pre-push` i
 hook; `pre-merge-commit` skips fast-forward merges and hand-resolved conflicts, and the gate does
 not work in hosted CI.
 
-**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed.
+**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed. A change that was
+made is a success even if its reply could not be written, so that a retry does not make it twice.
 
 ## Limits an agent can hit
 
