@@ -284,6 +284,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut i = self.ancestors.len().checked_sub(1)?;
         let mut field = self.field;
         let mut p = self.ancestors[i].node;
+        // Either name of `namespace a.b`.
+        if resolve::family(g) == Grammar::Typescript
+            && dotted(p.kind())
+            && let Some(i) = self.ancestors.iter().rposition(|e| !dotted(e.node.kind()))
+            && matches!(self.ancestors[i].node.kind(), "internal_module" | "module")
+        {
+            return (self.ancestors[i + 1].field == "name").then_some((i, Module));
+        }
         if g == Grammar::CSharp {
             match (p.kind(), field) {
                 (
@@ -710,7 +718,15 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
-        if !namespaces.owner.is_empty() {
+        // The namespace that `a.` in `namespace a.b` puts around `b`.
+        let around = (js && kind == Module)
+            .then(|| {
+                let parts = namespace_parts(p);
+                let own = parts.iter().position(|(name, _)| *name == self.node)?;
+                parts.into_iter().nth(own.checked_sub(1)?)
+            })
+            .flatten();
+        if !namespaces.owner.is_empty() && around.is_none() {
             namespaces.export(outer, &n.name);
         }
         let private_name =
@@ -739,6 +755,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut class = None;
         let js_member = write_key
             || js
+                && kind != Module
                 && matches!(
                     self.node.kind(),
                     "property_identifier" | "private_property_identifier"
@@ -980,7 +997,23 @@ impl<'t, 's> Site<'_, 't, 's> {
             });
         } else if kind == Parameter {
             local = true;
-            if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
+            if js && !inside_fn && k != "arrow_function" {
+                // A signature's parameter is named in that signature only, and
+                // a tuple's label nowhere else. `{ x }` names a property of the
+                // type. A misread signature can hold the ones after it.
+                let list = outer.last()?.node;
+                let signature = (list.kind() == "formal_parameters")
+                    .then(|| list.parent())
+                    .flatten();
+                if self.node.kind() == "shorthand_property_identifier_pattern"
+                    || outer.iter().any(|e| e.node.is_error())
+                    || signature.is_some_and(|s| s.has_error())
+                {
+                    return None;
+                }
+                scope = signature.map_or(range(self.node), |s| range(list).start..range(s).end);
+                owner = None;
+            } else if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
                 return None;
             }
         }
@@ -1156,6 +1189,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             owner?;
             scope = 0..0;
         }
+        if let Some((name, body)) = &around {
+            owner = Some(&self.source[name.byte_range()]);
+            scope = body.clone();
+            local = true;
+        }
         // A type parameter covers the declaration that lists it, and so
         // does a lifetime.
         if let Some(item) = generic {
@@ -1216,7 +1254,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             .and_then(|i| outer[i].node.child_by_field_name("body"))
             .is_some_and(|b| namespaces.implicit.contains(&b.start_byte()));
         let exported = !js_member
-            && (inner.iter().any(|e| e.node.kind() == "export_statement") || implicit)
+            && (inner.iter().any(|e| e.node.kind() == "export_statement")
+                || implicit
+                || around.is_some())
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"))
             // Only a plain `pub` item can be named from another crate.
             || g == Grammar::Rust
@@ -1229,7 +1269,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                     .any(|s| self.source[s.byte_range()].contains("macro_export"));
         // Only direct declarations belong to a quoted module. In particular
         // a var inside its global block does not, whatever its lexical scope.
-        if let Some(i) = namespace
+        if let Some(i) = namespace.filter(|_| around.is_none())
             && let Some((module, implicit)) = namespaces.modules.get(&outer[i].node.start_byte())
             && (*implicit || exported)
             && !inner.iter().any(|e| {

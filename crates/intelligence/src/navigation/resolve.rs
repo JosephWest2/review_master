@@ -750,7 +750,10 @@ impl Index {
             if family(g) == Typescript
                 && d.kind == Kind::Module
                 && f.named(name).any(|e| {
-                    e.kind != Kind::Module && e.owner == d.owner && e.scope.contains(&n.byte)
+                    e.kind != Kind::Module
+                        && e.owner == d.owner
+                        && e.scope.contains(&n.byte)
+                        && accepts_definition(f, n, e)
                 })
             {
                 continue;

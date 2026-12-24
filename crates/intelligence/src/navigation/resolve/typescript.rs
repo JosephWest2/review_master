@@ -44,11 +44,9 @@ pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
         let misread = f.symbols.parse_error && n.kind != OccurrenceKind::TypeQualifier;
         return n.receiver.is_none() && (n.role == Role::Type || misread);
     }
-    if n.role == Role::Type
-        || n.kind == OccurrenceKind::TypeQualifier
-            && f.named(&n.name)
-                .any(|e| e.kind == Kind::Type && !e.type_parameter && e.visible_at(n))
-    {
+    // A misread `i < a.length >> 1` makes a value look like a qualifier.
+    let qualifier = n.kind == OccurrenceKind::TypeQualifier && !f.symbols.parse_error;
+    if n.role == Role::Type || qualifier {
         matches!(d.kind, Kind::Type | Kind::Module)
     } else {
         true
@@ -56,6 +54,17 @@ pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
 }
 
 impl Index {
+    /// Whether `d` can be the first name of the path to `n`. In a type only a
+    /// namespace or an enum can. In a value, an interface or alias cannot.
+    fn qualifies(&self, f: &File, d: &Definition, n: &Occurrence) -> bool {
+        let name = &f.symbols.names[d.pos as usize].name;
+        if n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier {
+            d.kind == Kind::Module || d.js_value_name && self.ts_enums.contains(name)
+        } else {
+            binds(f, d, n) && (d.kind != Kind::Type || d.js_value_name)
+        }
+    }
+
     pub(super) fn ts_member<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
         let mut segments = n.receiver.as_deref()?.split('.');
         let root = segments.next()?;
@@ -64,7 +73,7 @@ impl Index {
         // may name something else.
         let mut unsure = false;
         let bound = (f.named(root))
-            .filter(|d| d.visible_at(n) && binds(f, d, n))
+            .filter(|d| d.visible_at(n) && self.qualifies(f, d, n))
             .min_by_key(|d| d.scope.len());
         let mut decls = match bound {
             Some(d) => vec![(f, d)],

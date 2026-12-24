@@ -17,8 +17,10 @@ function test<T>(arg: T) { return T; }
 //                                ^ jump value-t
 declare const Lib: Lib.Shape;
 //            ^ def merged
-//                 ^ jump merged
+//            ^ jump merged
+//                 ^ jump lib-namespace
 declare namespace Lib { interface Shape {} }
+//                ^ def lib-namespace
 interface Named<out> { value: out }
 //              ^ def valid
 //                            ^ jump valid

@@ -537,7 +537,14 @@ impl Grammar {
                         .modules
                         .insert(node.start_byte(), (intern(&mut pool, name), implicit));
                 }
-                out.containers.push((range(node), intern(&mut pool, owner)));
+                let parts = namespace_parts(node);
+                if parts.is_empty() {
+                    out.containers.push((range(node), intern(&mut pool, owner)));
+                }
+                for (name, body) in parts {
+                    out.containers
+                        .push((body, intern(&mut pool, &source[name.byte_range()])));
+                }
             }
             if self == Grammar::Cpp
                 && matches!(
@@ -843,8 +850,9 @@ impl Grammar {
                         binding_scopes.remove(&n.byte),
                         &mut namespaces,
                     ) {
-                        if def.js_member && site.field == "key" {
-                            // The literal declares the property at this position.
+                        if def.js_member && site.field == "key" || def.kind == Kind::Module && js {
+                            // The literal declares the property at this position,
+                            // and `namespace a.b` declares both names.
                             n.receiver = None;
                         }
                         if conditions.uncertain.contains(&n.byte) {
@@ -866,6 +874,8 @@ impl Grammar {
                         }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
+                    } else if js && kind == "shorthand_property_identifier_pattern" {
+                        n.kind = OccurrenceKind::Unbound;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
                         && n.role != Role::Type
@@ -2420,12 +2430,50 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     }
     // A TypeScript namespace or ambient module owns its members.
     if matches!(k, "internal_module" | "module") && resolve::family(g) == Grammar::Typescript {
-        return field_text(node, "name", src);
+        let name = node.child_by_field_name("name")?;
+        // The members of `namespace a.b` are those of `b`.
+        let inner = dotted(name.kind())
+            .then(|| name.named_child(name.named_child_count().checked_sub(1)? as u32))
+            .flatten();
+        return Some(&src[inner.unwrap_or(name).byte_range()]);
     }
     if g == Grammar::Go && k == "method_declaration" {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+/// `namespace a.b { … }` is `b` inside `a`: its names, each with the bytes it
+/// contains. A member's scope ends with its container, so an outer one stops
+/// a byte before the next. Empty for a single name.
+fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
+    let mut names = Vec::new();
+    let mut path = node
+        .child_by_field_name("name")
+        .filter(|_| matches!(node.kind(), "internal_module" | "module"));
+    while let Some(p) = path.filter(|p| dotted(p.kind())) {
+        names.extend(p.named_child(p.named_child_count().saturating_sub(1) as u32));
+        path = p.named_child(0);
+    }
+    if names.is_empty() {
+        return names.into_iter().map(|n| (n, 0..0)).collect();
+    }
+    names.extend(path);
+    let whole = range(node);
+    let last = names.len() - 1;
+    let parts = names.into_iter().rev().enumerate();
+    parts
+        .map(|(i, name)| {
+            let start = if i == 0 {
+                whole.start
+            } else {
+                range(name).start
+            };
+            (name, start..whole.end - (last - i) as u32)
+        })
+        .collect()
+}
+fn dotted(k: &str) -> bool {
+    matches!(k, "nested_identifier" | "member_expression")
 }
 /// The names in each item of a namespace body that the parser misread,
 /// where a dropped declaration can be: outside function bodies that close.
@@ -3064,8 +3112,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 (Typescript, "nested_type_identifier", "module") => {
                     // The start of a longer path is an ordinary member, which
                     // an unplaced package answers as one outside.
-                    let start = (self.ancestors.last())
-                        .is_some_and(|p| p.node.kind() == "member_expression");
+                    let start = self.field == "property"
+                        && (self.ancestors.last())
+                            .is_some_and(|p| p.node.kind() == "member_expression");
                     n.kind = if start {
                         OccurrenceKind::Other
                     } else {
