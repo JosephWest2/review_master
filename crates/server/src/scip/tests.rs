@@ -191,15 +191,25 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     for (line, column) in [(2, 5), (3, 1)] {
         assert!(file.page(line, column, true, 0).unwrap().3);
     }
-    // scip-python counts as JavaScript does.
+    // scip-python counts as JavaScript does. An alias is not a place in the
+    // list either, nor is "y as z" in an import.
+    let mut d = d;
+    d.occurrences.extend([
+        record("scip-python python p 1 a/y.", false, &[1, 0, 1]),
+        record("scip-python python p 1 a/z.", true, &[1, 0, 1]),
+        record("scip-python python p 1 a/z.", false, &[1, 0, 5]),
+    ]);
     fs::remove_file(&db.path).unwrap();
     assert_eq!(
         f.export(&[d], Some("scip-python")).unwrap()["occurrences"],
-        5
+        6
     );
     let db = f.open();
     let file = db.file("a.py", None).unwrap();
     assert!(!file.page(2, 5, true, 0).unwrap().3);
+    for line in [2, 3] {
+        assert!(file.page(line, 1, true, 0).unwrap().3);
+    }
     assert!(matches!(
         file.lookup(3, 1, false, 0),
         Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 10]

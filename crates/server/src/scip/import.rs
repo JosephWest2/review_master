@@ -414,6 +414,8 @@ impl Import {
             ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def),
             word=iif(excluded.word='','',word)",
         )?;
+        let mut missing =
+            conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
         let mut used = None;
         let mut placed = false;
         let mut first_misplaced = None;
@@ -428,7 +430,7 @@ impl Import {
             else {
                 // Line zero: a list of uses lacks something in this file.
                 let sym = self.intern(site.symbol)?;
-                put.execute(params![id, 0, 1, 1, sym, false, None::<&str>, None::<&str>])?;
+                missing.execute(params![id, sym])?;
                 if site.roles & 1 != 0 {
                     self.unread.push(sym);
                 }
@@ -438,9 +440,12 @@ impl Import {
                 continue;
             }
             let word = &source.lines[line][i..j];
-            if word.chars().any(char::is_whitespace)
-                || !word.chars().any(|c| c.is_alphanumeric() || c == '_')
-            {
+            if !word.chars().any(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            if word.chars().any(char::is_whitespace) {
+                // Such as "Style as S" in an import.
+                missing.execute(params![id, self.intern(site.symbol)?])?;
                 continue;
             }
             let def = site.roles & 1 != 0;
@@ -833,11 +838,15 @@ pub(super) fn compile(
         }
     }
     // A rename or re-export may have a different spelling. Without embedded
-    // source text we cannot verify such a use, so leave it to the parser.
+    // source text we cannot verify such a use, so leave it to the parser. The
+    // list of uses lacks it then.
     // A definition from a macro is a choice beside one that has the name, so
     // that the other does not look like the only one. It is no target alone.
     transaction.execute_batch(
-        "DELETE FROM sites WHERE word<>'' AND EXISTS (
+        "INSERT OR IGNORE INTO sites SELECT file,0,1,1,sym,0,NULL,NULL FROM sites
+        WHERE word<>'' AND EXISTS (
+        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
+        DELETE FROM sites WHERE word<>'' AND EXISTS (
         SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
         DELETE FROM sites WHERE word='' AND NOT EXISTS (
         SELECT 1 FROM sites s WHERE s.sym=sites.sym AND s.def=1 AND s.word IS NOT '')",
