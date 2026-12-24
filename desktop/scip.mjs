@@ -677,16 +677,18 @@ export async function repositoryIndexes(page, fixture) {
     const base = commit();
     put(
       "order.rs",
-      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall() }\n",
+      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall(); raw() }\n",
     );
     put("other.rs", "fn pick() {}\n");
     put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
+    put("raw.rs", "fn raw() {}\0");
     put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
     commit();
     const def = occurrence(0, 3, 6, "local 1", true);
     const tall = "test cargo fruit 1.0 tall().";
     const big = "test cargo fruit 1.0 big().";
     const pick = "test cargo fruit 1.0 pick().";
+    const raw = "test cargo fruit 1.0 raw().";
     put(
       "rust.scip",
       Buffer.from([
@@ -697,10 +699,12 @@ export async function repositoryIndexes(page, fixture) {
           occurrence(2, 21, 24, big),
           occurrence(2, 28, 32, pick),
           occurrence(2, 36, 40, tall),
+          occurrence(2, 44, 47, raw),
         ),
         ...file("generated.rs", occurrence(0, 3, 6, big, true), occurrence(0, 15, 19, pick, true)),
         ...file("other.rs", occurrence(0, 3, 7, pick, true)),
         ...file("tall.rs", occurrence(0, 3, 7, tall, true)),
+        ...file("raw.rs", occurrence(0, 3, 6, raw, true)),
       ]),
     );
     put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
@@ -807,6 +811,10 @@ export async function repositoryIndexes(page, fixture) {
     await press("v");
     await show(page.locator(".peek"), "head · too large to display");
     await press("Escape");
+    await point(page, "fn main", "raw");
+    await press("v");
+    await show(page.locator(".peek"), "head · cannot display binary content");
+    await press("Escape");
     await point(page, "fn main", "big");
     await show(page.locator(".signature"), "too large to index");
     await press("v");
@@ -891,14 +899,26 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "Attached · out of date");
     assert.equal(await rust.getByText(reused).count(), 0);
     await show(rust, list()[0].error);
+    await button(panel, "base").click();
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await button(panel, "head").click();
     await button(rust, "Rebuild").click();
     await show(rust, "Attached · current");
     await source("SCIP").waitFor();
     assert.equal(await rust.getByText(reused).count(), 0);
-    await button(rust, "Rebuild").click();
+    // The result outlives the panel that asked for it.
+    await delayReply(
+      page,
+      "build_index",
+      () => true,
+      () => button(rust, "Rebuild").click(),
+      reopen,
+    );
     await show(rust, reused);
     await button(rust, "Detach").click();
     await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
     await source("Parser").waitFor();
     put("mode", "wait");
     await button(panel, "Build all projects").click();

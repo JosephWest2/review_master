@@ -200,7 +200,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
-  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel says when it reuses a current index.
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel
+  says when a build request reused a current index, until the working tree no longer has it.
   Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or

@@ -714,6 +714,35 @@ impl crate::Api {
         json!(b)
     }
 
+    /// Projects whose last build request reused an index that still answers
+    /// for the working tree. The others are forgotten.
+    pub(crate) fn reused(
+        &self,
+        reader: &rvw_git::Reader,
+        repo: &str,
+    ) -> rvw_core::Result<Vec<Key>> {
+        // Read these before the tree. A build can change it and then reuse.
+        let results = self.builds.reused(repo)?;
+        if results.is_empty() {
+            return Ok(vec![]);
+        }
+        let Ok(snapshot) = reader.snapshot("WORKTREE") else {
+            return Ok(vec![]);
+        };
+        let all = crate::scip::Database::all(&self.directory, repo, &snapshot, None);
+        let seen = &mut Seen::default();
+        let (current, obsolete): (Vec<_>, Vec<_>) = results.into_iter().partition(|b| {
+            all.iter().any(|db| {
+                db.language == b.language
+                    && db.project() == b.project
+                    && db.built.as_ref().map(|built| built.id) == b.reuses
+                    && db.changed(repo, seen).is_none()
+            })
+        });
+        self.builds.retire(&obsolete);
+        Ok(current.iter().map(build::Build::key).collect())
+    }
+
     /// Choose from the working tree as it is now. Projects a request has
     /// settled are not tried again. The first choice has settled none.
     fn choose(
@@ -779,6 +808,7 @@ impl crate::Api {
             let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
+                b.reuses = Some(built.id);
                 b.resolution = built.resolution.clone();
                 b.version = built.version.clone();
                 b.warnings = built.warnings.clone();
