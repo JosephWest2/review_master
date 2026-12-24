@@ -88,7 +88,7 @@ async function generatedSettings(page) {
       "color",
       "#101010",
       "#abcdef",
-      { color: "CSS color", choices: [], palette: [], follows: null, transparent: null },
+      { color: "CSS color", choices: ["Red"], palette: ["Red"], follows: null, transparent: null },
     ],
     ["font", "First", "Second", { font: "font name", choices: ["First", "Second"] }],
   ];
@@ -318,6 +318,13 @@ async function generatedSettings(page) {
         await row.getByRole("button", { name: "Reset" }).click({ trial: true });
         assert.equal(settings[i].value, 6);
         assert.equal(id, before + 3);
+        // Typing what the field held before the arrow is a change too.
+        await control.fill("7");
+        await control.press("ArrowUp");
+        await control.fill("6");
+        await control.press("Tab");
+        await row.getByRole("button", { name: "Reset" }).click({ trial: true });
+        assert.equal(settings[i].value, 6);
         // Closing submits the field, so a refusal has to be told outside it,
         // until the window that shows it is open again.
         await control.fill("10");
@@ -366,6 +373,9 @@ async function generatedSettings(page) {
     await typed.fill("rgb(255, 240, 0)");
     await typed.press("Enter");
     await page.waitForFunction((el) => el.value === "#fff000", await picker.elementHandle());
+    await typed.fill("Red");
+    await typed.press("Enter");
+    await page.waitForFunction((el) => el.value === "#ff8996", await picker.elementHandle());
     await picker.fill("#101010");
     await paint.getByText("Modified").waitFor({ state: "detached" });
     assert.equal(await picker.inputValue(), "#101010");
@@ -397,19 +407,46 @@ async function generatedSettings(page) {
       await dialog.getByText("Keeps the assistant connection and provider key.").count(),
       2,
     );
-    held = Promise.withResolvers();
     refuse = 400;
-    await button("Reset examples").click();
-    await dialog.getByRole("button", { name: /Close/ }).click();
-    await dialog.waitFor({ state: "detached" });
-    held.resolve();
-    await notSaved.filter({ hasText: "Settings were not reset. Refused" }).waitFor();
+    const refused = notSaved.filter({ hasText: "Settings were not reset. Refused" });
+    const refuseReset = async (name, reopened) => {
+      held = Promise.withResolvers();
+      await button(name).click();
+      await close();
+      if (reopened) {
+        // Not before the click: a save still reading keeps the button disabled.
+        slow = Promise.withResolvers();
+        await gear.click();
+      }
+      const answer = page.waitForResponse(change);
+      held.resolve();
+      await (await answer).finished();
+      await refused.waitFor();
+      if (reopened) await close();
+    };
+    // It is told also while Settings is open without its list.
+    await refuseReset("Reset all settings", true);
+    slow.resolve();
+    // What was dismissed does not keep the next notice.
+    await refused.getByRole("button", { name: "Dismiss" }).click();
+    for (let i = 0; i < 2; i++) {
+      await gear.click();
+      await search.fill("future.2");
+      await refuseReset("Reset examples");
+    }
     refuse = 0;
     await gear.click();
     await search.fill("future.2");
     // No row shows this one, so its notice stays until they are reset.
     await button("Reset examples").click({ trial: true });
     assert.equal(await notSaved.count(), 1);
+    refuse = 400;
+    await button("Reset examples").click();
+    await dialog.getByRole("alert").filter({ hasText: "Settings were not reset." }).waitFor();
+    refuse = 0;
+    // The button that was pressed is still there. Another way to send the reset
+    // again could undo what is changed after the refusal.
+    assert.equal(await button("Retry").count(), 0);
     await button("Reset examples").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
     await notSaved.waitFor({ state: "detached" });
@@ -594,11 +631,30 @@ async function outsideEdits(page, env, config) {
   config("set", "assistant.model=theirs");
   await model.press("Tab");
   await dialog.getByRole("alert").filter({ hasText: "theirs" }).waitFor();
+  // The field gets the focus of the button that goes, without scrolling to it.
+  // It takes none from where the person has gone on to.
+  await search.fill("assist");
   await dialog.getByRole("button", { name: "Use mine" }).focus();
+  const rows = dialog.locator(".settings");
+  const away = await rows.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(away > 500, `scrolled ${away} px`);
   config("set", "assistant.model=mine");
   await dialog.getByRole("alert").waitFor({ state: "detached" });
   assert.equal(await model.inputValue(), "mine");
   assert.ok(await model.evaluate((el) => el === document.activeElement));
+  assert.ok((await rows.evaluate((el) => el.scrollTop)) > 500);
+  await search.fill("assistant.model");
+  await model.fill("again");
+  config("set", "assistant.model=theirs");
+  await model.press("Tab");
+  await dialog.getByRole("button", { name: "Use mine" }).focus();
+  await search.focus();
+  config("set", "assistant.model=again");
+  await dialog.getByRole("alert").waitFor({ state: "detached" });
+  assert.ok(await search.evaluate((el) => el === document.activeElement));
   // The default that another writer saved is not a reset.
   const reached = Promise.withResolvers();
   await page.route(
@@ -780,7 +836,8 @@ async function diffAppearance(page) {
   for (const sign of signs) await sign.check();
   await reset.click();
   await hidden("");
-  await picked("Added lines", originalColor);
+  // This one has the color of its line, once the page has it.
+  await picked("Added underline", originalColor);
   assert.deepEqual(await read(), original);
   const release = Promise.withResolvers();
   await page.route(
@@ -879,6 +936,11 @@ async function diffAppearance(page) {
         .getByRole("group", { name: "Deleted underline" })
         .getByRole("button", { name: "Off" })
         .click();
+      // The picker of a color that is off has the one of its line.
+      await picked(
+        "Deleted underline",
+        await dialog.getByLabel("Pick Deleted lines", { exact: true }).inputValue(),
+      );
       await page.waitForFunction((selector) => {
         const style = getComputedStyle(document.querySelector(selector));
         return (

@@ -63,9 +63,12 @@ export function ColorField(props: {
     // A colour that is off shows the one its line has.
     const shown = props.value === colors.transparent ? props.line : undefined;
     const { property } = (shown ?? props.setting).accepted as Colors;
-    // Only the daemon parses a colour, but it cannot always be asked again.
+    // Only the daemon parses a colour, but it cannot always be asked again, and
+    // the page then still has the colour from before.
     const own = String(props.setting.value);
-    const color = colors.choices.includes(own) ? `var(--${property})` : own;
+    const color =
+      (!shown && cssColor(props.setting)) ||
+      (colors.choices.includes(own) ? `var(--${property})` : own);
     setResolved(
       props.setting.color_hex?.slice(0, 7) ?? solidColor(probe, color),
     );
