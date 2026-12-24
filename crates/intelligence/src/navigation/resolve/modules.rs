@@ -242,26 +242,12 @@ impl Index {
         // A competing local binding remains ambiguous even if the import
         // names a module for which there is no declaration to list.
         let mut unresolved = !hits.is_empty();
-        // A Rust type parameter shadows an import, but is not found lexically.
-        // An associated type is not in scope by its bare name.
-        let imported = g == Grammar::Rust
+        // A Rust type parameter hides every import of its name.
+        if g == Grammar::Rust
             && receiver.is_none()
-            && (f.symbols.imports.iter()).any(|i| i.alias == name && i.visible_at(n));
-        let inner = |d: &&Definition| {
-            imported
-                && d.kind == Kind::Type
-                && d.scope.start > 0
-                && !d.signature.starts_with("type ")
-        };
-        for d in f
-            .named(name)
-            .filter(inner)
-            .filter(|d| d.scope.contains(&n.byte))
+            && (f.named(name)).any(|d| d.type_parameter && d.scope.contains(&n.byte))
         {
-            if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
-                unresolved = true;
-                hits.push((f, d));
-            }
+            return None;
         }
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();

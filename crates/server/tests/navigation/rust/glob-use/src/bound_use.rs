@@ -1,6 +1,6 @@
 // entry: rust.imp.glob-use
 //
-// A const parameter and a loop's binding hide what a glob supplies.
+// A generic parameter and a loop's binding hide what a glob supplies.
 use crate::bound::*;
 
 fn zeros<const WIDTH: usize>() -> [u8; WIDTH] {
@@ -18,4 +18,14 @@ fn fixed() -> [u8; WIDTH] {
     token();
 //  ^ jump token-fn
     [0; WIDTH]
+}
+
+struct Shelf<Bin> {
+//           ^ def shelf-bin
+    bin: Bin,
+//       ^ jump shelf-bin; known failure: gets list shelf-bin, impl-bin, bin-struct
+}
+impl<Bin> Shelf<Bin> {
+//   ^ def impl-bin
+//              ^ jump impl-bin; known failure: gets list shelf-bin, impl-bin, bin-struct
 }
