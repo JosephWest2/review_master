@@ -14,7 +14,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | --- | --- | --- |
 | Read the rubric, policy and default answers | `get_guidelines` | `rvw guidelines` |
 | Ask for a reading of a snapshot or comparison | `submit_review` | `rvw submit` |
-| Change mode, title, summary or items of the pending revision | `amend_review` | `rvw amend` |
+| Change mode, title, reasons, summary or items of the pending revision | `amend_review` | `rvw amend` |
 | Send fixes as a new revision | `submit_revision` | `rvw revise` |
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
@@ -45,9 +45,12 @@ the browser after that, and nothing waits for pairing.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, and says
 whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
-explains the working-tree build and its cost, once for all of them. A tool missing from the caller's path and its usual install directory
-appears in `missing` with its remedy in `supply`. Packages that are not installed appear in
-`warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
+asks the agent to offer the person who will read the code an index, with its gain and cost, and to
+build it once they agree. It appears once for all of them, and not in a directory without Git, where
+a build is refused. A project is left out when indexes stored for another language or directory
+answer for at least half of its source, as an attached file can.
+A tool missing from the caller's path and its usual install directory appears in `missing` with its
+remedy in `supply`. Packages that are not installed appear in `warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
@@ -103,12 +106,21 @@ always returns the current state. A failed call changes nothing it touched. A ca
 replaced in the meantime fails as a conflict and changes nothing.
 
 **Amending from a submission.** `amend_review` takes everything `submit_review` does, so one file
-serves both. An amendment changes the mode, title, summary and items. `repo`, `head`, `base`,
+serves both. An amendment changes the mode, title, both reasons, summary and items, and only
+the ones it gives. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
-does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
-that has moved, leave it out to keep amending, or send the new code as a revision. `head` and
-`base` are resolved together, so the same head on another history can be refused for its merge
-base. On the command line, a flag and the file that give the same field have to agree.
+does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or
+`WORKTREE` counts by the code it names now: once that has moved, leave it out to keep amending, or
+send the new code as a revision. Of files the snapshot left out, only the listed names are compared,
+not what is in them, and of a large untracked file only its size. A file name that is not UTF-8 can
+count as a difference between a commit and `WORKTREE`: leave `head` out then. `head` and `base` are
+resolved together, so the same head on another history can be refused for its merge base. On the
+command line, a flag and the file that give the same field have to agree.
+
+**The reason for a change.** `why` on a submission is stored beside its summary, and the reader sees
+it first. Later revisions keep both. `why` on a revision is the reason for that revision, shown before its
+notes and returned as `notes_why`. An amendment corrects each under its own name: `why` is always the
+reason for the change, whichever revision it names, and `notes_why` that revision's own. Its reply gives both.
 
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
@@ -119,10 +131,12 @@ not seen starts from its beginning. Cursors never expire. Push waits replay only
 
 **Paths.** MCP needs absolute paths; the command line resolves relative ones from its
 directory. A directory inside a working tree selects that tree's root, and file paths are relative
-to it. Linked worktrees have their own reviews, lists and gates. Reviews, guidelines and the gate
-need a Git working tree; reading lists, open threads and repository waits also work in a plain
-directory. A call that names a review or a thread can also give its repository. It is a check, and
-another repository is refused. The filesystem root, the home directory and missing directories are refused.
+to it. Linked worktrees and submodules have their own reviews, lists and gates. A submodule that is
+not checked out is refused, so that a review never goes to the outer repository by mistake.
+Reviews, guidelines and the gate need a Git working tree, which a bare repository lacks; reading
+lists, open threads and repository waits also work in a plain directory. A call that names a review
+or a thread can also give its repository. It is a check, and another repository is refused. The
+filesystem root, the home directory and missing directories are refused.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
@@ -143,9 +157,11 @@ depends on server notifications, sampling, tasks or input requests, because clie
 **What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
 `amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
 interface, and the number of open discussions. Questions, requests and the answer reach the agent
-only through that call. For an agent that was asked only to submit and stopped, they are saved with
-the review, and `get_review` shows them later.
+only through that call. An agent that ends its reply sooner is asked to say so, and to have the
+person write to it once they have answered. For an agent that was asked only to submit and stopped,
+they are saved with the review, and `get_review` shows them later.
 `get_review` gives `next` only to the session that submitted the review.
+`rvw submit`, `amend` and `revise` also print it on standard error, after the JSON.
 The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the
@@ -182,9 +198,14 @@ full guidance. `standing_instructions` in the result of
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
 current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build
-an index is the person's choice, and what `navigation` reports only says how, what is missing and what is out of date.
+an index is the person's choice.
 
-**Settings.** A batch is validated whole and applied together; a refused value comes with the
+**Reading settings.** The whole registry fills an agent's context, so only a setting asked for by
+name comes with everything about it. A search or a list of modified settings gives key, label and
+value, and a request with no search gives the groups with their sizes. A long value is cut
+and then called `value_start`, so that the cut text is not saved back as the setting.
+
+**Changing settings.** A batch is validated whole and applied together; a refused value comes with the
 accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait
 for a restart and say `restart: true`. `repo` (`--repo`) scopes a change to that repository. Undo
 by change id, so agents do not undo each other; an undo is refused, naming the later change, if
@@ -200,11 +221,12 @@ Snapshots with omissions follow [requirements.md](requirements.md). `pre-push` i
 hook; `pre-merge-commit` skips fast-forward merges and hand-resolved conflicts, and the gate does
 not work in hosted CI.
 
-**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed.
+**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed. A change that was
+made is a success even if its reply could not be written, so that a retry does not make it twice.
 
 ## Limits an agent can hit
 
-Limits held in settings are named by key; `find_settings` gives the value and range.
+Limits held in settings are named by key; `find_settings` with `keys` gives the value and range.
 
 | Limit | Value or setting | What happens |
 | --- | --- | --- |

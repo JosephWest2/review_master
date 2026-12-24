@@ -150,7 +150,7 @@ impl Api {
             let indexes = api.snapshot_indexes(&scope, &snapshot);
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
-                "reused":api.builds.reused(&scope)?,
+                "reused":api.reused(&reader, &scope)?,
                 "commit":snapshot.commit(), "tree":snapshot.tree()
             }))
         })
@@ -238,11 +238,6 @@ impl Api {
             if let Ok(value) = &result
                 && value["removed"] != false
             {
-                builds.clear_reuse(
-                    &scope,
-                    language.or_else(|| value["language"].as_str()),
-                    project.as_deref().or_else(|| value["project"].as_str()),
-                );
                 if file.is_none() {
                     builds.detach(&scope, language, project.as_deref());
                 }

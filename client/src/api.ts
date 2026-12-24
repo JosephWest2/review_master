@@ -54,7 +54,6 @@ export interface Target {
   // Each checked stop has its own identity, even on a repeated visit to
   // the same lines. Browser history clones the target.
   checked?: { id: string; side: Side };
-  symbol?: string;
   missing?: boolean;
 }
 export interface Item {
@@ -117,7 +116,9 @@ export type Rubric = string | Record<string, string>;
 export interface Revision {
   revision: number;
   title: string;
+  why: string;
   summary: string;
+  notes_why: string;
   notes: string;
   items: Item[];
   changed: string[];

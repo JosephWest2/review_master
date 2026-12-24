@@ -8,37 +8,41 @@ use serde_json::{Value, json};
 
 mod items;
 
-/// Provided by the language index. Resolve against the supplied immutable
-/// bytes and return a single, one-based inclusive definition range.
-pub trait SymbolResolver: Send + Sync {
-    fn resolve(
-        &self,
-        path: &str,
-        contents: &[u8],
-        symbol: &str,
-        deadline: Instant,
-    ) -> Result<[usize; 2]>;
+/// Reads what is saved and saves no snapshot object, for a comparison whose
+/// captured side is not kept.
+struct Unsaved(Arc<dyn SnapshotStore>);
+
+impl SnapshotStore for Unsaved {
+    fn put(&self, _: &str, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
+        self.0.get(id, limit)
+    }
+    fn contains(&self, id: &str) -> bool {
+        self.0.contains(id)
+    }
+    fn verification(&self, root: &Path) -> Option<Vec<u8>> {
+        self.0.verification(root)
+    }
+    fn cache_verification(&self, root: &Path, bytes: &[u8]) -> Result<()> {
+        self.0.cache_verification(root, bytes)
+    }
 }
 
 #[derive(Clone)]
 pub struct Code {
     config: Option<Arc<dyn Configuration>>,
     policy: Option<Policy>,
-    symbols: Option<Arc<dyn SymbolResolver>>,
     store: Arc<dyn SnapshotStore>,
 }
 impl Code {
     pub fn new(store: Arc<dyn SnapshotStore>) -> Self {
         Self {
             store,
-            symbols: None,
             config: None,
             policy: None,
         }
-    }
-    pub fn with_symbols(mut self, symbols: Arc<dyn SymbolResolver>) -> Self {
-        self.symbols = Some(symbols);
-        self
     }
     pub fn with_configuration(mut self, config: Arc<dyn Configuration>) -> Self {
         self.config = Some(config);
@@ -268,6 +272,8 @@ impl Operation<'_> {
             a.files == b.files
                 && a.fingerprints == b.fingerprints
                 && a.omitted_count == b.omitted_count
+                // A commit and a working tree list them in different orders.
+                && a.omitted.iter().collect::<BTreeSet<_>>() == b.omitted.iter().collect()
         };
         let number = revision.number;
         let advice = "which an amendment keeps. Leave it out, or send other code with submit_revision (rvw revise).";
@@ -361,7 +367,7 @@ impl Kind for Code {
     }
     fn schemas(&self) -> Schemas {
         let ranges = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});
-        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"symbol":{"type":"string"},"missing":{"type":"boolean","readOnly":true}}});
+        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"missing":{"type":"boolean","readOnly":true}}});
         Schemas {
             payload: json!({"type":"object","required":["head"],"properties":{"head":{"type":"string"},"base":{"type":["string","null"]},"compare":{"enum":["merge_base","direct"]}}}),
             anchor: json!({"type":["object","null"],"properties":{"path":{"type":"string"},"side":{"enum":["head","base"]},"lines":ranges["items"],"columns":ranges["items"]}}),
@@ -409,7 +415,10 @@ impl Kind for Code {
     }
     fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
         self.reader(scope)
-            .and_then(|reader| reader.operation().describes(revision, payload))
+            .and_then(|mut reader| {
+                reader.store = Arc::new(Unsaved(reader.store));
+                reader.operation().describes(revision, payload)
+            })
             .map_err(invalid)
     }
     fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {
@@ -435,11 +444,7 @@ impl Kind for Code {
         items: &mut [Item],
     ) -> core::Result<ItemChanges> {
         self.reader(scope)
-            .and_then(|reader| {
-                reader
-                    .operation()
-                    .items(revision, source, items, self.symbols.as_deref())
-            })
+            .and_then(|reader| reader.operation().items(revision, source, items))
             .map_err(invalid)
     }
     fn has_location(&self, target: &Value) -> bool {
@@ -490,7 +495,7 @@ impl Kind for Code {
             return Ok(());
         }
         let root = Path::new(scope);
-        if !repository_exists(root)? {
+        if repository_at(root)?.is_none() {
             return Err(core::Error::Permanent("repository no longer exists".into()));
         }
         let reader = self.reader(scope).map_err(|e| {

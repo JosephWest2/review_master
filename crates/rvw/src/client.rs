@@ -48,10 +48,14 @@ fn identify(
         );
         if interface == Interface::Cli && fields.contains_key("key") {
             // An exact repeat is a retry. Any other call gets its own session.
+            // Any directory of a working tree stands for the tree. The daemon
+            // finds the repository the same way.
             let mut args = args.clone();
-            args["repo"] = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?
-                .to_string_lossy()
-                .into();
+            let path = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?;
+            let root = path
+                .ancestors()
+                .find(|p| !matches!(rvw_server::repository_at(p), Ok(None)));
+            args["repo"] = root.unwrap_or(&path).to_string_lossy().into();
             let hash = blake3::hash(args.to_string().as_bytes()).to_hex();
             return Ok((format!("session-{}", &hash[..32]), true));
         }
@@ -101,6 +105,15 @@ pub async fn call(
             );
         }
         fields.insert("environment".into(), found.into());
+    }
+    // A connection with a fixed name refuses any other caller, so the reply
+    // has to suggest its next call under this one.
+    if interface == Interface::Mcp
+        && let Some(caller) = caller
+        && matches!(op.action, Action::Submit | Action::Amend | Action::Revise)
+        && let Some(fields) = args.as_object_mut()
+    {
+        fields.entry("caller").or_insert_with(|| caller.into());
     }
     let (session, unnamed) = match identify(op, &args, caller, interface) {
         Ok(found) => found,
@@ -164,6 +177,8 @@ pub(crate) async fn request(
     session: Option<&str>,
     command_line: Option<&str>,
 ) -> Result<Value> {
+    let body = serde_json::to_vec(&args)?;
+    ensure!(body.len() <= crate::INPUT_LIMIT, "Input exceeds 2 MiB");
     let repair = (name == "change_settings")
         .then(|| {
             let change = args["changes"]
@@ -197,7 +212,7 @@ pub(crate) async fn request(
         request.header(name, value)
     })
     .header("content-type", "application/json")
-    .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
+    .body(Full::new(Bytes::from(body)))?;
     let budget = rvw_server::request_timeout(request.uri().path()) + Duration::from_secs(5);
     let mut value: Value = timeout(budget, async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;

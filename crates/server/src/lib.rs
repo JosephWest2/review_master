@@ -129,7 +129,7 @@ impl AcceptRetry {
     }
 }
 
-pub use rvw_git::limit_children;
+pub use rvw_git::{limit_children, repository_at};
 
 pub struct Limits {
     pub public: usize,

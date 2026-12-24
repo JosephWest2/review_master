@@ -140,7 +140,7 @@ pub async fn serve(detached: bool) -> Result<()> {
     }
     .await;
     if let Err(error) = &result {
-        eprintln!("rvw serve: {error:#}");
+        note!("rvw serve: {error:#}");
     }
     log.finish()?;
     result
@@ -191,7 +191,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     drop(lock);
-    eprintln!("Review Master listening at http://{address}");
+    note!("Review Master listening at http://{address}");
 
     let (shutdown, receiver) = oneshot::channel();
     let (private, commands) = tokio::sync::mpsc::channel(control::QUEUE);
@@ -219,10 +219,10 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     fs::remove_file(socket)?;
     match drained {
         Ok(result) => result?,
-        Err(_) => eprintln!("Timed out draining HTTP connections and closing the store"),
+        Err(_) => note!("Timed out draining HTTP connections and closing the store"),
     }
     if let Some(mut stream) = stopping? {
-        eprintln!("Stopping at the request of another rvw command");
+        note!("Stopping at the request of another rvw command");
         stream.write_all(b".\n").await?;
     }
     Ok(())

@@ -72,6 +72,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   };
   for (let i = 100; i < 200; i++) writeFileSync(join(dir, `${i}`), "");
   write("old");
+  writeFileSync(join(dir, "count.py"), "count = len([])\n");
   git("-C", dir, "init", "-q", "-b", "main");
   git("-C", dir, "add", ".");
   git("-C", dir, "commit", "-qm", "Before");
@@ -81,7 +82,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     head: "WORKTREE",
     base: "HEAD",
     mode: "non_blocking",
-    items: [{ path: "sizes.ts", lines: [[61, 62]] }],
+    items: [{ path: "sizes.ts", lines: [[61, 62]] }, { path: "count.py" }],
   });
   const press = (key) => page.keyboard.press(key);
   const code = page.locator('.code[aria-label="sizes.ts"]');
@@ -108,10 +109,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     }, changes);
     await frames();
   }
-  const parts = JSON.parse(cli("config", "list", "--json"))
+  const parts = JSON.parse(cli("config", "search", "viewer.show.", "--json"))
     .settings.map(({ key }) => key.replace("viewer.", ""))
     .filter((key) => key.startsWith("show."));
   assert.ok(parts.length > 9);
+  // The one setting that two of them replaced leads to both.
+  const signs = JSON.parse(cli("config", "search", "viewer.diff_signs", "--json")).settings;
+  assert.deepEqual(
+    signs.map(({ key }) => key),
+    ["viewer.show.added_sign", "viewer.show.deleted_sign"],
+  );
   looks.bare = Object.fromEntries(parts.map((part) => [part, false]));
   // Whether the rows of a list are as far apart as they are high.
   const rowsMeet = (rows) =>
@@ -137,6 +144,14 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     }, text);
     await frames();
   }
+
+  // The notices of the changes would cover the code.
+  const withoutNotices = () =>
+    page.evaluate(() => {
+      const sheet = new CSSStyleSheet();
+      sheet.insertRule(".messages { visibility: hidden; }");
+      document.adoptedStyleSheets.push(sheet);
+    });
 
   const problems = [];
   const check = (ok, ...what) => {
@@ -247,6 +262,63 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       }
       await wear({});
     }
+    // The narrowest panes at the largest size: a name can be cut in two by the
+    // end of its line, or be out of view to the side.
+    if (split) {
+      await page.setViewportSize({ width: 1024, height: 677 });
+      await withoutNotices();
+      await centre("iiiiii");
+      await point(page, "iiiiii", "tally");
+      await wear(looks.largest);
+      await centre("iiiiii");
+      const parts = () =>
+        code
+          .locator("[data-side=head] .source")
+          .filter({ hasText: "iiiiii" })
+          .first()
+          .evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const at = el.textContent.indexOf("tally");
+            const range = document.createRange();
+            const letters = [];
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode())
+              for (let i = 0; i < node.length; i++) {
+                range.setStart(node, i);
+                range.setEnd(node, i + 1);
+                const { left, right, top, bottom } = range.getBoundingClientRect();
+                letters.push({ left, right, y: (top + bottom) / 2 });
+              }
+            return { box, first: letters[at], cut: letters[at + 4], last: letters[at + 7] };
+          });
+      const at = await parts();
+      if (!wrap) {
+        await page.mouse.move(at.box.left + 9, at.first.y);
+        await page.mouse.wheel(at.last.right - at.box.right + 20, 0);
+        await frames();
+      }
+      const { first, cut, last } = await parts();
+      const where = [split, wrap, "narrow", first, cut, last];
+      if (wrap) check(cut.y > first.y || last.y > first.y, ...where, "on one line");
+      for (const letter of [first, cut]) {
+        await page.mouse.move((letter.left + letter.right) / 2, letter.y);
+        await page
+          .waitForFunction(
+            () => CSS.highlights.get("follow")?.values().next().value?.toString() === "tally",
+          )
+          .catch(() => check(false, ...where, "point"));
+      }
+      await page.mouse.move(first.left + 0.5, first.y);
+      await page.mouse.down();
+      await page.mouse.move(last.right - 0.5, last.y, { steps: 3 });
+      await page.mouse.up();
+      await copied("tally(61").catch(async () =>
+        check(false, ...where, "copy", await page.evaluate(() => window.copied)),
+      );
+      await press("Escape");
+      await wear({});
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
     // A wrapped line that needs fewer rows still ends under the pointer.
     for (const [text, before, after] of [
       ["WIDE", {}, { code_scale: 60 }],
@@ -292,11 +364,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await page.locator(".code:not(.split, .wrap)").waitFor();
 
   // Each part goes when its own setting is off, and only then.
-  await page.evaluate(() => {
-    const sheet = new CSSStyleSheet();
-    sheet.insertRule(".messages { visibility: hidden; }");
-    document.adoptedStyleSheets.push(sheet);
-  });
+  await withoutNotices();
   await point(page, "été", "tally");
   // The card waits for its delay, and the rows above the listed ones come in a
   // second answer. Either would look like a part that changed.
@@ -362,6 +430,62 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     return mark?.width && sign?.width && mark.right <= sign.left;
   });
 
+  // A comment and an agent note on a changed line leave its plus and the
+  // longest line numbers in view, in the narrowest gutters too.
+  const { review_id } = review;
+  const post = (line, body) =>
+    page.evaluate(
+      async (comment) => {
+        const { owner } = await import("/session.js");
+        const answer = await owner("comment", comment);
+        if (!answer.ok) throw Error(await answer.text());
+      },
+      {
+        review_id,
+        revision: 1,
+        push: false,
+        body,
+        anchor: { path: "sizes.ts", side: "head", lines: [line, line] },
+      },
+    );
+  await post(61, "beside a note");
+  const note = { path: "sizes.ts", lines: [61, 61], quote: "tally(60)", body: "A note" };
+  agent("annotate", { review_id, set: "Sizes", notes: [note] });
+  const changed = code.locator(".row").filter({ hasText: "été new" });
+  await changed.locator(".marker").nth(1).waitFor();
+  for (const layout of ["unified", "split"]) {
+    if (layout === "split") await press("s");
+    await page.locator(`.code${layout === "split" ? ".split" : ":not(.split)"}`).waitFor();
+    for (const look of [{}, { interface_scale: 150, code_scale: 50, line_spacing: 200 }])
+      for (const numbers of [true, false]) {
+        await wear({ ...look, "show.line_numbers": numbers });
+        await centre("été new");
+        const [marks, plus, digits] = await changed.evaluate((row) => {
+          const range = document.createRange();
+          range.selectNodeContents(row.querySelector(".head .sign").firstChild);
+          const ends = [...row.querySelectorAll(".marker")].map(
+            (mark) => mark.getBoundingClientRect().right,
+          );
+          const { left } = range.getBoundingClientRect();
+          // Numbers end at the same place, and the file has three digits.
+          const number = [
+            ...document.querySelectorAll(".code [data-side=head] > .number:first-child"),
+          ].find((el) => el.textContent);
+          range.selectNodeContents(number);
+          const { right, width } = range.getBoundingClientRect();
+          return [Math.max(...ends), left, right - (3 * width) / number.textContent.length];
+        });
+        if (numbers)
+          check(marks <= digits + 0.5, layout, look, "marks over the number", marks, digits);
+        check(marks <= plus + 0.5, layout, look, numbers, "marks over the plus", marks, plus);
+      }
+  }
+  assert.deepEqual(problems, []);
+  await press("s");
+  await page.locator(".code:not(.split)").waitFor();
+  await wear({});
+  agent("annotate", { review_id, set: "Sizes", clear: true });
+
   // Lists that draw only the rows in view keep them there, one below the other.
   const files = page.getByRole("button", { name: "Toggle left panel" });
   if ((await files.getAttribute("aria-pressed")) === "false") await files.click();
@@ -373,13 +497,57 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       const row = document.elementFromPoint(left + 60, top + 1.5 * height)?.closest("button");
       return row && (row.title || row.dataset.path || row.textContent);
     });
-  for (const [list, open] of [
-    [tree, () => tree.locator("[data-path]").first().waitFor()],
+  for (let i = 0; i < 20; i++) await post(100 + i, `Comment ${i}`);
+  const feedback = page.locator(".feedbackRows");
+  // Whether the chosen row of a list is in view.
+  const inView = (list) =>
+    list.evaluate((el) => {
+      const row = el.querySelector(".cursor, .chosen, .current")?.getBoundingClientRect();
+      const { top, bottom } = el.getBoundingClientRect();
+      return !!row && row.top > top - 1 && row.bottom < bottom + 1;
+    });
+  const lastInView = async (list) => {
+    const { x, y, height } = await list.boundingBox();
+    await page.mouse.click(x + 60, y + height - 4);
+    await list.locator(".chosen").waitFor();
+  };
+  // Each last step chooses the last row in view.
+  for (const [list, open, choose] of [
+    [
+      tree,
+      async () => {
+        await tree.locator("[data-path]").first().waitFor();
+        await tree.focus();
+        await press("Home");
+      },
+      async () => {
+        await tree.focus();
+        await press("End");
+      },
+    ],
     [
       panel.locator(".results"),
       async () => {
+        // The list has room for all its rows under a name this high up.
+        await centre("été");
+        await code.evaluate((el) => {
+          el.scrollTop += 250;
+        });
         await point(page, "été", "tally");
         await press("w");
+      },
+      async () => {
+        const uses = panel.locator(".results");
+        await uses.evaluate((el) => {
+          el.scrollTop = 47 * el.querySelector("button").getBoundingClientRect().height;
+        });
+        await lastInView(uses);
+        await frames();
+        // This list grows with its rows, so nothing has to move.
+        const before = await second(uses);
+        await wear({ interface_scale: 85 });
+        assert.equal(await second(uses), before);
+        await wear({ interface_scale: 75 });
       },
     ],
     [
@@ -390,12 +558,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         await search.fill("tally");
         await search.press("Enter");
       },
+      () => lastInView(page.locator(".locations .results")),
     ],
     [
-      page.locator(".feedbackRows"),
+      feedback,
       async () => {
         await press("Escape");
         await press("t");
+      },
+      async () => {
+        for (let i = 0; i < 22; i++) await press("ArrowDown");
       },
     ],
   ]) {
@@ -415,9 +587,95 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     assert.equal(await second(list), before);
     assert.ok(await rowsMeet(rows));
     assert.ok(Math.abs((await height()) - 2 * small) < 1);
+    if (choose) {
+      await wear({ interface_scale: 75 });
+      await choose();
+      await frames();
+      assert.ok(await inView(list));
+      await wear({ interface_scale: 150 });
+      assert.ok(await inView(list), `${await list.getAttribute("class")} lost its chosen row`);
+      // A row the reader scrolled away from is not brought back.
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await frames();
+      await wear({});
+      assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+    }
     await press("Escape");
   }
+  // Feedback opened again starts at its top, and a change leaves it there.
+  await press("t");
+  await feedback.locator("button").first().waitFor();
+  await feedback.evaluate((el) => {
+    el.scrollTop = 1e6;
+  });
+  await frames();
+  await press("Escape");
+  await press("t");
+  await feedback.locator("button").first().waitFor();
+  assert.equal(await feedback.evaluate((el) => el.scrollTop), 0);
+  await wear({ interface_scale: 75 });
+  assert.equal(await feedback.evaluate((el) => el.scrollTop), 0);
+  await press("Escape");
   await wear({});
+  // The explorer has its rows when it is shown again, also when a filter has
+  // changed them in between.
+  const include = page.locator(".files input").first();
+  for (const filter of ["", "^1"]) {
+    await tree.evaluate((el) => {
+      el.scrollTop = 1000;
+    });
+    await frames();
+    await files.click();
+    await tree.waitFor({ state: "hidden" });
+    if (filter) {
+      const listed = page.waitForResponse("**/owner/file_tree");
+      await include.evaluate((el, value) => {
+        el.value = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, filter);
+      await (await listed).finished();
+    } else {
+      await press("Control+p");
+      await page.keyboard.type("count.py");
+      // Enter opens nothing until the files have arrived.
+      await page.locator(".finder .chosen").filter({ hasText: "count.py" }).waitFor();
+      await press("Enter");
+      await page.locator('.code[aria-label="count.py"] .source').first().waitFor();
+    }
+    await frames();
+    await files.click();
+    await tree.waitFor();
+    await frames();
+    assert.ok(await second(tree), `the explorer is blank after ${filter || "a file"}`);
+  }
+
+  // The offline reference keeps its first line.
+  await page.goto(review.items[1].url);
+  const python = page.locator('.code[aria-label="count.py"]');
+  await python.locator(".source").first().waitFor();
+  await point(page, "count =", "len", "head", python);
+  await press("g");
+  const reader = page.locator("dialog.reference[open] .refSource");
+  await reader.waitFor();
+  const firstLine = () =>
+    reader.evaluate((el) => {
+      const { left, top } = el.getBoundingClientRect();
+      return document.elementFromPoint(left + 20, top + 3).closest(".refLine")?.dataset.sourceLine;
+    });
+  await reader.evaluate((el) => {
+    el.scrollTop = 40_000;
+  });
+  await frames();
+  const line = await firstLine();
+  assert.ok(Number(line) > 1500);
+  await wear({ interface_scale: 150 });
+  assert.equal(await firstLine(), line);
+  await press("Escape");
+  await wear({});
+  await page.goto(review.items[0].url);
+  await code.locator(".source").first().waitFor();
 
   // A repository's own tab width counts in its window only.
   const tabs = () => code.evaluate((el) => getComputedStyle(el).tabSize);
@@ -501,6 +759,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await list.waitFor();
   assert.ok(kept);
   assert.equal(await second(tree), kept);
+  // Also when it is shown at the size that hid it.
+  await wear({ interface_scale: 120 });
+  await list.waitFor({ state: "hidden" });
+  await files.click();
+  await list.waitFor();
+  await frames();
+  assert.equal(await second(tree), kept);
+  await files.click();
+  await wear({});
+  await list.waitFor();
   // The style sheets agree when the window opens at that size.
   await wear({ interface_scale: 120 });
   await page.reload();

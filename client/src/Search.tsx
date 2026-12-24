@@ -279,7 +279,13 @@ function LocationPanel(props: PanelProps) {
   );
   const size = () => 28 * interfaceScale();
   const [offset, setOffset] = createSignal(0);
-  const scroll = rowsInView(() => scroller, size, setOffset);
+  const { scroll } = rowsInView(
+    () => scroller,
+    size,
+    setOffset,
+    l.index,
+    () => reveal(l.index()),
+  );
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
   const visible = createMemo(() => rows().slice(first(), first() + 48));

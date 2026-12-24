@@ -36,7 +36,9 @@ if (location.pathname === "/health") {
 for (const way of ["in", "out", "reset"]) {
   document.addEventListener(`rvw-zoom_${way}`, () => ipcRenderer.send("zoom", way));
 }
-document.addEventListener("rvw-zoom_keys", (event) => ipcRenderer.send("zoom-keys", event.detail));
+document.addEventListener("rvw-zoom_keys", (event) =>
+  ipcRenderer.send("zoom-keys", new Map(JSON.parse(event.detail))),
+);
 
 // Linux and Windows: draw the window buttons here, so that every page the window
 // shows has them. window.css gives them their look.

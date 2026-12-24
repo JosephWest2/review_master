@@ -22,8 +22,6 @@ type Range = [usize; 2];
 #[serde(deny_unknown_fields)]
 struct Target {
     path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lines: Vec<Range>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -33,6 +31,13 @@ struct Target {
 }
 impl Target {
     fn parse(value: &Value) -> Result<Self> {
+        let known = ["path", "lines", "base_lines", "missing"];
+        let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
+        if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
+            anyhow::bail!(
+                "Unknown field {name:?} in an item. An item takes path, note, lines, base_lines, section and id."
+            );
+        }
         let mut t: Self = serde_json::from_value(value.clone())?;
         t.path = t.path.trim_start_matches("./").to_owned();
         path_ok(&t.path)?;
@@ -330,7 +335,6 @@ impl Operation<'_> {
         revision: Option<&Revision>,
         source: ItemSource<'_>,
         items: &mut [Item],
-        symbols: Option<&dyn SymbolResolver>,
     ) -> Result<ItemChanges> {
         ensure!(items.len() <= MAX_FILES, "too many reading list items");
         let mut targets = vec![];
@@ -378,7 +382,7 @@ impl Operation<'_> {
         let mut result = ItemChanges::default();
         let paths: Vec<_> = targets
             .iter()
-            .filter(|(_, t)| t.symbol.is_some() || !t.whole() || previous.is_some())
+            .filter(|(_, t)| !t.whole() || previous.is_some())
             .map(|(_, t)| t.path.as_str())
             .collect();
         self.load(&head, paths.iter().filter_map(|p| view.entries(p).1))?;
@@ -396,22 +400,6 @@ impl Operation<'_> {
                     }
                 }
                 item.id.clone_from(id);
-            }
-            if let Some(symbol) = t.symbol.take() {
-                ensure!(
-                    t.whole() && !symbol.trim().is_empty(),
-                    "give either a symbol or ranges"
-                );
-                let entry = view.entries(&t.path).1.context("missing symbol path")?;
-                let bytes = self
-                    .blobs
-                    .get(&entry.id)
-                    .context("symbol source unavailable")?;
-                let resolver = symbols.context("symbol index unavailable; supply lines")?;
-                let [start, end] =
-                    resolver.resolve(view.canonical(&t.path), bytes, &symbol, self.deadline)?;
-                ensure!(start > 0 && start <= end, "invalid symbol range");
-                t.lines.push([start, end]);
             }
             let prior = prior.get(id);
             let before = prior.map(|p| Target::parse(&p.target)).transpose()?;

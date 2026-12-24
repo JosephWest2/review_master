@@ -129,6 +129,38 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
     Ok(ignored)
 }
 
+/// Whether a build script wrote this Rust source for Cargo.
+fn generated(name: &str) -> bool {
+    let outputs = name.split_once("/build/").map(|(_, rest)| rest);
+    name.ends_with(".rs") && outputs.is_some_and(|rest| rest.contains("/out/"))
+}
+
+/// rust-analyzer reads these for its answers and leaves them out of its export.
+fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
+    let mut found = Hashes::new();
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        // Another cargo can remove its work directories during this.
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
+                dirs.push(path);
+            } else if kind.is_file()
+                && let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str)
+                && generated(name)
+                && !saved.files().contains_key(name)
+                && let Ok(hash) = digest(root, name)
+            {
+                found.insert(name.to_owned(), hash);
+            }
+        }
+    }
+    found
+}
+
 impl Inputs {
     pub(crate) fn capture(
         root: &Path,
@@ -253,6 +285,9 @@ impl Inputs {
                 extra.entry(lock.clone()).or_insert(digest(root, &lock)?);
             }
         }
+        if self.built.language == "rust" {
+            extra.extend(generated_sources(root, snapshot));
+        }
         let stamps = Reader::index_stamps(root, &self.saved)?;
         if let Some(name) = stamps.difference(&self.stamps, &self.saved) {
             return Err(changed(
@@ -310,10 +345,14 @@ impl Database {
             }
         }
         let root = Path::new(scope);
+        // cargo clean removes generated sources without changing any.
+        let cleaned = |name: &str| generated(name) && !root.join(name).exists();
         self.extra
             .as_ref()?
             .iter()
-            .find(|(name, expected)| digest(root, name).as_ref().ok() != Some(*expected))
+            .find(|(name, expected)| {
+                digest(root, name).as_ref().ok() != Some(*expected) && !cleaned(name)
+            })
             .map(|(name, _)| format!("Index out of date. {name} changed."))
     }
 

@@ -26,8 +26,15 @@ impl Api {
         let Ok(review) = self.store.get(id).await else {
             return;
         };
+        // Another agent can amend or revise, and goes on under the name it gives.
+        // Without one, this may be the review's own agent on a new connection.
+        let session = if caller.named {
+            &caller.session
+        } else {
+            &review.session
+        };
         if action != Action::Status {
-            result["session"] = json!(review.session);
+            result["session"] = json!(session);
         }
         if review.mode != Mode::Blocking || review.status != Status::Pending {
             return;
@@ -37,11 +44,6 @@ impl Api {
             return;
         }
         let id = review_id::format(id);
-        let session = if caller.named {
-            &caller.session
-        } else {
-            &review.session
-        };
         let wait = if caller.command_line {
             format!("rvw wait {id} --session={}", quoted(session))
         } else {
@@ -68,6 +70,8 @@ impl Api {
     }
 }
 
+/// For a POSIX shell and for fish, which reads a backslash inside single
+/// quotes as an escape. Outside them both read two backslashes as one.
 fn quoted(name: &str) -> String {
     if name
         .bytes()
@@ -75,7 +79,14 @@ fn quoted(name: &str) -> String {
     {
         name.into()
     } else {
-        format!("'{}'", name.replace('\'', r"'\''"))
+        let mut text = String::from("'");
+        for c in name.chars() {
+            match c {
+                '\'' | '\\' => text.extend(['\'', '\\', c, '\'']),
+                _ => text.push(c),
+            }
+        }
+        text + "'"
     }
 }
 
@@ -83,4 +94,5 @@ fn quoted(name: &str) -> String {
 fn a_session_name_survives_the_shell() {
     assert_eq!(quoted("codex-1"), "codex-1");
     assert_eq!(quoted("Joe's $HOME"), r"'Joe'\''s $HOME'");
+    assert_eq!(quoted(r"a\\b c\"), r"'a'\\''\\'b c'\\''");
 }

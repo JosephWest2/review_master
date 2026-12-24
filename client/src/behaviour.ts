@@ -66,21 +66,94 @@ export interface SettingValue {
   value: unknown;
   overrides?: number;
 }
-export async function readSettings(keys: string[], repo?: string) {
+export async function readSettings(
+  keys: string[],
+  repo?: string,
+  signal?: AbortSignal,
+) {
   const { settings } = await request<{ settings: SettingValue[] }>(
     "find_settings",
     { keys, repo },
+    signal,
   );
   return settings;
 }
 
+// Whether the newest read has been answered. After a failed one, the values
+// already here are the ones to go by.
+const [answered, setAnswered] = createSignal(false);
+// Says which values are in use after a failed read, until one succeeds.
+const [unread, setUnread] = createSignal("");
+
+export { answered, unread };
+
+// Milliseconds until the page goes on without an answer, which it still uses
+// when it comes. An answer can wait for its turn behind the polls of other tabs.
+const limit = 3000;
+// A read that is lost altogether is given up after this. The next one gets
+// longer, so that no answer is too slow every time.
+let patience = 30_000;
+let latest: Promise<void>;
 let version = 0;
-export async function loadBehaviour() {
-  const id = ++version;
-  const settings = await readSettings([...signals.keys()]);
-  // A later change has its own read.
-  if (id !== version) return;
+let reading: AbortController | undefined;
+let failed = false;
+let known = false;
+// Settles once there are values to go by. It never rejects.
+export function loadBehaviour() {
+  failed = false;
+  latest = load(++version);
+  return latest;
+}
+// For when the daemon has answered something else. A read still under way is
+// left alone, so there is never more than one.
+export function retryBehaviour() {
+  if (failed) void loadBehaviour();
+}
+function goOn(why: string) {
   batch(() => {
-    for (const { key, value } of settings) signals.get(key)?.[1](() => value);
+    setUnread(`${known ? "Earlier" : "Default"} settings are in use. ${why}`);
+    setAnswered(true);
   });
+}
+// A newer read cancels this one, and whoever waits for it waits for the newer.
+async function load(id: number): Promise<void> {
+  reading?.abort();
+  const control = new AbortController();
+  reading = control;
+  let late: number | undefined;
+  const lost = window.setTimeout(() => {
+    patience *= 2;
+    control.abort(Error("No answer"));
+  }, patience);
+  const read = readSettings([...signals.keys()], undefined, control.signal)
+    .then(
+      (settings) => {
+        if (id !== version) return;
+        known = true;
+        batch(() => {
+          for (const { key, value } of settings)
+            signals.get(key)?.[1](() => value);
+          setUnread("");
+          setAnswered(true);
+        });
+      },
+      (error) => {
+        if (id !== version) return;
+        failed = true;
+        const reason = error instanceof Error ? error.message : String(error);
+        goOn(`Reading yours failed: ${reason}`);
+      },
+    )
+    .finally(() => {
+      clearTimeout(late);
+      clearTimeout(lost);
+    });
+  const wait = new Promise<void>((done) => {
+    late = window.setTimeout(() => {
+      goOn("Yours have not arrived yet.");
+      done();
+    }, limit);
+  });
+  await Promise.race([read, wait]);
+  if (id !== version) return latest;
 }

@@ -406,10 +406,11 @@ kbd {
   position: relative;
 }
 .app {
+  position: relative;
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: var(--bar-height) minmax(0, 1fr) 2rem;
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) minmax(2rem, auto);
 }
 aside {
   background: var(--panel);
@@ -603,8 +604,9 @@ main {
   max-height: var(--list-max, 49%);
   flex: 0 1 auto;
   min-height: 6rem;
-  padding-bottom: 0.5rem;
-  background: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  padding-bottom: max(0.5rem, 8px);
+  --row: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  background: var(--row);
 }
 .reading:has(.items[hidden]) {
   height: auto;
@@ -648,12 +650,20 @@ main {
   /* End where the counts in the tree end. */
   padding-right: 1rem;
 }
+/* In a narrow panel a count goes below the title instead of cutting it off. */
+.cap > .heading {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+}
+.heading > .cut {
+  white-space: normal;
+}
 .heading > svg {
   width: 0.8rem;
   height: 0.8rem;
 }
 .progress {
-  /* In a narrow panel, wrap before the heading is cut. */
   flex: 1 1 min-content;
   white-space: normal;
   text-align: right;
@@ -711,7 +721,14 @@ main {
 .rangeRow.read {
   color: var(--muted);
 }
+.item.current {
+  --row: var(--highlight);
+}
+/* A long name scrolls below it. */
 .fold {
+  --rest: var(--row);
+  position: sticky;
+  right: 0;
   padding: 0 0.4rem;
   font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
@@ -805,7 +822,7 @@ main {
   width: 100%;
   height: 1.6rem;
   font-size: 0.96rem;
-  padding: 0 1rem 0 0;
+  padding: 0 1rem 0 0.8rem;
   gap: 0.45rem;
   border-radius: 0;
   color: var(--subtle);
@@ -827,9 +844,13 @@ main {
   height: 1.23rem;
   margin-right: 0;
 }
+/* Not padding, so that a person's own leaves the levels of the tree apart. */
+.file > :first-child {
+  margin-left: calc(0.9rem * var(--depth));
+}
 .file:not([aria-expanded]) .treeIcon {
   /* Reserve the same space as the folder disclosure arrow. */
-  margin-left: 0.9rem;
+  margin-left: calc(0.9rem * (var(--depth) + 1));
 }
 .file b {
   color: var(--amber);
@@ -844,7 +865,7 @@ main {
   text-decoration: line-through;
 }
 .tree:focus .cursor {
-  outline: 1px solid var(--blue);
+  outline: 1px solid var(--focus);
   outline-offset: -1px;
 }
 .dot {
@@ -1045,8 +1066,10 @@ main {
   inset: auto;
   flex: 0 0 8px;
   width: auto;
-  margin-block: -4px;
+  /* Over the empty end of the list, so that the bar below keeps its height. */
+  margin-block: -8px 0;
   cursor: row-resize;
+  background-position: bottom;
   background-size: 100% 1px;
 }
 .divider:where(:active) {
@@ -1066,11 +1089,26 @@ main {
   inherits: true;
   initial-value: 0px;
 }
+/* From the left edge of the marks to the longest line number. */
+@property --mark-room {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 28px;
+}
 .canvas {
   background: var(--code-paper);
   font: calc(0.86 * var(--code-unit)) var(--mono);
   --split-handle: 8px;
-  --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
+  /* A comment and an agent note side by side end before the plus or minus,
+     which is in the middle of a column two units wide. */
+  --mark-gutter: max(1.7rem, 2.4rem - 0.7 * var(--code-unit));
+  --first-gutter: max(
+    var(--mark-gutter),
+    (var(--digits, 3) + 1.5) *
+    1ch +
+    1.2rem
+  );
+  --mark-room: calc(var(--first-gutter) - var(--digits, 3) * 1ch - 0.59rem);
   --split-min: calc(
     var(--first-gutter) +
     2 *
@@ -1449,9 +1487,13 @@ footer.bar {
   --bar-row: 2rem;
   --bar-inset: 0.7rem;
   --bar-text: inherit;
+  /* Long shortcuts in large text take a second row. */
+  flex-wrap: wrap;
 }
+/* The status only takes the room that is left. */
 footer span {
-  margin-left: auto;
+  flex: 1 1 0;
+  text-align: right;
   padding-inline: var(--bar-inset);
 }
 .summary,
@@ -1592,6 +1634,9 @@ dialog.leaving {
   flex-wrap: wrap;
   margin-bottom: 1rem;
 }
+.reason {
+  margin-bottom: 0.8em;
+}
 .markdown {
   overflow-wrap: anywhere;
 }
@@ -1710,6 +1755,9 @@ dialog {
 }
 .reviewPolicy {
   margin-top: 1.6rem;
+}
+.reviewPolicy h2 {
+  scroll-margin-top: 1rem;
 }
 dialog::backdrop {
   background: var(--scrim);
@@ -1890,8 +1938,10 @@ textarea {
    that the notices' shadows need. */
 .messages {
   position: absolute;
+  /* Above the footer. */
+  grid-row: 1 / 3;
   right: 0;
-  bottom: 2rem;
+  bottom: 0;
   padding: 1.2rem 1rem 0.8rem 1.2rem;
   max-height: calc(32% + 2rem);
   max-width: min(38.2rem, 100vw);
@@ -1962,7 +2012,10 @@ textarea {
     display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) 2rem;
+    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) minmax(
+        2rem,
+        auto
+      );
   }
   .bar {
     --bar-inset: 0.6rem;
@@ -2014,6 +2067,10 @@ textarea {
   .repos {
     padding: 1rem;
     overflow: visible;
+  }
+  /* They come below the reviews, which would push them down on arrival. */
+  .queue[aria-busy="true"] + .repos {
+    display: none;
   }
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;

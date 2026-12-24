@@ -390,18 +390,11 @@ impl Operation<'_> {
         ])?)
         .canonicalize()?;
         if common != *root && common != root.join(".git") {
-            // A linked worktree must be registered by the common directory too.
+            // The .git file may have changed since this reader opened.
             let git_dir =
                 PathBuf::from(self.text(&["rev-parse", "--absolute-git-dir"])?).canonicalize()?;
-            ensure!(
-                git_dir.parent() == Some(common.join("worktrees").as_path()),
-                "unexpected git directory"
-            );
-            let back = metadata_text(&git_dir.join("gitdir"))?;
-            ensure!(
-                Path::new(back.trim_end()).canonicalize()? == root.join(".git"),
-                "unregistered worktree"
-            );
+            let (Link::Own(registered) | Link::Worktree(registered)) = self.registered(&git_dir)?;
+            ensure!(registered == common, "unexpected git directory");
         }
         for name in ["packed-refs", "reftable", "logs", "logs/refs", "refs"] {
             reject_link(&common.join(name))?;
@@ -442,10 +435,7 @@ impl Operation<'_> {
         if revision.as_ref().is_some_and(|(_, ids)| ids.is_empty()) {
             return Ok(());
         }
-        if revision.is_none()
-            && !self.reader.root.join(".git").exists()
-            && !self.reader.root.join("objects").exists()
-        {
+        if revision.is_none() && repository_at(&self.reader.root)?.is_none() {
             return Ok(());
         }
         let common = self.ref_root()?;
@@ -529,39 +519,224 @@ pub(super) fn validate_common(common: &Path) -> Result<()> {
     Ok(())
 }
 
-// Never let an arbitrary .git file turn an opened directory into a view
-// of another repository. Return the common directory only for a linked
-// worktree with a reciprocal registration.
-pub(super) fn validate_root(root: &Path) -> Result<Option<PathBuf>> {
-    let dot = root.join(".git");
-    match fs::symlink_metadata(&dot) {
-        Ok(meta) if meta.is_dir() => validate_common(&dot)?,
-        Ok(meta) if meta.is_file() => {
-            let text = metadata_text(&dot)?;
-            let location = text
-                .trim_end()
-                .strip_prefix("gitdir: ")
-                .context("invalid git directory")?;
-            let git_dir = root.join(location).canonicalize()?;
-            let back = metadata_text(&git_dir.join("gitdir"))?;
-            ensure!(
-                Path::new(back.trim_end()).canonicalize()? == dot,
-                "unregistered worktree"
-            );
-            let common = metadata_text(&git_dir.join("commondir"))?;
-            let common = git_dir.join(common.trim_end()).canonicalize()?;
-            ensure!(
-                git_dir.parent() == Some(common.join("worktrees").as_path()),
-                "unexpected worktree registration"
-            );
-            validate_common(&common)?;
-            return Ok(Some(common));
-        }
-        Ok(_) => bail!("unsafe .git entry"),
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+/// Something about a repository that a person can put right, in their words.
+#[derive(Debug)]
+pub struct Refusal(pub(super) String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
-    Ok(None)
+}
+
+impl std::error::Error for Refusal {}
+
+/// The part of an error to show a person, if any of it is meant for them.
+pub fn refusal(error: &anyhow::Error) -> Option<&Refusal> {
+    error.downcast_ref().or_else(|| {
+        error
+            .downcast_ref::<std::io::Error>()?
+            .get_ref()?
+            .downcast_ref()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Repository {
+    Checkout,
+    Bare,
+}
+
+/// What this directory itself holds. An empty `.git` directory or file, which
+/// some sandboxes leave behind, is passed over. A directory with `objects` and
+/// a file with content count even when damaged, because work belonged to them.
+/// Git would pass over the directory and answer for the repository above.
+pub fn repository_at(root: &Path) -> std::io::Result<Option<Repository>> {
+    let dot = root.join(".git");
+    let found = match present(&dot)? {
+        Some(meta) if meta.is_file() => meta.len() > 0,
+        Some(_) => present(&dot.join("objects"))?.is_some_and(|m| m.is_dir()),
+        None => false,
+    };
+    Ok(if found {
+        Some(Repository::Checkout)
+    } else if is_git_directory(root)? {
+        Some(Repository::Bare)
+    } else {
+        None
+    })
+}
+
+/// Only a missing file is absent. One that cannot be read is an error.
+fn present(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e)
+            if matches!(
+                e.raw_os_error().map(rustix::io::Errno::from_raw_os_error),
+                Some(
+                    rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP
+                )
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(unreadable(path, e)),
+    }
+}
+
+fn unreadable(path: &Path, error: std::io::Error) -> std::io::Error {
+    if error.kind() != ErrorKind::PermissionDenied {
+        return error;
+    }
+    let message = format!("Cannot read {}. Check its permissions.", path.display());
+    std::io::Error::new(error.kind(), Refusal(message))
+}
+
+/// The test Git uses while it looks upward.
+fn is_git_directory(dir: &Path) -> std::io::Result<bool> {
+    for name in ["objects", "refs"] {
+        if !present(&dir.join(name))?.is_some_and(|m| m.is_dir()) {
+            return Ok(false);
+        }
+    }
+    let head = dir.join("HEAD");
+    if let Ok(target) = fs::read_link(&head) {
+        return Ok(target.starts_with("refs"));
+    }
+    if !present(&head)?.is_some_and(|m| m.is_file()) {
+        return Ok(false);
+    }
+    let mut text = Vec::new();
+    fs::File::open(&head)
+        .and_then(|file| file.take(256).read_to_end(&mut text))
+        .map_err(|e| unreadable(&head, e))?;
+    Ok(match text.strip_prefix(b"ref:") {
+        Some(name) => name.trim_ascii_start().starts_with(b"refs/"),
+        None => text.len() >= 40 && text[..40].iter().all(u8::is_ascii_hexdigit),
+    })
+}
+
+/// How a checkout's `.git` file leads to its Git directory.
+#[derive(Clone, Debug)]
+pub(super) enum Link {
+    /// A linked worktree, by the common directory that registers it.
+    Worktree(PathBuf),
+    /// A submodule's own Git directory, which names the checkout.
+    Own(PathBuf),
+}
+
+impl Operation<'_> {
+    // Never let an arbitrary .git file turn an opened directory into a view
+    // of another repository. The Git directory has to lead back here.
+    pub(super) fn link(&mut self) -> Result<Option<Link>> {
+        let root = &self.reader.root;
+        let dot = root.join(".git");
+        if repository_at(root)? != Some(Repository::Checkout) {
+            return Ok(None);
+        }
+        let meta = fs::symlink_metadata(&dot)?;
+        ensure!(
+            !meta.is_symlink(),
+            Refusal(format!(
+                "{} is a symbolic link, which Review Master does not follow. Replace the link with the Git directory it points to.",
+                dot.display()
+            ))
+        );
+        if meta.is_dir() {
+            ensure!(
+                is_git_directory(&dot)?,
+                Refusal(format!(
+                    "{} is damaged: Git does not accept its HEAD or refs. Repair it, or move it away to open the directory without it.",
+                    dot.display()
+                ))
+            );
+            validate_common(&dot)?;
+            return Ok(None);
+        }
+        let explain = |e: anyhow::Error, reason: &str| {
+            let text = format!("{e:#}");
+            if exhausted(&e) || text.contains("timed out") {
+                return e;
+            }
+            let dot = dot.display();
+            e.context(Refusal(if text.contains("Permission denied") {
+                format!("Cannot read {dot} or the repository it leads to. Check their permissions.")
+            } else if let Some((_, message)) = text.split_once("fatal: ") {
+                format!("Git cannot read the repository {dot} leads to: {message}")
+            } else {
+                format!("{dot} {reason}")
+            }))
+        };
+        let git_dir = metadata_text(&dot)
+            .and_then(|text| {
+                let path = text
+                    .trim_end()
+                    .strip_prefix("gitdir: ")
+                    .context("invalid git directory")?;
+                Ok(root.join(path).canonicalize()?)
+            })
+            .map_err(|e| {
+                explain(
+                    e,
+                    "does not lead to a repository. Repair it with Git, or remove it to open the directory without one.",
+                )
+            })?;
+        self.registered(&git_dir).map(Some).map_err(|e| {
+            explain(
+                e,
+                "leads to a repository that does not lead back here. If you moved a worktree, run git worktree repair in it. If this is the repository's only checkout, set core.worktree to it.",
+            )
+        })
+    }
+
+    fn registered(&mut self, git_dir: &Path) -> Result<Link> {
+        let root = &self.reader.root;
+        if !git_dir.join("commondir").try_exists()? {
+            validate_common(git_dir)?;
+            ensure!(
+                self.checkout_of(git_dir)?.as_ref() == Some(root),
+                "unexpected working tree"
+            );
+            return Ok(Link::Own(git_dir.into()));
+        }
+        let back = metadata_text(&git_dir.join("gitdir"))?;
+        ensure!(
+            Path::new(back.trim_end()).canonicalize()? == root.join(".git"),
+            "unregistered worktree"
+        );
+        let common = metadata_text(&git_dir.join("commondir"))?;
+        let common = git_dir.join(common.trim_end()).canonicalize()?;
+        ensure!(
+            git_dir.parent() == Some(common.join("worktrees").as_path()),
+            "unexpected worktree registration"
+        );
+        validate_common(&common)?;
+        Ok(Link::Worktree(common))
+    }
+
+    /// The working tree a Git directory names for itself, as a submodule's does.
+    pub(super) fn checkout_of(&mut self, git_dir: &Path) -> Result<Option<PathBuf>> {
+        let path = self.text(&[
+            "--git-dir",
+            git_dir
+                .to_str()
+                .context("Expected a UTF-8 repository path")?,
+            "config",
+            "--default",
+            "",
+            "--get",
+            "core.worktree",
+        ])?;
+        if path.is_empty() {
+            return Ok(None);
+        }
+        match git_dir.join(path).canonicalize() {
+            Ok(path) => Ok(Some(path)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 #[test]

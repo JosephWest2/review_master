@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
+import { motion } from "./installation.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -677,7 +678,7 @@ export async function clickedNames(page, review) {
     await page.goto(review.items[0].url);
     await page.locator(".code .source").first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("invoice.ts");
     await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
     await page.mouse.click(...(await point(page, "lineTotal(12)", "lineTotal")));
     await copy(/^lineTotal$/);
@@ -1610,7 +1611,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+    await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
@@ -2019,6 +2020,45 @@ export async function visibleDestinations(page, review, phase, window) {
     await press("Shift+F8");
     await visible(16);
     await placed("locations.ts", "tally(2)");
+    // The list can have another height while a row is chosen, or be hidden, or
+    // still be scrolling. For less than a frame that is not reported as a
+    // resize, as long as it ends as it was: here with its heading and one row.
+    for (const [passing, back] of [
+      [{ height: "200px" }],
+      [{ height: "10px", frames: 2 }, true],
+      [{ height: "56px", display: "none" }],
+      [{ height: "56px", scrolled: true }, true],
+    ]) {
+      await results.evaluate(
+        async (list, [{ height, display = "", frames, scrolled }, shiftKey]) => {
+          const box = (height, display) =>
+            Object.assign(list.style, { minHeight: height, maxHeight: height, display });
+          const painted = async (frames) => {
+            for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(r));
+          };
+          box("56px", "");
+          await painted(2);
+          // Between two frames, as a real key arrives.
+          await new Promise((r) => setTimeout(r));
+          box(height, display);
+          const press = { key: "F8", code: "F8", shiftKey, bubbles: true, cancelable: true };
+          document.activeElement.dispatchEvent(new KeyboardEvent("keydown", press));
+          // Otherwise in one task, before the panel is placed again.
+          if (frames) await painted(frames);
+          box("56px", "");
+          if (scrolled) list.scrollTop = 0;
+        },
+        [passing, !!back],
+      );
+      await visible(back ? 16 : 17);
+    }
+    // A click on a chosen row that was cut off shows the rest of it.
+    await results.evaluate((list) => {
+      list.scrollTop -= 10;
+    });
+    await painted();
+    await results.locator(".chosen").click({ position: { x: 60, y: 4 } });
+    await visible(16);
     await press("Escape");
     // Whatever moves the pane after a destination leaves it clear: the Find
     // bar opening and closing, a resize and the file tree.
@@ -3274,6 +3314,81 @@ export async function autoscroll(page) {
   await moving(file, "y");
   await page.mouse.up(middle);
   await ended(file, "letting go");
+  // So does another button during the hold.
+  await page.mouse.move(x, y);
+  await page.mouse.down(middle);
+  await mark.waitFor();
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.up(middle);
+  await ended(file, "another button");
+
+  // The two directions can belong to two elements, either one inside the other.
+  const nested = page.locator("#nested");
+  await page.evaluate(() => {
+    const outer = document.createElement("div");
+    outer.id = "nested";
+    outer.style.cssText =
+      "position: fixed; inset: 0 auto auto 0; z-index: 9; width: 200px; overflow: auto hidden";
+    const inner = document.createElement("div");
+    inner.style.cssText = "width: 2000px; height: 200px; overflow: hidden auto";
+    const tall = document.createElement("div");
+    tall.style.height = "2000px";
+    inner.append(tall);
+    outer.append(inner);
+    document.body.append(outer);
+  });
+  await start(nested, 60, 60);
+  await moving(nested, "x");
+  await moving(nested.locator("> div"), "y");
+  // It ends with either of them.
+  await nested.evaluate((el) => el.firstElementChild.remove());
+  await mark.waitFor({ state: "detached" });
+  await nested.evaluate((el) => el.remove());
+
+  // A dialog that opens or closes by itself ends it.
+  await start(file, 0, 60);
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.id = "nested";
+    dialog.style.cssText = "width: 200px; height: 200px; overflow: auto";
+    const tall = document.createElement("div");
+    tall.style.height = "2000px";
+    dialog.append(tall);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await ended(file, "an opening dialog");
+  await start(nested, 0, 60);
+  await nested.evaluate((el) => el.close());
+  await ended(file, "a closing dialog");
+  await nested.evaluate((el) => el.remove());
+
+  // The mark stays whole in a corner of the window.
+  await page.evaluate(() => {
+    const corner = document.createElement("div");
+    corner.id = "nested";
+    corner.style.cssText =
+      "position: fixed; inset: 0; z-index: 999; overflow: auto; scrollbar-width: none";
+    const tall = document.createElement("div");
+    tall.style.height = "5000px";
+    corner.append(tall);
+    document.body.append(corner);
+  });
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  for (const [cx, cy] of [
+    [1, 1],
+    [size[0] - 1, size[1] - 1],
+  ]) {
+    await page.mouse.click(cx, cy, middle);
+    const box = await mark.boundingBox();
+    assert.ok(
+      box.x >= 0 && box.y >= 0 && box.x + box.width <= size[0] && box.y + box.height <= size[1],
+      `the mark is cut off at ${cx}, ${cy}`,
+    );
+    await page.keyboard.press("Shift");
+  }
+  await nested.evaluate((el) => el.remove());
 
   // A side panel and Peek scroll by themselves.
   await file.evaluate((el) => {
@@ -3288,6 +3403,19 @@ export async function autoscroll(page) {
   await page.keyboard.press("Escape");
   await ended(peek.locator(".excerpt"), "Escape");
   assert.ok(await peek.isVisible(), "Escape closed Peek as well");
+  // A list pinned in the code does not carry the code sideways with it.
+  await page.keyboard.press("Escape");
+  await peek.waitFor({ state: "detached" });
+  await point(page, "tally(2)", "tally");
+  await page.keyboard.press("w");
+  const uses = page.locator(".code .navigationResults .results");
+  await uses.locator("button").first().waitFor();
+  const behind = await place(file);
+  await start(uses, 90, 60);
+  await moving(uses, "y");
+  assert.deepEqual(await place(file), behind, "the code moved behind the list");
+  await page.keyboard.press("Escape");
+  await ended(uses, "Escape");
   const name = await file.getAttribute("aria-label");
   const tree = page.locator(".files .tree");
   await start(tree, 0, 40);
@@ -3461,7 +3589,7 @@ export async function listsAtTheName(page, review, window) {
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("locations.ts");
     await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
     const file = page.locator('.code[aria-label="locations.ts"]');
     const line = file.locator("[data-side=head] .source").filter({ hasText: "tally(5)" }).first();
@@ -3753,6 +3881,16 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.ok(await dialog.locator(".refIntro .t-function").count());
     assert.match(await dialog.locator(".refActive").textContent(), expected);
     if (key === "v") {
+      // The buttons fill the header down to its line.
+      const gaps = await dialog.locator(".refHead").evaluate((head) => {
+        const bar = head.getBoundingClientRect();
+        return [...head.querySelectorAll("button")].flatMap((button) => {
+          const { top, bottom } = button.getBoundingClientRect();
+          return [top - bar.top, bar.bottom - bottom];
+        });
+      });
+      assert.equal(gaps.length, 4);
+      assert.ok(Math.max(...gaps) < 1.5, `${gaps}`);
       await dialog.getByText("Open source").click();
       await page.locator(".reference:not(.quick)").waitFor();
       assert.match(await dialog.locator(".refActive").textContent(), expected);
@@ -3837,7 +3975,29 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.equal(await compact(), true);
     await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
     await open("g", /builtin_sum_impl\(/, "Escape");
-    if (!window) await changeDelay(page, 0);
+    if (!window) {
+      await changeDelay(page, 0);
+      // It fades scrolled as it was, also when the browser asks it to close, and
+      // is gone after that.
+      await motion(page, "Full");
+      await page.locator(':root[data-motion="Full"]').waitFor();
+      await press("g");
+      await dialog.waitFor();
+      const [before, after] = await dialog.evaluate(async (node) => {
+        const source = node.querySelector(".refSource");
+        source.scrollTo(120, source.scrollTop);
+        const at = () => [source.scrollLeft, source.scrollTop];
+        const before = at();
+        node.requestClose();
+        await undefined;
+        return [before, document.querySelector(".reference.leaving") && at()];
+      });
+      assert.ok(before[0] > 0 && before[1] > 0, `${before}`);
+      assert.deepEqual(after, before);
+      await page.locator(".reference").waitFor({ state: "detached" });
+      await motion(page);
+      await page.locator(':root[data-motion="None"]').waitFor();
+    }
 
     const rustCard = async (name, narrow) => {
       const form =
@@ -3933,7 +4093,7 @@ export async function setupPins(page, review, window, path = "invoice.ts") {
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+  await page.getByRole("combobox", { name: "Find a file" }).fill(path);
   await page.locator(".finder .option").filter({ hasText: path }).first().click();
   const file = page.locator(`.code[aria-label="${path}"]`);
   await file.locator(".source").first().waitFor();
@@ -4703,7 +4863,7 @@ export async function peekNames(page, review) {
   await peek.waitFor({ state: "hidden" });
 
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill("print.ts");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("print.ts");
   await page.locator(".finder .option").filter({ hasText: "print.ts" }).first().click();
   await page.locator('.code[aria-label="print.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -4810,7 +4970,7 @@ async function peekLists(page, review) {
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     if (path !== "main.ts") {
       await press("Control+p");
-      await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+      await page.getByRole("combobox", { name: "Find a file" }).fill(path);
       await page.locator(".finder .option").filter({ hasText: path }).first().click();
       await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     }

@@ -109,6 +109,9 @@ impl Snapshot {
     }
 }
 
+// Looks for installed editors. A test replaces it with a slow search.
+type Editors = Arc<dyn Fn() -> Vec<crate::editors::Suggestion> + Send + Sync>;
+
 pub struct Manager {
     dir: PathBuf,
     current: Arc<RwLock<Snapshot>>,
@@ -116,6 +119,7 @@ pub struct Manager {
     writer: tokio::sync::Mutex<Pending>,
     audit: tokio::sync::watch::Sender<()>,
     keyring: Arc<dyn Vault>,
+    editors: Editors,
     pub(crate) store: Store,
     code: Arc<Code>,
     // Retired settings the user file named at its last read.
@@ -235,10 +239,11 @@ fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &
     let pair = projects.iter().find(|(p, _)| p.scope == scope);
     let effective = |user: &User, project: Option<&Project>| {
         let view = project.map_or_else(|| View::new(user, scope), |p| View::project(user, p));
-        view.history_value(key)
+        let withheld = layers::withheld(key, view.resolve(key).1);
+        (view.history_value(key), withheld)
     };
-    let before = effective(old, pair.map(|p| p.0));
-    let after = effective(next, pair.map(|p| p.1));
+    let (before, before_withheld) = effective(old, pair.map(|p| p.0));
+    let (after, after_withheld) = effective(next, pair.map(|p| p.1));
     let mut unavailable = Vec::new();
     if before.is_none() {
         unavailable.push("before");
@@ -248,9 +253,41 @@ fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &
     }
     change["before"] = before.unwrap_or_default();
     change["after"] = after.unwrap_or_default();
+    for (side, why) in [("before", before_withheld), ("after", after_withheld)] {
+        if let Some(why) = why {
+            change["withheld"][side] = json!(why);
+        }
+    }
     if !unavailable.is_empty() {
         change["history_unavailable"] = json!(unavailable);
     }
+}
+
+// A search result for an agent. Naming the key gives the whole declaration.
+fn brief(d: &Declaration, value: Value, layer: &str, rejected: Option<&Vec<Value>>) -> Value {
+    const LONG: usize = 80;
+    let mut row = json!({"key":d.key,"label":d.label});
+    let text = value.as_str().map_or(value.to_string(), str::to_owned);
+    // A cut text under "value" could be saved back as the whole one.
+    if text.chars().count() > LONG {
+        row["value_start"] = json!(text.chars().take(LONG).collect::<String>());
+    } else {
+        row["value"] = value;
+    }
+    if layer != "default" {
+        row["layer"] = json!(layer);
+    }
+    if let Some(problems) = rejected {
+        let reason = |p: &Value| {
+            let reason = p["reason"].as_str().unwrap();
+            match p["scope"].as_str().unwrap_or_default() {
+                "" => json!(reason),
+                repo => json!(format!("For the repository {repo}: {reason}")),
+            }
+        };
+        row["rejected"] = problems.iter().map(reason).collect();
+    }
+    row
 }
 
 impl Manager {
@@ -263,7 +300,8 @@ impl Manager {
         let keyring = Arc::new(Keyring(
             blake3::hash(dir.as_os_str().as_encoded_bytes()).to_string(),
         ));
-        Self::open_with_vault(dir, database, code, current, keyring).await
+        let editors = Arc::new(crate::editors::suggestions);
+        Self::open_with(dir, database, code, current, keyring, editors).await
     }
 
     fn restore(events: Vec<Value>) -> (Snapshot, Pending) {
@@ -284,12 +322,13 @@ impl Manager {
         (saved, pending)
     }
 
-    async fn open_with_vault(
+    async fn open_with(
         dir: PathBuf,
         database: PathBuf,
         code: Arc<Code>,
         current: Arc<RwLock<Snapshot>>,
         keyring: Arc<dyn Vault>,
+        editors: Editors,
     ) -> Result<Arc<Self>> {
         let live = current.clone();
         let (store, (pending, resume)) =
@@ -310,6 +349,7 @@ impl Manager {
             current,
             writer: tokio::sync::Mutex::new(pending),
             keyring,
+            editors,
             retired: Default::default(),
             diagnostics: Default::default(),
         });
@@ -522,7 +562,7 @@ impl Manager {
                 }
                 // A repository may have been removed since the change.
                 if revisions.is_none()
-                    && matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false))
+                    && matches!(rvw_git::repository_at(Path::new(&scope)), Ok(None))
                 {
                     continue;
                 }
@@ -871,6 +911,9 @@ impl Manager {
         use Action::*;
         let error = self.reload().await.err();
         let snapshot = self.snapshot();
+        // Taken with the values, because the file can change during the answer.
+        let rejected = self.diagnostics.lock().unwrap().1.clone();
+        let retired = self.retired.lock().unwrap().clone();
         let project = if let Some(reader) = reader.clone() {
             let copy = snapshot.0.clone();
             Some(
@@ -1018,9 +1061,11 @@ impl Manager {
                 .await?
             }
             Find | GetSetting | SettingsList => {
-                let words = input["query"].as_str().unwrap_or("").to_lowercase();
-                let diagnostics = self.diagnostics.lock().unwrap();
-                let rejected = &diagnostics.1;
+                let query = shortcuts::Query::new(input["query"].as_str().unwrap_or(""));
+                let named = action == GetSetting || input["keys"].is_array();
+                // The settings window draws its fields from the declarations.
+                let full = named || by.starts_with("browser:");
+                let overview = !full && query.is_empty() && input["modified"] != true;
                 let mut keys = view.searchable_keys();
                 keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
@@ -1033,43 +1078,90 @@ impl Manager {
                         .collect::<Result<_>>()?;
                 }
                 let mut values = vec![];
+                let mut groups = BTreeMap::<String, usize>::new();
+                let mut problems = vec![];
+                let exact = keys.iter().any(|k| query.is_key(k, &view.value(k)));
                 for key in keys {
                     let d = declaration(key)?;
+                    let current = view.value(key);
+                    if exact && !query.is_key(key, &current) {
+                        continue;
+                    }
                     let text = format!(
                         "{key} {} {} {} {} {}",
                         d.group, d.section, d.label, d.description, d.aliases
                     )
                     .to_lowercase();
-                    if !words.split_whitespace().all(|w| text.contains(w)) {
+                    if !exact && !query.finds(&text, key, &current) {
                         continue;
                     }
-                    let modified = view.value(key) != d.default;
-                    if input["modified"] == true && !modified {
+                    let modified = current != d.default;
+                    if input["modified"] == true && !modified && !rejected.contains_key(key) {
+                        continue;
+                    }
+                    if overview {
+                        *groups.entry(d.group).or_default() += 1;
+                        if rejected.contains_key(key) {
+                            problems.push(key);
+                        }
                         continue;
                     }
                     let (value, layer) = view.public_value(key);
+                    let withheld = layers::withheld(key, layer);
+                    let overridden = user
+                        .0
+                        .iter()
+                        .filter(|(s, v)| !s.is_empty() && v.contains_key(key))
+                        .count();
+                    if !full {
+                        let mut row = brief(&d, value, layer, rejected.get(key));
+                        if let Some(why) = withheld {
+                            row.as_object_mut().unwrap().remove("value");
+                            row["withheld"] = json!(why);
+                        }
+                        // A change to the global value does not reach these.
+                        if scope.is_empty() && overridden > 0 {
+                            row["overrides"] = json!(overridden);
+                        }
+                        values.push(row);
+                        continue;
+                    }
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);
                     }
                     if key == EDITOR {
-                        row["suggestions"] = json!(crate::editors::suggestions());
+                        // PATH can be long or on a slow disk.
+                        let found = tokio::task::spawn_blocking({
+                            let search = self.editors.clone();
+                            move || search()
+                        });
+                        row["suggestions"] = json!(found.await.map_err(|_| Error::Panic)?);
                     }
                     if scope.is_empty() {
                         row["revision"] = json!(snapshot.revision(key));
-                        let overrides = user.0.iter().filter(|(s, _)| !s.is_empty());
-                        row["overrides"] =
-                            json!(overrides.filter(|(_, v)| v.contains_key(key)).count());
+                        row["overrides"] = json!(overridden);
                     }
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {
                         row["rejected"] = Value::Array(problems.clone());
                     }
+                    if let Some(why) = withheld {
+                        row["withheld"] = json!(why);
+                    }
                     row["value"] = value;
                     row["layer"] = json!(layer);
                     values.push(row);
                 }
-                json!({"settings":values})
+                if overview {
+                    let mut result = json!({"groups":groups});
+                    if !problems.is_empty() {
+                        result["rejected"] = json!(problems);
+                    }
+                    result
+                } else {
+                    json!({"settings":values})
+                }
             }
             _ => return Err(invalid("Unknown settings operation")),
         };
@@ -1079,7 +1171,6 @@ impl Manager {
         {
             result["warnings"] = json!(p.warnings);
         }
-        let retired = self.retired.lock().unwrap().clone();
         if !retired.is_empty() && action != Guidance {
             let warnings = result["warnings"].as_array_mut();
             let mut list = warnings.map(std::mem::take).unwrap_or_default();

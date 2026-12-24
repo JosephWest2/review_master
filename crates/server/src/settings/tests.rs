@@ -225,13 +225,18 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
 }
 
 async fn manager_with_vault(dir: &Path, vault: Arc<dyn Vault>) -> Arc<Manager> {
+    manager_with(dir, vault, Arc::new(Vec::new)).await
+}
+
+async fn manager_with(dir: &Path, vault: Arc<dyn Vault>, editors: Editors) -> Arc<Manager> {
     let objects = Arc::new(rvw_git::DirectoryStore::new(dir.join("objects")).unwrap());
-    Manager::open_with_vault(
+    Manager::open_with(
         dir.into(),
         dir.join("reviews.sqlite"),
         Arc::new(Code::new(objects)),
         Default::default(),
         vault,
+        editors,
     )
     .await
     .unwrap()
@@ -297,7 +302,9 @@ async fn write_only_replacement_undo_and_address_binding() {
     )
     .await
     .unwrap();
-    let rows = call(Action::Find, json!({"modified":true})).await.unwrap();
+    let find = json!({"modified":true});
+    let rows = manager.execute(Action::Find, "browser:1".into(), None, find);
+    let rows = rows.await.unwrap();
     let batch = rows["settings"]
         .as_array()
         .unwrap()
@@ -350,6 +357,12 @@ fn diff_colors_and_strengths() {
                 "coral",
                 "rgb(10 80 90)",
                 "hsl(120 50% 50%)",
+                "hwb(120 20% 30%)",
+                "lab(50% 20 30)",
+                "lch(50% 30 120)",
+                "oklab(50% 0.1 0.1)",
+                "oklch(50% 0.1 120 / 50%)",
+                "color(display-p3 0.2 0.4 0.6)",
             ] {
                 d.check(&json!(valid)).unwrap();
             }
@@ -362,6 +375,8 @@ fn diff_colors_and_strengths() {
                 "#GGG",
                 "rgb(12)",
                 "var(--blue)",
+                "color-mix(in srgb, red, blue)",
+                "rgb(from red r g b)",
             ] {
                 assert!(d.check(&json!(invalid)).is_err());
             }
@@ -753,7 +768,9 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     assert!(!at(&user, "", "options.sets.mine").is_null());
     assert!(at(&user, "", "viewer.fold_unchanged").is_null());
 
-    let listed = call(Action::SettingsList, json!({})).await.unwrap();
+    let listed = call(Action::SettingsList, json!({"modified":true}))
+        .await
+        .unwrap();
     assert!(listed.get("file_error").is_none(), "{listed}");
     let keys = listed["settings"].as_array().unwrap();
     assert!(keys.iter().any(|s| s["key"] == "options.sets.mine"));
@@ -2032,6 +2049,9 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
         r#"
         options.default.blocking = "missing"
         guidance.guidelines = { markdown = "absent.md" }
+        review.undo_ms = 14
+        "review.undo_ms" = 15
+        repo.invalid = false
         [repo."relative".review]
         require_read = true
         [repo."/example".viewer]
@@ -2052,6 +2072,7 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
             json!({"markdown":"absent.md"}),
             "Cannot read absent.md",
         ),
+        ("review.undo_ms", "", json!(15), "set twice"),
         ("viewer.usage_rows", "/example", json!(12), "one repository"),
     ] {
         let rows = m
@@ -2087,6 +2108,11 @@ async fn a_global_row_counts_the_repositories_that_override_it() {
         .unwrap();
     assert_eq!(rows["settings"][0]["overrides"], 0);
     assert_eq!(rows["settings"][1]["overrides"], 1);
+    let find = json!({"query":"review.require_"});
+    let short = m.execute(Action::Find, "agent:a".into(), None, find);
+    let short = short.await.unwrap();
+    assert!(short["settings"][0].get("overrides").is_none());
+    assert_eq!(short["settings"][1]["overrides"], 1);
 }
 
 #[test]
@@ -2371,4 +2397,167 @@ async fn a_stylesheet_is_never_the_configuration_file() {
         assert!(error.contains("are the same file"), "{error}");
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), text);
     }
+}
+
+#[tokio::test]
+async fn an_agent_gets_short_settings_until_it_names_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let ask = |by: &str, input| m.execute(Action::Find, by.into(), None, input);
+    let long = "é".repeat(81);
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions = '{long}'\nviewer.usage_rows = 99\n"),
+    )
+    .unwrap();
+
+    let all = ask("agent:a", json!({})).await.unwrap();
+    assert!(all["groups"]["Shortcuts"].as_u64().unwrap() > 9);
+    assert_eq!(all["rejected"], json!(["viewer.usage_rows"]));
+    assert!(all["file_error"].is_string());
+    assert!(all.to_string().len() < 2000, "{all}");
+    // The window draws every field from this answer.
+    let window = ask("browser:1", json!({})).await.unwrap();
+    let rows = window["settings"].as_array().unwrap();
+    assert!(rows.iter().all(|s| s["group"].is_string()));
+
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions = '{long}'\n"),
+    )
+    .unwrap();
+    let changed = ask("agent:a", json!({"modified":true})).await.unwrap();
+    assert_eq!(
+        changed["settings"],
+        json!([{"key":STANDING,"label":REGISTRY[STANDING].label,
+            "value_start":"é".repeat(80),"layer":"user"}])
+    );
+
+    // A refused value is named even where the setting keeps its default, and
+    // says when it is only for one repository.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "viewer.usage_rows = 99\n[repo.\"/one\"]\nviewer.tab_width = 99\n",
+    )
+    .unwrap();
+    let refused = ask("agent:a", json!({"modified":true})).await.unwrap();
+    let reason = |key: &str| {
+        let rows = refused["settings"].as_array().unwrap();
+        let row = rows.iter().find(|s| s["key"] == key).unwrap();
+        row["rejected"][0].as_str().unwrap()
+    };
+    let one = reason("viewer.tab_width");
+    assert!(one.starts_with("For the repository /one: viewer.tab_width accepts "));
+    assert!(reason("viewer.usage_rows").starts_with("viewer.usage_rows accepts "));
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions = '{long}'\n"),
+    )
+    .unwrap();
+    let named = ask("agent:a", json!({"keys":[STANDING]})).await.unwrap();
+    assert_eq!(named["settings"][0]["value"], json!(long));
+    assert!(named["settings"][0]["accepted"].is_string());
+}
+
+#[tokio::test]
+async fn a_key_finds_the_command_it_is_bound_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "shortcuts.next_item = ['Alt-Ctrl-p', 'é']\nshortcuts.previous_item = ['Ctrl-PageDown']\n",
+    )
+    .unwrap();
+    for (query, found) in [
+        ("ctrl+p", "shortcuts.find_file"),
+        ("Cmd-P", "shortcuts.find_file"),
+        ("ctrl+alt+p", "shortcuts.next_item"),
+        ("é", "shortcuts.next_item"),
+        ("ctrl+pagedo", "shortcuts.previous_item"),
+        ("?", "shortcuts.commands"),
+        // Many other rows have a p in their text.
+        ("p", "shortcuts.push"),
+        ("file finder", "shortcuts.find_file"),
+    ] {
+        let rows = m
+            .execute(Action::Find, "agent:a".into(), None, json!({"query":query}))
+            .await
+            .unwrap();
+        let keys: Vec<_> = rows["settings"].as_array().unwrap().iter().collect();
+        assert!(
+            keys.len() == 1 && keys[0]["key"] == found,
+            "{query}: {rows}"
+        );
+    }
+    let find = async |query: &str| {
+        let input = json!({"query":query});
+        let rows = m.execute(Action::Find, "agent:a".into(), None, input);
+        let rows = rows.await.unwrap()["settings"].take();
+        let keys = rows.as_array().unwrap().iter();
+        keys.map(|s| s["key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Not every key with a modifier, though each is written with a plus elsewhere.
+    let plus = find("+").await;
+    assert!(plus.contains(&"shortcuts.zoom_in".into()), "{plus:?}");
+    assert!(!plus.contains(&"shortcuts.find_file".into()), "{plus:?}");
+    // Nor does a plus that has nothing before or after it to join.
+    for query in ["ctrl+", "+p"] {
+        let found = find(query).await;
+        assert!(!found.contains(&"shortcuts.find_file".into()), "{found:?}");
+    }
+    let larger = find("larger code text").await;
+    assert!(larger.contains(&"viewer.code_scale".into()), "{larger:?}");
+}
+
+#[tokio::test]
+async fn a_slow_editor_search_holds_up_nothing_and_mixes_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "editor.command = ['old']\n").unwrap();
+    let (started, mut searching) = tokio::sync::mpsc::unbounded_channel();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let search = move || {
+        started.send(()).unwrap();
+        // This test has one thread, so a search on it is never told to finish.
+        let told = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        told.expect("the search ran on the daemon's own thread");
+        vec![]
+    };
+    let m = manager_with(
+        dir.path(),
+        Arc::new(MemoryVault::default()),
+        Arc::new(search),
+    )
+    .await;
+    std::fs::write(
+        &config,
+        "editor.command = ['old']\nviewer.usage_rows = 99\n",
+    )
+    .unwrap();
+    let ask = || {
+        let input = json!({"keys":[EDITOR, "viewer.usage_rows"]});
+        m.execute(Action::Find, "agent:a".into(), None, input)
+    };
+    let during = async {
+        searching.recv().await.unwrap();
+        std::fs::write(
+            &config,
+            "editor.command = ['new']\nviewer.diff_signs = true\n",
+        )
+        .unwrap();
+        m.reload().await.unwrap();
+        finish.send(()).unwrap();
+    };
+    let (first, ()) = tokio::join!(ask(), during);
+    let first = first.unwrap();
+    assert_eq!(first["settings"][0]["value"], json!(["old"]));
+    assert!(first.get("warnings").is_none(), "{first}");
+    assert!(first["settings"][1]["rejected"].is_array(), "{first}");
+    finish.send(()).unwrap();
+    let next = ask().await.unwrap();
+    assert_eq!(next["settings"][0]["value"], json!(["new"]));
+    assert_eq!(next["warnings"].as_array().unwrap().len(), 1);
+    assert!(next["settings"][1].get("rejected").is_none(), "{next}");
 }

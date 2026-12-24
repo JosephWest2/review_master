@@ -561,7 +561,7 @@ impl Db {
     fn latest_list(&self, id: Id, n: u32) -> Result<Summary> {
         let summary = self.active(id)?;
         if summary.latest_revision != n {
-            return Err(Conflict::Stale(Box::new(summary)).into());
+            return Err(Conflict::Superseded(n, summary.latest_revision).into());
         }
         Ok(summary)
     }

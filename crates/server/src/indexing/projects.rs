@@ -92,6 +92,39 @@ impl Project {
     }
 }
 
+/// Whether indexes answer for at least half of a project's source, whatever
+/// language and directory they are stored under.
+pub(crate) fn answered(
+    project: &Project,
+    found: &[Project],
+    snapshot: &Snapshot,
+    indexes: &[&crate::scip::Database],
+) -> bool {
+    if indexes.is_empty() {
+        return false;
+    }
+    let language = project.recipe.language;
+    let apart: Vec<_> = found
+        .iter()
+        .filter(|p| p.recipe.language == language && p.directory != project.directory)
+        .filter(|p| inside(&p.directory, &project.directory) && !project.covers(p))
+        .collect();
+    let prefix = match project.directory.as_str() {
+        "." => String::new(),
+        directory => format!("{directory}/"),
+    };
+    let held = snapshot
+        .files()
+        .range(prefix.clone()..)
+        .map(|(path, _)| path)
+        .take_while(|path| path.starts_with(&prefix))
+        .filter(|path| is_source(language, path))
+        .filter(|path| !apart.iter().any(|p| inside(path, &p.directory)))
+        .filter(|path| crate::scip::owner(indexes, path).is_some())
+        .count();
+    held > 0 && held * 2 >= project.sources
+}
+
 fn is_source(language: &str, name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;

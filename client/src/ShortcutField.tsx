@@ -7,12 +7,10 @@ import {
   pressed,
   record,
   shown,
+  silent,
+  typed,
 } from "./commands";
 import { type Base, line, type Setting } from "./Settings";
-
-// Keys that type nothing by themselves.
-const silent =
-  /^(Alt|AltGraph|CapsLock|Control|Dead|Fn|FnLock|Meta|NumLock|Process|Shift|Unidentified)$/;
 
 // The keys of one command. A click on the row or a key records another in its
 // place, and what is pressed is saved at once.
@@ -23,8 +21,10 @@ export function ShortcutField(props: {
   value: string[];
   base: Base;
   save: (value: string[], base: Base) => void;
-  // Changes the saved keys of another command.
-  give: (id: Shortcut, edit: (keys: string[]) => string[]) => void;
+  // The keys of any command, with a change that is still being saved.
+  keys: (id: Shortcut) => string[];
+  // Saves the keys of another command.
+  give: (id: Shortcut, keys: string[]) => void;
 }) {
   const name = props.setting.label;
   let box!: HTMLDivElement;
@@ -43,11 +43,10 @@ export function ShortcutField(props: {
   // What was saved before the last change here, until its clashes are settled.
   const [before, setBefore] = createSignal<string[]>();
   const isNew = (key: string) => !!before() && !before()?.includes(key);
+  const others = (key: string) => clashes(props.id, key, props.keys);
   // A key that this command gave up and nothing else has taken.
   const spare = () =>
-    before()?.find(
-      (key) => !saved().includes(key) && !clashes(props.id, key).length,
-    );
+    before()?.find((key) => !saved().includes(key) && !others(key).length);
   let listening: AbortController | undefined;
 
   function stop() {
@@ -106,15 +105,16 @@ export function ShortcutField(props: {
     const base = edit()?.base ?? props.base;
     stop();
     if (next.join() !== (old[at] ?? "")) {
-      setBefore(saved());
+      setBefore([...saved()]);
       props.save([...old.slice(0, at), ...next, ...old.slice(at + 1)], base);
     }
     focus(next.length ? at : value().length);
   }
   function settle(other: Shortcut, key: string) {
     const swap = spare();
-    props.give(other, (keys) =>
-      keys.flatMap((k) => (k !== key ? k : swap ? [swap] : [])),
+    props.give(
+      other,
+      props.keys(other).flatMap((k) => (k !== key ? k : swap ? [swap] : [])),
     );
     focus(0);
   }
@@ -195,7 +195,7 @@ export function ShortcutField(props: {
       <For each={saved()}>
         {(key) => (
           <>
-            <For each={clashes(props.id, key)}>
+            <For each={others(key)}>
               {(other) => (
                 <Show
                   when={isNew(key)}
@@ -232,6 +232,14 @@ export function ShortcutField(props: {
                 </Show>
               )}
             </For>
+            <Show
+              when={
+                typed(props.id, key) &&
+                !(props.setting.default as string[]).includes(key)
+              }
+            >
+              <small>In a text field, {shown(key)} goes to the text.</small>
+            </Show>
             <Show when={browserKeeps(key)}>
               <small>
                 The browser keeps {shown(key)} for itself. It works in the

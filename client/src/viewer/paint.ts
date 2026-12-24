@@ -187,7 +187,16 @@ export const mostRows = 2000;
 
 // The height rows are counted in. A person's stylesheet can leave none.
 export function lineHeight(host: HTMLElement) {
-  return Math.max(1, parseFloat(getComputedStyle(host).lineHeight) || 0);
+  let height = parseFloat(getComputedStyle(host).lineHeight);
+  // The word `normal` leaves the height to the font.
+  if (Number.isNaN(height)) {
+    const line = element("div", "");
+    line.style.cssText = "position: absolute; height: 1lh";
+    host.append(line);
+    height = line.getBoundingClientRect().height;
+    line.remove();
+  }
+  return Math.max(1, height);
 }
 
 export function wheelPixels(e: WheelEvent, host: HTMLElement) {

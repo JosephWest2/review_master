@@ -22,16 +22,19 @@ export function cssColor(s?: Setting) {
 }
 
 // What a colour comes to now. Many are mixed from others or see-through, and a
-// picker holds only a solid colour, so paint it over the page. `el` is not
-// displayed: a colour never eases there, so it cannot be read halfway.
+// picker holds only a solid colour, so paint it over the page, and that over
+// what the browser has behind a see-through page. `el` is not
+// displayed: a colour never eases there, so it cannot be read halfway. Its
+// style is important, as a person's stylesheet can have rules for any element.
 let pixel: CanvasRenderingContext2D | null | undefined;
-function solidColor(el: HTMLElement, property: string) {
+function solidColor(el: HTMLElement, color: string) {
   pixel ??= document
     .createElement("canvas")
     .getContext("2d", { willReadFrequently: true });
   if (!pixel) return "#000000";
-  for (const name of ["paper", property]) {
-    el.style.color = `var(--${name})`;
+  el.style.setProperty("display", "none", "important");
+  for (const css of ["Canvas", "var(--paper)", color]) {
+    el.style.setProperty("color", css, "important");
     pixel.fillStyle = getComputedStyle(el).color;
     pixel.fillRect(0, 0, 1, 1);
   }
@@ -60,8 +63,11 @@ export function ColorField(props: {
     // A colour that is off shows the one its line has.
     const shown = props.value === colors.transparent ? props.line : undefined;
     const { property } = (shown ?? props.setting).accepted as Colors;
+    // Only the daemon parses a colour, but it cannot always be asked again.
+    const own = String(props.setting.value);
+    const color = colors.choices.includes(own) ? `var(--${property})` : own;
     setResolved(
-      props.setting.color_hex?.slice(0, 7) ?? solidColor(probe, property),
+      props.setting.color_hex?.slice(0, 7) ?? solidColor(probe, color),
     );
   });
   return (

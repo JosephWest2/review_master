@@ -191,7 +191,13 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
-  const scrolled = rowsInView(() => tree, size, setStart);
+  const { scroll: scrolled, place } = rowsInView(
+    () => tree,
+    size,
+    setStart,
+    cursor,
+    () => scroll(cursor()),
+  );
   function scroll(i: number) {
     if (i < 0 || i >= flat().length) return;
     setCursor(i);
@@ -375,8 +381,8 @@ export function Explorer(props: {
           revealed = undefined;
           setToggles(new Map());
           setCursor(0);
-          tree.scrollTop = 0;
-          setStart(0);
+          // Also when the tree is hidden and cannot scroll.
+          place(0);
           const active =
             Object.values(filters).filter(Boolean).length + contentFilters;
           setErrors(invalid);
@@ -612,7 +618,7 @@ export function Explorer(props: {
                   aria-selected={!!here()}
                   style={{
                     top: `${size() * row()}px`,
-                    "padding-left": `${0.8 + Math.min(node.depth, 10) * 0.9}rem`,
+                    "--depth": Math.min(node.depth, 10),
                   }}
                   onClick={() => {
                     tree.focus({ preventScroll: true });

@@ -254,6 +254,14 @@ async function movement(page) {
     return [backgroundColor, padding, transitionProperty];
   });
   assert.deepEqual(style, ["rgb(1, 2, 3)", "7px", "scale"]);
+  // A row in the tree has the padding too, and keeps its level.
+  const row = page.locator('.tree .file[aria-level="2"]').first();
+  const [padding, level2] = await row.evaluate((el) => [
+    getComputedStyle(el).padding,
+    el.querySelector(".treeIcon").getBoundingClientRect().left - el.getBoundingClientRect().left,
+  ]);
+  assert.equal(padding, "7px");
+  assert.ok(level2 > 25, `the icon starts at ${level2} px`);
   await hold(false);
 
   // An endless animation of the person's own does not keep a closed window.
@@ -276,6 +284,13 @@ async function movement(page) {
   await panel.click();
   assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
   await panel.click();
+  // The person's own animation goes on when the settings are read again.
+  await restyle(
+    `:root { --ink: green; } @keyframes rise { to { opacity: 0.8; } }
+    [data-area="top-bar"] { animation: rise 20s; }`,
+    "green",
+  );
+  assert.deepEqual(await moving("*"), ["rise"]);
   await hold(false);
   await restyle("", ink);
   await motion(page, "Full");
@@ -287,11 +302,34 @@ async function movement(page) {
   await page.locator(".source").first().click();
   await gear(page).click();
   await dialog.waitFor();
+  const describing = (window) =>
+    window
+      .locator(".about > div")
+      .nth(1)
+      .evaluate((el) => {
+        const { color, fontSize } = getComputedStyle(el);
+        return [color, fontSize];
+      });
+  const described = await describing(dialog);
   await still();
   await hold(true);
   await page.keyboard.press("Escape");
   await page.locator("dialog.leaving").waitFor();
+  assert.deepEqual(await describing(page.locator("dialog.leaving")), described);
   assert.equal(await page.locator("dialog[open]").count(), 0);
+  // Opened again at once, the window is the only one with its name and ids.
+  await gear(page).click();
+  await search.fill("comparisons");
+  await dialog.getByLabel("Pick Added lines").waitFor();
+  assert.equal(await page.locator("dialog").count(), 2);
+  const repeated = await page.evaluate(() => {
+    const ids = [...document.querySelectorAll('[id]:not([id=""])')].map((el) => el.id);
+    return ids.filter((id, i) => ids.indexOf(id) !== i);
+  });
+  assert.deepEqual(repeated, []);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "detached" });
   await page.keyboard.press("c");
   await page.locator(".blurb textarea").fill("Rise");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
@@ -313,9 +351,18 @@ async function movement(page) {
   await hold(false);
   await page.locator(".leaving").first().waitFor({ state: "detached" });
 
-  // Reduced keeps the fades.
+  // Reduced ends a slide on its way, and keeps the fades.
+  await hold(true);
+  await panel.click();
+  assert.ok((await moving("aside")).includes("translate"));
   await motion(page, "Reduced");
   await level("Reduced");
+  const going = await moving("aside, .shade");
+  assert.ok(going.includes("opacity"));
+  assert.ok(!going.includes("translate") && !going.includes("transform"), `${going}`);
+  await panel.click();
+  await hold(false);
+  await still();
   await hold(true);
   await panel.click();
   assert.deepEqual(await moving("aside, .shade"), ["opacity"]);

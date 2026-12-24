@@ -38,6 +38,12 @@ test("file finder ranks paths, combining independent terms", () => {
     ["tsx$", 7],
     ["src", 7],
     ["ts$", undefined],
+    // A letter after a slash counts for more than one after another mark.
+    ["ca", 6],
+    // The p after the best a, in `src/parser`, not after the first one.
+    ["apm", 2],
+    // Letters that occur only apart do not exclude a file.
+    ["review !rvw", 4],
   ])
     assert.equal(find(files, query)[0]?.file.path, paths[first], query);
 });

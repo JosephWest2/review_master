@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on } from "solid-js";
+import { createEffect, createSignal, on, onCleanup } from "solid-js";
 
 // The settings' own values and then a person's stylesheet, which come after
 // everything in the app's style sheets. Those are in the layer `app`, and the
@@ -43,21 +43,42 @@ export function lastStylesheet() {
   }
 }
 
-// The scheme and the colours that replace some of its own, by custom property.
+// The scheme, the colours that replace some of its own, by custom property, and
+// how strongly changed lines and words show theirs, as the settings say it.
 // Kept in the browser as well, so that the next window starts in them.
-type Look = { theme: string; colors: Record<string, string | undefined> };
+type Change = { tint?: unknown; highlight?: unknown; syntax?: unknown };
+type Look = {
+  theme: string;
+  colors: Record<string, string | undefined>;
+  added?: Change;
+  deleted?: Change;
+};
 const saved = "rvw.look";
 // What `cssColor` gives. Anything else in the storage is not from this page.
 const written = /^(#[0-9a-f]{8}|transparent|var\(--(green|red|blue|amber)\))$/;
 
+let shownLook = "";
+
 export function applyLook(look: Look, restyled = false) {
   const root = document.documentElement;
-  let changed = restyled || root.dataset.theme !== look.theme;
+  const next = JSON.stringify(look);
+  if (next === shownLook && !restyled) return false;
+  shownLook = next;
   root.dataset.theme = look.theme;
-  for (const [name, css = ""] of Object.entries(look.colors)) {
-    if (settingsStyle.getPropertyValue(`--${name}`) === css) continue;
+  for (const [name, css = ""] of Object.entries(look.colors))
     settingsStyle.setProperty(`--${name}`, css);
-    changed = true;
+  for (const side of ["added", "deleted"] as const) {
+    const { tint, highlight, syntax } = look[side] ?? {};
+    settingsStyle.setProperty(
+      `--${side}-tint`,
+      tint === "Off" ? "0%" : tint === "Faint" ? "5%" : "10%",
+    );
+    settingsStyle.setProperty(
+      `--${side}-strength`,
+      highlight === "Faint" ? "14%" : "20%",
+    );
+    root.toggleAttribute(`data-${side}-off`, highlight === "Off");
+    root.toggleAttribute(`data-${side}-syntax`, syntax === true);
   }
   root.toggleAttribute("data-gutter", !!look.colors.gutter);
   // Menus and the other parts the browser draws follow the page's own colour.
@@ -66,7 +87,6 @@ export function applyLook(look: Look, restyled = false) {
   );
   settingsStyle.colorScheme =
     r === undefined ? "" : r * 2 + g * 5 + b > 1020 ? "light" : "dark";
-  if (!changed) return false;
   // The desktop window fills with this colour while it is being resized.
   let meta = document.querySelector<HTMLMetaElement>("meta[name=theme-color]");
   if (!meta) {
@@ -76,7 +96,7 @@ export function applyLook(look: Look, restyled = false) {
   }
   meta.content = getComputedStyle(root).backgroundColor;
   try {
-    localStorage.setItem(saved, JSON.stringify(look));
+    localStorage.setItem(saved, next);
   } catch {
     // Storage can be full or refused. The settings arrive soon after.
   }
@@ -85,7 +105,9 @@ export function applyLook(look: Look, restyled = false) {
 
 export function lastLook() {
   try {
-    const { theme, colors } = JSON.parse(localStorage.getItem(saved) ?? "");
+    const { theme, colors, added, deleted } = JSON.parse(
+      localStorage.getItem(saved) ?? "",
+    );
     const page = getComputedStyle(document.documentElement);
     // The stylesheet gives every property with a colour setting a colour.
     const known = Object.entries<string>(colors).filter(
@@ -93,7 +115,7 @@ export function lastLook() {
         written.test(css) &&
         CSS.supports("color", page.getPropertyValue(`--${name}`)),
     );
-    applyLook({ theme, colors: Object.fromEntries(known) });
+    applyLook({ theme, colors: Object.fromEntries(known), added, deleted });
   } catch {
     // A first start, or storage this window may not read.
   }
@@ -164,24 +186,84 @@ export function compactWindow() {
 }
 
 // The rows of a list that draws only those in view, from the first one shown.
-// They can change height while it is open, and the same row stays first.
+// They can change height while it is open, and the same row stays first. The
+// chosen row also stays in view, unless the reader had scrolled away from it.
 export function rowsInView(
   list: () => HTMLElement | undefined,
   height: () => number,
   show: (first: number) => void,
+  chosen = () => -1,
+  reveal = () => {},
+  // How many rows a heading covers at the top.
+  covered = () => 0,
 ) {
   let at = 0;
+  // Where the list was last put. It is anywhere else only after the reader
+  // scrolled, and only that lets go of the chosen row.
+  let put = 0;
+  // How much of the chosen row has to stay in view. The whole is 0.95, for a
+  // position that was rounded to whole pixels.
+  const whole = 0.95;
+  let keep = 0;
+  function visible(el: HTMLElement) {
+    const row = chosen();
+    if (row < 0) return 0;
+    const top = el.scrollTop / height();
+    const end = top + el.clientHeight / height();
+    const part = Math.min(row + 1, end) - Math.max(row, top + covered());
+    return Math.max(0, part);
+  }
   function scroll() {
-    at = (list()?.scrollTop ?? 0) / height();
+    const el = list();
+    // Without a box it has no scroll position to read.
+    if (!el?.clientHeight) return;
+    if (Math.abs(el.scrollTop - put) > 1) {
+      // A row that the reader cut off may stay so while half of it shows.
+      const part = visible(el);
+      keep = part > whole ? whole : part >= 0.5 ? 0.5 : 0;
+      put = el.scrollTop;
+    }
+    at = el.scrollTop / height();
     show(Math.floor(at));
   }
-  function place() {
-    const el = list();
-    // A hidden one goes back there when it is shown.
-    if (!el?.clientHeight) return;
-    el.scrollTop = at * height();
+  // The list was put where it is, not scrolled there by the reader.
+  function placed() {
+    put = list()?.scrollTop ?? 0;
     scroll();
   }
-  createEffect(on(height, place, { defer: true }));
-  return scroll;
+  // The list has its new size, or a row was chosen since the last call.
+  function settle(chose = false) {
+    const el = list();
+    if (!el?.clientHeight) return;
+    if (chose) keep = whole;
+    if (chosen() >= 0 && visible(el) < keep) reveal();
+    placed();
+  }
+  function place(row = at) {
+    at = row;
+    const el = list();
+    if (!el?.isConnected) return;
+    if (!el.clientHeight) return shown.observe(el);
+    el.scrollTop = at * height();
+    put = el.scrollTop;
+    show(Math.floor(at));
+    // What holds the list can take its own new size in a microtask that is
+    // queued after this. Until then the chosen row can seem out of view.
+    queueMicrotask(() => queueMicrotask(settle));
+  }
+  // A hidden list goes back to its place when it is shown.
+  const shown = new ResizeObserver(() => {
+    if (!list()?.clientHeight) return;
+    shown.disconnect();
+    place();
+  });
+  onCleanup(() => shown.disconnect());
+  createEffect(on(height, () => place(), { defer: true }));
+  // Each list brings a row into view when it is chosen.
+  createEffect(
+    on(chosen, (row, before) => {
+      if (row !== before) keep = whole;
+    }),
+  );
+  return { scroll, place, placed, settle };
 }

@@ -45,7 +45,8 @@ function single(
   visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [list, update] = createSignal<LocationList>();
-  const [cursor, setCursor] = createSignal(-1);
+  // A row that is chosen again comes into view again.
+  const [cursor, setCursor] = createSignal(-1, { equals: false });
   let preview: Preview | undefined;
   const pinned: Pinned = {};
   function takePreview() {
@@ -147,6 +148,10 @@ export function locationLists(
         : rest;
     });
   }
+  createEffect(() => {
+    const most = behaviour("viewer.earlier_lists");
+    setEarlier((saved) => saved.slice(0, most));
+  });
   function close(pin: Slot) {
     retire(pin);
     setPins((all) => all.filter((p) => p !== pin));

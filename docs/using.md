@@ -12,7 +12,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   CLI, Gemini CLI) and pairs a browser. `--dry-run` shows the plan; `rvw uninstall` removes it.
 - `rvw .`, `rvw <path>[:line]` or `rvw <path> --at <rev> --compare <rev>` opens a repository like
   an editor would; a plain directory opens without comparisons, and a subdirectory opens its
-  repository with the explorer there. Linked worktrees are separate scopes.
+  repository with the explorer there. Linked worktrees and submodules are separate scopes. A
+  `.git` directory without `objects` counts as none, and a damaged one is refused. Where Git
+  refuses a repository, the message says why.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
@@ -51,15 +53,15 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 ## Reviewing
 
 - The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
-  review's answers. *Summary* shows the agent's summary and, on the latest pending revision,
+  review's answers. *Summary* shows why the change is needed, the agent's summary and, on the latest pending revision,
   *Make informational* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
   Reopen a review or a repository from the launcher to go to the first unchecked item, at its
-  first unticked range if you have read part of it. If all or none are checked, you start at the top. A link to
-  a specific item still takes you there.
+  first unticked range if you have read part of it. If every item is checked, or nothing is
+  ticked yet, you start at the top. A link to a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
   Scroll inside it to read a long note, or use *Collapse* to give the code more room.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
@@ -67,8 +69,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
-  them. Tick each range as you read it. The last one checks the item off, and the item's own box
-  ticks or clears them all. Going to a range does not tick it.
+  them. Tick each range as you read it: `Shift-x` ticks the one you are at, and a box ticks or
+  clears its own. The last one checks the item off, and the item's own box ticks or clears them
+  all. Going to a range does not tick it.
 - `x` checks the item off and moves to the next (`review.after_check` can make the boxes do so
   too, or stay), and the eye hides checked items. A check means
   "read", not a verdict. Agents see counts, and which ranges of an item
@@ -200,7 +203,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
-  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel says when it reuses a current index.
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel
+  says when a build request reused a current index, until the working tree no longer has it.
   Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
@@ -235,7 +239,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   sources through a link out of the repository gets no index, because nothing can show whether
   those stayed the same. An edit to an ignored source that is undone during indexing can still leave
   a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
-  later, the reader falls back to the parser.
+  later, or Rust code that a build script wrote to a target directory in the repository, the
+  reader falls back to the parser. A target directory elsewhere is not checked.
 - Cargo can create `Cargo.lock` and leave build files in its target directory (usually
   `target/`). Git shows them as untracked unless you ignore them. Rust builds keep Cargo's
   choice of directory because moving it outside the project can hide generated signatures
@@ -333,8 +338,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 - *Your standing instructions* under *Agent guidance* tells every agent what you always want, such
   as "Always use a SCIP indexer. Install it as needed." Agents get it as your instruction when
-  they connect, open a project or submit a review. An index build starts only when you or an
-  agent asks for it, so this is how to have one every time. Also:
+  they connect, open a project or submit a review. Without
+  that, an agent may offer an index when you are going to read code that has none, and builds it
+  once you agree. Also:
   `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,
   description or alias. **Modified** marks values that differ from their defaults. Reset one
@@ -345,7 +351,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   stays listed at the top of the window. Closing the window repeats it as a notice.
 - *Reading*, *Explorer*, *Search* and *Launcher* decide how things open. An open window follows a
   change until you choose otherwise in it. Your choice lasts until you reload, and in the launcher
-  until you close it.
+  until you close it. The side panel also returns to its setting when the window turns narrow or
+  wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
   each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
   colours of the scheme, of the code and of the window around it. The sample at the top shows them
@@ -355,7 +362,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
   scales both. In a code font whose letters differ in width, a file with long lines can scroll
   past their end.
-- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Your
+- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`.
+  `color-mix()`, `var()` and colours made `from` another are refused. Your
   colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
   start from another: search matches from *Warning*, added lines from *Success*, the current
   line from *Accent*. Changing the first changes both until the second has its own.
@@ -403,7 +411,7 @@ once, and so do the hints. Find a command by its name or its key, such as `ctrl+
   one of them has the focus.
 - Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
   between controls. Typing in a field and its own editing keys stay as they are, so a letter
-  does nothing there.
+  does nothing there. Settings says so when a command used in a field gets one.
 - A browser tab keeps the keys that open, close and change tabs for itself, such as `Ctrl-w` and
   `Ctrl-PageDown`. Settings marks them. They work in the desktop window.
 - The command list has every command that acts on the code, the review or the window, with or

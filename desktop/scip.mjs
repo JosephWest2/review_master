@@ -101,6 +101,43 @@ async function delayReply(page, action, match, start, during) {
   }
 }
 
+// Tell a key that never arrived from one with no name to act on, such as after
+// the desktop's own pointer crossed the window.
+async function explained(page, key, steps) {
+  await page.evaluate(() => {
+    const seen = [];
+    const stop = new AbortController();
+    window.explain = () => {
+      stop.abort();
+      return seen.slice(-20);
+    };
+    const note = (e) =>
+      seen.push(
+        [e.type, e.key, e.clientX, e.clientY, e.target.className]
+          .filter((part) => part !== undefined)
+          .join(" "),
+      );
+    for (const type of ["pointermove", "pointerout", "keydown", "blur", "resize"])
+      addEventListener(type, note, { capture: true, signal: stop.signal });
+  });
+  try {
+    await steps();
+  } catch (cause) {
+    const read = page.evaluate(() => ({
+      events: window.explain(),
+      name: CSS.highlights.get("follow")?.values().next().value?.toString(),
+      focus: [document.hasFocus(), document.activeElement?.className],
+      open: Array.from(
+        document.querySelectorAll(".signature, .usagePanel, .peek, .banner, dialog[open], footer"),
+        (node) => `${node.className || node.localName}: ${node.textContent.slice(0, 160)}`,
+      ),
+    }));
+    const state = await read.catch(String);
+    throw Error(`${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`, { cause });
+  }
+  await page.evaluate(() => window.explain());
+}
+
 async function changeDuringLookup(page, attach) {
   // Deliver the old lookup only after the reader has received the new
   // attachment. Where used should retry, and Peek must drop its old rows.
@@ -108,32 +145,34 @@ async function changeDuringLookup(page, attach) {
     ["w", "more.ts", "extra.ts"],
     ["v", "extra.ts", "more.ts"],
   ]) {
-    await point(page, "obj.find", "find");
-    await page
-      .locator(".signature")
-      .filter({ hasText: `${current} · 1` })
-      .waitFor();
-    await delayReply(
-      page,
-      key === "w" ? "navigation" : "file_rows",
-      (input) => (key === "w" ? input.action === "references" : input.limit === 18),
-      () => page.keyboard.press(key),
-      async () => {
-        const updated = page.waitForResponse(
-          async (res) =>
-            res.url().endsWith("/owner/navigation") &&
-            res.request().postDataJSON().side === "head" &&
-            (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
-        );
-        attach("HEAD", next);
-        await updated;
-        await paint(page);
-      },
-    );
-    if (key === "w") {
-      await page.locator(".usageFile").filter({ hasText: next }).waitFor();
-      await page.keyboard.press("Escape");
-    } else assert.equal(await page.locator(".peek").count(), 0);
+    await explained(page, key, async () => {
+      await point(page, "obj.find", "find");
+      await page
+        .locator(".signature")
+        .filter({ hasText: `${current} · 1` })
+        .waitFor();
+      await delayReply(
+        page,
+        key === "w" ? "navigation" : "file_rows",
+        (input) => (key === "w" ? input.action === "references" : input.limit === 18),
+        () => page.keyboard.press(key),
+        async () => {
+          const updated = page.waitForResponse(
+            async (res) =>
+              res.url().endsWith("/owner/navigation") &&
+              res.request().postDataJSON().side === "head" &&
+              (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
+          );
+          attach("HEAD", next);
+          await updated;
+          await paint(page);
+        },
+      );
+      if (key === "w") {
+        await page.locator(".usageFile").filter({ hasText: next }).waitFor();
+        await page.keyboard.press("Escape");
+      } else assert.equal(await page.locator(".peek").count(), 0);
+    });
   }
 }
 
@@ -354,6 +393,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
   const watch = (req) => {
     if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
   };
+  // A page that is already loaded can send a request past a route that was only
+  // just set, and Playwright then never reports it. With one set before the page
+  // loads, every later route holds from the start.
+  const early = (route) => route.continue();
+  await page.route("**/owner/navigation", early);
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -486,6 +530,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     run("detach", "HEAD");
     run("detach", "earlier");
     rmSync(path, { force: true });
+    await page.unroute("**/owner/navigation", early);
   }
 }
 
@@ -638,16 +683,18 @@ export async function repositoryIndexes(page, fixture) {
     const base = commit();
     put(
       "order.rs",
-      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall() }\n",
+      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall(); raw() }\n",
     );
     put("other.rs", "fn pick() {}\n");
     put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
+    put("raw.rs", "fn raw() {}\0");
     put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
     commit();
     const def = occurrence(0, 3, 6, "local 1", true);
     const tall = "test cargo fruit 1.0 tall().";
     const big = "test cargo fruit 1.0 big().";
     const pick = "test cargo fruit 1.0 pick().";
+    const raw = "test cargo fruit 1.0 raw().";
     put(
       "rust.scip",
       Buffer.from([
@@ -658,10 +705,12 @@ export async function repositoryIndexes(page, fixture) {
           occurrence(2, 21, 24, big),
           occurrence(2, 28, 32, pick),
           occurrence(2, 36, 40, tall),
+          occurrence(2, 44, 47, raw),
         ),
         ...file("generated.rs", occurrence(0, 3, 6, big, true), occurrence(0, 15, 19, pick, true)),
         ...file("other.rs", occurrence(0, 3, 7, pick, true)),
         ...file("tall.rs", occurrence(0, 3, 7, tall, true)),
+        ...file("raw.rs", occurrence(0, 3, 6, raw, true)),
       ]),
     );
     put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
@@ -768,6 +817,10 @@ export async function repositoryIndexes(page, fixture) {
     await press("v");
     await show(page.locator(".peek"), "head · too large to display");
     await press("Escape");
+    await point(page, "fn main", "raw");
+    await press("v");
+    await show(page.locator(".peek"), "head · cannot display binary content");
+    await press("Escape");
     await point(page, "fn main", "big");
     await show(page.locator(".signature"), "too large to index");
     await press("v");
@@ -852,14 +905,26 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "Attached · out of date");
     assert.equal(await rust.getByText(reused).count(), 0);
     await show(rust, list()[0].error);
+    await button(panel, "base").click();
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await button(panel, "head").click();
     await button(rust, "Rebuild").click();
     await show(rust, "Attached · current");
     await source("SCIP").waitFor();
     assert.equal(await rust.getByText(reused).count(), 0);
-    await button(rust, "Rebuild").click();
+    // The result outlives the panel that asked for it.
+    await delayReply(
+      page,
+      "build_index",
+      () => true,
+      () => button(rust, "Rebuild").click(),
+      reopen,
+    );
     await show(rust, reused);
     await button(rust, "Detach").click();
     await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
     await source("Parser").waitFor();
     put("mode", "wait");
     await button(panel, "Build all projects").click();

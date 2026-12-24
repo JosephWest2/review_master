@@ -1304,11 +1304,11 @@ fn built_index_requires_the_original_sources_and_manifests() {
 }
 
 #[test]
-fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
+fn what_cargo_writes_during_a_build_is_allowed_but_then_part_of_the_index() {
     let f = Fixture::new(&[
         ("a.rs", "pick();"),
         ("Cargo.toml", "[package]"),
-        (".gitignore", "Cargo.lock\n"),
+        (".gitignore", "Cargo.lock\ncustom/\n"),
     ]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
@@ -1321,6 +1321,9 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
         )
         .unwrap();
     fs::write(root.join("Cargo.lock"), "generated").unwrap();
+    let out = root.join("custom/debug/build/fruit-1/out");
+    fs::create_dir_all(&out).unwrap();
+    fs::write(out.join("generated.rs"), "fn pick() {}").unwrap();
     let after = f.reader.snapshot("WORKTREE").unwrap();
     change(
         f.dir.path(),
@@ -1334,6 +1337,11 @@ fn a_new_ignored_lock_is_allowed_but_then_part_of_the_index() {
     )
     .unwrap();
     let db = Database::open(f.dir.path(), scope, &after, None).unwrap();
+    assert!(db.reusable(scope, &f.snapshot));
+    fs::write(out.join("generated.rs"), "fn choose() {}").unwrap();
+    let reason = db.changed(scope, &mut Default::default()).unwrap();
+    assert!(reason.contains("fruit-1/out/generated.rs"), "{reason}");
+    fs::remove_dir_all(root.join("custom")).unwrap();
     assert!(db.reusable(scope, &f.snapshot));
     fs::write(root.join("Cargo.lock"), "updated").unwrap();
     assert!(!db.reusable(scope, &f.snapshot));

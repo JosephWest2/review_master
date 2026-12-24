@@ -28,17 +28,24 @@ const paned = (at: Element) =>
 // The nearest element that scrolls each way, which can be two elements.
 function scrollers(from: Element) {
   let across: Element | undefined;
-  for (let at: Element | null = from; at; at = at.parentElement) {
-    const { overflowX, overflowY } = getComputedStyle(at);
+  let down: Element | undefined;
+  for (
+    let at: Element | null = from;
+    at && !(across && down);
+    at = at.parentElement
+  ) {
+    const { overflowX, overflowY, position } = getComputedStyle(at);
     if (
       paned(at) ||
       (/auto|scroll/.test(overflowX) && at.scrollWidth > at.clientWidth)
     )
       across ??= at;
     if (/auto|scroll/.test(overflowY) && at.scrollHeight > at.clientHeight)
-      return { across, down: at };
+      down ??= at;
+    // A list pinned in the code scrolls without moving the code behind it.
+    if (down && /absolute|fixed/.test(position)) break;
   }
-  return { across, down: undefined };
+  return { across, down };
 }
 
 // Pixels per second, on the curve Chromium uses.
@@ -75,14 +82,15 @@ function begin(e: PointerEvent, from: Element) {
   mark.ariaHidden = "true";
   // The top layer keeps it over an open dialog.
   mark.popover = "manual";
-  mark.style.left = `${start.x}px`;
-  mark.style.top = `${start.y}px`;
+  // Half its size from each edge, so that all of it shows.
+  mark.style.left = `clamp(16px, ${start.x}px, 100vw - 16px)`;
+  mark.style.top = `clamp(16px, ${start.y}px, 100vh - 16px)`;
   document.body.append(mark);
   mark.showPopover();
   document.documentElement.classList.add("autoscrolling");
 
   function tick(time: number) {
-    if (!(across ?? down)?.isConnected) return stop?.();
+    if ([across, down].some((at) => at?.isConnected === false)) return stop?.();
     // A frame can start before the click, and a busy page can skip many.
     const seconds = Math.max(0, Math.min(time - last, 100)) / 1000;
     last = time;
@@ -125,10 +133,25 @@ function begin(e: PointerEvent, from: Element) {
   // Letting go after a drag ends it. Letting go in place does not.
   window.addEventListener("pointerup", () => moved && stop?.(), options);
   window.addEventListener("pointercancel", () => stop?.(), options);
+  // Another button during the hold has no pointerdown of its own.
+  window.addEventListener(
+    "mousedown",
+    (e) => e.button !== 1 && stop?.(),
+    options,
+  );
+  // A dialog can open or close without a key or a click.
+  window.addEventListener(
+    "beforetoggle",
+    (e) => e.target instanceof HTMLDialogElement && stop?.(),
+    options,
+  );
   window.addEventListener("blur", (e) => e.target === window && stop?.(), {
     signal: controller.signal,
   });
   window.addEventListener("wheel", (e) => e.isTrusted && stop?.(), options);
+  // The desktop window keeps its zoom keys to itself, and the page only sees
+  // that its size changes.
+  window.addEventListener("resize", () => stop?.(), options);
   window.addEventListener(
     "keydown",
     (e) => {

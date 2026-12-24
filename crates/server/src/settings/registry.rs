@@ -170,10 +170,10 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
 // description and search words. parts.css hides it under [data-hide~=name].
 #[rustfmt::skip]
 const CODE_PARTS: &[[&str; 4]] = &[
-    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus diff signs"],
+    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus viewer.diff_signs"],
     ["current_line", "Current line fill", "Fill of the line the keyboard is on.", "active cursor row highlight"],
     ["current_line_mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
-    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus diff signs"],
+    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus viewer.diff_signs"],
     ["italic_comments", "Italic comments", "Slant comments in code.", "italics slanted font style"],
     ["line_number_tint", "Tint behind changed line numbers", "Fill behind the numbers of added and deleted lines.", "gutter margin background"],
     ["line_numbers", "Line numbers", "Numbers beside the code. Lines can be selected and commented on without them.", "gutter margin"],
@@ -632,10 +632,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     #[rustfmt::skip]
     let behaviour = [
         ("viewer.side_panel", OPENING, "Show the side panel", json!(true), switch(),
-            "Applies until you open or close the panel in a window. A narrow window always starts without it.",
+            "Applies until you open or close the panel in a window, and again once the window turns narrow or wide. A narrow window starts without it.",
             "sidebar left files reading list"),
         ("viewer.reading_list", OPENING, "Unfold the reading list", json!(true), switch(),
-            "Applies until you fold or unfold the list in a window.", "collapse expand items"),
+            "Applies until you fold or unfold the list in a window, and again after a repository without a list.", "collapse expand items"),
         ("viewer.hide_read", OPENING, "Hide read items", json!(false), switch(),
             "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
             "checked done unread filter"),
@@ -694,7 +694,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "alert system notification"),
         ("viewer.markdown", OPENING, "Markdown files", json!("automatic"),
             json!(["automatic", "rendered", "source"]),
-            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines always open the source.",
+            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines, and items with old lines, always open the source.",
             "document preview md"),
     ];
     for (key, place, label, default, accepted, description, aliases) in behaviour {
@@ -792,7 +792,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             100,
             [75, 150],
             "Size of text and controls around the code. Zooming the window scales the code as well.",
-            "ui scale zoom text font size",
+            "ui scale zoom text font size larger smaller",
             "global",
         ),
         (
@@ -801,7 +801,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             100,
             [50, 300],
             "Size of source code in the reader, its cards and Peek. It does not follow the interface size.",
-            "scale zoom text font size",
+            "scale zoom text font size larger smaller",
             "global",
         ),
         (
@@ -1110,7 +1110,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "Navigation is approximate until an index is attached. When the person asks for an index or for exact definitions and uses, in their request or in their standing instructions, run rvw index build (build_index). It fetches the indexer, builds the index and attaches it. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
+            "No index covers this code yet, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
@@ -1167,7 +1167,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, text, help) in [
         (
             "waiting",
-            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives.",
+            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives. If you end your reply before that, say that you are no longer listening and ask them to write to you once they have answered.",
             "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait} becomes the call for the agent's interface. Leave empty to hide it.",
         ),
         (
@@ -1386,10 +1386,12 @@ pub fn declaration(key: &str) -> Result<Declaration> {
         d.default = Value::Null;
         return Ok(d);
     }
-    Err(invalid("Unknown setting. See config schema."))
+    Err(invalid(
+        "Unknown setting. Look for it with find_settings (rvw config search).",
+    ))
 }
 
-const COLOR: &str = "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)";
+const COLOR: &str = "CSS color by name, hex, rgb(), hsl(), hwb(), lab(), lch(), oklab(), oklch() or color(), with literal values only";
 
 // The palette names are scheme colours themselves, so offering them here
 // would let two settings follow each other.

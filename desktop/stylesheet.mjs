@@ -142,6 +142,16 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       [0, ""],
     );
 
+    // The font alone can give the height of a line.
+    write(".code { font: 20px monospace; line-height: normal; }");
+    await open();
+    await drawn(".code", "line-height", "normal");
+    await page.waitForFunction(() => {
+      const [first, second] = document.querySelectorAll(".code .row");
+      const step = second?.getBoundingClientRect().top - first?.getBoundingClientRect().top;
+      return step > 20 && step < 30;
+    });
+
     // Nothing draws every line, file or use, however little room each has.
     const few = async (part, least = 1) => {
       await page.locator(part).nth(least).waitFor({ state: "attached" });
@@ -167,7 +177,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       .code .block, .code .row { transform: translateY(4lh) !important; }
       .code { padding-top: 80px; pointer-events: none; }
       @layer app { #source .row { margin-top: 60px !important; } }
-      .code .row { margin-top: 45px; top: 45px !important; height: 3lh !important;
+      .code .row { max-height: 3px; margin-top: 45px; top: 45px !important; height: 3lh !important;
         overflow: visible !important; }
       .code .row::after { content: ""; position: absolute; inset: 0 0 -4lh; }
       .code.split [data-side="base"] { order: 1; }
@@ -178,6 +188,12 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await pane.locator(".source").first().waitFor();
     await spaced();
     await drawn(".code .row", "overflow-y", "clip");
+    // Each line is as tall as the step to the next.
+    const [height, step] = await pane.evaluate((code) => {
+      const [a, b] = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
+      return [a.height, b.top - a.top];
+    });
+    assert.ok(Math.abs(height - step) < 1, `${height} px in a step of ${step} px`);
     await page.evaluate(() => {
       navigator.clipboard.write = async ([item]) => {
         window.copied = await (await item.getType("text/plain")).text();
@@ -239,10 +255,16 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     const field = dialog.locator("textarea.css");
     const before = readFileSync(file, "utf8");
     assert.equal(await field.inputValue(), before);
-    await field.fill('[data-area="settings"] { border-color: rgb(7, 8, 9); }');
+    await field.fill(
+      '[data-area="settings"] { border-color: rgb(7, 8, 9); } i { color: red !important; display: block !important; transition: color 9s !important; }',
+    );
     await field.press("Tab");
     await drawn('[data-area="settings"]', "border-top-color", "rgb(7, 8, 9)");
     assert.match(readFileSync(file, "utf8"), /7, 8, 9/);
+    // A colour picker still shows its setting's own colour.
+    await dialog.getByRole("searchbox").fill("comparisons");
+    assert.notEqual(await dialog.getByLabel("Pick Added lines").inputValue(), "#ff0000");
+    await dialog.getByRole("searchbox").fill("");
     await page.keyboard.press("Escape");
     const notice = page.locator(".messages > *").filter({ hasText: "7, 8, 9" });
     await notice.getByRole("button", { name: "Undo" }).click();

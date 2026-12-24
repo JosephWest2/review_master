@@ -251,11 +251,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".peek .excerpt [data-line]").nth(17).waitFor();
     assert.equal(await find(".peek .excerpt [data-line]").count(), 18);
     await press("Escape");
-    await live({
-      "viewer.hover_cards": false,
-      "viewer.peek_lines": 5,
-      "viewer.earlier_lists": 1,
-    });
+    await live({ "viewer.hover_cards": false, "viewer.peek_lines": 5 });
     await find(".signature").waitFor({ state: "detached" });
     await page.mouse.move(0, 0);
     await point(page, "count();", "count");
@@ -267,12 +263,19 @@ export async function behaviourSettings(page, root, env, rvw) {
     assert.equal(await find(".peek .excerpt [data-line]").count(), 5);
     await press("Escape");
     await button("Search").click();
-    for (const text of ["Pears", "Apples", "Keep"]) {
+    const search = async (text) => {
       await find('.findBar input:not([type="checkbox"])').first().fill(text);
       await find(".locations").getByText(`Search · ${text}`).waitFor();
       await find(".locations .results button").first().waitFor();
-    }
-    assert.equal(await page.getByLabel("Earlier lists").locator("option").count(), 2);
+    };
+    for (const text of ["Pears", "Apples", "Keep"]) await search(text);
+    // The first option names the menu. A lower limit drops lists already closed.
+    const earlier = page.getByLabel("Earlier lists").locator("option");
+    assert.equal(await earlier.count(), 3);
+    await live({ "viewer.earlier_lists": 1 });
+    assert.equal(await earlier.count(), 2);
+    await search("Pears");
+    assert.equal(await earlier.count(), 2);
     await button("Close search").click();
 
     // Timers and alerts. Nothing here may reach the real desktop.
@@ -470,6 +473,141 @@ export async function behaviourSettings(page, root, env, rvw) {
       await title(leaves ? "Choice D" : "Choice F");
     }
     agent("withdraw", { review_id: waits.review_id });
+
+    // A page that starts in the launcher offers reviews once it has its settings,
+    // also when a change during the first read has started another.
+    await live({ "launcher.sort": "title", "launcher.flagged_only": false });
+    const extra = ["G", "H"].map((name) => submit(`Choice ${name}`));
+    extra.push(submit("Choice I", { mode: "non_blocking" }));
+    const held = [];
+    await page.route("**/owner/find_settings", async (route) => {
+      if (route.request().postDataJSON().keys?.includes("launcher.sort")) held.push(route);
+      else await route.continue();
+    });
+    // The time limits of a read run out only when the test says so.
+    const limits = await page.addInitScript(() => {
+      const start = window.setTimeout;
+      const held = {};
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms !== 3000 && ms !== 30_000) return start(run, ms, ...rest);
+        held[ms] = run;
+        return 0;
+      };
+      window.runOut = (ms) => held[ms]();
+    });
+    const runOut = (ms) => page.evaluate((ms) => window.runOut(ms), ms);
+    const until = async (count) => {
+      for (const end = Date.now() + 5000; held.length < count; await page.waitForTimeout(20))
+        assert.ok(Date.now() < end, `${held.length} of ${count} reads`);
+    };
+    const start = async (url) => {
+      // The page before this one can still be trying again.
+      await page.goto("about:blank");
+      held.length = 0;
+      await page.goto(url);
+      await until(1);
+    };
+    // Answer a read or let it fail, or let the page cancel it, and wait until the page knows.
+    const settle = async (route, how, act = () => route[how]()) => {
+      const over = page.waitForEvent(how === "abort" ? "requestfailed" : "requestfinished", {
+        predicate: (r) => r === route.request(),
+      });
+      await act();
+      await over;
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+      );
+    };
+    // A change starts a newer read, which cancels the one under way.
+    const overtake = (values) =>
+      settle(held[0], "abort", async () => {
+        set(values);
+        await until(2);
+      });
+    const field = page.getByLabel("Search reviews and repositories");
+    const offers = async () => {
+      await field.fill("choice");
+      await field.press("Enter");
+      return find(".launcher .queue :is(.entry, select, button)").count();
+    };
+    const repository = find(".repos strong").getByText("choices", { exact: true });
+    const home = new URL("/", first.url).href;
+    const notice = find(".messages > div").filter({ hasText: "settings are in use" });
+    // Nothing is said about an overtaken read, and the newer one counts, also
+    // when the page had gone on without the older one.
+    for (const [late, mode] of [
+      [false, "non_blocking"],
+      [true, "blocking"],
+    ]) {
+      await start(home);
+      await find(".queue").getByText("Loading reviews…").waitFor();
+      assert.equal(await offers(), 0);
+      if (late) await runOut(3000);
+      await overtake({ "launcher.mode": mode, "launcher.show_resolved": false });
+      if (!late) assert.equal(await offers(), 0);
+      assert.equal(await notice.count(), late ? 1 : 0);
+      await held[1].continue();
+      await find(".launcher .entry").first().waitFor();
+      await notice.waitFor({ state: "detached" });
+      assert.equal(await field.inputValue(), "choice");
+      await field.fill("");
+      const titles = mode === "blocking" ? ["Choice G", "Choice H"] : ["Choice I"];
+      await shows(launcher, ["title", mode, "false", "false", titles]);
+    }
+    // Repositories wait where they would be under the reviews, and not beside them.
+    await start(home);
+    await repository.waitFor();
+    await page.setViewportSize({ width: 900, height: 677 });
+    await repository.waitFor({ state: "hidden" });
+    await held[0].continue();
+    await repository.waitFor();
+    await page.setViewportSize({ width: 1024, height: 677 });
+    // Without an answer it uses the defaults and says so, until a later read succeeds.
+    const defaults = ["newest", "any", "false", "false", ["Choice I", "Choice H", "Choice G"]];
+    const yours = ["title", "blocking", "false", "false", ["Choice G", "Choice H"]];
+    for (const lack of ["late", "lost", "failed"]) {
+      await start(home);
+      if (lack === "failed") await settle(held[0], "abort");
+      else await runOut(3000);
+      await shows(launcher, defaults);
+      await notice.getByText(/^Default settings are in use/).waitFor();
+      await repository.waitFor();
+      if (lack === "late") {
+        // Its answer still counts, so the daemon is not asked again meanwhile.
+        // The next poll starts after the one before it could have done that.
+        await page.waitForRequest((r) => r.url().endsWith("/owner/events"));
+        assert.equal(held.length, 1);
+      } else {
+        if (lack === "lost") await settle(held[0], "abort", () => runOut(30_000));
+        await until(2);
+      }
+      await held.at(-1).continue();
+      await shows(launcher, yours);
+      await notice.waitFor({ state: "detached" });
+    }
+    // A review being opened waits for the newer read as well. When that one fails
+    // there is one message, although two reads had been started.
+    for (const [how, change] of [
+      ["abort", { "viewer.open_summary": true }],
+      ["continue", { "launcher.sort": "oldest" }],
+    ]) {
+      await start(extra[0].url);
+      await overtake(change);
+      assert.equal(await find(".code .row, .document").count(), 0);
+      await settle(held[1], how);
+      await find(".code .row, .document").first().waitFor();
+      assert.equal(await find(".summary").count(), how === "continue" ? 1 : 0);
+      const failures = find(".messages > div").filter({ hasText: "Failed to fetch" });
+      assert.equal(await failures.count(), how === "continue" ? 0 : 1);
+    }
+    // A page that had its settings keeps them.
+    set({ "launcher.sort": "title" });
+    await until(3);
+    await settle(held[2], "abort");
+    await notice.getByText(/^Earlier settings are in use/).waitFor();
+    await limits.dispose();
+    await page.unroute("**/owner/find_settings");
+    for (const { review_id } of extra) agent("withdraw", { review_id });
   } finally {
     await page.setViewportSize(size);
     // A key without a value goes back to its default.

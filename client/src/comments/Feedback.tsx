@@ -394,6 +394,7 @@ export function feedback(
             : t.state === "resolved"
               ? "resolved"
               : "comment",
+        id: t.id,
         localDraft: !!draft,
         unread: unread(t),
         title: draft
@@ -424,6 +425,7 @@ export function feedback(
         line: a.lines[0],
         columns: columnsOf(a),
         kind: "draft",
+        id: key(d),
         localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
         open: (row) => show(d, row),
@@ -449,17 +451,20 @@ export function feedback(
   // Seven visible rows and a small margin on either side.
   const height = () => 62 * interfaceScale();
   let list!: HTMLDivElement;
-  const scroll = rowsInView(
+  const { scroll } = rowsInView(
     () => list,
     height,
     (row) => setStart(Math.max(0, row - 2)),
+    selected,
+    () => choose(0),
   );
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
     setSelected(0);
-    setStart(0);
     setMenu(true);
+    // This is a new list, at its top.
+    scroll();
     list.focus({ preventScroll: true });
   }
   const listKey = control(

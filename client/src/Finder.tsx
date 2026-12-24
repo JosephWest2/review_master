@@ -1,4 +1,11 @@
-import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onMount,
+} from "solid-js";
 import { type Comparison, request } from "./api";
 import { choice } from "./commands";
 import { candidate, find } from "./fuzzy";
@@ -12,6 +19,11 @@ export function Finder(props: {
 }) {
   const files: ReturnType<typeof candidate>[] = [];
   const [matches, setMatches] = createSignal<ReturnType<typeof find>>([]);
+  // A closed window fades out beside one just opened, so ids differ in each.
+  const listId = createUniqueId();
+  // Named by file, not by position, so that another file taking the selected
+  // position is announced. An id cannot hold a space.
+  const optionId = (path: string) => `${listId}-${encodeURIComponent(path)}`;
   let query = "",
     moved = false;
   let list!: HTMLDivElement;
@@ -56,6 +68,10 @@ export function Finder(props: {
     }
     load().catch((e) => setMessage(e.message));
   });
+  const chosen = () => {
+    const match = matches()[index()];
+    return match && optionId(match.file.path);
+  };
   function choose(i: number) {
     const match = matches()[i];
     if (match) {
@@ -67,7 +83,12 @@ export function Finder(props: {
     <Overlay title="Find a file" close={props.close}>
       <input
         data-first
+        role="combobox"
         aria-label="Find a file"
+        aria-autocomplete="list"
+        aria-controls={listId}
+        aria-expanded={matches().length > 0}
+        aria-activedescendant={chosen()}
         placeholder="Type part of a file name or path"
         onInput={(e) => {
           query = e.currentTarget.value;
@@ -94,11 +115,25 @@ export function Finder(props: {
           }
         }}
       />
-      <div class="finder" ref={list}>
+      <div
+        class="finder"
+        id={listId}
+        role="listbox"
+        // Otherwise a list that scrolls is a Tab stop of its own.
+        tabindex="-1"
+        aria-label="Matching files"
+        ref={list}
+        // Typing and the arrow keys go on in the field after a press here.
+        onMouseDown={(e) => e.preventDefault()}
+      >
         <For each={matches()} fallback={<div class="hint">{message()}</div>}>
           {(match, i) => (
             <button
               type="button"
+              role="option"
+              tabindex="-1"
+              id={optionId(match.file.path)}
+              aria-selected={index() === i()}
               class="option"
               aria-label={[match.file.path, match.file.status].join(" ").trim()}
               title={match.file.path}
