@@ -11,11 +11,55 @@ use super::*;
 const HOPS: u8 = 6;
 const VISITS: u16 = 64;
 
-/// What a file's imports supply for a name, each with whether an unread file
-/// may change it: by the path of the file, the addresses of the imports, and
-/// the name.
-pub(crate) type RustExports<'a> =
-    HashMap<(&'a str, Vec<usize>, &'a str), (Option<(&'a File, Export<'a>)>, bool)>;
+/// What one response has looked up so far. Files and imports are told apart
+/// by address: the index does not move while the response borrows it. Files
+/// with the same text share their imports, so an import's address is only
+/// used with its file's.
+#[derive(Default)]
+pub(crate) struct RustExports<'a> {
+    /// The module that an import of a file names.
+    modules: Modules<'a>,
+    /// What some imports of a file supply for a name.
+    exports: HashMap<(usize, Vec<usize>, &'a str), Known<Supplied<'a>>>,
+}
+
+/// With whether an unread file may change it.
+type Known<T> = (Option<T>, bool);
+type Modules<'a> = HashMap<(usize, usize), Known<Module<'a>>>;
+type Supplied<'a> = (&'a File, Export<'a>);
+
+fn address<T>(t: &T) -> usize {
+    std::ptr::from_ref(t).addr()
+}
+
+/// A module in its own file, as a path names it.
+#[derive(Clone, Copy)]
+struct Module<'a> {
+    file: &'a File,
+    /// The path starts with a crate's name, which only another crate uses: an
+    /// integration test or a binary too, in the same package.
+    other: bool,
+    /// The file is the root of its crate.
+    root: bool,
+}
+
+/// One lookup on its way through the modules.
+struct Walk<'a, 'b> {
+    /// The file where it started.
+    from: &'b File,
+    visits: u16,
+    modules: &'b mut Modules<'a>,
+}
+
+impl<'a, 'b> Walk<'a, 'b> {
+    fn new(from: &'b File, modules: &'b mut Modules<'a>) -> Self {
+        Walk {
+            from,
+            visits: VISITS,
+            modules,
+        }
+    }
+}
 
 /// Namespaces, as bits: a module or type, a value, a macro.
 pub(super) const TYPES: u8 = 1;
@@ -118,14 +162,8 @@ impl<'a> Export<'a> {
 impl Index {
     /// The file of the module `path` names from file `from`, for a path such
     /// as `crate::a::b`, `super::a`, `self::a`, `dep::a` or a child `a::b`.
-    /// None where it is not a module in its own conventional file. Also says
-    /// whether the path starts with a crate's name, which only another crate
-    /// uses: an integration test or a binary too, in the same package.
-    pub(super) fn rust_module<'a>(
-        &'a self,
-        from: &'a File,
-        path: &str,
-    ) -> Option<(&'a File, bool)> {
+    /// None where it is not a module in its own conventional file.
+    fn rust_module<'a>(&'a self, from: &'a File, path: &str) -> Option<Module<'a>> {
         let mut other = false;
         let file = |p: &str| self.file_at(p).map(|id| &self.files[id]);
         let mut parts = path.trim_start_matches("::").split("::").peekable();
@@ -164,7 +202,12 @@ impl Index {
                 _ => self.rust_child(at, part)?,
             };
         }
-        Some((at, other))
+        let dir = directory(&at.path);
+        Some(Module {
+            file: at,
+            other,
+            root: crate_root(self, dir).0 == dir,
+        })
     }
 
     /// The directory a module's children are in.
@@ -254,6 +297,20 @@ impl Index {
         }
     }
 
+    /// The module that the import `i` of `from` names, once in a response.
+    fn rust_target<'a>(
+        &'a self,
+        from: &'a File,
+        i: &'a Import,
+        modules: &mut Modules<'a>,
+    ) -> Option<Module<'a>> {
+        let (module, unread) = *modules
+            .entry((address(from), address(i)))
+            .or_insert_with(|| unread::noting(|| self.rust_module(from, &i.module)));
+        self.note(unread);
+        module
+    }
+
     /// The module that the import `i` of `from` names, and what it supplies
     /// for `name`. None where the module is not followed.
     pub(super) fn rust_export<'a>(
@@ -262,57 +319,58 @@ impl Index {
         i: &'a Import,
         name: &'a str,
         expand: &mut Expansion<'a, '_>,
-    ) -> Option<(&'a File, Export<'a>)> {
-        self.rust_kept(from, &[i], name, expand, || {
-            let module = self.rust_module(from, &i.module)?;
-            let export = self.rust_supply(module, name, [from, from], HOPS, &mut { VISITS });
-            Some((module.0, export))
+    ) -> Option<Supplied<'a>> {
+        self.rust_kept(from, &[i], name, expand, |modules| {
+            let m = self.rust_target(from, i, modules)?;
+            let walk = &mut Walk::new(from, modules);
+            Some((m.file, self.rust_supply(m, name, from, HOPS, walk)))
         })
     }
 
     /// Gives what `supply` finds for `name` through `imports` of `f`, once in
     /// a response. It must depend on nothing else: not on the position or the
-    /// namespace of a use. The key names the file, because files with the
-    /// same text share their imports.
+    /// namespace of a use.
     fn rust_kept<'a>(
         &'a self,
         f: &'a File,
         imports: &[&'a Import],
         name: &'a str,
         expand: &mut Expansion<'a, '_>,
-        supply: impl FnOnce() -> Option<(&'a File, Export<'a>)>,
-    ) -> Option<(&'a File, Export<'a>)> {
-        let Some(kept) = expand.kept() else {
-            return supply();
+        supply: impl FnOnce(&mut Modules<'a>) -> Option<Supplied<'a>>,
+    ) -> Option<Supplied<'a>> {
+        let mut own = Kept::default();
+        let RustExports { modules, exports } = match expand.kept() {
+            Some(kept) => &mut kept.rust_exports,
+            None => &mut own.rust_exports,
         };
-        let imports = imports.iter().map(|&i| std::ptr::from_ref(i).addr());
-        let (found, unread) = kept
-            .rust_exports
-            .entry((&f.path, imports.collect(), name))
-            .or_insert_with(|| unread::noting(supply));
+        let imports = imports.iter().map(|&i| address(i)).collect();
+        let (found, unread) = exports
+            .entry((address(f), imports, name))
+            .or_insert_with(|| unread::noting(|| supply(modules)));
         self.note(*unread);
         found.clone()
     }
 
-    /// `from` holds the file where the lookup started and the module that
-    /// re-exports from this one. An item has to be visible to both: a child's
-    /// private `use` is not part of what its parent's glob supplies.
+    /// `by` is the module that re-exports from this one, or the file where the
+    /// lookup started. An item has to be visible to both: a child's private
+    /// `use` is not part of what its parent's glob supplies.
     fn rust_supply<'a>(
         &'a self,
-        (m, other): (&'a File, bool),
+        module: Module<'a>,
         name: &str,
-        from: [&File; 2],
+        by: &File,
         hops: u8,
-        visits: &mut u16,
+        walk: &mut Walk<'a, '_>,
     ) -> Export<'a> {
+        let m = module.file;
         let s = &m.symbols;
-        if hops == 0 || *visits == 0 {
+        if hops == 0 || walk.visits == 0 {
             return Export::UNKNOWN;
         }
-        *visits -= 1;
-        let reach = match other {
+        walk.visits -= 1;
+        let reach = match module.other {
             true => Reach::Public,
-            false => Self::rust_reach(from[0], m).max(Self::rust_reach(from[1], m)),
+            false => Self::rust_reach(walk.from, m).max(Self::rust_reach(by, m)),
         };
         let top = |j: &&Import| j.reach >= reach && !j.local && Self::rust_outside(m, j.byte);
         let mut own = Export {
@@ -327,7 +385,7 @@ impl Index {
             }
         }
         // A `#[macro_export]` macro is an item of its crate's root.
-        if crate_root(self, directory(&m.path)).0 == directory(&m.path) {
+        if module.root {
             let package = self.rust_package(&m.path);
             own.hits.extend((self.candidates(m, name)).filter(|(o, d)| {
                 d.kind == Kind::Macro && d.exported && self.rust_package(&o.path) == package
@@ -346,9 +404,7 @@ impl Index {
                     absent: 0,
                     open: 0,
                 },
-                _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |(t, o)| {
-                    self.rust_supply((t, other || o), &j.name, [from[0], m], hops - 1, visits)
-                }),
+                _ => self.rust_step(module, j, &j.name, hops, walk),
             };
             own.absent &= found.absent;
             own.open |= found.open;
@@ -363,12 +419,24 @@ impl Index {
         }
         own.open |= s.rust_open & ALL | if s.uncertain_bindings { ALL } else { 0 };
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
-        let globs = globs.map(|j| {
-            (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |(t, o)| {
-                self.rust_supply((t, other || o), name, [from[0], m], hops - 1, visits)
-            })
-        });
+        let globs = globs.map(|j| self.rust_step(module, j, name, hops, walk));
         own.globs(globs.collect::<Vec<_>>())
+    }
+
+    /// What the import `j` of a module supplies for `name`, one step further.
+    fn rust_step<'a>(
+        &'a self,
+        module: Module<'a>,
+        j: &'a Import,
+        name: &str,
+        hops: u8,
+        walk: &mut Walk<'a, '_>,
+    ) -> Export<'a> {
+        let Some(t) = self.rust_target(module.file, j, walk.modules) else {
+            return Export::UNKNOWN;
+        };
+        let other = module.other || t.other;
+        self.rust_supply(Module { other, ..t }, name, module.file, hops - 1, walk)
     }
 
     /// What the globs of `f` supply for `name` at `n`, or None where a glob
@@ -386,11 +454,11 @@ impl Index {
         if !globs.iter().all(|j| Self::rust_outside(f, j.byte)) {
             return None;
         }
-        let supply = || {
-            let mut visits = VISITS;
+        let supply = |modules: &mut Modules<'a>| {
+            let walk = &mut Walk::new(f, modules);
             let globs = globs.iter().map(|j| {
-                (self.rust_module(f, &j.module)).map_or(Export::UNKNOWN, |t| {
-                    self.rust_supply(t, name, [f, f], HOPS, &mut visits)
+                (self.rust_target(f, j, walk.modules)).map_or(Export::UNKNOWN, |t| {
+                    self.rust_supply(t, name, f, HOPS, walk)
                 })
             });
             let none = Export {
