@@ -229,8 +229,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   from dependencies. The result says what was missing and how to retry. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - [Java](#java-projects) needs a JDK, 17 or newer, and the project's Maven or Gradle.
-- If the checkout or an input differs at the end, the build discards the result and asks you
-  to build again. An edit to an ignored source that is undone during indexing can still leave
+- If the checkout or an input differs at the end, the build discards the result, names a file
+  that differs and asks you to build again. A file the indexer reached through a link to a
+  directory is checked where it really is, and the parser answers for it. A project that reads
+  sources through a link out of the repository gets no index, because nothing can show whether
+  those stayed the same. An edit to an ignored source that is undone during indexing can still leave
   a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
   later, the reader falls back to the parser.
 - Cargo can create `Cargo.lock` and leave build files in its target directory (usually
@@ -508,7 +511,7 @@ Gradle caches and settings as that build would.
 - `JAVA_HOME` is used, then the JDK of `java` on `PATH`. If neither is 17 or newer and starts,
   another JDK in a usual location is used, 21 first. `rvw index list` shows the choice in
   `settings`.
-- Maven runs `test-compile`. A module that needs another one's packaged file, such as a shaded
+- Maven runs `test-compile` without the Enforcer, Checkstyle, Spotless and RAT checks. A module that needs another one's packaged file, such as a shaded
   jar, finds it only after `mvn install`.
 - Generated sources are compiled and then skipped, since the saved tree does not hold them. Names
   they declare have no definition to open.
