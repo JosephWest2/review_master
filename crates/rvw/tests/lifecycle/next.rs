@@ -199,6 +199,20 @@ fn the_reason_is_kept_apart_from_the_text_it_comes_with() {
             ["why", "summary", "notes_why", "notes"].map(|field| saved[field].as_str().unwrap()),
             ["Late receipts", "Saved", "Still late", code]
         );
+
+        // Each reason is corrected by its own name, and the reply shows both.
+        for (change, reasons) in [
+            (json!({"notes_why":"Slow"}), ["Late receipts", "Slow"]),
+            (json!({"why":"No receipts"}), ["No receipts", "Slow"]),
+        ] {
+            let mut amend = change;
+            amend["review_id"] = id.clone();
+            amend["revision"] = json!(2);
+            let reply = agent.call("amend_review", amend);
+            assert_eq!([&reply["why"], &reply["notes_why"]], reasons);
+            let saved = agent.call("get_review", json!({"review_id":id}))["revision"].take();
+            assert_eq!([&saved["why"], &saved["notes_why"]], reasons);
+        }
     }
 }
 
@@ -221,4 +235,58 @@ fn a_command_ends_with_the_call_that_waits() {
     }
     let informed = ["submit", "--head", "HEAD", "--mode", "non_blocking"];
     assert_eq!(run(&informed).1, "");
+}
+
+#[test]
+fn the_first_revision_has_no_reason_of_its_own() {
+    let h = Home::repo();
+    let receipt = h.rvw(&["submit", "--head", "HEAD", "--why", "Lost receipts"]);
+    let id = receipt["review_id"].as_str().unwrap();
+    let error = h.refused(&["amend", id, "--revision", "1", "--notes-why", "Slow"]);
+    assert_eq!(error["code"], "invalid");
+    assert!(error["message"].as_str().unwrap().contains("as why"));
+}
+
+/// A script that retries on failure would otherwise save a second review.
+#[test]
+fn a_lost_reply_does_not_make_a_saved_change_a_failure() {
+    let h = Home::repo();
+    let closed = || std::io::pipe().unwrap().1;
+    let submit = ["submit", "--head", "HEAD", "--mode", "blocking"];
+    let out = h.agent().args(submit).stderr(closed()).output().unwrap();
+    let id = parse(&success(out))["review_id"].clone();
+    let out = h.agent().args(submit).stdout(closed()).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("reply could not be written"), "{said}");
+    assert_eq!(h.rvw(&["list"])["reviews"].as_array().unwrap().len(), 2);
+
+    // Nothing was done here but to read, or to refuse.
+    for args in [&["status", id.as_str().unwrap()][..], &["status", "rv_99"]] {
+        let mut command = h.agent();
+        let status = command
+            .args(args)
+            .stdout(closed())
+            .stderr(closed())
+            .status();
+        assert_eq!(status.unwrap().code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn flags_over_the_request_limit_are_refused_as_a_file_is() {
+    let h = Home::repo();
+    // JSON writes each of these characters as six.
+    let text = "\u{1}".repeat(125_000);
+    let out = h
+        .agent()
+        .args(["submit", "--head", "HEAD", "--title", &text])
+        .args(["--summary", &text, "--agent", &text])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "rvw: Input exceeds 2 MiB\n"
+    );
 }

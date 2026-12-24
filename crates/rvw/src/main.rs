@@ -1,3 +1,21 @@
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
+// println! and eprintln! panic when a stream cannot be written, such as on a
+// full disk. By then the command may have saved something, and its exit status
+// has to say so, or a script that retries does it twice.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+macro_rules! note {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod client;
 mod control;
 mod daemon;
@@ -12,9 +30,24 @@ use rvw_server::operations::{Action, OPERATIONS, Operation, RequestJson};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     process::ExitCode,
 };
+
+/// The most a call can send. The daemon refuses more.
+const INPUT_LIMIT: usize = 2 << 20;
+
+/// Prints a command's result. Losing it fails a command that only reads. A
+/// change was still made, so it succeeds and standard error says what was lost.
+fn reply(text: impl std::fmt::Display, changed: bool) -> Result<()> {
+    match writeln!(io::stdout(), "{text}") {
+        Err(error) if changed => {
+            note!("rvw: The command succeeded, but its reply could not be written: {error}");
+            Ok(())
+        }
+        written => written.context("Cannot write the reply"),
+    }
+}
 
 // Keep agent credentials out of the detached daemon.
 fn daemon_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
@@ -307,8 +340,8 @@ fn read(path: &str) -> Result<Vec<u8>> {
     } else {
         Box::new(fs::File::open(path)?)
     };
-    reader.take((2 << 20) + 1).read_to_end(&mut data)?;
-    ensure!(data.len() <= 2 << 20, "Input exceeds 2 MiB");
+    reader.take(INPUT_LIMIT as u64 + 1).read_to_end(&mut data)?;
+    ensure!(data.len() <= INPUT_LIMIT, "Input exceeds 2 MiB");
     Ok(data)
 }
 
@@ -432,8 +465,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     let (key, raw) = pair.split_once('=').context("Expected key=value")?;
                     let value = if raw == "-" {
                         let mut text = String::new();
-                        io::stdin().take((2 << 20) + 1).read_to_string(&mut text)?;
-                        ensure!(text.len() <= 2 << 20, "Input exceeds 2 MiB");
+                        io::stdin()
+                            .take(INPUT_LIMIT as u64 + 1)
+                            .read_to_string(&mut text)?;
+                        ensure!(text.len() <= INPUT_LIMIT, "Input exceeds 2 MiB");
                         json!(text.trim_end_matches(['\r', '\n']))
                     } else {
                         serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
@@ -575,11 +610,11 @@ async fn run() -> Result<ExitCode> {
         // can fail or wait for the browser to close.
         let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
         match &page {
-            Ok(Some(path)) => println!(
+            Ok(Some(path)) => say!(
                 "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
                 path.display()
             ),
-            Ok(None) => println!("Opened in the Review Master window."),
+            Ok(None) => say!("Opened in the Review Master window."),
             Err(_) => {}
         }
         for entry in value["navigation"].as_array().into_iter().flatten() {
@@ -598,7 +633,7 @@ async fn run() -> Result<ExitCode> {
                 None | Some(".") => String::new(),
                 Some(project) => format!(" in {project}"),
             };
-            println!(
+            say!(
                 "{language} navigation{place}: {}",
                 entry["guidance"]
                     .as_str()
@@ -606,28 +641,28 @@ async fn run() -> Result<ExitCode> {
                     .unwrap_or("Precise index attached.")
             );
             if let Some(tree) = entry["tree"].as_str() {
-                println!("Tree {tree}");
+                say!("Tree {tree}");
             }
             if let Some(settings) = entry["settings"].as_object() {
-                println!("Built with {}", json!(settings));
+                say!("Built with {}", json!(settings));
             }
             if entry["guidance"].is_string()
                 && let Some(reason) = reason
             {
-                println!("{reason}");
+                say!("{reason}");
             }
             if let Some(missing) = entry["missing"].as_str() {
-                println!(
+                say!(
                     "Missing {missing}. {}",
                     entry["supply"].as_str().unwrap_or_default()
                 );
             }
             for warning in entry["warnings"].as_array().into_iter().flatten() {
-                println!("{}", one_line(warning.as_str().unwrap_or_default()));
+                say!("{}", one_line(warning.as_str().unwrap_or_default()));
             }
         }
         if let Some(text) = value["standing_instructions"].as_str() {
-            println!("\n{text}");
+            say!("\n{text}");
         }
         if let Some(path) = page? {
             install::browse(&path)?;
@@ -653,10 +688,8 @@ async fn run() -> Result<ExitCode> {
                 "sessions".into()
             };
             daemon::ensure_running().await?;
-            println!(
-                "{}",
-                control::endpoint(&data::directory()?, &command).await?
-            );
+            let text = control::endpoint(&data::directory()?, &command).await?;
+            reply(text, command.starts_with("revoke"))?;
         }
         Some(("stop", _)) => daemon::stop().await?,
         Some(("serve", m)) => daemon::serve(m.get_flag("detached")).await?,
@@ -677,7 +710,7 @@ async fn run() -> Result<ExitCode> {
                 }
             }
             daemon::ensure_running().await?;
-            println!("{}", json!(data::directory()?));
+            reply(json!(data::directory()?), false)?;
         }
         Some(("open", m)) => {
             let review = m
@@ -709,7 +742,7 @@ async fn run() -> Result<ExitCode> {
             };
             let op = OPERATIONS.iter().find(|o| o.command == name).unwrap();
             if m.get_flag("schema") {
-                println!("{}", data::settings().tool(op));
+                reply(data::settings().tool(op), false)?;
                 return Ok(ExitCode::SUCCESS);
             }
             let args = arguments(op, m)?;
@@ -718,15 +751,16 @@ async fn run() -> Result<ExitCode> {
             } else {
                 client::call(op, args, session.as_deref(), client::Interface::Cli).await?
             };
-            println!("{value}");
-            if value.get("error").is_some() {
+            let failed = value.get("error").is_some();
+            reply(&value, op.changes() && !failed)?;
+            if failed {
                 return Ok(ExitCode::from(2));
             }
             // Agents overlook it inside the JSON, and read the end.
             if matches!(op.action, Action::Submit | Action::Amend | Action::Revise)
                 && let Some(next) = value["next"].as_str()
             {
-                eprintln!("{next}");
+                note!("{next}");
             }
             if value["allowed"] == false {
                 return Ok(ExitCode::FAILURE);
@@ -741,7 +775,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("rvw: {error:#}");
+            note!("rvw: {error:#}");
             ExitCode::from(2)
         }
     }
