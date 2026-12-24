@@ -168,7 +168,8 @@ pub(crate) fn change(
             });
             let project = inputs.map_or(".", |i| i.built.project.as_str());
             let place = (Path::new(scope), project);
-            let stats = import::compile(input, place, reader, snapshot, conn, limits)?;
+            let built = inputs.is_some();
+            let stats = import::compile(input, place, built, reader, snapshot, conn, limits)?;
             let language = inputs
                 .map(|i| i.built.language.as_str())
                 .or(language)
@@ -250,7 +251,8 @@ pub(crate) struct Database {
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
     /// The path, whether it changed, whether it was too large to index and
-    /// whether it is left to the parser because of its configuration.
+    /// whether it is left to the parser because of its configuration or
+    /// because no name in it has an answer here.
     paths: Vec<(String, bool, bool, bool)>,
     /// It does not say which configurations it used, and that matters here.
     outdated: bool,
@@ -426,7 +428,8 @@ impl Database {
                     other.is_some_and(|b| b.files().get(&name) != snapshot.files().get(&name));
                 // Older attachments have no skipped column.
                 let skipped = row.get("skipped").unwrap_or(false);
-                Ok((name, changed, skipped, false))
+                let parser = row.get("parser").unwrap_or(false);
+                Ok((name, changed, skipped, parser))
             })
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -553,7 +556,7 @@ impl ReaderState {
         let mut sites = Vec::new();
         let mut symbols = HashMap::new();
         let mut query = conn.prepare_cached(
-            "SELECT line,col,last,sym,note FROM sites
+            "SELECT line,col,last,sym,note,word='' FROM sites
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
@@ -586,6 +589,11 @@ impl ReaderState {
                 continue;
             }
             overlap = (line, end);
+            // A definition on the name of the macro that produces it is only a
+            // target for other names.
+            if row.get::<_, Option<bool>>(5)? == Some(true) {
+                continue;
+            }
             // Leave the entire occurrence to the parser, including hover and uses.
             if self.ambiguous.contains(&site.sym) {
                 continue;
