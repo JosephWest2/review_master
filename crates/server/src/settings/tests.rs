@@ -350,6 +350,12 @@ fn diff_colors_and_strengths() {
                 "coral",
                 "rgb(10 80 90)",
                 "hsl(120 50% 50%)",
+                "hwb(120 20% 30%)",
+                "lab(50% 20 30)",
+                "lch(50% 30 120)",
+                "oklab(50% 0.1 0.1)",
+                "oklch(50% 0.1 120 / 50%)",
+                "color(display-p3 0.2 0.4 0.6)",
             ] {
                 d.check(&json!(valid)).unwrap();
             }
@@ -362,6 +368,8 @@ fn diff_colors_and_strengths() {
                 "#GGG",
                 "rgb(12)",
                 "var(--blue)",
+                "color-mix(in srgb, red, blue)",
+                "rgb(from red r g b)",
             ] {
                 assert!(d.check(&json!(invalid)).is_err());
             }

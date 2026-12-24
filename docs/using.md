@@ -355,7 +355,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
   scales both. In a code font whose letters differ in width, a file with long lines can scroll
   past their end.
-- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Your
+- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Its values
+  are literal, so `color-mix()`, `var()` and colours made `from` another are refused. Your
   colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
   start from another: search matches from *Warning*, added lines from *Success*, the current
   line from *Accent*. Changing the first changes both until the second has its own.
