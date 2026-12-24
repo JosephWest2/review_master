@@ -7,8 +7,7 @@ use crate::{
     Limit,
     tree_sitter::{Node, Tree},
 };
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Only the parameters of the definition itself extend into its body.
 // In `int run(int (*f)(int n))`, f belongs to run, but n belongs to
