@@ -295,7 +295,13 @@ async fn cancel_timeout_and_memory_each_end_the_whole_process_group() {
             Some(Duration::from_millis(500)),
             "cancelled",
         ),
-        (wait, GIB, Duration::from_secs(1), None, "ran longer than"),
+        (
+            wait,
+            GIB,
+            Duration::from_secs(1),
+            None,
+            "ran longer than index.timeout_minutes allows",
+        ),
         (grow, 32 << 20, MINUTE, None, "used more than 32 MB"),
     ] {
         let run = Run::new(script, &[]);
