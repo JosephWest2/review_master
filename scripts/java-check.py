@@ -14,7 +14,7 @@ for name in ("open", "xdg-open"):
     (fake / name).write_text(f"#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{opened}'\n")
     (fake / name).chmod(0o755)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "RVW_"))}
-env.update(HOME=str(home), RVW_PORT="0", PATH=f"{fake}:/bin:{os.environ['PATH']}")
+env.update(HOME=str(home), RVW_PORT="0", PATH=f"{fake}:{'/bin:' if mac else ''}{os.environ['PATH']}")
 if not mac:
     env["XDG_DATA_HOME"] = str(home / "Application Support")
     env["XDG_RUNTIME_DIR"] = str(home)

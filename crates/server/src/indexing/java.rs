@@ -306,6 +306,9 @@ pub(super) fn copy(
     })
 }
 
+/// Beside the script that scip-java writes as the compiler.
+const COMPILER: &str = "tmp/bin/compiler";
+
 /// The build tool for a project and the directory to put first on PATH.
 pub(super) struct Tool {
     pub name: &'static str,
@@ -347,6 +350,18 @@ pub(super) fn tool(
             "Name the directory that holds pom.xml, settings.gradle or build.gradle.",
         )));
     };
+    let work = repo.parent().unwrap();
+    let executable = |file: &Path, text: String| -> std::io::Result<()> {
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, text)?;
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755))
+    };
+    if maven {
+        // scip-java's compiler script fails in Bash 3.2, which macOS has,
+        // when it is given no option for the JVM.
+        let text = "#!/bin/sh\nexec \"${0%/*}/javac\" \"$@\" -J-Drvw=1\n";
+        executable(&work.join(COMPILER), text.into())?;
+    }
     let Some(script) = wrapper(script) else {
         return Ok(build::find(program, &homes, path)
             .map(|directory| Tool {
@@ -358,15 +373,10 @@ pub(super) fn tool(
     };
     // scip-java runs a wrapper only if it is executable and in the project's
     // own directory. Name the one that applies as the installed tool.
-    let bin = repo.parent().unwrap().join("bin");
-    fs::create_dir_all(&bin)?;
+    let bin = work.join("bin");
     let quoted = script.display().to_string().replace('\'', r"'\''");
-    let shim = bin.join(program);
-    fs::write(
-        &shim,
-        format!("#!/bin/sh\nexec /bin/sh '{quoted}' \"$@\"\n"),
-    )?;
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755))?;
+    let text = format!("#!/bin/sh\nexec /bin/sh '{quoted}' \"$@\"\n");
+    executable(&bin.join(program), text)?;
     Ok(Ok(Tool {
         name,
         command: script.display().to_string(),
@@ -393,9 +403,6 @@ pub(super) fn arguments(tool: &Tool, work: &Path) -> Vec<OsString> {
             // through this property. Empty restores the one scip-java sets.
             "-Dcommons.compiler.fork=true",
             "-Dcommons.compiler.javac=",
-            // scip-java's compiler script fails in Bash 3.2, which macOS
-            // has, unless the build passes the compiler a JVM option.
-            "-Dmaven.compiler.meminitial=64m",
         ]
     } else {
         &[
@@ -407,6 +414,11 @@ pub(super) fn arguments(tool: &Tool, work: &Path) -> Vec<OsString> {
         ]
     };
     args.extend(build.iter().map(Into::into));
+    if tool.name == "maven" {
+        let mut compiler = OsString::from("-Dmaven.compiler.executable=");
+        compiler.push(work.join(COMPILER));
+        args.push(compiler);
+    }
     args
 }
 

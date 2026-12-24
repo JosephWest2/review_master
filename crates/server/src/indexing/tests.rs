@@ -2299,6 +2299,12 @@ async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<(
         test -f chain/app/A.java
         cd - > /dev/null
         mvn
+        # Bash 3.2 needs a JVM option there, even to print the version.
+        for last; do :; done
+        compiler=${{last#*executable=}}
+        printf '#!/bin/sh\\ntest \"$1\" = -version && test \"${{2#-J}}\" != \"$2\"\\n' > \"${{compiler%/*}}/javac\"
+        chmod +x \"${{compiler%/*}}/javac\"
+        \"$compiler\" -version
         echo \"$PWD/A.java\"
         test ! -f \"$copy/docs/fail\"
         cp '{}/we are/app/index' \"$3\"
