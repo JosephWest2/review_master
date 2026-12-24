@@ -965,9 +965,119 @@ async function schemeColors(page, config) {
     colors.filter(({ rgb }) => !shown.includes(rgb)).map(({ name }) => name),
     ["scrim"],
   );
+  // A small window shows all of it too.
+  await page.setViewportSize({ width: 360, height: 780 });
+  assert.deepEqual(
+    await preview
+      .locator("pre")
+      .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]),
+    [0, 0],
+  );
+  // It never covers the control that the keyboard is on, nor one typed in,
+  // even where a larger interface leaves less room than it takes.
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const query = settings.getByRole("searchbox");
+  const covered = () =>
+    page.evaluate(() => {
+      const control = document.activeElement;
+      if (!control.closest(".setting")) return;
+      const { top, bottom } = control.getBoundingClientRect();
+      const list = control.closest(".settings").getBoundingClientRect();
+      const sample = control
+        .closest("section")
+        .querySelector(".appearancePreview")
+        .getBoundingClientRect();
+      const visible = top >= Math.max(list.top, sample.bottom) - 1 && bottom <= list.bottom + 1;
+      return visible ? "" : control.closest(".setting").textContent;
+    });
+  for (const [scale, width, height] of [
+    [150, 720, 800],
+    [125, 360, 780],
+  ]) {
+    await page.setViewportSize({ width, height });
+    config("set", `viewer.interface_scale=${scale}`);
+    await page.waitForFunction(
+      (scale) =>
+        getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") === scale,
+      String(scale / 100),
+    );
+    await query.fill("appearance");
+    let visits = 0;
+    for (const key of ["Tab", "Shift+Tab"]) {
+      for (let i = 0; i < 40; i++) {
+        await page.keyboard.press(key);
+        const setting = await covered();
+        if (setting !== undefined) visits++;
+        assert.ok(!setting, `${key} at ${scale}%, ${width} px: ${setting}`);
+      }
+    }
+    assert.ok(visits > 50);
+    const size = settings.getByLabel("Code size", { exact: true });
+    await size.click();
+    await size.press("End");
+    await size.press("0");
+    assert.equal(await covered(), "", `Typing at ${scale}%, ${width} px`);
+    await size.press("Backspace");
+  }
+  config("unset", "viewer.interface_scale");
+  await query.fill("");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.keyboard.press("Escape");
+  // The outline of what the keyboard is on has a colour of its own.
+  const ring = colors.find(({ name }) => name === "focus").rgb;
+  const outlined = (selector) =>
+    page.waitForFunction(
+      ([selector, ring]) => {
+        // A list draws its rows again a moment after the window's size changes.
+        const el = document.querySelector(selector);
+        return el && getComputedStyle(el).outlineColor === ring;
+      },
+      [selector, ring],
+    );
+  await page.locator(".tree").focus();
+  await outlined(".tree .cursor");
+  await page.locator(".code").focus();
+  await page.keyboard.press("c");
+  await page.locator(".blurb textarea:focus").waitFor();
+  await outlined(".blurb textarea");
   await page.keyboard.press("Escape");
   config("set", "viewer.color_scheme=Nord");
   await settled("Nord", true);
+  const comparison = {
+    "viewer.added_line_tint": "Off",
+    "viewer.added_highlight": "Faint",
+    "viewer.added_keep_syntax": true,
+    "viewer.deleted_line_tint": "Faint",
+    "viewer.deleted_highlight": "Off",
+    "viewer.show.added_sign": false,
+  };
+  // The word, its line and its sign, on each side.
+  const changedLines = async () => {
+    for (const side of ["head", "base"])
+      await page.locator(`.code .${side} .word`).first().waitFor();
+    return page.evaluate(() =>
+      ["head", "base"].flatMap((side) => {
+        const word = document.querySelector(`.code .${side} .word`);
+        const cell = word.closest(".cell");
+        return [word, cell, cell.querySelector(".sign")].map((el) => {
+          const { color, backgroundColor } = getComputedStyle(el);
+          return `${color} on ${backgroundColor}`;
+        });
+      }),
+    );
+  };
+  const plain = await changedLines();
+  config(
+    "set",
+    "--changes",
+    JSON.stringify(Object.entries(comparison).map(([key, value]) => ({ key, value }))),
+  );
+  await page.waitForFunction(() => document.documentElement.dataset.hide === "added_sign");
+  const painted = await changedLines();
+  assert.deepEqual(
+    painted.map((style, i) => style !== plain[i]),
+    [true, true, true, true, true, false],
+  );
   // A window starts in its last colours, before any setting has arrived. What
   // the page cannot have stored is dropped: another property, or no colour.
   const inline = () =>
@@ -983,7 +1093,7 @@ async function schemeColors(page, config) {
   });
   const release = Promise.withResolvers();
   await page.route("**/owner/find_settings", async (route) => {
-    await release.promise;
+    if (route.request().postDataJSON().query === "appearance") await release.promise;
     await route.continue();
   });
   try {
@@ -995,17 +1105,49 @@ async function schemeColors(page, config) {
       colors.filter(({ name }) => name !== "paper"),
     );
     assert.deepEqual(await inline(), ["", ""]);
+    assert.deepEqual(await changedLines(), painted);
   } finally {
     release.resolve();
     await page.unrouteAll({ behavior: "wait" });
   }
   await settled("Nord", true);
   // A change without a value puts the default back.
-  const keys = ["viewer.color_scheme", ...colors.map(({ key }) => key)];
+  const keys = ["viewer.color_scheme", ...Object.keys(comparison), ...colors.map((c) => c.key)];
   config("set", "--changes", JSON.stringify(keys.map((key) => ({ key }))));
   await settled("One Dark", false);
   assert.equal(await background(), original);
   assert.equal(await drawn(), "dark");
+  // On a see-through page, equal colours have equal pickers, whichever was
+  // painted before them.
+  config(
+    "set",
+    "viewer.colors.background=rgb(30 40 50 / 50%)",
+    "viewer.colors.success=#f0f8",
+    "viewer.colors.accent=red",
+  );
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--green") === "#ff00ff88",
+  );
+  await page.locator(".top .settingsButton").click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox");
+  const pickers = () =>
+    Promise.all(
+      ["Added lines", "Added word highlight color", "Added underline"].map((name) =>
+        dialog.getByLabel(`Pick ${name}`, { exact: true }).inputValue(),
+      ),
+    );
+  await search.fill("comparisons");
+  const [first, ...others] = await pickers();
+  assert.deepEqual(others, [first, first]);
+  await search.fill("viewer.colors.current_line");
+  await search.fill("comparisons");
+  assert.deepEqual(await pickers(), [first, first, first]);
+  await dialog.getByRole("button", { name: "Reset colors", exact: true }).click();
+  await settled("One Dark", false);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
 }
 
 async function appearance(page, dialog) {
@@ -2809,13 +2951,17 @@ export async function filesPanel(page, repo, agent) {
   const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
   const short = "QueueDeliveryNotice.java";
   mkdirSync(join(repo, folder), { recursive: true });
-  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {}\n");
+  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {\n}\n");
+  const two = [
+    [1, 1],
+    [2, 2],
+  ];
   const review = agent("submit", {
     repo,
     head: "WORKTREE",
     title: "Message delivery",
     mode: "non_blocking",
-    items: [long, short].map((name) => ({ path: `${folder}/${name}` })),
+    items: [long, short].map((name) => ({ path: `${folder}/${name}`, lines: two })),
   });
   await page.goto(review.items[0].url);
   const tree = page.locator(".tree");
@@ -2827,6 +2973,17 @@ export async function filesPanel(page, repo, agent) {
   await tree.press("ArrowRight");
   await tree.locator(".current").waitFor();
   assert.equal(await tree.locator(".current").getAttribute("aria-level"), "3");
+  // A long name leaves the count and its button in view, and on top.
+  const fold = page.locator(".items .fold").first();
+  assert.ok(
+    await fold.evaluate((el) => {
+      const list = el.closest(".items");
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      const end = list.getBoundingClientRect().left + list.clientWidth;
+      const over = document.elementFromPoint(left + 2, (top + bottom) / 2);
+      return list.scrollWidth > list.clientWidth && right <= end + 1 && over === el;
+    }),
+  );
   for (const panel of [tree, page.locator(".items")]) {
     const tip = async (name) => {
       const label = panel.getByText(name, { exact: true });
@@ -2856,6 +3013,17 @@ export async function filesPanel(page, repo, agent) {
       el.style.maxWidth = "150px";
     });
     await check(true);
+    // The name would fit here, but the count of its ranges covers the end.
+    if (panel !== tree) {
+      const { width } = await label.boundingBox();
+      await panel.evaluate(
+        (el, right) => {
+          el.style.maxWidth = `${right}px`;
+        },
+        left + width + 5,
+      );
+      await check(true);
+    }
     await panel.evaluate((el) => {
       el.style.maxWidth = "";
     });

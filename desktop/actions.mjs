@@ -2004,11 +2004,52 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
 
+  // Before any move the key ticks the first range, and pressing it again changes nothing.
+  await page.locator(".code:focus .source").first().waitFor();
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "1").click();
+  await count(page, "0/3");
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
   await at(page, "Range 2 of 3");
-  await page.locator(".items .rangeRow.current").getByText("100–101").waitFor();
+  const marked = (name) =>
+    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
+  await marked("100–101");
   await count(page, "0/3");
+  // Without the comparison the reader is still at that range, and the key ticks it.
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 2");
+  await marked("100–101");
+  await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "100–101").click();
+  await count(page, "0/3");
+  await page.locator(".code").focus();
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 3");
+  // A base range is not there meanwhile, so the key has nothing to tick.
+  await row(page, "700").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  await page.locator("footer").getByText("base line 700").waitFor();
+  await page.keyboard.press("d");
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3");
+  await marked("700");
+  // It is second in a snapshot whose file is too short for the range before it.
+  const file = join(repo, path);
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.split("\n").slice(0, 50).join("\n"));
+  await page.locator('.selector[aria-label="At"]').click();
+  await page.locator(".picker button").filter({ hasText: "Working tree" }).click();
+  await at(page, "Range 2 of 2 · base line 700");
+  writeFileSync(file, text);
+  await page.goto(url);
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
   // Tab reaches the box, Space ticks it and the focus stays there.
   await whole(page).focus();
   for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
@@ -2031,8 +2072,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
     await at(second, "Range 2 of 3");
     await count(second, "1/3");
-    await box(page, "100–101").click();
+    await second.keyboard.press("Shift+X");
     await count(second, "2/3");
+    await count(page, "2/3");
     // The page still shows the old list when it sends this tick.
     await page.route(
       "**/owner/check_range",
@@ -2060,17 +2102,68 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     }
     await whole(second).click();
     await count(page, "0/3");
+    // A press does nothing once another range has taken the row under it.
+    const amend = (first) => {
+      const lines = [first, item.lines[1]];
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    };
+    await box(page, "1").hover();
+    await page.mouse.down();
+    amend([9, 9]);
+    await row(page, "9").waitFor();
+    await page.mouse.up();
+    assert.equal(await box(page, "9").isChecked(), false);
+    await box(page, "9").focus();
+    await page.keyboard.down("Space");
+    amend([1, 1]);
+    await row(page, "1").waitFor();
+    await page.keyboard.down("Space");
+    await page.keyboard.up("Space");
+    assert.equal(await box(page, "1").isChecked(), false);
+    await count(page, "0/3");
+    // The list read after a check can arrive once a later tick is already saved.
+    const late = Promise.withResolvers();
+    let holding = true;
+    await page.route("**/owner/get_review", async (route) => {
+      const wait = holding;
+      const response = await route.fetch();
+      if (wait) await late.promise;
+      await route.fulfill({ response });
+    });
+    await page.route("**/owner/check_range", (route) => {
+      holding = false;
+      return route.continue();
+    });
+    const check = page.waitForResponse("**/owner/check_item");
+    await whole(page).click();
+    await check;
+    const tick = page.waitForResponse("**/owner/check_range");
+    await box(page, "1").click();
+    await tick;
+    // The title comes with a list read after that tick.
+    agent("amend", { review_id, revision: 1, title: "Later" });
+    await page.locator(".toolbar h1").filter({ hasText: "Later" }).waitFor();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    assert.equal(await page.locator(".items .fold").textContent(), "2/3");
+    late.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await whole(page).click();
+    await whole(page).click();
+    for (const tab of [page, second]) await count(tab, "0/3");
     // Quick clicks act on what the list shows and are saved in their order.
     for (const [slow, boxes, left] of [
       ["check_item", [whole(page), box(page, "1")], "2/3"],
       ["check_range", [box(page, "1"), whole(page)], "0/3"],
     ]) {
-      const delay = async (route) => {
-        await new Promise((done) => setTimeout(done, 800));
+      const sent = Promise.withResolvers();
+      const wait = async (route) => {
+        await sent.promise;
         await route.continue();
       };
-      await page.route(`**/owner/${slow}`, delay, { times: 1 });
+      await page.route(`**/owner/${slow}`, wait, { times: 1 });
       for (const click of boxes) await click.click();
+      await count(page, left);
+      sent.resolve();
       for (const tab of [page, second]) await count(tab, left);
     }
   } finally {
@@ -2137,5 +2230,29 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await open();
   await at(page, "Range 2 of 3");
   await page.locator('[data-item="__proto__"].current').waitFor();
+  // A file saved on disk reloads the view. The reader stays at the range.
+  await row(page, "300").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  const before = page.url();
+  writeFileSync(join(repo, "saved.txt"), "Saved");
+  await page.waitForURL((next) => next.href !== before);
+  await at(page, "Range 3 of 3");
+  await marked("300");
+  await page.keyboard.press("Shift+X");
+  await count(page, "2/3");
+  assert.equal(await box(page, "300").isChecked(), true);
+  // Once the file is too short for it, the key ticks no other range.
+  for (const name of ["1", "300"]) await box(page, name).click();
+  await count(page, "0/3");
+  writeFileSync(file, text.split("\n").slice(0, 200).join("\n"));
+  const short = page.url();
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await page.waitForURL((next) => next.href !== short);
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.locator(".banner").filter({ hasText: "Range" }).waitFor({ state: "detached" });
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  writeFileSync(file, text);
+  unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
 }

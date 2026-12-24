@@ -1391,7 +1391,7 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     ))
 }
 
-const COLOR: &str = "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)";
+const COLOR: &str = "CSS color by name, hex, rgb(), hsl(), hwb(), lab(), lch(), oklab(), oklch() or color(), with literal values only";
 
 // The palette names are scheme colours themselves, so offering them here
 // would let two settings follow each other.

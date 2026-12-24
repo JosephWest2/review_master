@@ -156,7 +156,7 @@
   font-size: 1.04rem;
 }
 .blurb textarea:focus {
-  outline: 1px solid var(--blue);
+  outline: 1px solid var(--focus);
 }
 .threadState {
   flex-wrap: wrap;

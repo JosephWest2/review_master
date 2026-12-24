@@ -33,6 +33,7 @@
     "previous_item": ["Previous item", "code", ["k"], "up"],
     "next_range": ["Next range", "code", ["Shift-j"], "lines"],
     "previous_range": ["Previous range", "code", ["Shift-k"], "lines"],
+    "tick_range": ["Tick range", "code", ["Shift-x"], "read done mark lines"],
     "current_item": ["Return to current item", "code", ["b"], "back"],
     "check_off": ["Check off", "code", ["x"], "read done mark next"],
     "add_item": ["Add item", "code", [], "new"]

@@ -244,9 +244,9 @@ export function Code(props: {
         )
         .map((range, index) => ({ ...range, index }));
       const current = ranges.find(
-        ({ index, side, first, last }) =>
-          index === place.range?.index &&
-          side === place.range.side &&
+        // Its index changes when a range before it is not in this snapshot.
+        ({ side, first, last }) =>
+          side === place.range?.side &&
           first === place.range.first &&
           last === place.range.last,
       );

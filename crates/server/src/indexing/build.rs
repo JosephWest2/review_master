@@ -43,6 +43,9 @@ pub(crate) struct Build {
     pub(super) resolution: super::Resolution,
     #[serde(skip)]
     started: Option<Instant>,
+    /// The index that answered this request without a build.
+    #[serde(skip)]
+    pub(super) reuses: Option<u64>,
     /// It has a place within index.max_projects.
     #[serde(skip)]
     pub counted: bool,
@@ -71,6 +74,7 @@ impl Build {
             attached: None,
             resolution: Default::default(),
             started: Some(Instant::now()),
+            reuses: None,
             counted: false,
         }
     }
@@ -101,7 +105,8 @@ struct State {
     downloads: Vec<std::sync::Weak<Transfer>>,
     /// Failed or cancelled attempts. Successful builds live in the attachment.
     builds: Vec<Build>,
-    // Last build outcomes for the window, separate from the live attachments.
+    // Last build outcomes for the window. Only Api::reused knows whether the
+    // working tree still has those indexes.
     reused: Vec<Build>,
     running: VecDeque<Job>,
     /// Repository, language and project of what was detached since the
@@ -219,10 +224,17 @@ impl Builds {
             })
             .collect())
     }
-    pub(crate) fn reused(&self, repo: &str) -> rvw_core::Result<Vec<super::Key>> {
+    pub(super) fn reused(&self, repo: &str) -> rvw_core::Result<Vec<Build>> {
         let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         let reused = state.reused.iter().filter(|b| b.repo == repo);
-        Ok(reused.map(Build::key).collect())
+        Ok(reused.cloned().collect())
+    }
+
+    pub(super) fn retire(&self, obsolete: &[Build]) {
+        if let Ok(mut state) = self.state.lock() {
+            let gone = |b: &Build| obsolete.iter().any(|o| o.same(b) && o.reuses == b.reuses);
+            state.reused.retain(|b| !gone(b));
+        }
     }
 
     /// Failed projects. A higher number was tried later.
@@ -230,16 +242,6 @@ impl Builds {
         let builds = self.list(Some(repo)).unwrap_or_default();
         let failed = builds.iter().filter(|b| b.state == "failed");
         failed.map(|b| (b.key(), b.id)).collect()
-    }
-
-    pub(crate) fn clear_reuse(&self, repo: &str, language: Option<&str>, project: Option<&str>) {
-        if let Ok(mut state) = self.state.lock() {
-            state.reused.retain(|b| {
-                b.repo != repo
-                    || language.is_some_and(|l| l != b.language)
-                    || project.is_some_and(|p| p != b.project)
-            });
-        }
     }
 
     pub(crate) fn detach(&self, repo: &str, language: Option<&str>, project: Option<&str>) {
@@ -447,16 +449,17 @@ impl Builds {
                     let snapshot = reader.snapshot("WORKTREE")?;
                     let scope = root.to_str().unwrap();
                     let all = crate::scip::Database::all(&data, scope, &snapshot, None);
-                    if all.iter().any(|db| {
-                        db.language == recipe.language
-                            && db.project() == project
-                            && super::reusable(db, scope, &snapshot, &env).is_some()
-                    }) {
-                        return Ok(Err("reused"));
+                    let mut own = all
+                        .iter()
+                        .filter(|db| db.language == recipe.language && db.project() == project);
+                    if let Some(built) =
+                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env))
+                    {
+                        return Ok(Err(("reused", Some(built.id))));
                     }
                 }
                 if !allowed {
-                    return Ok(Err("cancelled"));
+                    return Ok(Err(("cancelled", None)));
                 }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let snapshot = reader.snapshot("WORKTREE")?;
@@ -482,8 +485,9 @@ impl Builds {
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
                 Ok(Ok(Ok(program))) => program,
-                Ok(Ok(Err(state))) => return self.end(id, |b| {
+                Ok(Ok(Err((state, index)))) => return self.end(id, |b| {
                     b.state = state;
+                    b.reuses = index;
                     if state == "cancelled" {
                         b.error = Some("An earlier build changed the working tree, and this request reached index.max_projects. Build again to continue.".into());
                     }

@@ -455,13 +455,16 @@ export function feedback(
     () => list,
     height,
     (row) => setStart(Math.max(0, row - 2)),
+    selected,
+    () => choose(0),
   );
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
     setSelected(0);
-    setStart(0);
     setMenu(true);
+    // This is a new list, at its top.
+    scroll();
     list.focus({ preventScroll: true });
   }
   const listKey = control(

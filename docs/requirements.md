@@ -39,6 +39,8 @@ A feature that cannot work without setup is justified on this page, and its setu
   reacts. There is no dead space around a small button.
 - When rows change height (the window is resized, the font changes, wrapped lines are measured
   again), the row under the pointer stays where it is on screen.
+- When the interface size changes, a list keeps its first visible row, and its chosen row stays in
+  view if it was in view before.
 - Every action is reachable from the command palette, whatever happens to its key. In a browser
   tab some keys belong to the browser, and not every browser lets a page take them.
 - The client depends on nothing from the desktop shell, so everything also works in a paired
