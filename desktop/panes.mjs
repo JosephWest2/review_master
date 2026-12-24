@@ -8,6 +8,30 @@ export async function resizePanes(page, review) {
     await page.locator(".code.split .row").first().waitFor();
   }
   await open();
+  // The handle of the list leaves the whole bar below it to its button. In the
+  // narrowest panel a long count leaves the title whole.
+  const heading = await page.locator(".files .heading").evaluate((bar) => {
+    const { left, top } = bar.getBoundingClientRect();
+    return bar.contains(document.elementFromPoint(left + 40, top + 1));
+  });
+  assert.ok(heading, "the list's handle covers the bar below it");
+  const cut = await page.locator(".reading .heading").evaluate((bar) => {
+    const panel = document.querySelector("aside");
+    const [title, count] = [bar.querySelector(".cut"), bar.querySelector(".progress span")];
+    const text = count.textContent;
+    panel.style.width = "200px";
+    count.textContent = "1234/5678 read";
+    const box = bar.getBoundingClientRect();
+    const inside = [title, count].every((el) => {
+      const { top, bottom } = el.getBoundingClientRect();
+      return top >= box.top && bottom <= box.bottom;
+    });
+    const cut = !inside || title.scrollWidth > title.clientWidth;
+    count.textContent = text;
+    panel.style.width = "";
+    return cut;
+  });
+  assert.ok(!cut, "the title of the reading list is cut off");
   const saved = [];
   for (const [name, selector, other, axis] of [
     ["Side panel width", "aside", "main", "width"],

@@ -142,6 +142,16 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       [0, ""],
     );
 
+    // The font alone can give the height of a line.
+    write(".code { font: 20px monospace; line-height: normal; }");
+    await open();
+    await drawn(".code", "line-height", "normal");
+    await page.waitForFunction(() => {
+      const [first, second] = document.querySelectorAll(".code .row");
+      const step = second?.getBoundingClientRect().top - first?.getBoundingClientRect().top;
+      return step > 20 && step < 30;
+    });
+
     // Nothing draws every line, file or use, however little room each has.
     const few = async (part, least = 1) => {
       await page.locator(part).nth(least).waitFor({ state: "attached" });

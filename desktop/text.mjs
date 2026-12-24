@@ -139,6 +139,14 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     await frames();
   }
 
+  // The notices of the changes would cover the code.
+  const withoutNotices = () =>
+    page.evaluate(() => {
+      const sheet = new CSSStyleSheet();
+      sheet.insertRule(".messages { visibility: hidden; }");
+      document.adoptedStyleSheets.push(sheet);
+    });
+
   const problems = [];
   const check = (ok, ...what) => {
     if (!ok) problems.push(JSON.stringify(what));
@@ -248,6 +256,63 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       }
       await wear({});
     }
+    // The narrowest panes at the largest size: a name can be cut in two by the
+    // end of its line, or be out of view to the side.
+    if (split) {
+      await page.setViewportSize({ width: 1024, height: 677 });
+      await withoutNotices();
+      await centre("iiiiii");
+      await point(page, "iiiiii", "tally");
+      await wear(looks.largest);
+      await centre("iiiiii");
+      const parts = () =>
+        code
+          .locator("[data-side=head] .source")
+          .filter({ hasText: "iiiiii" })
+          .first()
+          .evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const at = el.textContent.indexOf("tally");
+            const range = document.createRange();
+            const letters = [];
+            const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode())
+              for (let i = 0; i < node.length; i++) {
+                range.setStart(node, i);
+                range.setEnd(node, i + 1);
+                const { left, right, top, bottom } = range.getBoundingClientRect();
+                letters.push({ left, right, y: (top + bottom) / 2 });
+              }
+            return { box, first: letters[at], cut: letters[at + 4], last: letters[at + 7] };
+          });
+      const at = await parts();
+      if (!wrap) {
+        await page.mouse.move(at.box.left + 9, at.first.y);
+        await page.mouse.wheel(at.last.right - at.box.right + 20, 0);
+        await frames();
+      }
+      const { first, cut, last } = await parts();
+      const where = [split, wrap, "narrow", first, cut, last];
+      if (wrap) check(cut.y > first.y || last.y > first.y, ...where, "on one line");
+      for (const letter of [first, cut]) {
+        await page.mouse.move((letter.left + letter.right) / 2, letter.y);
+        await page
+          .waitForFunction(
+            () => CSS.highlights.get("follow")?.values().next().value?.toString() === "tally",
+          )
+          .catch(() => check(false, ...where, "point"));
+      }
+      await page.mouse.move(first.left + 0.5, first.y);
+      await page.mouse.down();
+      await page.mouse.move(last.right - 0.5, last.y, { steps: 3 });
+      await page.mouse.up();
+      await copied("tally(61").catch(async () =>
+        check(false, ...where, "copy", await page.evaluate(() => window.copied)),
+      );
+      await press("Escape");
+      await wear({});
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
     // A wrapped line that needs fewer rows still ends under the pointer.
     for (const [text, before, after] of [
       ["WIDE", {}, { code_scale: 60 }],
@@ -293,11 +358,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await page.locator(".code:not(.split, .wrap)").waitFor();
 
   // Each part goes when its own setting is off, and only then.
-  await page.evaluate(() => {
-    const sheet = new CSSStyleSheet();
-    sheet.insertRule(".messages { visibility: hidden; }");
-    document.adoptedStyleSheets.push(sheet);
-  });
+  await withoutNotices();
   await point(page, "été", "tally");
   // The card waits for its delay, and the rows above the listed ones come in a
   // second answer. Either would look like a part that changed.
@@ -363,8 +424,8 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     return mark?.width && sign?.width && mark.right <= sign.left;
   });
 
-  // A comment and an agent note on a changed line leave its plus in view, in
-  // the narrowest gutters too.
+  // A comment and an agent note on a changed line leave its plus and the
+  // longest line numbers in view, in the narrowest gutters too.
   const { review_id } = review;
   const post = (line, body) =>
     page.evaluate(
@@ -393,14 +454,23 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       for (const numbers of [true, false]) {
         await wear({ ...look, "show.line_numbers": numbers });
         await centre("été new");
-        const [marks, plus] = await changed.evaluate((row) => {
+        const [marks, plus, digits] = await changed.evaluate((row) => {
           const range = document.createRange();
           range.selectNodeContents(row.querySelector(".head .sign").firstChild);
           const ends = [...row.querySelectorAll(".marker")].map(
             (mark) => mark.getBoundingClientRect().right,
           );
-          return [Math.max(...ends), range.getBoundingClientRect().left];
+          const { left } = range.getBoundingClientRect();
+          // Numbers end at the same place, and the file has three digits.
+          const number = [
+            ...document.querySelectorAll(".code [data-side=head] > .number:first-child"),
+          ].find((el) => el.textContent);
+          range.selectNodeContents(number);
+          const { right, width } = range.getBoundingClientRect();
+          return [Math.max(...ends), left, right - (3 * width) / number.textContent.length];
         });
+        if (numbers)
+          check(marks <= digits + 0.5, layout, look, "marks over the number", marks, digits);
         check(marks <= plus + 0.5, layout, look, numbers, "marks over the plus", marks, plus);
       }
   }
@@ -455,6 +525,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         await point(page, "été", "tally");
         await press("w");
       },
+      async () => {
+        const uses = panel.locator(".results");
+        await lastInView(uses);
+        await frames();
+        // This list grows with its rows, so nothing has to move.
+        const before = await second(uses);
+        await wear({ interface_scale: 85 });
+        assert.equal(await second(uses), before);
+        await wear({ interface_scale: 75 });
+      },
     ],
     [
       page.locator(".locations .results"),
@@ -500,10 +580,24 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       assert.ok(await inView(list));
       await wear({ interface_scale: 150 });
       assert.ok(await inView(list), `${await list.getAttribute("class")} lost its chosen row`);
+      // A row the reader scrolled away from is not brought back.
+      await list.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      await frames();
+      await wear({});
+      assert.equal(await list.evaluate((el) => el.scrollTop), 0);
     }
     await press("Escape");
   }
   // Feedback opened again starts at its top, and a change leaves it there.
+  await press("t");
+  await feedback.locator("button").first().waitFor();
+  await feedback.evaluate((el) => {
+    el.scrollTop = 1e6;
+  });
+  await frames();
+  await press("Escape");
   await press("t");
   await feedback.locator("button").first().waitFor();
   assert.equal(await feedback.evaluate((el) => el.scrollTop), 0);
@@ -511,6 +605,35 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   assert.equal(await feedback.evaluate((el) => el.scrollTop), 0);
   await press("Escape");
   await wear({});
+  // The explorer has its rows when it is shown again, also when a filter has
+  // left it fewer in between.
+  const include = page.locator(".files input").first();
+  for (const filter of ["", "0$"]) {
+    await tree.evaluate((el) => {
+      el.scrollTop = 1000;
+    });
+    await frames();
+    await files.click();
+    await tree.waitFor({ state: "hidden" });
+    if (filter) {
+      const listed = page.waitForResponse("**/owner/file_tree");
+      await include.evaluate((el, value) => {
+        el.value = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }, filter);
+      await (await listed).finished();
+    } else {
+      await press("Control+p");
+      await page.keyboard.type("count.py");
+      await press("Enter");
+      await page.locator('.code[aria-label="count.py"] .source').first().waitFor();
+    }
+    await frames();
+    await files.click();
+    await tree.waitFor();
+    await frames();
+    assert.ok(await second(tree), `the explorer is blank after ${filter || "a file"}`);
+  }
 
   // The offline reference keeps its first line.
   await page.goto(review.items[1].url);
