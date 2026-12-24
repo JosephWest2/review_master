@@ -38,7 +38,7 @@ export async function resizePanes(page, review) {
     root.style.removeProperty("--interface-scale");
     count.textContent = text;
     panel.style.width = "";
-    return cut || arrow.bottom < name.top;
+    return cut || (arrow.top + arrow.bottom) / 2 < name.top;
   });
   assert.ok(!cut, "the title of the reading list is cut off or below its arrow");
   const saved = [];

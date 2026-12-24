@@ -154,7 +154,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await page.waitForFunction(() => {
       const [first, second] = document.querySelectorAll(".tree .file");
       const gap = second?.getBoundingClientRect().top - first?.getBoundingClientRect().bottom;
-      return getComputedStyle(first).lineHeight === "normal" && Math.abs(gap) < 1;
+      return Math.abs(gap) < 1 && getComputedStyle(first).lineHeight === "normal";
     });
 
     // Nothing draws every line, file or use, however little room each has.

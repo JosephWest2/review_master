@@ -581,6 +581,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         });
         await lastInView(uses);
         await frames();
+        // A chosen row that was cut off comes back by the part that is missing.
+        const place = () => uses.evaluate((el) => el.scrollTop);
+        const whole = await place();
+        await uses.evaluate((el) => {
+          el.scrollTop -= 6;
+        });
+        await frames();
+        await lastInView(uses);
+        await frames();
+        assert.ok(Math.abs((await place()) - whole) <= 1, `${await place()} after ${whole}`);
         // This list grows with its rows, so nothing has to move.
         const before = await second(uses);
         await wear({ interface_scale: 85 });
