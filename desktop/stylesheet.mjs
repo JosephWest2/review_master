@@ -239,10 +239,16 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     const field = dialog.locator("textarea.css");
     const before = readFileSync(file, "utf8");
     assert.equal(await field.inputValue(), before);
-    await field.fill('[data-area="settings"] { border-color: rgb(7, 8, 9); }');
+    await field.fill(
+      '[data-area="settings"] { border-color: rgb(7, 8, 9); } i { color: red !important; }',
+    );
     await field.press("Tab");
     await drawn('[data-area="settings"]', "border-top-color", "rgb(7, 8, 9)");
     assert.match(readFileSync(file, "utf8"), /7, 8, 9/);
+    // A colour picker still shows its setting's own colour.
+    await dialog.getByRole("searchbox").fill("comparisons");
+    assert.notEqual(await dialog.getByLabel("Pick Added lines").inputValue(), "#ff0000");
+    await dialog.getByRole("searchbox").fill("");
     await page.keyboard.press("Escape");
     const notice = page.locator(".messages > *").filter({ hasText: "7, 8, 9" });
     await notice.getByRole("button", { name: "Undo" }).click();

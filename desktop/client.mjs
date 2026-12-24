@@ -472,21 +472,51 @@ async function outsideEdits(page, env, config) {
   await model.fill("identical");
   config("set", "assistant.model=identical");
   await dialog.getByText("Modified").waitFor();
+  const find = "**/owner/find_settings";
+  const list = (request) => request.url().endsWith("/find_settings") && request.postData() === "{}";
   const overtaken = Promise.withResolvers();
-  let reads = 0;
-  const holdFirst = async (route) => {
-    if (++reads === 1) {
-      config("set", "assistant.fast_model=other");
-      await overtaken.promise;
-    } else overtaken.resolve();
+  const hold = async (route) => {
+    await overtaken.promise;
     await route.continue();
   };
-  await page.route("**/owner/find_settings", holdFirst);
-  await model.press("Tab");
-  await overtaken.promise;
+  await page.route(find, hold, { times: 1 });
+  await Promise.all([page.waitForRequest(list), model.press("Tab")]);
+  const newer = page.waitForRequest(list);
+  config("set", "assistant.fast_model=other");
+  await newer;
+  overtaken.resolve();
   await reset.click({ trial: true });
   assert.equal(await dialog.getByRole("alert").count(), 0);
-  await page.unroute("**/owner/find_settings", holdFirst);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  // And when the window closes before the save is answered.
+  const change = "**/owner/change_settings";
+  const closed = Promise.withResolvers();
+  const holdChange = async (route) => {
+    await closed.promise;
+    await route.continue();
+  };
+  await page.route(change, holdChange, { times: 1 });
+  await model.fill("identical");
+  config("set", "assistant.model=identical");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  const answer = page.waitForResponse(change);
+  closed.resolve();
+  assert.equal((await answer).status(), 409);
+  await page.locator(".top .settingsButton").click();
+  await search.fill("assistant.model");
+  await reset.click({ trial: true });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  assert.equal(await page.locator(".messages").getByText("Model was not saved").count(), 0);
+  // A conflict ends once the other writer chooses the same value too.
+  await model.fill("mine");
+  config("set", "assistant.model=theirs");
+  await model.press("Tab");
+  await dialog.getByRole("alert").filter({ hasText: "theirs" }).waitFor();
+  config("set", "assistant.model=mine");
+  await dialog.getByRole("alert").waitFor({ state: "detached" });
+  assert.equal(await model.inputValue(), "mine");
   await reset.click();
   await dialog.getByText("Modified").waitFor({ state: "detached" });
   config("set", "assistant.model=alpha\nbeta");
