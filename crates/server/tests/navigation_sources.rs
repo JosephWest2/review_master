@@ -114,6 +114,9 @@ fn a_replaced_character_in_code_counts_as_unread() {
         let text = b"function size() {}\nf(`${\xe9}`);\nsize();";
         assert!(answer(path, text, 3, 1).1, "{path}");
     }
+    // It leaves this comment open, and no node covers it.
+    let text = b"fn run() {}\nfn go() { run(); }\n/* a *\xe9/\n";
+    assert!(answer("lib.rs", text, 2, 11).1);
 }
 
 // A replaced include path names no file, so one of two headers goes missing.
@@ -132,10 +135,11 @@ fn a_replaced_import_path_counts_as_unread() {
     assert_eq!(answer(&latin), (false, true));
 }
 
-// The same for a module that is forwarded. With `export *` another module can
-// take its place, and `require` falls back to the local line.
+// The same for a module that is forwarded and a Rust file that is included.
+// With `export *` another module can take its place, and `require` falls back
+// to the local line.
 #[test]
-fn a_replaced_reexport_path_counts_as_unread() {
+fn a_replaced_forwarding_path_counts_as_unread() {
     let unsure = |files: &[(&str, &[u8])], user: &str| {
         let (index, _) = build(files, Budgets::default());
         index.unsure_at(user, 2, 1)
@@ -163,6 +167,13 @@ fn a_replaced_reexport_path_counts_as_unread() {
             ("\u{e9}.js", b"module.exports = { run() {} };"),
         ];
         assert_eq!(unsure(&files, "use.js"), replaced);
+        let lib = [
+            b"fn go() {\nrun(); }\ninclude!(\"",
+            name,
+            b".rs\");\nfn run() {}",
+        ]
+        .concat();
+        assert_eq!(unsure(&[("src/lib.rs", &lib)], "src/lib.rs"), replaced);
     }
 }
 
