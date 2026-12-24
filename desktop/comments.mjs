@@ -535,6 +535,14 @@ export async function browserComments(
     "selection-peek.js · head lines 1–2 · 10–1",
   );
   await field.press("Escape");
+  // A triple click takes the whole line, also on the last row.
+  await call.click({ clickCount: 3 });
+  await press("c");
+  assert.equal(
+    await page.locator(".blurbTitle b").textContent(),
+    "selection-peek.js · head line 3 · 1–25",
+  );
+  await field.press("Escape");
   for (const key of ["c", "p"]) {
     await page.mouse.move(...(await boundary(twice, 0)));
     await page.mouse.down();
