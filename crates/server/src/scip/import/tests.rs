@@ -6,7 +6,18 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
     strings.charge(1)?;
     assert!(strings.charge(1).is_err());
 
+    let dir = tempfile::tempdir()?;
+    let store = rvw_git::DirectoryStore::new(dir.path())?;
+    let reader = Reader::new(dir.path(), std::sync::Arc::new(store))?;
+    let snapshot = reader.snapshot("WORKTREE")?;
     let mut import = Import {
+        macros: Macros {
+            reader: &reader,
+            snapshot: &snapshot,
+            files: Default::default(),
+        },
+        built: false,
+        misplaced: Vec::new(),
         typescript: false,
         globals: Default::default(),
         locals: Default::default(),

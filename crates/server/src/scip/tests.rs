@@ -293,6 +293,142 @@ fn java_constructors_are_declared_on_the_class_name() {
 }
 
 #[test]
+fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Result<()> {
+    // From fmt's base.h. scip-clang puts the specialization where the macro
+    // is used, and links the same word to the macro by its #define.
+    let macros = "#  define TYPE(T) template <> struct kind<T> {}\n";
+    let header = "struct kind {};\nTYPE(int);\nkind k;\nstruct last {};\nlast l;\n";
+    let (kind, last) = ("cxx . . $ kind#", "cxx . . $ last#");
+    let place = "cxx . . $ `m.h:1:11`!";
+    let docs = |place: Option<&str>| {
+        let mut sites = vec![
+            // The indexer's order is not the source's.
+            record(kind, true, &[1, 0, 4]),
+            record(kind, true, &[0, 7, 11]),
+            record(kind, true, &[1, 0, 4]),
+            record(kind, false, &[2, 0, 4]),
+            record(last, true, &[3, 7, 11]),
+            record(last, false, &[4, 0, 4]),
+        ];
+        sites.extend(place.map(|p| record(p, false, &[1, 0, 4])));
+        [doc("a.h", sites)]
+    };
+    let f = Fixture::new(&[("a.h", header), ("m.h", macros)]);
+    assert_eq!(f.attach(&docs(Some(place)))?["skipped"], 0);
+    let db = f.open();
+    let file = db.file("a.h", None)?;
+    // The plain one alone would be a wrong jump for kind<int>.
+    let Some((_, Answer::Matches { targets, .. })) = file.lookup(3, 1, false, 0) else {
+        panic!()
+    };
+    let found: Vec<_> = targets.iter().map(|t| (t.span.line, t.signature)).collect();
+    assert_eq!(
+        found,
+        [(1, Some("struct kind {};")), (2, Some("TYPE(int);"))]
+    );
+    assert!(matches!(
+        file.lookup(5, 1, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.line == 4
+    ));
+
+    // Without that evidence, or from other source, the file is refused.
+    let moved = format!("\n{macros}");
+    let renamed = header.replace("TYPE", "KIND");
+    for (header, macros, place) in [
+        (header, macros, None),
+        (header, macros, Some("cxx . . $ `TYPE`!")),
+        (header, macros, Some("cxx . . $ `gone.h:1:11`!")),
+        (header, &moved, Some(place)),
+        (header, "int       TYPE(int);\n", Some(place)),
+        (&renamed, macros, Some(place)),
+    ] {
+        let f = Fixture::new(&[("a.h", header), ("m.h", macros)]);
+        let error = f.attach(&docs(place)).unwrap_err().to_string();
+        assert!(error.contains("SCIP definition differs"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
+    // scip-python declares PEP 695 classes at the type parameter.
+    let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
+    let f = Fixture::new(&[("a.py", source)]);
+    let (a, b) = ("scip-python python x 1 a/A#", "scip-python python x 1 a/B#");
+    let mut d = doc(
+        "a.py",
+        vec![
+            record(a, true, &[0, 8, 9]),
+            record(a, false, &[1, 0, 1]),
+            record(a, true, &[2, 6, 7]),
+            record(b, true, &[3, 6, 7]),
+            record(b, false, &[4, 0, 1]),
+        ],
+    );
+    for (symbol, name) in [(a, "A"), (b, "B")] {
+        d.symbols.push(wire::Symbol {
+            symbol: symbol.into(),
+            display_name: name.into(),
+            ..Default::default()
+        });
+    }
+    // Attached by hand, nothing says that it was built from this source.
+    let error = f.attach(std::slice::from_ref(&d)).unwrap_err().to_string();
+    assert!(error.contains("SCIP definition differs"), "{error}");
+
+    let index = f.write_index(&[d], Some("scip-python"), &[])?;
+    let root = f.dir.path().join("source");
+    let scope = root.to_str().unwrap();
+    let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
+    let result = change(
+        f.dir.path(),
+        scope,
+        &f.reader,
+        &f.snapshot,
+        Some(&index),
+        Some(&inputs),
+        (None, None),
+        &Default::default(),
+    )?;
+    assert_eq!(result["skipped"], 0);
+    let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
+    let file = db.file("a.py", None)?;
+    // The other class A must not look like the only one.
+    assert!(file.lookup(2, 1, false, 0).is_none());
+    assert!(matches!(
+        file.lookup(5, 1, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.line == 4
+    ));
+    Ok(())
+}
+
+#[test]
+fn java_enum_constants_are_shown_with_their_arguments() -> Result<()> {
+    let f = Fixture::new(&[("M.java", "enum M { MAY(5); M(int n) {} M m = MAY; }\n")]);
+    let may = "scip-java maven . . p/M#MAY.";
+    let mut d = doc(
+        "M.java",
+        vec![
+            record(may, true, &[0, 9, 12]),
+            record(may, false, &[0, 35, 38]),
+        ],
+    );
+    d.symbols.push(wire::Symbol {
+        symbol: may.into(),
+        display_name: "MAY(5)".into(),
+        ..Default::default()
+    });
+    assert_eq!(f.attach(&[d])?["skipped"], 0);
+    let db = f.open();
+    let file = db.file("M.java", None)?;
+    assert!(matches!(
+        file.lookup(1, 36, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 12]
+    ));
+    Ok(())
+}
+
+#[test]
 fn reject_mismatched_source_offsets_and_paths_before_replacing_an_attachment() {
     let f = Fixture::new(&[("a.rs", "🍐 name\n")]);
     let mut valid = doc("a.rs", vec![record("local 0", true, &[0, 5, 9])]);
@@ -2870,7 +3006,7 @@ fn import_limits_bound_pages_even_for_small_exports_with_large_excerpts() -> Res
     let file = f.write_index(&[d], None, &[])?;
     assert!(fs::metadata(&file)?.len() < 10_000);
     let e = output(&mut conn, reserve + page * 16, |db| {
-        import::compile(&file, ".", &f.reader, &f.snapshot, db, limits()).map(|_| ())
+        import::compile(&file, (".", false), &f.reader, &f.snapshot, db, limits()).map(|_| ())
     })
     .unwrap_err();
     assert!(e.to_string().contains("16 pages"), "{e:#}");

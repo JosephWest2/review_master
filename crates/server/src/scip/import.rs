@@ -5,7 +5,7 @@ use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
-use rvw_git::{Reader, Snapshot};
+use rvw_git::{Entry, Reader, Snapshot};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::File,
@@ -135,8 +135,80 @@ struct Symbol {
     described: bool,
 }
 
-struct Import {
+/// The macros defined in saved files, by path and then by line and column.
+/// An indexer names a definition that a macro produced after the macro's
+/// output, and puts it where the macro is used. scip-clang also links that use
+/// to the macro, whose symbol says where its #define is. When the snapshot has
+/// the same word in both places, the indexer read the line as it is saved.
+struct Macros<'a> {
+    reader: &'a Reader,
+    snapshot: &'a Snapshot,
+    files: HashMap<String, HashMap<(usize, usize), String>>,
+}
+impl Macros<'_> {
+    fn spells(&mut self, place: &str, word: &str) -> Result<bool> {
+        let mut parts = place.rsplitn(3, ':');
+        let (Some(Ok(column)), Some(Ok(line)), Some(path)) = (
+            parts.next().map(str::parse::<usize>),
+            parts.next().map(str::parse::<usize>),
+            parts.next(),
+        ) else {
+            return Ok(false);
+        };
+        if !self.files.contains_key(path) {
+            let found = self.defined(path)?;
+            self.files.insert(path.to_owned(), found);
+        }
+        Ok(self.files[path]
+            .get(&(line, column))
+            .is_some_and(|w| w == word))
+    }
+
+    fn defined(&self, path: &str) -> Result<HashMap<(usize, usize), String>> {
+        if !self.snapshot.files().get(path).is_some_and(saved_source) {
+            return Ok(HashMap::new());
+        }
+        let blob = self
+            .reader
+            .contents(self.snapshot, &[path])?
+            .pop()
+            .flatten();
+        let text = blob.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+        let lines = text.unwrap_or_default().split('\n').enumerate();
+        Ok(lines
+            .filter_map(|(row, line)| {
+                let hash = line.trim_start().strip_prefix('#')?;
+                let rest = hash.trim_start().strip_prefix("define")?;
+                let name = rest.trim_start();
+                let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+                let word = &name[..end.unwrap_or(name.len())];
+                Some(((row + 1, line.len() - name.len() + 1), word.to_owned()))
+            })
+            .collect())
+    }
+}
+
+/// Where a document uses macros that are named by the place of their #define.
+fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>> {
+    let mut found = HashMap::<_, Vec<_>>::new();
+    for record in occurrences {
+        let site = wire::Occurrence::decode(record.clone())?;
+        if site.symbol.ends_with('!')
+            && let Some(name) = display::name(&site.symbol)
+        {
+            found.entry(site.bounds()?).or_default().push(name.terminal);
+        }
+    }
+    Ok(found)
+}
+
+struct Import<'a> {
     limit: Limit,
+    macros: Macros<'a>,
+    /// Review Master built the index and compares the sources itself.
+    built: bool,
+    /// Symbols with a definition that is not where the index says.
+    misplaced: Vec<usize>,
     strings: Strings,
     typescript: bool,
     globals: HashMap<String, usize>,
@@ -151,7 +223,7 @@ pub(super) fn spelling(word: &str) -> &str {
         .trim_matches('\x60')
 }
 
-impl Import {
+impl Import<'_> {
     fn intern(&mut self, key: String) -> Result<usize> {
         ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
         let local = key.starts_with("local ");
@@ -194,7 +266,12 @@ impl Import {
         sym.external |= external;
         sym.described |= !external;
         if !info.display_name.is_empty() {
-            let name = spelling(&info.display_name);
+            let mut name = spelling(&info.display_name);
+            // scip-java shows an enum constant with its arguments: MAY(5).
+            let own = spelling(&sym.display.terminal);
+            if !own.is_empty() && name.strip_prefix(own).is_some_and(|s| s.starts_with('(')) {
+                name = own;
+            }
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
             self.strings.charge(name.len())?;
             sym.name = name.to_owned();
@@ -240,10 +317,12 @@ impl Import {
         let mut previous = None;
         let mut put = conn.prepare_cached(
             "INSERT INTO sites VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def)",
+            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def),
+            word=iif(excluded.word='','',word)",
         )?;
-        for record in doc.occurrences {
-            let site = wire::Occurrence::decode(record)?;
+        let mut macros = None;
+        for record in &doc.occurrences {
+            let site = wire::Occurrence::decode(record.clone())?;
             if site.symbol.is_empty() {
                 continue;
             }
@@ -283,7 +362,8 @@ impl Import {
                     "<constructor>"
                 };
             }
-            if def && !supplied && evidence.name.is_empty() {
+            let mut expanded = false;
+            if def && !supplied {
                 // Some exporters (including scip-typescript) omit both
                 // source and display name. A descriptor with a different
                 // name might be synthetic. Don't make it a jump target.
@@ -294,8 +374,31 @@ impl Import {
                     && terminal
                         .strip_prefix(name)
                         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-                if !terminal.is_empty() && terminal != name && !numbered {
-                    continue;
+                let unnamed = evidence.name.is_empty();
+                let differs = if unnamed {
+                    !terminal.is_empty() && terminal != name && !numbered
+                } else {
+                    name != evidence.name
+                };
+                if differs {
+                    if macros.is_none() {
+                        macros = Some(expansions(&doc.occurrences)?);
+                    }
+                    let here = macros.as_ref().and_then(|m| m.get(&[line, a, end, b]));
+                    for place in here.into_iter().flatten() {
+                        expanded |= self.macros.spells(place, word)?;
+                    }
+                    if !expanded && unnamed {
+                        continue;
+                    }
+                    if !expanded && self.built {
+                        self.misplaced.push(sym);
+                        continue;
+                    }
+                    if !expanded {
+                        Err(Mismatch("SCIP definition differs from the snapshot"))
+                            .with_context(|| format!("line {}", line + 1))?;
+                    }
                 }
             }
             if previous != Some(line) {
@@ -306,11 +409,7 @@ impl Import {
                 ])?;
                 previous = Some(line);
             }
-            if def {
-                if !(supplied || evidence.name.is_empty() || name == evidence.name) {
-                    Err(Mismatch("SCIP definition differs from the snapshot"))
-                        .with_context(|| format!("line {}", line + 1))?;
-                }
+            if def && !expanded {
                 if evidence.name.is_empty() {
                     self.strings.charge(name.len())?;
                     evidence.name = name.to_owned();
@@ -321,7 +420,8 @@ impl Import {
                     evidence.declaration = declaration.to_owned();
                 }
             }
-            let check = (!supplied).then_some(name);
+            // Empty: a macro's name, decided on once all definitions are in.
+            let check = (!supplied).then_some(if expanded { "" } else { name });
             let note = (!site.documentation.is_empty()).then(|| docs(&site.documentation));
             put.execute(params![
                 id,
@@ -372,9 +472,13 @@ fn rebase(project: &str, mut path: &str) -> Option<String> {
     })
 }
 
+fn saved_source(entry: &Entry) -> bool {
+    matches!(entry.mode, 0o100644 | 0o100755) && !entry.unavailable()
+}
+
 pub(super) fn compile(
     path: &Path,
-    project: &str,
+    (project, built): (&str, bool),
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
@@ -411,11 +515,7 @@ pub(super) fn compile(
         paths.push(path.clone());
         // Indexers also export generated files, such as C# obj/ sources.
         // The reader cannot show what the snapshot does not hold.
-        let Some(entry) = snapshot
-            .files()
-            .get(&path)
-            .filter(|e| matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable())
-        else {
+        let Some(entry) = snapshot.files().get(&path).filter(|e| saved_source(e)) else {
             skipped.push(format!("{path}: not a saved source file in this snapshot"));
             continue;
         };
@@ -440,6 +540,13 @@ pub(super) fn compile(
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
         limit: limits[2],
+        macros: Macros {
+            reader,
+            snapshot,
+            files: HashMap::new(),
+        },
+        built,
+        misplaced: Vec::new(),
         strings: Strings::default(),
         globals: HashMap::new(),
         locals: HashMap::new(),
@@ -508,6 +615,10 @@ pub(super) fn compile(
                 Err(e) => return Err(e.context(format!("SCIP document {name:?}"))),
             }
         }
+    }
+    // The places left could be the wrong ones. The parser answers for the name.
+    for sym in &import.misplaced {
+        transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
     }
     {
         // A size-limited export can retain uses but omit the declaring
@@ -582,9 +693,13 @@ pub(super) fn compile(
     }
     // A rename or re-export may have a different spelling. Without embedded
     // source text we cannot verify such a use, so leave it to the parser.
+    // A definition from a macro is a choice beside one that has the name, so
+    // that the other does not look like the only one. It is no target alone.
     transaction.execute_batch(
-        "DELETE FROM sites WHERE word IS NOT NULL AND EXISTS (
-        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word)",
+        "DELETE FROM sites WHERE word<>'' AND EXISTS (
+        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
+        DELETE FROM sites WHERE word='' AND NOT EXISTS (
+        SELECT 1 FROM sites s WHERE s.sym=sites.sym AND s.def=1 AND s.word IS NOT '')",
     )?;
     let occurrences: usize =
         transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {

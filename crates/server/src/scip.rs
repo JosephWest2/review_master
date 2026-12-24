@@ -167,7 +167,14 @@ pub(crate) fn change(
                 ceiling,
             });
             let project = inputs.map_or(".", |i| i.built.project.as_str());
-            let stats = import::compile(input, project, reader, snapshot, conn, limits)?;
+            let stats = import::compile(
+                input,
+                (project, inputs.is_some()),
+                reader,
+                snapshot,
+                conn,
+                limits,
+            )?;
             let language = inputs
                 .map(|i| i.built.language.as_str())
                 .or(language)
