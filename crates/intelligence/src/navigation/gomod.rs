@@ -16,6 +16,24 @@ pub(super) struct Module {
     pub uses: Vec<String>,
 }
 
+/// A parsed `go.mod` or `go.work`, read before the index is locked.
+pub struct GoManifest {
+    pub(super) dir: String,
+    pub(super) work: bool,
+    pub(super) module: Module,
+}
+
+impl GoManifest {
+    pub fn parse(path: &str, text: &str) -> Self {
+        let dir = super::resolve::directory(path);
+        Self {
+            dir: dir.to_owned(),
+            work: path.ends_with("go.work"),
+            module: parse(dir, text),
+        }
+    }
+}
+
 /// Where the go command finds an imported package.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Found {
@@ -71,7 +89,7 @@ fn join(base: &str, rel: &str) -> Option<String> {
 }
 
 /// What a `go.mod` or `go.work` in `dir` says.
-pub(super) fn parse(dir: &str, text: &str) -> Module {
+fn parse(dir: &str, text: &str) -> Module {
     let mut module = Module::default();
     let mut lines = vec![];
     for (verb, words) in directives(text) {
