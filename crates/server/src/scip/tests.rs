@@ -1859,6 +1859,8 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
         ),
         ("split/tsconfig.app.json", config),
         ("split/a.ts", "find()\n"),
+        ("split/test/tsconfig.json", "{}"),
+        ("split/test/a.ts", "find()\n"),
         // An editor takes the first that the closest one references.
         (
             "order/tsconfig.json",
@@ -1918,7 +1920,8 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     }
     // So the nested project is due.
     assert_eq!(["nested", "both"].map(|d| all[0].holds(d)), [0, 1]);
-    // An index of both would not hold both/a.ts either.
+    // An index of both would not hold both/a.ts either, nor one of split
+    // its tests.
     let rows = api.snapshot_indexes(scope, &f.snapshot);
     assert!(rows.iter().any(|r| r["state"] == "attached"), "{rows:?}");
     assert!(rows.iter().all(|r| r["partly_covered"].is_null()));

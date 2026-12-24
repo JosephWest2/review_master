@@ -425,29 +425,25 @@ fn covered(
     })
 }
 
-/// Projects this index answers for that it leaves more than a tenth of the
-/// files of to the parser. An index of their own may hold those too, but not
-/// what their TypeScript configuration leaves out, such as tests.
+/// Projects this index answers for, but that an index of their own could
+/// answer for in at least a tenth more of their files.
 fn partly_covered(
     repo: &str,
+    snapshot: &rvw_git::Snapshot,
     outer: &Project,
     db: &crate::scip::Database,
     found: &[Project],
     current: &[Option<&crate::scip::Database>],
 ) -> Vec<Value> {
-    let excluded = |p: &Project| {
-        let directory = Path::new(repo).join(&p.directory);
-        let files = db.built.iter().flat_map(|b| &b.resolution.elsewhere);
-        files.filter(|file| file.starts_with(&directory)).count()
-    };
+    let configs = Configs::new(snapshot);
     let without = found.iter().zip(current).filter(|(_, db)| db.is_none());
     without
         .filter(|(p, _)| outer.covers(p))
         .map(|(p, _)| (p, db.holds(&p.directory)))
         .filter(|(p, held)| held * 2 >= p.sources && held * 10 < p.sources * 9)
-        .map(|(p, held)| (p, held, p.sources.saturating_sub(excluded(p))))
-        .filter(|(_, held, sources)| held * 10 < sources * 9)
-        .map(|(p, held, sources)| json!({"project":p.directory,"files":held,"of":sources}))
+        .map(|(p, held)| (p, held, held + p.missing(repo, snapshot, &configs, db)))
+        .filter(|(_, held, all)| held * 10 < all * 9)
+        .map(|(p, held, all)| json!({"project":p.directory,"files":held,"of":all}))
         .collect()
 }
 
@@ -711,7 +707,10 @@ impl crate::Api {
             .iter()
             .zip(&current)
             .filter_map(|(p, db)| {
-                Some((p.key(), partly_covered(repo, p, (*db)?, &found, &current)))
+                Some((
+                    p.key(),
+                    partly_covered(repo, snapshot, p, (*db)?, &found, &current),
+                ))
             })
             .filter(|(_, projects)| !projects.is_empty())
             .collect();
