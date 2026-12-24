@@ -2083,6 +2083,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.keyboard.press("Shift+J");
   await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
   await code.focus();
+  await page.keyboard.press("d");
+  await page.getByText("Split for old lines").waitFor({ state: "detached" });
+  await page.keyboard.press("d");
+  await at(page, "Split for old lines");
   await page.keyboard.press("u");
   await at(page, "hidden");
   // A comment on the old side of a changed line is on its new version.

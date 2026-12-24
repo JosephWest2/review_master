@@ -2831,6 +2831,14 @@ Count all three.`,
   await press("Shift+j");
   await find("#row-704.active .currentRange").waitFor();
   await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+  // A rendered document is not in the Split that New only gives way to.
+  await press("u");
+  await press("Shift+k");
+  const borrowed = find(".banner").filter({ hasText: "Split for old lines" });
+  await borrowed.waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await borrowed.waitFor({ state: "detached" });
 
   phase("shortened reading list file");
   run(rvw, [

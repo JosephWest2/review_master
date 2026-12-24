@@ -366,6 +366,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   const note = { path: "runs.js", side: "base", lines: [2, 2], quote: "start2", body: "Unused" };
   const notes = { review_id: review.review_id, set: "Old", notes: [note] };
   agent("annotate", notes);
+  await press("Home");
   await code.locator('.removed.before[data-comments="1 note"]').waitFor();
   agent("annotate", { ...notes, notes: undefined, clear: true });
   await code.locator('[data-comments="1 note"]').waitFor({ state: "detached" });
