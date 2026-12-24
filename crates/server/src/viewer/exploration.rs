@@ -259,6 +259,11 @@ impl Api {
                 }
             }
             let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
+            let mut result = json!({"changed":changed});
+            if let Some(status) = navigation {
+                result["repo"] = json!(repo);
+                result["navigation"] = status;
+            }
             let bytes = json(Exploration {
                 repo,
                 git,
@@ -273,10 +278,7 @@ impl Api {
                 file.write_all(&bytes)?;
                 file.persist(dest).map_err(|e| Error::Io(e.error))?;
             }
-            let mut result = json!({"exploration_id":id,"changed":changed});
-            if let Some(status) = navigation {
-                result["navigation"] = status;
-            }
+            result["exploration_id"] = json!(id);
             Ok(result)
         })
         .await

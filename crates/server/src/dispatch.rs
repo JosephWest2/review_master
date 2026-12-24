@@ -76,6 +76,7 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                 Some("array") => value.is_array(),
                 Some("object") => value.is_object(),
                 Some("boolean") => value.is_boolean(),
+                _ if name == "wait" => value.is_boolean() || value.is_u64(),
                 _ => {
                     value.is_string()
                         || (op.action == Action::Show
