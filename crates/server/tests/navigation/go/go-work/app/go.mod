@@ -24,4 +24,6 @@ replace ex.org/e v1.0.0 => ../e
 
 replace ex.org/f => example.com/fork v1.0.0
 
+replace ex.org/k => ../k
+
 replace ex.org/n => ../n

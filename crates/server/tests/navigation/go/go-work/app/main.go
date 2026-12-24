@@ -9,7 +9,9 @@ import (
     "ex.org/f"
     "ex.org/g"
     "ex.org/g/own"
+    "ex.org/gen"
     "ex.org/h"
+    "ex.org/j"
     "ex.org/k"
     "ex.org/n"
     "ex.org/p"
@@ -37,6 +39,9 @@ func main() {
     // Another used module requires a higher version than the replaced one.
     e.Find()
     //^ list e-find
+    // The go.work uses j and replaces it with another directory.
+    j.Find()
+    //^ list j-find, wh-find
     // Two used directories declare k.
     k.Find()
     //^ list k-find, k2-find
@@ -46,4 +51,7 @@ func main() {
     // A directory of g with a go.mod that the workspace does not use.
     own.Find()
     //  ^ list own-find
+    // A used directory with no Go files here, as when they are generated.
+    gen.Find()
+    //  ^ outside
 }
