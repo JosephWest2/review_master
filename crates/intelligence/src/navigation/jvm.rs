@@ -5,7 +5,8 @@
 /// The packages that the `package` lines of a source name, or None where
 /// one cannot be read. A line can start with a comment, and its path can
 /// continue on the next. A source with none is in the default package.
-pub(super) fn packages(text: &str, nested: bool) -> Option<Vec<String>> {
+pub fn jvm_packages(file: &str, text: &str) -> Option<Vec<String>> {
+    let nested = !file.ends_with(".groovy") && !file.ends_with(".gvy");
     let text = text.trim_start_matches('\u{feff}');
     let mut packages = Vec::new();
     for (at, _) in std::iter::once((0, "")).chain(text.match_indices('\n')) {
