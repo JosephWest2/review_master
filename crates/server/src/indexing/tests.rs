@@ -1939,7 +1939,11 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
     std::fs::create_dir_all(root.join("web/node_modules/typescript"))?;
     std::fs::remove_file(root.join("wait"))?;
     let done = fake.settled().await;
-    let warned = |i: usize| done["builds"][i]["warnings"].is_array();
+    // A busy machine can add a warning that memory was not measured.
+    let warned = |i: usize| {
+        let warnings = done["builds"][i]["warnings"].to_string();
+        warnings.contains("No node_modules")
+    };
     assert_eq!(
         names(&done["builds"]),
         ["typescript .", "typescript in/one", "typescript web"]
