@@ -291,12 +291,7 @@ export function settingsWindow(
   let writes = Promise.resolve();
   // What another row gives cannot be sent again from this one. The clash there
   // still offers it, with the keys as they are by then.
-  function save(
-    changes: Change[],
-    draft?: Draft,
-    base?: Base,
-    given?: boolean,
-  ) {
+  function save(changes: Change[], draft?: Draft, base?: Base, given?: string) {
     const submitted = { ...edits() };
     let label = "";
     for (const change of changes) {
@@ -356,7 +351,7 @@ export function settingsWindow(
           failure = {
             base: submitted[first.key].base,
             draft,
-            error: message(e),
+            error: given ? `${given} ${message(e)}` : message(e),
             refused: given ? undefined : first,
             conflict,
           };
@@ -802,11 +797,15 @@ export function settingsWindow(
                   change(value, undefined, base);
                 }}
                 keys={(id) => bound().get(id) ?? []}
-                give={(id, value) => {
-                  const key = `shortcuts.${id}`;
-                  const { pending, base } = edits()[key] ?? {};
-                  save([{ key, value }], undefined, pending && base, true);
-                }}
+                give={(id, value, failed) =>
+                  save(
+                    [{ key: `shortcuts.${id}`, value }],
+                    undefined,
+                    undefined,
+                    failed,
+                  )
+                }
+                saving={(id) => !!edits()[`shortcuts.${id}`]?.pending}
                 unsaved={(id) => !!edits()[`shortcuts.${id}`]?.refused}
               />
             )}
