@@ -254,6 +254,14 @@ async function movement(page) {
     return [backgroundColor, padding, transitionProperty];
   });
   assert.deepEqual(style, ["rgb(1, 2, 3)", "7px", "scale"]);
+  // A row in the tree has the padding too, and keeps its level.
+  const row = page.locator('.tree .file[aria-level="2"]').first();
+  const [padding, level2] = await row.evaluate((el) => [
+    getComputedStyle(el).padding,
+    el.querySelector(".treeIcon").getBoundingClientRect().left - el.getBoundingClientRect().left,
+  ]);
+  assert.equal(padding, "7px");
+  assert.ok(level2 > 25, `the icon starts at ${level2} px`);
   await hold(false);
 
   // An endless animation of the person's own does not keep a closed window.
@@ -276,6 +284,13 @@ async function movement(page) {
   await panel.click();
   assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
   await panel.click();
+  // The person's own animation goes on when the settings are read again.
+  await restyle(
+    `:root { --ink: green; } @keyframes rise { to { opacity: 0.8; } }
+    [data-area="top-bar"] { animation: rise 20s; }`,
+    "green",
+  );
+  assert.deepEqual(await moving("*"), ["rise"]);
   await hold(false);
   await restyle("", ink);
   await motion(page, "Full");
@@ -313,9 +328,18 @@ async function movement(page) {
   await hold(false);
   await page.locator(".leaving").first().waitFor({ state: "detached" });
 
-  // Reduced keeps the fades.
+  // Reduced ends a slide on its way, and keeps the fades.
+  await hold(true);
+  await panel.click();
+  assert.ok((await moving("aside")).includes("translate"));
   await motion(page, "Reduced");
   await level("Reduced");
+  const going = await moving("aside, .shade");
+  assert.ok(going.includes("opacity"));
+  assert.ok(!going.includes("translate") && !going.includes("transform"), `${going}`);
+  await panel.click();
+  await hold(false);
+  await still();
   await hold(true);
   await panel.click();
   assert.deepEqual(await moving("aside, .shade"), ["opacity"]);

@@ -17,17 +17,23 @@ dialog.reference.quick {
 .reference::backdrop {
   background: #070b14a1;
 }
-.refHead,
+.refHead.bar {
+  --bar-row: 3rem;
+  --bar-inset: 1.1rem;
+  flex-wrap: wrap;
+  padding-left: 1.1rem;
+  border-bottom: 1px solid var(--line);
+}
 .refFoot {
   display: flex;
   align-items: center;
   gap: 0.8rem;
   padding: 0.7rem 1.1rem;
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--line);
 }
 .refFile {
   flex: 1 1 auto;
+  margin-inline: 0.8rem;
   color: var(--ink);
   font-family: var(--mono);
 }
@@ -48,7 +54,6 @@ dialog.reference.quick {
   font-size: 0.9rem;
   justify-content: space-between;
   border-top: 1px solid var(--line);
-  border-bottom: 0;
   color: var(--muted);
 }
 .refSource {
@@ -107,7 +112,10 @@ dialog.reference.quick {
   dialog.reference:is([open], .leaving) {
     width: 97vw;
   }
-  .refHead,
+  .refHead.bar {
+    --bar-inset: 0.6rem;
+    padding-left: 0.6rem;
+  }
   .refFoot {
     gap: 0.35rem;
     padding: 0.6rem;
@@ -116,6 +124,7 @@ dialog.reference.quick {
     font-size: 11px;
   }
   .refFile {
+    margin-inline: 0.35rem;
     font-size: 0.85rem;
   }
   .refIntro {

@@ -4,9 +4,12 @@ import { onCleanup } from "solid-js";
 // window starts with it. style.css turns `data-motion` into durations.
 const saved = "rvw.motion";
 const choices = ["System", "Full", "Reduced", "None"];
+const moves = ["translate", "transform", "rotate", "scale"];
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let choice = "System";
 let touched = false;
+// What the page last moved with. A refresh of the look clears `data-motion`.
+let level = "None";
 
 function show() {
   // What is on screen when a page opens is simply there. Things start to
@@ -15,10 +18,18 @@ function show() {
   const motion =
     choice === "System" ? (calm.matches ? "Reduced" : "Full") : choice;
   document.documentElement.dataset.motion = motion;
-  if (motion !== "None") return;
-  // What is on its way arrives. A person's stylesheet can animate without end.
+  const before = level;
+  level = motion;
+  if (motion === before || motion === "Full" || before === "None") return;
+  // What is on its way arrives, and with Reduced only what moves. A person's
+  // stylesheet can animate without end.
   for (const a of document.getAnimations())
-    if (a.effect?.getComputedTiming().endTime !== Infinity) a.finish();
+    if (
+      motion === "Reduced"
+        ? a instanceof CSSTransition && moves.includes(a.transitionProperty)
+        : a.effect?.getComputedTiming().endTime !== Infinity
+    )
+      a.finish();
 }
 
 // A new scheme or stylesheet is simply there too. Eased, every control would
@@ -63,8 +74,8 @@ export function fadeOut(el: HTMLElement) {
   const { left, top, width, height } = el.getBoundingClientRect();
   const { opacity } = getComputedStyle(el);
   const scrolled = [el, ...el.querySelectorAll("*")]
-    .filter((part) => part.scrollTop)
-    .map((part) => [part, part.scrollTop] as const);
+    .filter((part) => part.scrollTop || part.scrollLeft)
+    .map((part) => [part, part.scrollLeft, part.scrollTop] as const);
   queueMicrotask(() => {
     el.inert = true;
     el.classList.add("leaving");
@@ -79,7 +90,7 @@ export function fadeOut(el: HTMLElement) {
       opacity,
     });
     parent.append(el);
-    for (const [part, top] of scrolled) part.scrollTop = top;
+    for (const [part, left, top] of scrolled) part.scrollTo(left, top);
     // A person's stylesheet can animate it without end, so it has 300 ms.
     const ends = el.getAnimations().map((a) => a.finished);
     const limit = el.animate(null, 300).finished;

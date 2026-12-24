@@ -805,7 +805,7 @@ main {
   width: 100%;
   height: 1.6rem;
   font-size: 0.96rem;
-  padding: 0 1rem 0 0;
+  padding: 0 1rem 0 0.8rem;
   gap: 0.45rem;
   border-radius: 0;
   color: var(--subtle);
@@ -827,9 +827,13 @@ main {
   height: 1.23rem;
   margin-right: 0;
 }
+/* Not padding, so that a person's own leaves the levels of the tree apart. */
+.file > :first-child {
+  margin-left: calc(0.9rem * var(--depth));
+}
 .file:not([aria-expanded]) .treeIcon {
   /* Reserve the same space as the folder disclosure arrow. */
-  margin-left: 0.9rem;
+  margin-left: calc(0.9rem * (var(--depth) + 1));
 }
 .file b {
   color: var(--amber);
