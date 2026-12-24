@@ -2390,6 +2390,7 @@ fn changing_the_checkout_rejects_even_an_identical_tree() {
     let f = Fixture::new(&[("a.rs", "fn a() {}")]);
     let root = f.dir.path().join("source");
     let git = git_at(&root);
+    assert!(cargo.asked);
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "a.rs"]);
     git(&["commit", "-qm", "start"]);

@@ -9,7 +9,8 @@ use tokio::process::Command;
 
 #[derive(Clone, Default)]
 pub(crate) struct Packages {
-    /// Git ignores a manifest here, so there is something to find out.
+    /// Git ignores a manifest or a source here, and Cargo knows whether a
+    /// package that matters has it.
     pub asked: bool,
     /// Directories of the workspace members and the packages that path
     /// dependencies lead to.
