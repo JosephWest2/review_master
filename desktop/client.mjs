@@ -441,7 +441,10 @@ async function generatedSettings(page) {
     await button("Reset examples").click();
     await dialog.getByRole("alert").filter({ hasText: "Settings were not reset." }).waitFor();
     refuse = 0;
-    await button("Retry").click();
+    // The button that was pressed is still there. Another way to send the reset
+    // again could undo what is changed after the refusal.
+    assert.equal(await button("Retry").count(), 0);
+    await button("Reset examples").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
     await notSaved.waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");

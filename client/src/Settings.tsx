@@ -170,13 +170,10 @@ export function settingsWindow(
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
   const [selected, setSelected] = createSignal("Appearance");
-  // What Retry beside the error does.
-  let again: () => unknown = refresh;
-  function tell(text: string, retry: () => unknown = refresh) {
-    again = retry;
-    setError(text);
-  }
-  const fail = (e: unknown) => tell(message(e));
+  // The error of a refused reset. Its Retry would only read the settings, and to
+  // reset them then could undo a later change. The reset button is still there.
+  const [notReset, setNotReset] = createSignal("");
+  const fail = (e: unknown) => setError(message(e));
   let open = false;
   let version = 0;
   let latest = Promise.resolve(false);
@@ -217,11 +214,11 @@ export function settingsWindow(
       takeDown(
         (keys) => keys.length === 1 || !keys.some((key) => changed.has(key)),
       );
-      tell(data.file_error ?? "");
+      setError(data.file_error ?? "");
       return true;
     } catch (e) {
       if (id !== version) return open && latest;
-      tell(`Cannot refresh settings. ${message(e)}`);
+      setError(`Cannot refresh settings. ${message(e)}`);
       return false;
     }
   }
@@ -346,14 +343,13 @@ export function settingsWindow(
           // Nothing is left to save.
         } else if (changes.length > 1) {
           const text = `Settings were not reset. ${message(e)}`;
-          if (all.length) tell(text, () => save(changes));
-          else {
-            tell(text);
+          setError(text);
+          setNotReset(all.length ? text : "");
+          if (!all.length)
             notSaved(
               text,
               changes.map((c) => c.key),
             );
-          }
         } else
           failure = {
             base: submitted[first.key].base,
@@ -993,9 +989,11 @@ export function settingsWindow(
                     </button>
                   )}
                 </For>
-                <button type="button" class="link" onClick={() => again()}>
-                  Retry
-                </button>
+                <Show when={error() !== notReset()}>
+                  <button type="button" class="link" onClick={refresh}>
+                    Retry
+                  </button>
+                </Show>
               </div>
             </Show>
             <div role="status">
