@@ -533,7 +533,8 @@ fn saved_source(entry: &Entry) -> bool {
 
 pub(super) fn compile(
     path: &Path,
-    (project, built): (&str, bool),
+    (root, project): (&Path, &str),
+    built: bool,
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
@@ -676,7 +677,7 @@ pub(super) fn compile(
             }
         }
         let directories = if import.typescript {
-            Some(Directories::new(reader, snapshot)?)
+            Some(Directories::new(reader, snapshot, root, project)?)
         } else {
             None
         };

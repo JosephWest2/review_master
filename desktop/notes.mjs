@@ -124,10 +124,9 @@ export async function fileNotes(page, review, window) {
     assert.deepEqual(await position(), before);
     await bar.click(padding);
     await expanded();
-    // From the button, the keys scroll the note instead of the code.
-    await toggle.press("PageDown");
-    await page.waitForFunction(() => document.querySelector(".note").scrollTop > 0);
-    await page.keyboard.press("End");
+    // From the button, the keys scroll the note instead of the code. Press only
+    // one: Chrome drops a key that comes just as another's smooth scroll ends.
+    await toggle.press("End");
     await page.waitForFunction(() => {
       const note = document.querySelector(".note");
       return note.scrollTop + note.clientHeight >= note.scrollHeight - 1;

@@ -806,9 +806,7 @@ impl crate::Api {
         let seen = &mut Seen::default();
         let (current, obsolete): (Vec<_>, Vec<_>) = results.into_iter().partition(|b| {
             all.iter().any(|db| {
-                db.language == b.language
-                    && db.project() == b.project
-                    && db.built.as_ref().map(|built| built.id) == b.reuses
+                db.built.as_ref().map(|built| built.id) == b.reuses
                     && db.changed(repo, seen).is_none()
             })
         });
