@@ -107,7 +107,8 @@ interface Peek {
   confirm?: LocationList["confirm"];
   origin: () => Place | undefined;
   side: Side;
-  large: boolean;
+  // Why the file has no rows to show.
+  note?: string;
   // A base cell of an unchanged line carries its head line for Find.
   cells: (Cell & { head?: number })[];
 }
@@ -237,7 +238,11 @@ export function followCode(
       origin,
       side,
       cells,
-      large: page.notices.includes("Large"),
+      note: page.notices.includes("Large")
+        ? "too large to display"
+        : page.notices.includes("Binary")
+          ? "cannot display binary content"
+          : undefined,
       attachment,
       confirm,
     });
@@ -660,7 +665,7 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ snapshot: at, location, origin, side, cells, large, confirm }) => (
+        {({ snapshot: at, location, origin, side, cells, note, confirm }) => (
           <section
             class="peek"
             aria-label="Peek definition"
@@ -676,11 +681,8 @@ export function followCode(
                 {side} ·{" "}
                 {location.skipped
                   ? "too large to index"
-                  : large
-                    ? "too large to display"
-                    : cells.length
-                      ? `line ${cells[0].line}`
-                      : "empty file"}
+                  : (note ??
+                    (cells.length ? `line ${cells[0].line}` : "empty file"))}
               </small>
               <div class="spacer" />
               <button
