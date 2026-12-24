@@ -2473,6 +2473,18 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText("base line 800").waitFor();
     await page.goBack();
     await marked("100–101");
+    // A key after the show leaves the comparison, and the place stays.
+    const kept = { path, lines: [150, 150], quote: "stable 150", reason: "Still here" };
+    await saved(() => Number(!agent("context", { review_id }).snapshot.exploration_id), 1);
+    await during(() => agent("show", { review_id, locations: [kept] }), "d");
+    await compared(false);
+    await loads.quiet();
+    await page.locator("footer").getByText("head line 151").waitFor();
+    await page.goBack();
+    await page.locator("footer").getByText("head line 151").waitFor();
+    await compared(true);
+    await page.goBack();
+    await marked("100–101");
     // One that fails is not asked for again.
     const refused = await loads.refuse(async () => {
       await page.keyboard.press("d");

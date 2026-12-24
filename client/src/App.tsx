@@ -1193,10 +1193,11 @@ export function App() {
     const target = here.target?.checked
       ? { path: source()?.path ?? here.target.path }
       : here.target;
-    // It can have just landed, with no viewport yet.
+    // It can have just landed, with no viewport yet. An old line then leads to
+    // the new line of its number, once its base is gone.
     const { checked, lines, base_lines } = here.target ?? {};
     const line = checked && (lines ?? base_lines)?.[0]?.[0];
-    const landed = line ? { side: checked.side, line } : undefined;
+    const landed = line ? { side: checked.side, line, baseId: "" } : undefined;
     return open(
       {
         ...next,
