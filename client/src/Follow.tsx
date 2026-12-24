@@ -463,7 +463,10 @@ export function followCode(
       if (prior && prior.attachment === result.attachment) return true;
       setMessage("");
       const description = describe(
-        result.columns ?? link?.columns ?? excerpt?.columns,
+        result.columns ??
+          link?.columns ??
+          excerpt?.columns ??
+          (point && v.rows.links.occurrence(point)?.columns),
       );
       const name = description.usage ?? description.definition ?? "";
       const answer = result.answer;
