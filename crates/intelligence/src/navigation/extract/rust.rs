@@ -71,6 +71,15 @@ pub(super) fn namespace(
         && up.next().is_some_and(|a| {
             a.kind() == "attribute" && source[a.start_byte()..].starts_with("derive")
         });
+    // Like a name that a `use` which is not read may bind, a const
+    // parameter hides an import wherever it is in scope.
+    if parent == "const_parameter"
+        && field == "name"
+        && let Some(item) = stack.iter().rev().nth(2)
+    {
+        out.rust_unread
+            .push((range(item.node), source[node.byte_range()].into()));
+    }
     let next = source[node.end_byte()..].trim_start();
     let segment = next.starts_with("::") && !next.starts_with("::<");
     let list = if field == "path"
@@ -81,7 +90,7 @@ pub(super) fn namespace(
     } else if derive || parent == "attribute" {
         &mut out.rust_attributes
     } else if tokens && !next.starts_with(['!', '(']) && !next.starts_with("::<")
-        || parent.ends_with("_pattern") && field != "type"
+        || (field == "pattern" || parent.ends_with("_pattern")) && field != "type"
     {
         &mut out.rust_vague
     } else {

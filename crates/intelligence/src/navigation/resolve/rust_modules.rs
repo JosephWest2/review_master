@@ -160,14 +160,21 @@ impl Index {
         }
     }
 
-    /// Whether a module's file declares `mod name;`, with no `#[path]`, or
-    /// can in a macro, as in `cfg_fs! { pub mod fs; }`.
+    /// Whether a module's file declares `mod name;`, and not also inline for
+    /// another platform, with no `#[path]`, or can in a macro, as in
+    /// `cfg_fs! { pub mod fs; }`.
     fn rust_declares(&self, module: &File, name: &str) -> bool {
         let s = &module.symbols;
         !s.rust_module_paths
-            && (module.named(name).any(|d| {
-                d.kind == Kind::Module && d.signature.trim_end().ends_with(';') && Self::rust_top(d)
-            }) || s.rust_open & 8 != 0)
+            && match module
+                .named(name)
+                .filter(|d| d.kind == Kind::Module && Self::rust_top(d))
+                .map(|d| d.signature.trim_end().ends_with(';'))
+                .reduce(|a, b| a && b)
+            {
+                Some(files) => files,
+                None => s.rust_open & 8 != 0,
+            }
     }
 
     /// The file of `mod name;` in a module's file.
@@ -217,16 +224,17 @@ impl Index {
 
     /// The least visibility an item of `module` needs to be named from `from`.
     fn rust_reach(&self, from: &File, module: &File) -> Reach {
-        let inside = |m: &File| {
-            from.path == m.path
-                || from
-                    .path
-                    .starts_with(&format!("{}/", Self::rust_children(m)))
+        let children = Self::rust_children(module);
+        let under = |dir: &str| {
+            let rest = from.path.strip_prefix(dir);
+            dir.is_empty() || rest.is_some_and(|r| r.starts_with('/') || r == ".rs")
         };
         if self.rust_package(&from.path) != self.rust_package(&module.path) {
             Reach::Public
-        } else if inside(module) {
+        } else if from.path == module.path || under(children) {
             Reach::Module
+        } else if under(directory(children)) {
+            Reach::Parent
         } else {
             Reach::Crate
         }
@@ -239,26 +247,28 @@ impl Index {
         name: &str,
         from: &File,
     ) -> Export<'a> {
-        self.rust_supply(module, name, from, Reach::Module, HOPS, &mut { VISITS })
+        self.rust_supply(module, name, [from, from], HOPS, &mut { VISITS })
     }
 
-    /// An item re-exported by a `use` is only as visible as both, so `need`
-    /// carries what the first lookup required down the chain.
+    /// An item behind a re-export has to be visible both where the lookup
+    /// started and to the module that re-exports it: `from`, in that order.
     fn rust_supply<'a>(
         &'a self,
         m: &'a File,
         name: &str,
-        from: &File,
-        need: Reach,
+        from: [&File; 2],
         hops: u8,
         visits: &mut u16,
     ) -> Export<'a> {
         let s = &m.symbols;
-        let reach = self.rust_reach(from, m).max(need);
         if hops == 0 || *visits == 0 {
             return Export::UNKNOWN;
         }
         *visits -= 1;
+        let mut reach = self.rust_reach(from[0], m);
+        if !std::ptr::eq(from[0], from[1]) {
+            reach = reach.max(self.rust_reach(from[1], m));
+        }
         let top = |j: &&Import| j.reach >= reach && !j.local && Self::rust_outside(m, j.byte);
         let mut own = Export {
             hits: Vec::new(),
@@ -292,7 +302,7 @@ impl Index {
                     open: 0,
                 },
                 _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
-                    self.rust_supply(t, &j.name, m, reach, hops - 1, visits)
+                    self.rust_supply(t, &j.name, [from[0], m], hops - 1, visits)
                 }),
             };
             own.absent &= found.absent;
@@ -310,7 +320,7 @@ impl Index {
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
         let globs = globs.map(|j| {
             (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
-                self.rust_supply(t, name, m, reach, hops - 1, visits)
+                self.rust_supply(t, name, [from[0], m], hops - 1, visits)
             })
         });
         own.globs(globs.collect::<Vec<_>>())
@@ -336,7 +346,7 @@ impl Index {
             }
             globs.push(
                 (self.rust_module(f, &j.module)).map_or(Export::UNKNOWN, |t| {
-                    self.rust_supply(t, name, f, Reach::Module, HOPS, &mut visits)
+                    self.rust_supply(t, name, [f, f], HOPS, &mut visits)
                 }),
             );
         }

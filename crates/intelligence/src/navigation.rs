@@ -233,12 +233,13 @@ impl Definition {
     }
 }
 
-/// How far a Rust item or `use` can be named from: inside its own module,
-/// in its crate (`pub(…)`), or from other crates (`pub`).
+/// How far a Rust item or `use` can be named from: inside its own module, in
+/// the parent (`pub(super)`), in its crate (`pub(…)`), or anywhere (`pub`).
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Reach {
     #[default]
     Module,
+    Parent,
     Crate,
     Public,
 }
@@ -252,6 +253,7 @@ impl Reach {
             .find(|c| c.kind() == "visibility_modifier");
         match visibility.map(|v| &source[v.byte_range()]) {
             Some("pub") => Reach::Public,
+            Some("pub(super)") => Reach::Parent,
             Some(v) if !v.contains("self") => Reach::Crate,
             _ => Reach::Module,
         }

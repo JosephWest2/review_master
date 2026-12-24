@@ -64,4 +64,16 @@ mod stray {
 }
 mod visits;
 mod repeated;
+mod bound;
+mod bound_use;
+mod sup;
+mod sup_use;
+#[cfg(unix)]
+mod twin;
+#[cfg(windows)]
+mod twin {
+    pub fn launch() {}
+//         ^ def launch-inline
+}
+mod twin_use;
 mod io_glob;
