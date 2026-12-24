@@ -184,8 +184,6 @@ fn cpp_direct_captures(
     Ok(None)
 }
 
-// Keep ancestry on the cursor walk instead of searching from the root
-// for each candidate in a file with many lambdas.
 /// Whether a character beyond ASCII lies outside comments and literal text.
 /// Bytes of another encoding can read there as part of a name where a space
 /// was, or the reverse. In a comment or a string they change nothing else.
@@ -195,8 +193,7 @@ fn code_beyond_ascii(source: &str, tree: &Tree) -> bool {
         let mut rest = source.as_bytes()[from..].iter();
         rest.position(|b| !b.is_ascii()).map(|i| from + i)
     };
-    let mark = if source.starts_with('\u{feff}') { 3 } else { 0 };
-    let Some(mut at) = next(mark) else {
+    let Some(mut at) = next(0) else {
         return false;
     };
     let mut cursor = tree.walk();
@@ -258,6 +255,8 @@ fn literal_text(kind: &str) -> bool {
     )
 }
 
+// Keep ancestry on the cursor walk instead of searching from the root
+// for each candidate in a file with many lambdas.
 fn cpp_tokens<'a>(
     tree: &'a Tree,
     deadline: Instant,
@@ -467,10 +466,6 @@ impl Grammar {
             out.cpp.branches = cpp_branches(source);
         }
         let js_receivers = out.read_imports(source, tree, deadline)?;
-        const REPLACED: char = char::REPLACEMENT_CHARACTER;
-        out.misread = source.contains(REPLACED)
-            && (code_beyond_ascii(source, tree)
-                || out.imports.iter().any(|i| i.module.contains(REPLACED)));
         if self == Grammar::Python {
             out.python_all = python::read_all(tree.root_node(), source);
             out.python_deleted = python::module_deletions(tree.root_node(), source);
@@ -1028,6 +1023,10 @@ impl Grammar {
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
+                    const REPLACED: char = char::REPLACEMENT_CHARACTER;
+                    out.misread = source.contains(REPLACED)
+                        && (code_beyond_ascii(source, tree)
+                            || out.paths().any(|path| path.contains(REPLACED)));
                     return Ok(out);
                 }
                 stack.pop();

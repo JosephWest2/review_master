@@ -1181,8 +1181,7 @@ impl Blobs {
                 if let Some(bytes) = data[i].as_deref()
                     && std::str::from_utf8(bytes).is_err()
                 {
-                    let (grammar, misread) = (symbols.grammar(), symbols.misread());
-                    (index.write().unwrap()).add_replaced(path, grammar, bytes, misread);
+                    (index.write().unwrap()).add_replaced(path, &symbols, bytes);
                 }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;

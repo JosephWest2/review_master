@@ -306,6 +306,8 @@ enum CommonJs {
 pub struct Symbols {
     grammar: Grammar,
     parse_error: bool,
+    // With replacement characters, the text may read differently from the
+    // original: a character beyond ASCII is code or part of a path.
     misread: bool,
     package: String,
     csharp: csharp::Facts,
@@ -408,10 +410,17 @@ impl Symbols {
     pub fn len(&self) -> usize {
         self.names.len()
     }
-    /// Whether text with replacement characters may read differently from the
-    /// original: one of its characters beyond ASCII is code or an import path.
-    pub fn misread(&self) -> bool {
-        self.misread
+    /// Every path of a module or a file that the source names in a string.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        let forwards = self.commonjs.values().filter_map(|c| match c {
+            CommonJs::Forward(module) => Some(&**module),
+            _ => None,
+        });
+        let includes = (self.rust_methods.iter()).flat_map(|m| m.includes.iter().map(|i| &*i.1));
+        (self.imports.iter().map(|i| &*i.module))
+            .chain(self.js_exports.iter().filter_map(|e| e.module.as_deref()))
+            .chain(forwards)
+            .chain(includes)
     }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()

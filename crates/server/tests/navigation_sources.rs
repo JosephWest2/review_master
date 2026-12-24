@@ -132,6 +132,60 @@ fn a_replaced_import_path_counts_as_unread() {
     assert_eq!(answer(&latin), (false, true));
 }
 
+// The same for a module that is forwarded. With `export *` another module can
+// take its place, and `require` falls back to the local line.
+#[test]
+fn a_replaced_reexport_path_counts_as_unread() {
+    let unsure = |files: &[(&str, &[u8])], user: &str| {
+        let (index, _) = build(files, Budgets::default());
+        index.unsure_at(user, 2, 1)
+    };
+    let run = b"export function run() {}".as_slice();
+    for (name, replaced) in [("\u{e9}".as_bytes(), false), (b"\xe9", true)] {
+        let hop = [b"export * from \"./", name, b"\";"].concat();
+        let files = [
+            ("use.ts", &b"import { run } from \"./index\";\nrun();"[..]),
+            ("index.ts", b"export * from \"./hop\";"),
+            ("hop.ts", &hop),
+            ("hop/index.ts", b"export * from \"../b\";"),
+            ("b.ts", run),
+            ("\u{e9}.ts", run),
+        ];
+        assert_eq!(unsure(&files, "use.ts"), replaced);
+        let hop = [b"module.exports = require(\"./", name, b"\");"].concat();
+        let files = [
+            (
+                "use.js",
+                &b"const { run } = require(\"./index\");\nrun();"[..],
+            ),
+            ("index.js", b"module.exports = require(\"./hop\");"),
+            ("hop.js", &hop),
+            ("\u{e9}.js", b"module.exports = { run() {} };"),
+        ];
+        assert_eq!(unsure(&files, "use.js"), replaced);
+    }
+}
+
+// After an open string the parser drops `\\t` and indexes `Total`, which no
+// split of the bytes gives. So it does with `\\A` in a name.
+#[test]
+fn a_name_only_the_index_holds_is_marked() {
+    let other = b"package app;\nclass Total {}\nclass Run {}";
+    let string = b"class M { String[] h = {\"\x94\x5c\", \"\\tTotal\"}; }".as_slice();
+    for (text, word) in [(string, "Total"), (b"class M { \x94\x5cARun a; }", "Run")] {
+        let text = [b"package app;\n", text].concat();
+        let files = [("app/M.java", &text[..]), ("app/Other.java", other)];
+        let (index, _) = build(&files, Budgets::default());
+        let shown = String::from_utf8_lossy(&text);
+        let line = shown.lines().nth(1).unwrap();
+        let at = line[..line.find(word).unwrap()].chars().count() as u32 + 1;
+        let mut links = index.links("app/M.java");
+        let link = links.find(|l| l.span.line == 2 && l.span.columns[0] == at);
+        assert!(link.is_some_and(|l| l.incomplete), "{word}");
+        assert!(index.unsure_at("app/M.java", 2, at), "{word}");
+    }
+}
+
 // The original spelling of a replaced name is lost, so any name beyond ASCII
 // may be declared there.
 #[test]
