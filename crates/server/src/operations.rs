@@ -534,7 +534,7 @@ impl Operation {
         if matches!(self.action, Action::Find | Action::SettingsList) {
             schema["properties"] = json!({
                 "settings":{"type":"array","description":"value_start replaces a long value, and layer is left out for a default. Name a setting in keys for the rest."},
-                "groups":{"type":"object","description":"With no input: settings per group. A group's name works as a query."}
+                "groups":{"type":"object","description":"With no input: settings per group. A group's name as a query finds these and any others that mention it."}
             });
         }
         if self.result == RECEIPT || self.action == Action::Status {

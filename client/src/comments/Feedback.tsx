@@ -451,7 +451,7 @@ export function feedback(
   // Seven visible rows and a small margin on either side.
   const height = () => 62 * interfaceScale();
   let list!: HTMLDivElement;
-  const scroll = rowsInView(
+  const { scroll } = rowsInView(
     () => list,
     height,
     (row) => setStart(Math.max(0, row - 2)),

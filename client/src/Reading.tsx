@@ -19,6 +19,7 @@ import {
   itemRanges,
   type ListDestination,
   request,
+  type Target,
   type Ticks,
 } from "./api";
 import { starting } from "./behaviour";
@@ -172,9 +173,13 @@ function Tick(props: {
   label: string;
   checked: boolean;
   mixed?: boolean;
+  // What the box ticks. An amendment can put something else in the same row.
+  target?: Target;
   change: () => void;
 }) {
   let box!: HTMLInputElement;
+  const target = () => JSON.stringify(props.target);
+  let pressed: string | undefined;
   // The box shows what the list says. A click only asks for a change.
   const show = () => {
     box.checked = props.checked;
@@ -182,14 +187,23 @@ function Tick(props: {
   };
   createEffect(show);
   return (
-    <label>
+    <label
+      onPointerDown={() => {
+        pressed = target();
+      }}
+    >
       <input
         type="checkbox"
         ref={box}
         aria-label={props.label}
+        onKeyDown={(e) => {
+          if (e.key === " " && !e.repeat) pressed = target();
+        }}
         onChange={() => {
           show();
-          props.change();
+          const same = (pressed ?? target()) === target();
+          pressed = undefined;
+          if (same) props.change();
         }}
       />
     </label>
@@ -356,6 +370,7 @@ export function Reading(props: {
                     label={`Read ${target()?.missing ? "missing item " : ""}${target()?.path} ${range()}`}
                     checked={read()}
                     mixed={!read() && ticked() > 0}
+                    target={target()}
                     change={() => {
                       const value = item();
                       if (value) props.check(value, !read());
@@ -450,6 +465,7 @@ export function Reading(props: {
                             <Tick
                               label={`Read ${target()?.path} ${part().side} ${lines()}`}
                               checked={part().read}
+                              target={target()}
                               change={() => {
                                 const value = item();
                                 if (value)

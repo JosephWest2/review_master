@@ -3628,6 +3628,19 @@ options.sets.repo_marker_set={description="repo_marker_desc",options=[{id="repo_
     assert!(!g.to_string().contains("repo_marker"));
     let found = agent.call("find_settings", json!({"repo":repo,"query":"review"}));
     assert!(!found.to_string().contains("repo_marker"));
+    // Text left out is not a value left unset.
+    let rows = found["settings"].as_array().unwrap();
+    let paths = rows.iter().find(|s| s["key"] == "review.blocking_paths");
+    let paths = paths.unwrap();
+    assert!(paths.get("value").is_none());
+    assert!(
+        paths["withheld"]
+            .as_str()
+            .unwrap()
+            .contains("rvw guidelines")
+    );
+    let named = h.rvw(&["config", "get", "review.blocking_paths", "--repo", "."]);
+    assert_eq!(named["settings"][0]["withheld"], paths["withheld"]);
     h.rvw(&[
         "config",
         "set",

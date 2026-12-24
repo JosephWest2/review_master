@@ -143,6 +143,22 @@ fn bound<'a>(setting: &str, value: &'a Value) -> Vec<&'a str> {
         .collect()
 }
 
+// A plus between other characters joins a key, as in the settings window.
+// Elsewhere it is the key itself.
+fn joined(word: &str) -> String {
+    let mut text = String::new();
+    let mut chars = word.chars().peekable();
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        let joins = c == '+'
+            && (previous == '_' || previous.is_ascii_alphanumeric())
+            && chars.peek().is_some();
+        text.push(if joins { '-' } else { c });
+        previous = c;
+    }
+    text
+}
+
 /// A search for settings. As in the settings window, one character finds the
 /// commands on exactly that key, and a key with modifiers finds its command.
 pub(super) struct Query {
@@ -187,7 +203,7 @@ impl Query {
                 || !modified
                     && keys
                         .iter()
-                        .any(|k| k.to_lowercase().contains(&word.replace('+', "-")))
+                        .any(|k| k.to_lowercase().contains(&joined(word)))
         })
     }
 }

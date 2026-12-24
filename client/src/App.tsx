@@ -38,8 +38,10 @@ import {
   behaviour,
   loadBehaviour,
   readSettings,
+  retryBehaviour,
   shortcutOf,
   starting,
+  unread,
 } from "./behaviour";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import {
@@ -108,6 +110,9 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
+  // The setting whose change was not saved, or empty for several at once.
+  // Settings takes it down.
+  unsaved?: string;
   action?: string;
   run?: () => void;
 }
@@ -362,12 +367,19 @@ export function App() {
   let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
   const look = appearance(
     (text, key) => {
-      setMessages((messages) => messages.filter((m) => m.text !== text));
-      notify(text, "Show", () => {
+      const run = () => {
         look.find(key);
         modal("settings");
-      });
+      };
+      setMessages((messages) => [
+        ...messages.filter((m) => m.unsaved !== key),
+        { text, unsaved: key, action: "Show", run },
+      ]);
     },
+    (settled) =>
+      setMessages((messages) =>
+        messages.filter((m) => m.unsaved === undefined || !settled(m.unsaved)),
+      ),
     scope,
     (on) => {
       if (String(on) === wrapSetting) return;
@@ -424,7 +436,7 @@ export function App() {
       follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
-    if (event.changes?.some((c) => behaves(c.key))) loadBehaviour().catch(fail);
+    if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
     if (event.name === "settings.warning") {
       notify(
         `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
@@ -462,10 +474,14 @@ export function App() {
       return;
     }
     const text = some(
-      (changes ?? []).map(
-        (c) =>
-          `${c.key} → ${shorten(JSON.stringify(c.after))}${c.scope ? ` · ${c.scope}` : ""}`,
-      ),
+      (changes ?? []).map((c) => {
+        // The provider's address can hold a private path.
+        const value =
+          c.key === "assistant.address"
+            ? ""
+            : ` → ${shorten(JSON.stringify(c.after))}`;
+        return `${c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+      }),
     );
     notify(`${event.by} changed ${text}`, "Undo", () =>
       act("undo_settings", { id: event.id }),
@@ -1067,6 +1083,7 @@ export function App() {
         ...next,
         item: here.item,
         reading: here.reading,
+        range: here.range,
         target,
         position: viewer()?.position() ?? here.position,
       },
@@ -1285,22 +1302,26 @@ export function App() {
     const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
     return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
   }
-  function stepRange(direction: number) {
-    const here = place();
-    const list = ranges();
-    if (!here || list.length < 2) return;
+  function rangeIndex() {
     // Opening an item selects the first visible requested row, which
     // can be a later range (or none at all) in changes-only mode.
     const view = display();
     const opening = view?.opening;
-    const previous =
+    return (
       view?.current?.index ??
-      list.findIndex(({ side, first, last }) => {
+      ranges().findIndex(({ side, first, last }) => {
         if (view?.document)
           return side === view.document.side && first === view.document.first;
         const cell = opening?.[side];
         return cell?.selected && first <= cell.line && cell.line <= last;
-      });
+      })
+    );
+  }
+  function stepRange(direction: number) {
+    const here = place();
+    const list = ranges();
+    if (!here || list.length < 2) return;
+    const previous = rangeIndex();
     const index =
       previous < 0
         ? direction > 0
@@ -1322,6 +1343,19 @@ export function App() {
       if (!(hidden() || skipRead) || !checked(view()?.checks ?? {}, item))
         return item;
     }
+  }
+  // The range that a step to the next one starts from, while it is unticked.
+  function unticked() {
+    const item = current();
+    const at = ranges()[rangeIndex()];
+    if (!item || !at) return;
+    // This snapshot may not have the reader's range. Another is not in its place.
+    if (place()?.range && !display()?.current) return;
+    const { checks, partial } = ticks();
+    const range = itemRanges(item, checks, partial).find(
+      (r) => r.side === at.side && r.first === at.first && r.last === at.last,
+    );
+    return range && !range.read ? { item, range } : undefined;
   }
   function step(direction: number) {
     const item = nextItem(direction);
@@ -1395,6 +1429,9 @@ export function App() {
     try {
       await save;
       await refresh();
+      // This list has every earlier write too. One whose own refresh is slower
+      // must not show over it.
+      setWrites((all) => all.slice(all.indexOf(write) + 1));
       if (
         onward &&
         here === place() &&
@@ -1626,6 +1663,14 @@ export function App() {
         run: () => stepRange(-1),
       },
       {
+        id: "tick_range",
+        enabled: !!unticked(),
+        run: () => {
+          const at = unticked();
+          if (at) check(at.item, true, false, at.range);
+        },
+      },
+      {
         id: "current_item",
         run: () => {
           const item = selectedItem();
@@ -1777,7 +1822,7 @@ export function App() {
     window.addEventListener("keydown", resize, true);
     window.addEventListener("keydown", firstKey, true);
     follow.settings().catch(fail);
-    started = loadBehaviour().catch(fail);
+    started = loadBehaviour();
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -1793,7 +1838,11 @@ export function App() {
       },
       { signal: controller.signal },
     );
-    stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
+    const connection = (message: string) => {
+      setOffline(message);
+      if (!message) retryBehaviour();
+    };
+    stream(controller.signal, refresh, setting, connection, session, (repo) => {
       const affected = !repo || repo === scope();
       refreshIndexes(viewer(), affected);
       if (affected) setIndexChange((n) => n + 1);
@@ -2548,6 +2597,11 @@ export function App() {
             <span>{offline()}</span>
           </div>
         </Show>
+        <Show when={unread()}>
+          <div class="bar" ref={fades}>
+            <span>{unread()}</span>
+          </div>
+        </Show>
         <For each={messages()}>
           {(message) => {
             const dismiss = () =>
@@ -2568,7 +2622,7 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      dismiss();
+                      if (message.unsaved === undefined) dismiss();
                     }}
                   >
                     {message.action}

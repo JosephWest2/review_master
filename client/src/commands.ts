@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { behaviour, type Shortcut } from "./behaviour";
+import { answered, behaviour, type Shortcut } from "./behaviour";
 import sections from "./shortcuts.json";
 
 // The table names every command that has keys, by section. Each row holds its
@@ -75,15 +75,18 @@ const edits = (key: string) =>
   /^Ctrl-(Shift-)?[acvxyz]$/.test(key);
 // These do too, but have a use beside a one-line field, as in a list. Only
 // zoom leaves them to the text.
-const lines = (key: string) =>
-  /^(Shift-)?(Enter|ArrowUp|ArrowDown|PageUp|PageDown)$/.test(key);
+const lines = /(^|-)(Enter|ArrowUp|ArrowDown|PageUp|PageDown)$/;
+const writes = (id: Shortcut, key: string) =>
+  edits(key) || (about(id)[1] === "desktop" && lines.test(key));
 const inText = ({ target }: Event) =>
   target instanceof HTMLElement &&
   (target.matches("textarea,input:not([type=checkbox],[type=radio])") ||
     target.isContentEditable);
 
 export function is(e: KeyboardEvent, id: Shortcut, key = pressed(e)) {
-  return !e.isComposing && keys(id).includes(key) && !(edits(key) && inText(e));
+  return (
+    !e.isComposing && keys(id).includes(key) && !(writes(id, key) && inText(e))
+  );
 }
 
 // The first of some commands that a key is for.
@@ -140,7 +143,7 @@ export function firstKey(e: KeyboardEvent) {
     recording(e);
     return;
   }
-  if (!desktop || (lines(pressed(e)) && inText(e))) return;
+  if (!desktop) return;
   const zoom = zooms.find((id) => is(e, id));
   if (!zoom) return;
   stop();
@@ -152,14 +155,16 @@ export const zoomBy = (id: Shortcut) =>
   document.dispatchEvent(new Event(`rvw-${id}`));
 // The window itself takes the zoom keys, because a page misses keys until it
 // has loaded and painted. Keys that a text field may need stay with the page.
-// The window uses the last command of a key, and the page the first.
+// The window uses the last command of a key, and the page the first. Until the
+// settings arrive, the window goes on with the keys it has.
 export function tellZoomKeys() {
+  if (!answered()) return;
   const taken = recorder()
     ? []
     : zooms
         .flatMap((id) =>
           keys(id)
-            .filter((key) => !edits(key) && !lines(key))
+            .filter((key) => !writes(id, key))
             .map((key) => [key, id.slice(5)]),
         )
         .reverse();
@@ -216,8 +221,13 @@ const together = (a: string, b: string) =>
   a === b ||
   [a, b].some((place) => place === "everywhere" || place === "desktop") ||
   /^(code (find|comment)|(find|comment) code)$/.test(`${a} ${b}`);
-// Other commands that take the same key while this one applies.
-export function clashes(id: Shortcut, key: string) {
+// Other commands that take the same key while this one applies, by the keys
+// that `keys` gives for each.
+export function clashes(
+  id: Shortcut,
+  key: string,
+  keys: (id: Shortcut) => string[],
+) {
   return (Object.keys(table) as Shortcut[]).filter(
     (other) =>
       other !== id &&
@@ -229,7 +239,8 @@ export function clashes(id: Shortcut, key: string) {
 
 // Whether a command that acts where text is typed cannot have this key there.
 export const typed = (id: Shortcut, key: string) =>
-  edits(key) && /everywhere|comment|find|launcher|choices/.test(about(id)[1]);
+  writes(id, key) &&
+  /everywhere|desktop|comment|find|launcher|choices/.test(about(id)[1]);
 
 // A page never sees these, or cannot stop what the browser does with them: they
 // open, close and change tabs and windows.

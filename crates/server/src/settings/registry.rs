@@ -170,10 +170,10 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
 // description and search words. parts.css hides it under [data-hide~=name].
 #[rustfmt::skip]
 const CODE_PARTS: &[[&str; 4]] = &[
-    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus diff signs"],
+    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus viewer.diff_signs"],
     ["current_line", "Current line fill", "Fill of the line the keyboard is on.", "active cursor row highlight"],
     ["current_line_mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
-    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus diff signs"],
+    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus viewer.diff_signs"],
     ["italic_comments", "Italic comments", "Slant comments in code.", "italics slanted font style"],
     ["line_number_tint", "Tint behind changed line numbers", "Fill behind the numbers of added and deleted lines.", "gutter margin background"],
     ["line_numbers", "Line numbers", "Numbers beside the code. Lines can be selected and commented on without them.", "gutter margin"],
@@ -792,7 +792,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             100,
             [75, 150],
             "Size of text and controls around the code. Zooming the window scales the code as well.",
-            "ui scale zoom text font size",
+            "ui scale zoom text font size larger smaller",
             "global",
         ),
         (
@@ -801,7 +801,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             100,
             [50, 300],
             "Size of source code in the reader, its cards and Peek. It does not follow the interface size.",
-            "scale zoom text font size",
+            "scale zoom text font size larger smaller",
             "global",
         ),
         (
@@ -1391,7 +1391,7 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     ))
 }
 
-const COLOR: &str = "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)";
+const COLOR: &str = "CSS color by name, hex, rgb(), hsl(), hwb(), lab(), lch(), oklab(), oklch() or color(), with literal values only";
 
 // The palette names are scheme colours themselves, so offering them here
 // would let two settings follow each other.

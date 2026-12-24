@@ -48,10 +48,11 @@ fn identify(
         );
         if interface == Interface::Cli && fields.contains_key("key") {
             // An exact repeat is a retry. Any other call gets its own session.
+            // Any directory of a working tree stands for the tree.
             let mut args = args.clone();
-            args["repo"] = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?
-                .to_string_lossy()
-                .into();
+            let path = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?;
+            let root = path.ancestors().find(|p| p.join(".git").exists());
+            args["repo"] = root.unwrap_or(&path).to_string_lossy().into();
             let hash = blake3::hash(args.to_string().as_bytes()).to_hex();
             return Ok((format!("session-{}", &hash[..32]), true));
         }
@@ -101,6 +102,15 @@ pub async fn call(
             );
         }
         fields.insert("environment".into(), found.into());
+    }
+    // A connection with a fixed name refuses any other caller, so the reply
+    // has to suggest its next call under this one.
+    if interface == Interface::Mcp
+        && let Some(caller) = caller
+        && matches!(op.action, Action::Submit | Action::Amend | Action::Revise)
+        && let Some(fields) = args.as_object_mut()
+    {
+        fields.entry("caller").or_insert_with(|| caller.into());
     }
     let (session, unnamed) = match identify(op, &args, caller, interface) {
         Ok(found) => found,

@@ -87,15 +87,21 @@ export function UsageResults(props: { locations: Locations }) {
   const visible = createMemo(() =>
     Array.from(new Set(rows().slots.slice(first(), end()))),
   );
-  const scroll = rowsInView(
+  const { scroll, settle } = rowsInView(
     () => scroller,
     height,
     (row) => setFirst(Math.max(0, row - overscan)),
     () => rows().offsets[locations.index()] ?? -1,
     reveal,
+    () => header() / height(),
   );
+  // Not from `room`, which learns of a new height only after the list has it.
+  function header() {
+    return scroller.clientHeight >= 2 * height() ? height() : 0;
+  }
   function reveal() {
     const index = locations.index();
+    // A new list is not yet in its place, and has no height to go by.
     if (!room()) return;
     if (index < 0) {
       // In the shortest panes, leave a full first hit available to click.
@@ -103,20 +109,21 @@ export function UsageResults(props: { locations: Locations }) {
         scroller.scrollTop = Math.max(0, 2 * height() - room());
       return;
     }
+    const tall = scroller.clientHeight;
     const top = rows().offsets[index] * height();
-    const header = sticky() ? height() : 0;
-    if (
-      top < scroller.scrollTop + header ||
-      top + height() > scroller.scrollTop + room()
-    ) {
-      scroller.scrollTop = top - (room() + header - height()) / 2;
-      scroll();
-    }
+    const above = scroller.scrollTop + header() - top;
+    const below = top + height() - scroller.scrollTop - tall;
+    if (above <= 0 && below <= 0) return;
+    // A row that is only cut off needs no more than the rest of it.
+    if (Math.max(above, below) < height())
+      scroller.scrollTop += above > 0 ? -above : below;
+    else scroller.scrollTop = top - (tall + header() - height()) / 2;
+    scroll();
   }
   createEffect(
     on(origin, () => {
       scroller.scrollTop = 0;
-      scroll();
+      if (room()) scroll();
       reveal();
     }),
   );
@@ -124,7 +131,8 @@ export function UsageResults(props: { locations: Locations }) {
   onMount(() => {
     const observer = new ResizeObserver(() => {
       setRoom(scroller.clientHeight);
-      reveal();
+      settle();
+      if (locations.index() < 0) reveal();
     });
     observer.observe(scroller);
     onCleanup(() => observer.disconnect());
@@ -138,7 +146,11 @@ export function UsageResults(props: { locations: Locations }) {
         "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
         "--usage-line": `${rows().digits}ch`,
       }}
-      onScroll={scroll}
+      onScroll={() => {
+        // After a new height the observer does this, and it still has to know
+        // whether the chosen row was in view before.
+        if (scroller.clientHeight === room()) scroll();
+      }}
     >
       <div style={{ height: `${rows().slots.length * height()}px` }}>
         <For each={visible()}>

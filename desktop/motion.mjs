@@ -302,11 +302,34 @@ async function movement(page) {
   await page.locator(".source").first().click();
   await gear(page).click();
   await dialog.waitFor();
+  const describing = (window) =>
+    window
+      .locator(".about > div")
+      .nth(1)
+      .evaluate((el) => {
+        const { color, fontSize } = getComputedStyle(el);
+        return [color, fontSize];
+      });
+  const described = await describing(dialog);
   await still();
   await hold(true);
   await page.keyboard.press("Escape");
   await page.locator("dialog.leaving").waitFor();
+  assert.deepEqual(await describing(page.locator("dialog.leaving")), described);
   assert.equal(await page.locator("dialog[open]").count(), 0);
+  // Opened again at once, the window is the only one with its name and ids.
+  await gear(page).click();
+  await search.fill("comparisons");
+  await dialog.getByLabel("Pick Added lines").waitFor();
+  assert.equal(await page.locator("dialog").count(), 2);
+  const repeated = await page.evaluate(() => {
+    const ids = [...document.querySelectorAll('[id]:not([id=""])')].map((el) => el.id);
+    return ids.filter((id, i) => ids.indexOf(id) !== i);
+  });
+  assert.deepEqual(repeated, []);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "detached" });
   await page.keyboard.press("c");
   await page.locator(".blurb textarea").fill("Rise");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
