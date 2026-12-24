@@ -1898,8 +1898,12 @@ export function App() {
     if (!launcher() && view()) dispatch(commands(), e);
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
-  // A reload opens the place that the history entry has.
-  const leaving = () => save();
+  // Only a reload goes back to what was on screen. A link to the same address
+  // opens the place it names.
+  function leaving() {
+    const here = place();
+    if (here) history.replaceState({ ...history.state, left: state(here) }, "");
+  }
   onMount(() => {
     void look.load();
     follow.limits().catch(fail);
@@ -1935,7 +1939,8 @@ export function App() {
       refreshIndexes(viewer(), affected);
       if (affected) setIndexChange((n) => n + 1);
     });
-    open(history.state ?? link(), "startup");
+    const { left, ...entry } = history.state ?? link();
+    open(left && pageLoad?.type === "reload" ? left : entry, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();

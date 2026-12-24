@@ -2073,6 +2073,29 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await pressed("New only");
   }
   await pressed("Changes only");
+  // Another comparison of the file leaves it hidden, and a step to it shows it.
+  await page.keyboard.press("d");
+  await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3 · base line 700 · hidden");
+  await page.keyboard.press("Shift+K");
+  await at(page, "Range 2 of 3");
+  await page.keyboard.press("Shift+J");
+  await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
+  await code.focus();
+  await page.keyboard.press("u");
+  await at(page, "hidden");
+  // A comment on the old side of a changed line is on its new version.
+  const old = { path, side: "base", lines: [800, 800], quote: "stable 800", body: "The old total" };
+  const set = { review_id, set: "Old", notes: [old] };
+  agent("annotate", set);
+  await page.locator(".threadMarks .annotation").click();
+  await page.locator(".annotationBox").getByText("The old total").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('.row[aria-label*="total = gross"] .marker.annotation').click();
+  await page.locator(".annotationBox").getByText("The old total").waitFor();
+  await page.keyboard.press("Escape");
+  agent("annotate", { ...set, notes: undefined, clear: true });
   // The first click on its box shows it, and the second one ticks it.
   await box(page, "700").click();
   await page.locator(".messages").getByText("Showing the old lines.").waitFor();
@@ -2259,13 +2282,23 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await shown.waitFor();
     await page.locator(".annotationBox").waitFor({ state: "detached" });
     await code.focus();
-    await page.keyboard.press("y");
-    await page.locator("footer").getByText("head line 150").waitFor();
-    await page.keyboard.press("y");
+    const forms = [".wrap", ":not(.wrap)"];
+    if (await page.locator(".code.wrap").count()) forms.reverse();
+    for (const form of forms) {
+      await page.keyboard.press("y");
+      await page.locator(`.code${form} .active`).filter({ hasText: "stable 150" }).waitFor();
+    }
     await shown.waitFor();
     await row(page, "100–101").getByRole("button").click();
     await shown.waitFor({ state: "detached" });
     await marked("100–101");
+    // Changes only hides an item's range that nobody chose, and says so.
+    await page.locator('[data-item="last"] .itemLink').click();
+    await code.focus();
+    await page.keyboard.press("z");
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await page.keyboard.press("z");
+    await row(page, "100–101").getByRole("button").click();
     // The range survives opening the file again in any form.
     for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
       await page.locator(".code").focus();
@@ -2499,7 +2532,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.getByRole("button", { name: "Reload", exact: true }).click();
   await page.waitForURL((next) => next.href !== short);
   await page.locator("footer").getByText("head line").waitFor();
-  await page.locator(".banner").filter({ hasText: /^1 range no longer in the file$/ }).waitFor();
+  await page
+    .locator(".banner")
+    .filter({ hasText: /^1 range no longer in the file$/ })
+    .waitFor();
   await page.keyboard.press("Shift+X");
   await count(page, "0/3");
   writeFileSync(file, text);

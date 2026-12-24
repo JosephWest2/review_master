@@ -248,8 +248,7 @@ export function Code(props: {
       return {
         ranges,
         current,
-        // With none left, a message says so.
-        gone: ranges.length && asked - ranges.length,
+        gone: asked - ranges.length,
         oldRanges: !!page.marks?.base.length,
       };
     }
@@ -308,18 +307,16 @@ export function Code(props: {
         }
       }
       const at = place.range ?? place.kept;
-      if (
-        at &&
-        shown.ranges.some((r) => r.side === at.side && r.last === at.last)
-      )
-        file
-          .locate(at.side, at.first, at.last)
-          .then((row) => {
+      // The file can be too short for it. That is another matter.
+      if (at)
+        file.locate(at.side, at.first, at.last).then(
+          (row) => {
             if (abort.signal.aborted || !display || row !== undefined) return;
             display = { ...display, hidden: true };
             props.display(display);
-          })
-          .catch((e) => !abort.signal.aborted && props.fail(e));
+          },
+          () => {},
+        );
       props.source(page);
       props.ready();
       if (!page.total) {
