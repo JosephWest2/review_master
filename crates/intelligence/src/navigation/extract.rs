@@ -2435,8 +2435,8 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     None
 }
 /// `namespace a.b { … }` is `b` inside `a`: its names, each with the bytes it
-/// contains. A member's scope ends with its container, so an outer one stops
-/// a byte before the next. Empty for a single name.
+/// contains. All end together, and `ts_members` tells them apart by where
+/// they start. Empty for a single name.
 fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
     let mut names = Vec::new();
     let mut path = node
@@ -2451,17 +2451,9 @@ fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
     }
     names.extend(path);
     let whole = range(node);
-    let last = names.len() - 1;
-    let parts = names.into_iter().rev().enumerate();
+    let parts = names.into_iter().rev();
     parts
-        .map(|(i, name)| {
-            let start = if i == 0 {
-                whole.start
-            } else {
-                range(name).start
-            };
-            (name, start..whole.end - (last - i) as u32)
-        })
+        .map(|name| (name, range(name).start..whole.end))
         .collect()
 }
 fn dotted(k: &str) -> bool {

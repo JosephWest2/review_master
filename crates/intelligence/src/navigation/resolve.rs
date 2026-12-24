@@ -156,14 +156,18 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
     }
     // A TypeScript namespace merged with another declaration of its name
     // only adds members to it.
+    fn name<'f>(o: &'f File, e: &Definition) -> &'f Name {
+        &o.symbols.names[e.pos as usize].name
+    }
+    let others: Vec<_> = (hits.iter().copied())
+        .filter(|(_, d)| d.kind != Kind::Module)
+        .collect();
     let merged = |&(f, d): &Hit<'_>| {
-        fn name<'f>(o: &'f File, e: &Definition) -> &'f Name {
-            &o.symbols.names[e.pos as usize].name
-        }
         d.kind == Kind::Module
             && family(f.symbols.grammar) == Grammar::Typescript
-            && hits.iter().any(|&(o, e)| {
-                std::ptr::eq(o, f) && e.kind != Kind::Module && name(o, e) == name(f, d)
+            && (others.iter()).any(|&(o, e)| {
+                typescript::tally();
+                std::ptr::eq(o, f) && name(o, e) == name(f, d)
             })
     };
     if hits.iter().any(merged) {
@@ -722,6 +726,8 @@ impl Index {
         });
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
+        // What a namespace of this name can be merged with.
+        let mut others = None;
         let mut depth = usize::MAX;
         // Every other declaration of the name is skipped below.
         for d in f.named_at(name, n.byte) {
@@ -749,12 +755,18 @@ impl Index {
             // A namespace merged with a declaration of its name adds to it.
             if family(g) == Typescript
                 && d.kind == Kind::Module
-                && f.named(name).any(|e| {
-                    e.kind != Kind::Module
-                        && e.owner == d.owner
-                        && e.scope.contains(&n.byte)
-                        && accepts_definition(f, n, e)
-                })
+                && others
+                    .get_or_insert_with(|| {
+                        (f.named(name).inspect(|_| typescript::tally()))
+                            .filter(|e| {
+                                e.kind != Kind::Module
+                                    && e.scope.contains(&n.byte)
+                                    && accepts_definition(f, n, e)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .iter()
+                    .any(|e| e.owner == d.owner)
             {
                 continue;
             }

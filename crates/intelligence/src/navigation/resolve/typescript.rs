@@ -2,6 +2,14 @@
 //! `Color.Red`, `ns.N.x`. Anything this cannot settle keeps the older answer.
 use super::*;
 
+// Declarations examined, for the test of repeated work.
+#[cfg(test)]
+thread_local!(static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+pub(super) fn tally() {
+    #[cfg(test)]
+    WORK.with(|w| w.set(w.get() + 1));
+}
+
 /// A member of a TypeScript enum.
 pub(in crate::navigation) fn enum_member(d: &Definition) -> bool {
     d.js_member && d.kind == Kind::Constant
@@ -55,9 +63,10 @@ impl Index {
     /// Whether `d` can be the first name of the path to `n`. In a type only a
     /// namespace or an enum can. In a value, an interface or alias cannot.
     fn qualifies(&self, f: &File, d: &Definition, n: &Occurrence) -> bool {
-        let name = &f.symbols.names[d.pos as usize].name;
         if n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier {
-            d.kind == Kind::Module || d.js_value_name && self.ts_enums.contains(name)
+            d.kind == Kind::Module
+                || d.js_value_name
+                    && (self.ts_enums).contains(&f.symbols.names[d.pos as usize].name)
         } else {
             binds(f, d, n) && (d.kind != Kind::Type || d.js_value_name)
         }
@@ -73,7 +82,7 @@ impl Index {
         let bound = (f.named(root))
             .filter(|d| d.visible_at(n) && self.qualifies(f, d, n))
             .min_by_key(|d| d.scope.len());
-        let mut decls = match bound {
+        let roots = match bound {
             Some(d) => vec![(f, d)],
             None => {
                 let i = (f.symbols.imports.iter())
@@ -89,10 +98,8 @@ impl Index {
                     .collect()
             }
         };
-        for segment in segments {
-            decls = self.ts_members(&decls, segment)?;
-        }
-        let mut hits = self.ts_members(&decls, &n.name)?;
+        let types = n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier;
+        let mut hits = ts_members(&roots, &segments.collect::<Vec<_>>(), &n.name, types)?;
         // A type-only export cannot supply a property read on a merged value,
         // nor a namespace or value the type merged with it.
         hits.retain(|(_, d)| {
@@ -115,51 +122,135 @@ impl Index {
         };
         Some(answer(hits, badge))
     }
+}
 
-    /// The exported namespace members and enum members called `name` of
-    /// the namespaces and enums `decls` declare, with every declaration
-    /// merged with them. None where a class or a namespace keeping the name
-    /// to itself could also supply it.
-    fn ts_members<'a>(&'a self, decls: &[Hit<'a>], name: &str) -> Option<Vec<Hit<'a>>> {
-        let mut hits: Vec<Hit<'a>> = Vec::new();
-        for &(o, d) in decls {
-            let names = &o.symbols.names;
-            let container = &*names[d.pos as usize].name;
-            // Declarations of the same name in the same scope merge. Each
-            // body contains its declaration name and starts in its scope.
-            // A shadowing local must not borrow an outer or earlier body.
-            let entries = &o.symbols.containers;
-            let bodies = (o.named(container))
-                .filter(|m| m.scope == d.scope)
-                .filter_map(|m| {
-                    let b = names[m.pos as usize].byte;
-                    (entries[..entries.partition_point(|(r, _)| r.start <= b)]
-                        .iter()
-                        .rev())
-                    .find(|(_, s)| **s == *container)
-                    .filter(|(r, _)| d.scope.start <= r.start && r.contains(&b))
-                })
-                .map(|(r, _)| r.end)
-                .collect::<Vec<_>>();
-            for m in o.named(name) {
-                // A body declares its members; a block nested in it declares
-                // only locals.
-                if m.type_parameter || !bodies.contains(&m.scope.end) {
-                    continue;
-                }
-                // A class's member, or one the namespace keeps to itself.
-                let property = matches!(m.kind, Kind::Field | Kind::Method);
-                if !(enum_member(m) || m.exported || declaration_file(o) && !property) {
-                    return None;
-                }
-                if !hits
-                    .iter()
-                    .any(|&(h, e)| std::ptr::eq(h, o) && std::ptr::eq(e, m))
-                {
-                    hits.push((o, m));
-                }
-            }
+/// The exported members called `name` that `path` leads to from the namespaces
+/// and enums `roots`, or from a declaration merged with one of them. None where
+/// a class or a namespace keeping the name to itself could also supply it.
+/// `types` looks for a type or a name in its path, which no property can be.
+///
+/// A file can reopen a namespace hundreds of times. So this starts from the
+/// declarations of `name` and follows the blocks around each one outwards.
+fn ts_members<'a>(
+    roots: &[Hit<'a>],
+    path: &[&str],
+    name: &str,
+    types: bool,
+) -> Option<Vec<Hit<'a>>> {
+    let mut hits: Vec<Hit<'a>> = Vec::new();
+    for (i, &(o, root)) in roots.iter().enumerate() {
+        let declared = |d: &Definition| &o.symbols.names[d.pos as usize];
+        let same =
+            |d: &Definition| d.scope == root.scope && declared(d).name == declared(root).name;
+        if roots[..i]
+            .iter()
+            .any(|&(f, d)| std::ptr::eq(f, o) && same(d))
+        {
+            continue;
         }
-        (!hits.is_empty()).then_some(hits)
+        // The names around the member from the inside out, each with its
+        // declarations. A constant only merges with a namespace that has no
+        // value, so it supplies the property itself.
+        let around = path.iter().rev().copied().chain([&*declared(root).name]);
+        let around = around
+            .map(|name| {
+                let named = &**o.symbols.definitions.get(name)?;
+                let values = if types { &[][..] } else { named };
+                let constants = values.iter().filter(|d| {
+                    tally();
+                    d.kind == Kind::Variable
+                });
+                Some((name, named, constants.collect::<Vec<_>>()))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        for m in o.named(name) {
+            // The list is cut there, and another block changes nothing in it.
+            if hits.len() > LIMIT && m.kind == Kind::Module {
+                continue;
+            }
+            tally();
+            let mut open = true;
+            let outermost = around
+                .iter()
+                .try_fold(m, |member, (name, named, constants)| {
+                    let property = matches!(member.kind, Kind::Field | Kind::Method);
+                    open &=
+                        enum_member(member) || member.exported || declaration_file(o) && !property;
+                    let d = ts_container(o, member, name, named)?;
+                    open &= !(constants.iter())
+                        .any(|c| c.owner == d.owner && c.scope.contains(&declared(d).byte));
+                    Some(d)
+                });
+            if m.type_parameter
+                || types && matches!(m.kind, Kind::Field | Kind::Method)
+                || outermost.is_none_or(|d| d.scope != root.scope)
+            {
+                continue;
+            }
+            if !open {
+                return None;
+            }
+            hits.push((o, m));
+        }
+    }
+    (!hits.is_empty()).then_some(hits)
+}
+
+/// The declaration in `named`, those of `name`, whose body declares `m`
+/// directly. That body is the last container to start before the scope of `m`,
+/// and both end together: a block nested in it declares only locals.
+fn ts_container<'a>(
+    o: &File,
+    m: &Definition,
+    name: &str,
+    named: &'a [Definition],
+) -> Option<&'a Definition> {
+    let entries = &o.symbols.containers;
+    let after = entries.partition_point(|(r, _)| r.start <= m.scope.start);
+    let (body, container) = entries[..after].last()?;
+    if body.end != m.scope.end || **container != *name {
+        return None;
+    }
+    // The first declaration of its name in there is its own.
+    let byte = |d: &Definition| o.symbols.names[d.pos as usize].byte;
+    let own = named.partition_point(|d| byte(d) < body.start);
+    named.get(own).filter(|d| body.contains(&byte(d)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    // @types/woosmap.map reopens one namespace 256 times, and @types/winrt a
+    // nested one. Going through every block for each block took over six times
+    // the resolve budget.
+    #[test]
+    fn reopened_namespaces_do_not_repeat_lookup_work() {
+        let work = |head: &str, tail: &str, blocks: usize| {
+            let text: String = (0..blocks)
+                .map(|k| {
+                    format!("{head} {{ interface T{k} {{ a: a.b.T{k}; b: typeof a.b }} }}{tail}\n")
+                })
+                .collect();
+            let mut index = Index::default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let symbols = Grammar::Typescript.symbols(&text, deadline).unwrap();
+            index.insert("index.d.ts".into(), Arc::new(symbols), false);
+            WORK.with(|w| w.set(0));
+            let jumps = (index.links("index.d.ts"))
+                .filter(|l| matches!(&l.answer, Answer::Jump { target, .. } if target.span.line == l.span.line))
+                .count();
+            assert!(jumps >= blocks, "{jumps} jumps");
+            WORK.with(|w| w.get()) / blocks
+        };
+        for (head, tail) in [
+            ("declare namespace a.b", ""),
+            ("declare namespace a { namespace b", " }"),
+        ] {
+            // The work for one block may grow with the blocks, not their square.
+            let [few, many] = [64, 256].map(|blocks| work(head, tail, blocks));
+            assert!(many <= few * 5, "{head}: {few} then {many} for each block");
+        }
     }
 }

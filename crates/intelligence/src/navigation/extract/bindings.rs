@@ -1191,7 +1191,8 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         if let Some((name, body)) = &around {
             owner = Some(&self.source[name.byte_range()]);
-            scope = range(self.node).start..body.end;
+            // From the dot, which is in the container of `a` and not of `b`.
+            scope = range(self.node).start - 1..body.end;
             local = true;
         }
         // A type parameter covers the declaration that lists it, and so
