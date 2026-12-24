@@ -1595,6 +1595,12 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         assert_eq!(unfilled(name), expected, "{name} in a conflict");
     }
     git(&other, &["reset", "-q"]);
+    // An embedded repository needs no .gitmodules anywhere.
+    git(&other, &["rm", "-q", "--cached", ".gitmodules"]);
+    git(&other, &["commit", "-qm", "no modules"]);
+    fs::remove_file(other.join(".gitmodules")).unwrap();
+    link("embedded");
+    assert!(!unfilled("embedded"));
 
     // A copy's .git file leads to the original's repository.
     for (from, copy) in [("outer/deps/sub", "outer/deps/copy"), ("linked", "copied")] {
