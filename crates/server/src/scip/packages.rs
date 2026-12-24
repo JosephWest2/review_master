@@ -76,28 +76,56 @@ fn declared(
 /// scip-typescript names a file from the closest package.json with a name.
 /// These are the directories of those. Where two have one identity, no index
 /// answers for their names.
-pub(super) struct Directories(HashMap<(String, String), String>);
+pub(super) struct Directories(HashMap<(String, String), Package>);
+
+struct Package {
+    directory: String,
+    /// Where an import in the project finds this name and version installed,
+    /// unless that is a link to the saved package.
+    copy: Option<PathBuf>,
+}
 
 impl Directories {
-    pub(super) fn new(reader: &Reader, snapshot: &Snapshot) -> Result<Self> {
-        let mut all = HashMap::new();
+    pub(super) fn new(
+        reader: &Reader,
+        snapshot: &Snapshot,
+        root: &Path,
+        project: &str,
+    ) -> Result<Self> {
+        let mut saved = HashMap::new();
+        let root = root.canonicalize().unwrap_or_default();
+        let project = root.join(project);
         declared(reader, snapshot, &["package.json"], |path, key, version| {
-            let directory = path.trim_end_matches("package.json");
-            all.insert((key, version), directory.to_owned());
+            let directory = path.trim_end_matches("package.json").to_owned();
+            // As for an import, the closest going up decides. Files below the
+            // project can have others. For those the saved file stays.
+            let name = key.strip_prefix("npm ").unwrap_or(&key);
+            let mut above = project.ancestors();
+            let closest = above.find_map(|d| d.join("node_modules").join(name).canonicalize().ok());
+            let key = (key, version);
+            let copy = closest.filter(|copy| {
+                let manifest = fs::read(copy.join("package.json"));
+                *copy != root.join(&directory)
+                    && manifest.is_ok_and(|m| identity("package.json", &m).as_ref() == Some(&key))
+            });
+            saved.insert(key, Package { directory, copy });
         })?;
-        Ok(Self(all))
+        Ok(Self(saved))
     }
 
     /// The saved file this symbol was declared in. Namespaces can follow
     /// the file in its descriptor.
     pub(super) fn file(&self, snapshot: &Snapshot, symbol: &str, named: &str) -> Option<String> {
         let (package, version) = display::identity(symbol)?;
-        let directory = self.0.get(&(package.into(), version.into()))?;
-        named.match_indices('/').find_map(|(end, _)| {
+        let key = (package.to_owned(), version.to_owned());
+        let Package { directory, copy } = self.0.get(&key)?;
+        let (file, path) = named.match_indices('/').find_map(|(end, _)| {
             let path = format!("{directory}{}", &named[..end]);
             let entry = snapshot.files().get(&path)?;
-            matches!(entry.mode, 0o100644 | 0o100755).then_some(path)
-        })
+            matches!(entry.mode, 0o100644 | 0o100755).then_some((&named[..end], path))
+        })?;
+        let installed = copy.as_ref().is_some_and(|copy| copy.join(file).is_file());
+        (!installed).then_some(path)
     }
 }
 

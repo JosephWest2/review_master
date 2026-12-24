@@ -69,7 +69,6 @@
 }
 .previewCurrent > :last-child {
   flex: 1;
-  background: linear-gradient(90deg, var(--current-line), transparent 80%);
 }
 .previewCurrent > :nth-child(2) {
   border-left: 2px solid var(--current-mark);

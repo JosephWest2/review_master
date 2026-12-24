@@ -33,6 +33,7 @@
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
   --bar-height: 3.1rem;
+  --strip-width: max(30px, 2.25rem);
   /* How long a colour takes, how long and how far a thing moves. */
   --ease: 120ms;
   --move: 0s;
@@ -1123,10 +1124,19 @@ main {
     /* Two marks of 8px, however small the text is. */
     var(--digits, 3) *
     1ch +
-    0.65rem +
-    16px
+    0.51rem +
+    16px +
+    var(--mark-left)
   );
-  --mark-room: calc(var(--first-gutter) - var(--digits, 3) * 1ch - 0.59rem);
+  /* Clear of the 4px stripe beside listed lines. */
+  --mark-left: 5px;
+  --mark-room: calc(
+    var(--first-gutter) -
+    var(--digits, 3) *
+    1ch -
+    0.45rem -
+    var(--mark-left)
+  );
   --split-min: calc(
     var(--first-gutter) +
     2 *
@@ -1322,8 +1332,13 @@ main {
 }
 .row.active[data-active="head"] [data-side="head"] .source,
 .row.active[data-active="base"] [data-side="base"] .source,
-.code:not(.split) .row.active .source {
-  background: linear-gradient(90deg, var(--current-line), transparent 80%);
+.code:not(.split) .row.active .source,
+.previewCurrent > :last-child {
+  background: linear-gradient(
+    90deg,
+    var(--current-fill, var(--current-line)),
+    transparent 80%
+  );
 }
 .row.active[data-active="head"] [data-side="head"] .sign,
 .row.active[data-active="base"] [data-side="base"] .sign,
@@ -1332,28 +1347,74 @@ main {
 }
 .head {
   --change: var(--added);
-  --line-tint: var(--added-tint, 10%);
+  --fill: var(
+    --added-fill,
+    color-mix(in srgb, var(--change) 10%, var(--code-paper))
+  );
+  --number-ink: var(--added-number, var(--change));
+  --line-tint: var(--added-tint, 100%);
   --word-highlight: var(--added-highlight);
   --strength: var(--added-strength, 20%);
   --underline: var(--added-underline);
 }
 .base {
   --change: var(--deleted);
-  --line-tint: var(--deleted-tint, 10%);
+  --fill: var(
+    --deleted-fill,
+    color-mix(in srgb, var(--change) 10%, var(--code-paper))
+  );
+  --number-ink: var(--deleted-number, var(--change));
+  --line-tint: var(--deleted-tint, 100%);
   --word-highlight: var(--deleted-highlight);
   --strength: var(--deleted-strength, 20%);
   --underline: var(--deleted-underline);
 }
+/* The scheme's own fills are for its own colours. A colour that a person chose
+   is mixed into the code background as it is. This looks at the colours of the
+   page once, because a look for each row slows scrolling. */
+@container style(--code-paper: var(--stock-paper)) {
+  @container style(--added: var(--stock-green)) {
+    :is(.canvas, .appearancePreview) {
+      --added-fill: var(--stock-added);
+      --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
+    }
+  }
+  @container style(--added: var(--stock-red)) {
+    :is(.canvas, .appearancePreview) {
+      --added-fill: var(--stock-deleted);
+      --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
+    }
+  }
+  @container style(--deleted: var(--stock-red)) {
+    :is(.canvas, .appearancePreview) {
+      --deleted-fill: var(--stock-deleted);
+      --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
+    }
+  }
+  @container style(--deleted: var(--stock-green)) {
+    :is(.canvas, .appearancePreview) {
+      --deleted-fill: var(--stock-added);
+      --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
+    }
+  }
+  @container style(
+    --current-line: color-mix(in srgb, var(--stock-blue) 15%, transparent)
+  ) {
+    :is(.canvas, .appearancePreview) {
+      --current-fill: var(--stock-current);
+    }
+  }
+}
 :is(.head, .base) {
   background: color-mix(
     in srgb,
-    var(--change) var(--line-tint),
+    var(--fill) var(--line-tint),
     var(--code-paper)
   );
 }
 :is(.head, .base) .number {
   background: color-mix(in srgb, var(--change) 21%, var(--gutter));
-  color: var(--change);
+  color: var(--number-ink);
 }
 ::highlight(selection) {
   background: var(--selection);
@@ -1435,7 +1496,7 @@ main {
 .marks {
   grid-area: 1 / 2 / -1;
   position: relative;
-  width: max(30px, 2.25rem);
+  width: var(--strip-width);
   background: var(--strip);
   cursor: pointer;
   overflow: hidden;
@@ -1958,11 +2019,11 @@ textarea {
   position: absolute;
   /* Above the footer. */
   grid-row: 1 / 3;
-  right: 0;
+  right: var(--strip-width);
   bottom: 0;
   padding: 1.2rem 1rem 0.8rem 1.2rem;
   max-height: calc(32% + 2rem);
-  max-width: min(38.2rem, 100vw);
+  max-width: min(38.2rem, 100vw - var(--strip-width));
   overflow: auto;
   z-index: 8;
   pointer-events: none;

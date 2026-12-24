@@ -435,6 +435,8 @@ fn each_color_of_the_client_has_one_setting() {
                 .any(|start| value.starts_with(start))
         })
         .map(|(name, _)| name)
+        // What a scheme has for a colour that no setting replaced.
+        .filter(|name| !name.starts_with("stock-"))
         .collect();
     let mut settings = std::collections::BTreeSet::new();
     for d in REGISTRY.values().filter(|d| d.control == Some("color")) {

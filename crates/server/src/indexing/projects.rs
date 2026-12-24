@@ -45,13 +45,13 @@ pub(crate) fn inside(path: &str, directory: &str) -> bool {
 
 /// The name indexes are stored under, however a caller wrote it.
 pub(crate) fn spelled(project: &str) -> rvw_core::Result<String> {
-    if project.starts_with('/') {
-        return Err(rvw_core::Error::Invalid(format!(
-            "{project:?} is an absolute path. Give the project's path relative to the repository, or . for its root."
-        )));
-    }
     let parts = project.split('/').filter(|p| !matches!(*p, "" | "."));
     let parts: Vec<_> = parts.collect();
+    if project.starts_with('/') || parts.contains(&"..") {
+        return Err(rvw_core::Error::Invalid(format!(
+            "{project:?} is an absolute path or contains \"..\". Give the project's path relative to the repository, or . for its root."
+        )));
+    }
     Ok(if parts.is_empty() {
         ".".into()
     } else {

@@ -11,9 +11,11 @@ use tokio::process::Command;
 pub(crate) struct Packages {
     /// Git ignores a manifest here, so there is something to find out.
     pub asked: bool,
-    /// Directories of the workspace, its members and the packages that path
+    /// Directories of the workspace members and the packages that path
     /// dependencies lead to.
     pub directories: BTreeSet<PathBuf>,
+    /// Directories of the workspaces around those.
+    pub workspaces: BTreeSet<PathBuf>,
     /// Cargo reads no manifest of another package in the repository. False
     /// if there can be one, or if that could not be found out.
     pub complete: bool,
@@ -53,34 +55,27 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
     };
     let root = PathBuf::from(own["workspace_root"].as_str().unwrap_or_default());
     let mut names = HashSet::new();
-    let mut complete = true;
-    let mut pending = vec![(own, None)];
-    while let Some((workspace, only)) = pending.pop() {
+    let mut pending = vec![own];
+    while let Some(workspace) = pending.pop() {
         let root = workspace["workspace_root"].as_str().map(real);
-        found.directories.extend(root);
+        found.workspaces.extend(root);
         let mut dependencies = vec![];
         for package in workspace["packages"].as_array().into_iter().flatten() {
             let manifest = package["manifest_path"].as_str().unwrap_or_default();
             let directory = real(manifest.trim_end_matches("Cargo.toml"));
-            if only.as_ref().is_some_and(|only| *only != directory) {
-                continue;
-            }
             found.directories.insert(directory);
             names.insert(["name", "version"].map(|k| package[k].to_string()));
             let all = package["dependencies"].as_array().into_iter().flatten();
             dependencies.extend(all.filter_map(|d| d["path"].as_str().map(str::to_owned)));
         }
         for path in dependencies {
-            let directory = real(&path);
-            if !found.directories.insert(directory.clone()) {
+            if !found.directories.insert(real(&path)) {
                 continue;
             }
+            // If this fails, the lock file has a package that is not in names.
             let manifest = format!("{path}/Cargo.toml");
             let list = [&list[..], &["--manifest-path", &manifest]].concat();
-            match json(run(&list).await) {
-                Some(workspace) => pending.push((workspace, Some(directory))),
-                None => complete = false,
-            }
+            pending.extend(json(run(&list).await));
         }
     }
     // Configuration can put a directory in the place of any dependency. It
@@ -92,11 +87,9 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
         "--format",
         "json-value",
     ];
-    complete &= json(run(&config).await).is_some_and(|config| {
-        ["patch", "paths", "source"]
-            .iter()
-            .all(|k| config[k].is_null())
-            && config["resolver"]["lockfile-path"].is_null()
+    let mut complete = json(run(&config).await).is_some_and(|config| {
+        let mut replacing = ["patch", "paths", "source"].iter();
+        replacing.all(|key| config[key].is_null()) && config["resolver"]["lockfile-path"].is_null()
     });
     // This fails if the lock file is missing or would change.
     let current = ["update", "--workspace", "--offline", "--locked"];
@@ -105,10 +98,9 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
         let text = std::fs::read_to_string(root.join(file)).ok()?;
         toml::from_str::<Value>(&text).ok()
     };
-    // Cargo takes these two from the root alone. The lock file does not say
-    // where the replacement is.
-    complete &= read("Cargo.toml")
-        .is_some_and(|manifest| ["patch", "replace"].iter().all(|k| manifest[k].is_null()));
+    // The lock file does not say where the replacement is. Cargo takes this
+    // from the root alone.
+    complete &= read("Cargo.toml").is_some_and(|manifest| manifest["patch"].is_null());
     // Packages from a directory have no source.
     complete &= read("Cargo.lock").is_some_and(|lock| {
         let mut all = lock["package"].as_array().into_iter().flatten();
@@ -118,7 +110,8 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
     });
     // Cargo reads what a link leads to, which can be in any other directory.
     // It also looks for a workspace in the directories above a package.
-    let mut read = found.directories.iter().flat_map(|d| d.ancestors());
+    let directories = found.directories.iter().chain(&found.workspaces);
+    let mut read = directories.flat_map(|d| d.ancestors());
     complete &= !read.any(|directory| {
         let files = ["Cargo.toml", "Cargo.lock"].map(|file| directory.join(file));
         files.iter().any(|file| file.is_symlink())

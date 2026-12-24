@@ -71,7 +71,7 @@ export function applyLook(look: Look, restyled = false) {
     const { tint, highlight, syntax } = look[side] ?? {};
     settingsStyle.setProperty(
       `--${side}-tint`,
-      tint === "Off" ? "0%" : tint === "Faint" ? "5%" : "10%",
+      tint === "Off" ? "0%" : tint === "Faint" ? "50%" : "100%",
     );
     settingsStyle.setProperty(
       `--${side}-strength`,

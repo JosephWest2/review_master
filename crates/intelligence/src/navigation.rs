@@ -534,7 +534,7 @@ pub enum Badge {
     ScipUses,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Location<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skipped: bool,
@@ -609,10 +609,40 @@ pub struct Candidates<'a> {
     java_members: JavaMembers<'a>,
     ids: HashMap<RankKey<'a>, usize>,
     answers: Vec<Answer<'a>>,
+    ordered: HashMap<(usize, Vec<bool>), usize>,
 }
 impl<'a> Candidates<'a> {
     pub fn answers(&self) -> &[Answer<'a>] {
         &self.answers
+    }
+    /// The list with these targets first. Other names can share the list as
+    /// it is, so another order is a list of its own.
+    pub fn with_first(&mut self, id: usize, first: impl Fn(&Location<'a>) -> bool) -> usize {
+        let Answer::Matches {
+            badge,
+            targets,
+            truncated,
+        } = &self.answers[id]
+        else {
+            return id;
+        };
+        let (badge, truncated) = (*badge, *truncated);
+        let chosen: Vec<_> = targets.iter().map(&first).collect();
+        if chosen.is_sorted_by(|a, b| a >= b) {
+            return id;
+        }
+        let new = self.answers.len();
+        let id = *self.ordered.entry((id, chosen)).or_insert(new);
+        if id == new {
+            let mut targets = targets.clone();
+            targets.sort_by_cached_key(|target| !first(target));
+            self.answers.push(Answer::Matches {
+                badge,
+                targets,
+                truncated,
+            });
+        }
+        id
     }
 }
 

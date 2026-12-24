@@ -1330,6 +1330,19 @@ async function appearance(page, dialog) {
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");
+  // It leaves the marks in the scroll bar in reach, in a narrow tab too.
+  const clear = async () => {
+    const [strip, box] = [await page.locator(".marks").boundingBox(), await notice.boundingBox()];
+    assert.ok(box.x >= 0 && box.x + box.width <= strip.x, JSON.stringify([strip, box]));
+  };
+  await clear();
+  const size = page.viewportSize();
+  if (size) {
+    await page.setViewportSize({ ...size, width: 360 });
+    await page.waitForFunction(() => innerWidth === 360);
+    await clear();
+    await page.setViewportSize(size);
+  }
   await notice.getByRole("button", { name: "Dismiss" }).click();
 }
 
@@ -1829,7 +1842,7 @@ Count all three.`,
   assert.deepEqual(await choices.allTextContents(), labels);
   assert.deepEqual(await choices.evaluateAll((buttons) => buttons.map((b) => b.title)), details);
   const badge = find(".top .badge").filter({ hasText: "Blocking" });
-  await button("Make informational").click();
+  await button("Make non-blocking").click();
   await button("Make blocking").waitFor();
   assert.equal(await badge.count(), 0);
   assert.equal(read().mode, "non_blocking");
@@ -1848,7 +1861,7 @@ Count all three.`,
   for (const input of ["mouse", "Space"]) {
     for (const mode of ["non_blocking", "blocking"]) {
       const blocking = mode === "blocking";
-      const action = button(blocking ? "Make blocking" : "Make informational");
+      const action = button(blocking ? "Make blocking" : "Make non-blocking");
       if (input === "mouse") {
         await action.hover();
         await page.mouse.down();
@@ -1857,7 +1870,7 @@ Count all three.`,
         await page.keyboard.down(input);
       }
       agent("amend", { review_id, revision: 1, mode });
-      await button(blocking ? "Make informational" : "Make blocking").waitFor();
+      await button(blocking ? "Make non-blocking" : "Make blocking").waitFor();
       if (input === "mouse") await page.mouse.up();
       else await page.keyboard.up(input);
       assert.equal(await badge.count(), Number(blocking));
@@ -2610,7 +2623,7 @@ Count all three.`,
   await press("Escape");
   await button("Summary").click();
   await find(".reviewMode").filter({ hasText: "Policy requires a blocking review" }).waitFor();
-  assert.equal(await button("Make informational").count(), 0);
+  assert.equal(await button("Make non-blocking").count(), 0);
   phase("client large documents");
   // A changed Markdown file opens as paged source. Only ask the parser on M,
   // and keep the source readable when the event limit prevents rendering.

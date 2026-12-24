@@ -3,7 +3,9 @@
 use super::*;
 use crate::navigation::Blobs;
 use crate::scip;
-use rvw_intelligence::navigation::{Answer, Badge, Candidates, Identifier, Index, Link, Span};
+use rvw_intelligence::navigation::{
+    Answer, Badge, Candidates, Identifier, Index, Link, Location, Span,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -326,8 +328,11 @@ impl Subject {
                     .name_span(&req.path, line, column)
                     .is_some_and(|s| s.columns == span.columns)
             {
-                let local = index.lookup(&req.path, line, column);
+                let mut local = index.lookup(&req.path, line, column);
                 if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
+                    if let Some(file) = &semantic {
+                        put_first(&mut local, |t| file.favors(span, &index, t));
+                    }
                     return parser_response(Some(span.columns), local);
                 }
             }
@@ -376,7 +381,7 @@ fn prefer_parser(
     index: &Index,
     span: Span,
 ) -> bool {
-    let missing = |target| file.is_some_and(|f| f.can_define(span, index, target));
+    let missing = |target: &Location<'_>| file.is_some_and(|f| f.can_define(span, index, target));
     match local {
         Answer::Jump { target, .. } => missing(target),
         Answer::Matches {
@@ -401,6 +406,17 @@ fn prefer_parser(
             }
         ),
         _ => false,
+    }
+}
+
+fn put_first<'a>(answer: &mut Answer<'a>, first: impl Fn(&Location<'a>) -> bool) {
+    if let Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        ..
+    } = answer
+    {
+        targets.sort_by_cached_key(|target| !first(target));
     }
 }
 
@@ -498,14 +514,21 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
                     ref answer => answer,
                 };
                 if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
+                    if let Some(file) = &semantic {
+                        let first = |t: &Location<'_>| file.favors(link.span, &index, t);
+                        match &mut local.answer {
+                            Answer::Candidates { id } => *id = lists.with_first(*id, first),
+                            answer => put_first(answer, first),
+                        }
+                    }
                     local
                 } else {
                     link
                 }
             }
         };
-        if let Some(new) = lists.answers().get(count) {
-            if count != 0 {
+        for new in &lists.answers()[count..] {
+            if !choices.is_empty() {
                 choices.push(b',');
             }
             // Send what the hover card shows. Pinning a longer list asks for
