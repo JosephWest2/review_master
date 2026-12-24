@@ -356,6 +356,7 @@ impl Grammar {
             cpp: Default::default(),
             imports: vec![],
             js_exports: vec![],
+            js_ambient: vec![],
             js_exports_cut: false,
             commonjs: HashMap::new(),
             member_writes: Vec::new(),
@@ -428,6 +429,7 @@ impl Grammar {
         let mut shadows = Vec::new();
         let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
+        let mut external = false;
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
         let mut rust_modules = rust::Modules::default();
@@ -435,9 +437,12 @@ impl Grammar {
         let mut last = 0;
         let mut column = 1;
         let mut directive_end = 0;
+        let mut misread_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
+            external |= matches!(kind, "import_statement" | "export_statement") && stack.len() == 1
+                || kind == "meta_property" && source[node.byte_range()].starts_with("import");
             count += 1;
             if count % 512 == 0 && Instant::now() >= deadline {
                 return Err(Limit::Timeout);
@@ -524,7 +529,19 @@ impl Grammar {
                 binding_scopes.insert(name, range(node));
             }
             if let Some(owner) = container(self, node, source) {
+                if let Some(name) = imports::unquote(owner) {
+                    let implicit = node
+                        .child_by_field_name("body")
+                        .is_some_and(implicit_exports);
+                    namespaces
+                        .modules
+                        .insert(node.start_byte(), (intern(&mut pool, name), implicit));
+                }
                 out.containers.push((range(node), intern(&mut pool, owner)));
+                for (name, body) in namespace_parts(node) {
+                    out.containers
+                        .push((body, intern(&mut pool, &source[name.byte_range()])));
+                }
             }
             if self == Grammar::Cpp
                 && matches!(
@@ -534,6 +551,20 @@ impl Grammar {
                 && cpp_directive(node, source)
             {
                 directive_end = node.end_byte();
+            }
+            // Type arguments stay on their type's line. Without a semicolon
+            // before it, the grammar reads the next signature's parameters as
+            // arguments of the type that ends the line above.
+            if kind == "type_arguments"
+                && resolve::family(self) == Grammar::Typescript
+                && stack
+                    .last()
+                    .is_some_and(|p| p.node.kind() == "generic_type")
+                && node
+                    .prev_sibling()
+                    .is_some_and(|name| name.end_position().row < node.start_position().row)
+            {
+                misread_end = misread_end.max(node.end_byte());
             }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
@@ -805,6 +836,9 @@ impl Grammar {
                         out.cpp.directive_bytes.insert(n.byte);
                         out.cpp.directives.insert(n.name.clone());
                     }
+                    if node.start_byte() < misread_end {
+                        n.kind = OccurrenceKind::Unbound;
+                    }
                     if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
@@ -813,8 +847,9 @@ impl Grammar {
                         binding_scopes.remove(&n.byte),
                         &mut namespaces,
                     ) {
-                        if def.js_member && site.field == "key" {
-                            // The literal declares the property at this position.
+                        if def.js_member && site.field == "key" || js && def.kind == Kind::Module {
+                            // The literal declares the property at this position,
+                            // and `namespace a.b` declares `b`.
                             n.receiver = None;
                         }
                         if conditions.uncertain.contains(&n.byte) {
@@ -836,6 +871,8 @@ impl Grammar {
                         }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
+                    } else if js && kind == "shorthand_property_identifier_pattern" {
+                        n.kind = OccurrenceKind::Unbound;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
                         && n.role != Role::Type
@@ -857,6 +894,30 @@ impl Grammar {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     out.bind_declared(declared);
+                    // A quoted module in an external module is an augmentation.
+                    if external {
+                        out.js_ambient.clear();
+                    }
+                    // An unplaced package supplies no known namespace. Keep the
+                    // ordinary type lookup for the name after the dot.
+                    if matches!(self, Grammar::Typescript | Grammar::Tsx) {
+                        let packages: HashSet<_> = out
+                            .imports
+                            .iter()
+                            .filter(|i| !i.module.starts_with('.'))
+                            .map(|i| i.alias.as_str())
+                            .collect();
+                        for n in &mut out.names {
+                            if (n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier)
+                                && let Some(root) =
+                                    n.receiver.as_deref().and_then(|r| r.split('.').next())
+                                && packages.contains(root)
+                            {
+                                n.receiver = None;
+                                n.kind = OccurrenceKind::Unbound;
+                            }
+                        }
+                    }
                     // A bound helper in a variable names its target before the call.
                     for (target, pending) in call_writes.into_values() {
                         let byte = target.start_byte() as u32;
@@ -908,11 +969,18 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 // time so A.B and A { export namespace B ... } share the same identity.
 #[derive(Default)]
 struct Namespaces {
+    modules: HashMap<usize, (Name, bool)>,
     ids: HashMap<(usize, usize, Name), usize>,
     owner: HashMap<usize, usize>,
     implicit: HashSet<usize>,
     bodies: Vec<(std::ops::Range<u32>, usize)>,
     exports: HashMap<usize, HashSet<Name>>,
+}
+
+fn implicit_exports(body: Node<'_>) -> bool {
+    !body.named_children(&mut body.walk()).any(|child| {
+        child.kind() == "export_statement" && child.child_by_field_name("declaration").is_none()
+    })
 }
 
 impl Namespaces {
@@ -951,10 +1019,7 @@ impl Namespaces {
         // modifier on a declaration leaves that default in place.
         if first
             && outer.iter().any(|e| e.node.kind() == "ambient_declaration")
-            && !body.named_children(&mut body.walk()).any(|child| {
-                child.kind() == "export_statement"
-                    && child.child_by_field_name("declaration").is_none()
-            })
+            && implicit_exports(body)
         {
             self.implicit.insert(body.start_byte());
         }
@@ -2187,6 +2252,7 @@ fn ty(k: &str) -> bool {
     matches!(
         k,
         "class_declaration"
+            | "abstract_class_declaration"
             | "class_definition"
             | "class_specifier"
             | "struct_specifier"
@@ -2359,10 +2425,39 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     if k == "impl_item" {
         return field_text(node, "type", src).map(simple);
     }
+    // A TypeScript namespace or ambient module owns its members.
+    if matches!(k, "internal_module" | "module") && resolve::family(g) == Grammar::Typescript {
+        return field_text(node, "name", src);
+    }
     if g == Grammar::Go && k == "method_declaration" {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+/// `namespace a.b { … }` is `b` inside `a`: its names, each with the bytes it
+/// contains. All end together, and `ts_members` tells them apart by where
+/// they start. Empty for a single name.
+fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
+    let mut names = Vec::new();
+    let mut path = node
+        .child_by_field_name("name")
+        .filter(|_| matches!(node.kind(), "internal_module" | "module"));
+    while let Some(p) = path.filter(|p| dotted(p.kind())) {
+        names.extend(p.named_child(p.named_child_count().saturating_sub(1) as u32));
+        path = p.named_child(0);
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    names.extend(path);
+    let whole = range(node);
+    let parts = names.into_iter().rev();
+    parts
+        .map(|name| (name, range(name).start..whole.end))
+        .collect()
+}
+fn dotted(k: &str) -> bool {
+    matches!(k, "nested_identifier" | "member_expression")
 }
 /// The names in each item of a namespace body that the parser misread,
 /// where a dropped declaration can be: outside function bodies that close.
@@ -2627,6 +2722,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "method_definition"
                 | "field_definition"
                 | "public_field_definition"
+                | "abstract_method_signature"
                 | "class_static_block" => {
                     if self
                         .ancestors
@@ -2642,10 +2738,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         return None;
                     }
                     let class = match class.node.kind() {
-                        "class_declaration" => {
+                        "class_declaration" | "abstract_class_declaration" => {
                             Some(class.node.child_by_field_name("name")?.start_byte() as u32)
                         }
-                        "class" | "abstract_class_declaration" => None,
+                        "class" => None,
                         _ => return None,
                     };
                     return Some(JsThis {
@@ -2847,7 +2943,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                 )
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
-                    n.kind = OccurrenceKind::Other;
+                    let alias = edge.node.kind() == "import_alias" && i + 2 == self.ancestors.len();
+                    n.kind = if alias {
+                        OccurrenceKind::Alias
+                    } else {
+                        OccurrenceKind::Other
+                    };
                     break;
                 }
                 // A capitalized pattern can be a constant or a new binding.
@@ -2940,7 +3041,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         self.ancestors[..i]
                             .iter()
                             .rev()
-                            .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
+                            // The root of a misread file is an error node.
+                            .find(|e| {
+                                e.node.kind() == "statement_block" || e.node.parent().is_none()
+                            })
                             .map(|e| range(e.node))
                     } else {
                         body.map(range)
@@ -2988,6 +3092,32 @@ impl<'t, 's> Site<'_, 't, 's> {
                     if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
                 {
                     symbols.uncertain_names.insert(n.name.clone());
+                    break;
+                }
+                (Typescript, "index_signature", "name") => {
+                    n.kind = OccurrenceKind::Unbound;
+                    break;
+                }
+                (Typescript, "nested_type_identifier", "module") => {
+                    // The start of a longer path is an ordinary member, which
+                    // an unplaced package answers as one outside.
+                    let start = self.field == "property"
+                        && (self.ancestors.last())
+                            .is_some_and(|p| p.node.kind() == "member_expression");
+                    // `i < a.length >> 1` is read as `i<a.length>` and `> 1`,
+                    // and `let as = a.length` as a cast with an error.
+                    let value = match &self.ancestors[..i] {
+                        [.., b, call, _] if call.node.kind() == "instantiation_expression" => {
+                            b.node.kind() == "binary_expression"
+                        }
+                        [.., cast] => cast.node.kind() == "as_expression" && cast.node.has_error(),
+                        [] => false,
+                    };
+                    n.kind = if start || value {
+                        OccurrenceKind::Other
+                    } else {
+                        OccurrenceKind::TypeQualifier
+                    };
                     break;
                 }
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
@@ -3198,6 +3328,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("scoped_call_expression" | "scoped_property_access_expression", "name")
             | ("qualified_identifier", "name") => Some("scope"),
             ("qualified_type", "name") => Some("package"),
+            // `ns.Type` and `Color.Red` in a TypeScript type.
+            ("nested_type_identifier", "name") => Some("module"),
+            ("nested_identifier", "property") => Some("object"),
             ("selector_expression", "field") => Some("operand"),
             ("field_expression", "field") => Some(if self.grammar == Grammar::Rust {
                 "value"
