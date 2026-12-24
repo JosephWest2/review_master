@@ -837,6 +837,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await other.keyboard.press("Escape");
   // Long shortcuts in large text do not fit in one row at the bottom.
   const size = other.viewportSize();
+  const needed = await other
+    .locator("footer button")
+    .evaluateAll((all) => all.reduce((sum, el) => sum + el.offsetWidth, 0));
+  // The status does not take a row for itself.
+  const footer = other.locator("footer");
+  const { height } = await footer.boundingBox();
+  await other.setViewportSize({ width: Math.ceil(needed) + 60, height: 900 });
+  assert.equal((await footer.boundingBox()).height, height);
   await other.setViewportSize({ width: 1400, height: 900 });
   const long = ["commands", "feedback", "next_item", "check_off", "reveal_file"];
   await live(() =>
@@ -845,21 +853,31 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       ...long.map((id, i) => ({ key: `shortcuts.${id}`, value: [`Alt-Ctrl-Shift-F${i + 1}`] })),
     ]),
   );
-  await other.locator("footer kbd").getByText("F5").waitFor();
   await other.locator(".messages > div").first().waitFor();
-  // The notices above it leave both rows in view.
-  assert.deepEqual(
-    await other.locator("footer button").evaluateAll((all) => {
-      const notices = document.querySelector(".messages").getBoundingClientRect().bottom;
-      return all
-        .filter((el) => {
-          const box = el.getBoundingClientRect();
-          return box.right > innerWidth || box.bottom > innerHeight || box.top < notices - 1;
-        })
-        .map((el) => el.textContent);
-    }),
-    [],
-  );
+  // Any notices above it leave both rows in view, also in a narrow window and under
+  // the desktop title bar.
+  for (const [at, width] of [
+    [other, 1400],
+    [other, 900],
+    [page, 0],
+  ]) {
+    if (width) await at.setViewportSize({ width, height: 900 });
+    await at.locator("footer kbd").getByText("F1").waitFor();
+    assert.deepEqual(
+      await at.locator("footer button").evaluateAll((all) => {
+        const notices = document.querySelector(".messages")?.getBoundingClientRect().bottom ?? 0;
+        return all
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            // A narrow window leaves some hints out.
+            if (!box.width) return false;
+            return box.right > innerWidth || box.bottom > innerHeight || box.top < notices - 1;
+          })
+          .map((el) => el.textContent);
+      }),
+      [],
+    );
+  }
   await live(() =>
     change([{ key: "viewer.interface_scale" }, ...long.map((id) => ({ key: `shortcuts.${id}` }))]),
   );
