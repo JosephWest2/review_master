@@ -26,9 +26,11 @@ export function ShortcutField(props: {
   save: (value: string[], base: Base) => void;
   // The keys of any command, with a change that is still being saved.
   keys: (id: Shortcut) => string[];
-  // Saves the keys of another command.
-  give: (id: Shortcut, keys: string[]) => void;
-  // Whether another command has a change that failed, which giving would drop.
+  // Saves the keys of another command. Its row shows the text if that fails.
+  give: (id: Shortcut, keys: string[], failed: string) => void;
+  // Giving another command keys would drop a change that is being saved, or
+  // that failed.
+  saving: (id: Shortcut) => boolean;
   unsaved: (id: Shortcut) => boolean;
 }) {
   const name = props.setting.label;
@@ -117,6 +119,7 @@ export function ShortcutField(props: {
     props.give(
       other,
       props.keys(other).flatMap((k) => (k !== key ? k : swap ? [swap] : [])),
+      `${shown(key)} is still shared with ${name}.`,
     );
     focus(0);
   }
@@ -222,6 +225,7 @@ export function ShortcutField(props: {
                         <button
                           type="button"
                           class="btn"
+                          disabled={props.saving(other)}
                           onClick={() => settle(other, key)}
                         >
                           {spare() ? "Swap" : "Remove it there"}

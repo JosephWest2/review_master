@@ -70,8 +70,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
-  them. Tick each range as you read it: `Shift-x` ticks the one you are at, and a box ticks or
-  clears its own. The last one checks the item off, and the item's own box ticks or clears them
+  them and marks the one you are at. Tick each range as you read it: `Shift-x` ticks the marked
+  one, and a box ticks or clears its own. The last one checks the item off, and the item's own box ticks or clears them
   all. Going to a range does not tick it.
 - `x` checks the item off and moves to the next (`review.after_check` can make the boxes do so
   too, or stay), and the eye hides checked items. A check means
@@ -410,9 +410,10 @@ once, and so do the hints. Find a command by its name or its key, such as `ctrl+
 - Ctrl also means Cmd, and a Mac shows ⌘. So `Ctrl-k` answers to both keys on every system. A key
   works only with exactly the modifiers written for it.
 - When two commands that can apply at once have the same key, both say so. **Swap** gives the other
-  command your old key. **Keep both** leaves it, and the first that can run does. An open search or
-  comment box counts together with the code. The tree and lists have keys of their own that win while
-  one of them has the focus.
+  command your old key. **Keep both** leaves it. A key you chose then comes before another
+  command's default, and otherwise the first that can run does. In the desktop window the zoom keys
+  come before both. An open search or comment box counts together with the code. The tree and lists
+  have keys of their own that win while one of them has the focus.
 - Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
   between controls. Typing in a field and its own editing keys stay as they are, so a letter
   does nothing there. Settings says so when a command used in a field gets one.

@@ -2011,8 +2011,24 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
 
-  // Before any move the key ticks the first range, and pressing it again changes nothing.
+  const marked = (name) =>
+    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
+
   await page.locator(".code:focus .source").first().waitFor();
+  await marked("1");
+  // The key's default gives way to a command that the person gave it.
+  const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
+  config("set", 'shortcuts.new_side=["Shift-x"]');
+  await page.getByTitle("New only (Shift-x)").waitFor();
+  await page.keyboard.press("Shift+X");
+  await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+  config("unset", "shortcuts.new_side");
+  await page.getByTitle("New only (u)").waitFor();
+  await page.keyboard.press("u");
+  await page.locator('[title^="New only"][aria-pressed="false"]').waitFor();
+  await marked("1");
+  await count(page, "0/3");
+  // Before any move the key ticks the first range, and pressing it again changes nothing.
   for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
   await count(page, "1/3");
   await box(page, "1").click();
@@ -2020,8 +2036,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
   await at(page, "Range 2 of 3");
-  const marked = (name) =>
-    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
   await marked("100–101");
   await count(page, "0/3");
   // Without the comparison the reader is still at that range, and the key ticks it.
@@ -2097,6 +2111,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
     await box(page, "1").click();
     await page.locator(".messages").getByText("The item now points somewhere else").waitFor();
+    // The reader was at 100–101, which is gone.
+    await page.locator(".items .item.current").waitFor({ state: "detached" });
     await count(page, "0/3");
     agent("amend", { review_id, revision: 1, items });
     await row(page, "100–101").waitFor();
@@ -2118,6 +2134,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.mouse.down();
     amend([9, 9]);
     await row(page, "9").waitFor();
+    // The reader's own range is still there, and with it the place in the list.
+    await marked("100–101");
     await page.mouse.up();
     assert.equal(await box(page, "9").isChecked(), false);
     await box(page, "9").focus();
@@ -2127,6 +2145,131 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.down("Space");
     await page.keyboard.up("Space");
     assert.equal(await box(page, "1").isChecked(), false);
+    await count(page, "0/3");
+    // Nor does it clear what another window ticked meanwhile.
+    await box(page, "1").hover();
+    await page.mouse.down();
+    await box(second, "1").click();
+    await count(page, "1/3");
+    await page.mouse.up();
+    assert.equal(await box(page, "1").isChecked(), true);
+    await box(page, "1").click();
+    await count(page, "0/3");
+    // The open code only takes over the marks. A comment being written stays.
+    await page.locator(".code").focus();
+    await page.keyboard.press("c");
+    const comment = page.locator(".blurb textarea");
+    await comment.fill("Which label?");
+    const mark = page.locator('.code .row[aria-label^="head line 104,"] .cell.range');
+    amend([104, 104]);
+    await mark.waitFor();
+    await marked("100–101");
+    assert.equal(await comment.inputValue(), "Which label?");
+    await comment.fill("");
+    await page.keyboard.press("Escape");
+    amend([1, 1]);
+    await mark.waitFor({ state: "detached" });
+    // An item opened from the list has a place without a chosen range. It stays the
+    // reader's, whatever comes before it or around it.
+    const lines = (...lines) =>
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    lines([100, 101]);
+    await row(page, "100–101").waitFor();
+    for (const id of ["last", "many"]) await page.locator(`[data-item="${id}"] .itemLink`).click();
+    await marked("100–101");
+    // What is open beside the code does not notice.
+    const note = { path, lines: [100, 101], quote: "stable 100\nstable 101", body: "A pair" };
+    agent("annotate", { review_id, set: "Pairs", notes: [note] });
+    await page.locator(".code").focus();
+    await page.keyboard.press("Control+f");
+    const find = page.locator(".findBar");
+    await find.getByLabel("Search in the file").fill("stable 10");
+    const match = (n) => find.getByText(`${n} / 12`, { exact: true }).waitFor();
+    await match(0);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    const [matched] = (await find.getByText(/^\d+ \/ 12$/).textContent()).split(" ");
+    await page.locator(".threadMarks .annotation").click();
+    const strip = page.locator(".marks canvas").first();
+    const drawing = await strip.evaluate((canvas) => canvas.toDataURL());
+    const scrolled = await page.locator(".items").evaluateHandle((list) => {
+      list.style.maxHeight = "60px";
+      list.scrollTop = list.scrollHeight;
+      return { list, top: list.scrollTop };
+    });
+    lines([1, 1], [90, 120], [100, 101]);
+    await mark.waitFor();
+    await page.waitForFunction(
+      (before) => document.querySelector(".marks canvas").toDataURL() !== before,
+      drawing,
+    );
+    await marked("100–101");
+    await page.locator(".annotationBox").getByText("A pair").waitFor();
+    await page.keyboard.press("Escape");
+    await match(matched);
+    await find.getByLabel("Search in the file").press("Enter");
+    await match(Number(matched) + 1);
+    // Rows that came in above the reader can only add to it.
+    const [top, now] = await scrolled.evaluate(({ list, top }) => {
+      const now = list.scrollTop;
+      list.style.maxHeight = "";
+      return [top, now];
+    });
+    assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
+    await page.keyboard.press("Escape");
+    // The range survives opening the file again in any form.
+    for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
+      await page.locator(".code").focus();
+      await page.keyboard.press(key);
+      await page.locator(".code .row").first().waitFor();
+      await marked("100–101");
+    }
+    // The base range that the item also has does not end New only.
+    await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+    await page.keyboard.press("u");
+    await page.reload();
+    await marked("100–101");
+    await page.keyboard.press("Shift+X");
+    await count(page, "1/4");
+    assert.equal(await box(page, "100–101").isChecked(), true);
+    lines([100, 101]);
+    await row(page, "100–101").getByRole("button").click();
+    await at(page, "Range 1 of 2");
+    // Marks that could not be read come once the daemon answers again.
+    await page.route("**/owner/file_rows", (route) => route.abort());
+    lines([100, 101], [104, 104]);
+    await page.locator(".messages").getByText("Failed to fetch").waitFor();
+    assert.equal(await mark.count(), 0);
+    await page.unroute("**/owner/file_rows");
+    await page.route("**/owner/events", (route) => route.abort(), { times: 1 });
+    agent("amend", { review_id, revision: 1, title: "Lost" });
+    await page.locator(".messages").getByText("Reconnecting").waitFor();
+    // The next poll is answered when there is something to tell.
+    agent("amend", { review_id, revision: 1, title: "Back" });
+    await mark.waitFor();
+    // A chosen range says its new number, and steps go on from it.
+    lines([1, 1], [50, 50], [100, 101]);
+    await at(page, "Range 3 of 4");
+    await page.keyboard.press("Shift+J");
+    await at(page, "Range 4 of 4");
+    // Of two ranges on the same lines, the key ticks the one on the reader's side,
+    // as soon as the list marks it. The rows around it can still be on their way.
+    const rest = Promise.withResolvers();
+    await page.route("**/owner/file_rows", async (route) => {
+      if (!route.request().postDataJSON().marks) await rest.promise;
+      await route.continue();
+    });
+    const same = { ...item, lines: [item.lines[0], ...item.base_lines] };
+    agent("amend", { review_id, revision: 1, items: [same, items[1]] });
+    await row(page, "700").nth(1).getByRole("button").click();
+    await marked("700Base");
+    await page.keyboard.press("Shift+X");
+    await count(page, "1/3");
+    rest.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    assert.equal(await box(page, "700").last().isChecked(), true);
+    agent("amend", { review_id, revision: 1, items });
+    await row(page, "100–101").waitFor();
     await count(page, "0/3");
     // The list read after a check can arrive once a later tick is already saved.
     const late = Promise.withResolvers();
@@ -2177,6 +2320,45 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await second.close();
   }
   agent("withdraw", { review_id });
+
+  // An amendment leaves a rendered document where the reader scrolled it.
+  for (const name of ["guide.md", "other.md"])
+    writeFileSync(join(repo, name), "A paragraph.\n\n".repeat(200));
+  const guide = { id: "guide", path: "guide.md", lines: [[201, 203]] };
+  const written = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items: [guide] });
+  const amended = (change) =>
+    agent("amend", {
+      review_id: written.review_id,
+      revision: 1,
+      items: [{ ...guide, ...change }],
+    });
+  await page.goto(written.url);
+  const place = await page.locator(".document").evaluateHandle((document) => {
+    document.scrollTop = 1000;
+    return { document, block: document.querySelector("p") };
+  });
+  const stays = async () =>
+    assert.ok(await place.evaluate((at) => at.block.isConnected && at.document.scrollTop === 1000));
+  const more = [
+    [1, 3],
+    [201, 203],
+  ];
+  amended({ lines: more });
+  await count(page, "0/2");
+  await marked("201–203");
+  await stays();
+  // Another file is another item, also with the same lines.
+  amended({ path: "other.md", lines: more });
+  await page.locator(".messages").getByText("The list changed.").waitFor();
+  await stays();
+  // In the source it is still the later range, and there the file opens.
+  amended({ lines: more });
+  await marked("201–203");
+  await page.keyboard.press("m");
+  await page.locator("footer").getByText("head line 201").waitFor();
+  await marked("201–203");
+  agent("withdraw", { review_id: written.review_id });
+  for (const name of ["guide.md", "other.md"]) unlinkSync(join(repo, name));
 
   // A response waits for the checks made before it, so required reading sees them.
   const policy = (command, value) =>

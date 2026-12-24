@@ -1,6 +1,6 @@
 import type { Interval, Side } from "../api";
 import type { Command } from "../commands";
-import type { Position } from "../navigation";
+import type { Place, Position } from "../navigation";
 import type { Hit } from "../searchStream";
 import type { Marker } from "./markers";
 import { type Cell, type Page, Rows } from "./rows";
@@ -65,6 +65,8 @@ export interface Viewer {
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
+  // Shows other listed ranges in the same rows.
+  ranges(marks: Page["marks"], current?: Place["range"]): void;
   matches(hits: Hit[], selected?: Hit): void;
   commands(): Command[];
   target(): CodeTarget | undefined;

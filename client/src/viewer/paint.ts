@@ -60,7 +60,6 @@ export function paintRow(
   index: number,
   total: number,
   layout: "unified" | "split" | "single",
-  current?: Place["range"],
   open = false,
 ) {
   const line = element("div", "row");
@@ -73,16 +72,7 @@ export function paintRow(
   function cell(side: Side) {
     const c = row[side];
     const changed = row.changed && c;
-    const range = c?.selected || (layout === "unified" && row.base?.selected);
-    const box = element(
-      "div",
-      `cell ${changed ? side : ""}${range ? " range" : ""}`,
-    );
-    if (range && current && (layout !== "split" || side === current.side)) {
-      const line = row[current.side]?.line;
-      if (line && current.first <= line && line <= current.last)
-        box.classList.add("currentRange");
-    }
+    const box = element("div", `cell ${changed ? side : ""}`);
     box.dataset.side = side;
     line.append(box);
     if (!c) return;
@@ -137,6 +127,32 @@ export function paintRow(
   } else cell(row.head ? "head" : "base");
   line.ariaLabel = labels.join(". ");
   return line;
+}
+
+// Marks the cells of a painted row that are in a listed range.
+export function paintRanges(
+  line: HTMLElement,
+  row: Row,
+  index: number,
+  layout: "unified" | "split" | "single",
+  marks: Page["marks"],
+  current?: Place["range"],
+) {
+  const listed = (side: Side) =>
+    !!marks?.[side].some(([first, last]) => first <= index && index <= last);
+  for (const box of line.querySelectorAll<HTMLElement>(".cell")) {
+    const side = box.dataset.side as Side;
+    const range = listed(side) || (layout === "unified" && listed("base"));
+    box.classList.toggle("range", range);
+    const at =
+      range && current && (layout !== "split" || side === current.side)
+        ? row[current.side]?.line
+        : undefined;
+    box.classList.toggle(
+      "currentRange",
+      !!at && !!current && current.first <= at && at <= current.last,
+    );
+  }
 }
 
 // Fenwick tree of extra pixels above the normal line height. Wrapped rows
@@ -238,12 +254,14 @@ export function strip(
   const canvas = document.createElement("canvas");
   const vp = element("div", "viewport");
   root.replaceChildren(canvas, vp);
-  const { total, marks } = page;
+  const { total } = page;
+  let { marks } = page;
   const ranges: { row: number; side: Side; top: number; bottom: number }[] = [];
   // Leave the outer four pixels free for Find results.
   const amberLeft = 5;
   const amberWidth = 5;
-  function draw() {
+  function draw(next = marks) {
+    marks = next;
     ranges.length = 0;
     canvas.width = root.clientWidth;
     canvas.height = root.clientHeight;

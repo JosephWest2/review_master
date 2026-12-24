@@ -188,9 +188,12 @@ export function dispatch(commands: Command[], event: KeyboardEvent) {
           target.matches("button,a[href],summary"))))
   )
     return;
-  const command = commands.find(
+  const usable = commands.filter(
     (c) => c.id && c.enabled !== false && !inside(c.id) && is(event, c.id, key),
   );
+  // A default gives way to a key that the person chose.
+  const command =
+    usable.find((c) => c.id && !about(c.id)[2].includes(key)) ?? usable[0];
   if (!command) return;
   event.preventDefault();
   command.run();

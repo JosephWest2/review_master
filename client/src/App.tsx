@@ -113,6 +113,8 @@ interface Message {
   appearance?: string[];
   // The settings whose change was not saved. Settings takes it down.
   unsaved?: string[];
+  // The daemon could not be reached. It goes once the daemon answers again.
+  unreached?: boolean;
   action?: string;
   run?: () => void;
 }
@@ -132,13 +134,18 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
-  const [place, setFilePlace] = createSignal<Place>();
+  const [place, setTarget] = createSignal<Place>();
+  // The place the file was opened at. An amendment changes only the target.
+  const [openedAt, setOpenedAt] = createSignal<Place>();
   // A jump within loaded rows changes the banner without reopening the file.
   const [arrival, setArrival] =
     createSignal<Pick<Place, "position" | "badge">>();
   function setPlace(next: Place) {
-    setArrival(next);
-    setFilePlace(next);
+    batch(() => {
+      setArrival(next);
+      setTarget(next);
+      setOpenedAt(next);
+    });
   }
   const [source, setSource] = createSignal<FileInfo>();
   const [viewer, setViewer] = createSignal<Viewer>();
@@ -241,7 +248,10 @@ export function App() {
   const review = () => entry()?.review;
   const rev = () => view()?.revision;
   const items = () => rev()?.items ?? [];
-  const path = () => place()?.target?.path;
+  // What depends only on the open file reads these. An amendment gives the
+  // place another target, which would run it again.
+  const path = createMemo(() => place()?.target?.path);
+  const checkedId = createMemo(() => place()?.target?.checked?.id);
   // A jump keeps the reading-list position but does not make the new file
   // checkable. An amendment can also reuse the ID for a different target.
   const selectedItem = createMemo(() => {
@@ -253,6 +263,7 @@ export function App() {
       (i) => i.id === id && JSON.stringify(i.target) === JSON.stringify(target),
     );
   });
+  const selectedId = createMemo(() => selectedItem()?.id);
   const current = () => (place()?.item ? selectedItem() : undefined);
   const compared = createMemo(() =>
     place()?.base_revision === undefined
@@ -291,8 +302,9 @@ export function App() {
   const showingNew = () => newOnly() && !baseVisit();
   const showingSplit = () => (newOnly() ? baseVisit() : split());
   function arrive(next: Place) {
-    const base = next.range
-      ? next.range.side === "base"
+    const range = next.range ?? next.kept;
+    const base = range
+      ? range.side === "base"
       : !!next.target?.base_lines?.length ||
         (next.target?.base_lines?.length === 0 &&
           next.position?.side === "base");
@@ -342,7 +354,11 @@ export function App() {
   // Every read fails for the same reason in a browser that is not paired.
   const repeats = (text: string) => !!offline() && text.endsWith(offline());
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-  const fail = (e: unknown) => notify(reason(e));
+  const fail = (e: unknown) =>
+    setMessages((messages) => [
+      ...messages,
+      { text: reason(e), unreached: e instanceof TypeError },
+    ]);
   // A new toast replaces the one on screen. A kept one stays until dismissed.
   // It comes first and in view, because the stack of notices can scroll.
   let notices!: HTMLElement;
@@ -608,6 +624,7 @@ export function App() {
       shown?.revision === place()?.revision
     ) {
       const old = current();
+      const at = readerRange();
       const options = rev()?.options;
       if (
         options &&
@@ -615,11 +632,38 @@ export function App() {
           JSON.stringify(updated.view.revision.options)
       )
         updated.view.revision.options = options;
-      setView(updated.view);
+      batch(() => {
+        setView(updated.view);
+        if (old && !current()) amended(old, at);
+      });
       if (completed(updated.view.entry)) void afterAnswer();
-      if (old && !current())
-        notify("The list changed. Select an item again to check it off.");
     }
+  }
+  // An amendment that leaves the reader's range in place keeps the item. The
+  // file stays open and only takes over the ranges.
+  function amended(old: Item, range: Place["range"]) {
+    const here = place();
+    const target = items().find((i) => i.id === old.id)?.target;
+    const lines = range?.side === "base" ? target?.base_lines : target?.lines;
+    if (
+      !here ||
+      !range ||
+      target?.path !== old.target.path ||
+      !lines?.some(([a, b]) => a === range.first && b === range.last)
+    ) {
+      notify("The list changed. Select an item again to check it off.");
+      return;
+    }
+    const next = {
+      ...here,
+      target,
+      kept: range,
+      // A rendered document has no line of its own to open again at.
+      position: here.position ?? { side: range.side, line: range.first },
+    };
+    setTarget(next);
+    remember(state(next), true);
+    toast("The ranges of this item changed.");
   }
   async function act(action: string, data: object) {
     try {
@@ -963,6 +1007,7 @@ export function App() {
               item: route.item,
               itemJump: route.itemJump,
               range: route.range,
+              kept: route.kept,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
@@ -1087,6 +1132,7 @@ export function App() {
         item: here.item,
         reading: here.reading,
         range: here.range,
+        kept: here.kept,
         target,
         position: viewer()?.position() ?? here.position,
       },
@@ -1240,7 +1286,7 @@ export function App() {
       setRendered(false);
     });
   }
-  const locations = locationLists(() => place()?.target?.checked?.id, visit);
+  const locations = locationLists(checkedId, visit);
   const follow = followCode(
     snapshot,
     viewer,
@@ -1272,7 +1318,8 @@ export function App() {
   );
   const session = agents(
     snapshot,
-    () => place()?.target,
+    path,
+    checkedId,
     () => current()?.note,
     viewer,
     explorer,
@@ -1305,26 +1352,31 @@ export function App() {
     const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
     return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
   }
-  function rangeIndex() {
-    // Opening an item selects the first visible requested row, which
-    // can be a later range (or none at all) in changes-only mode.
-    const view = display();
-    const opening = view?.opening;
-    return (
-      view?.current?.index ??
-      ranges().findIndex(({ side, first, last }) => {
-        if (view?.document)
-          return side === view.document.side && first === view.document.first;
-        const cell = opening?.[side];
-        return cell?.selected && first <= cell.line && cell.line <= last;
-      })
+  // Opening an item selects the first visible requested row, which
+  // can be a later range (or none at all) in changes-only mode.
+  function openingRange() {
+    const { document, opening } = display() ?? {};
+    return ranges().find(({ side, first, last }) => {
+      if (document) return side === document.side && first === document.first;
+      const cell = opening?.[side];
+      return cell?.selected && first <= cell.line && cell.line <= last;
+    });
+  }
+  const readerRange = () => place()?.range ?? place()?.kept ?? openingRange();
+  // The range that a step to the next one starts from. This snapshot may not
+  // have the reader's range. Another is not in its place.
+  function rangeHere() {
+    const at = readerRange();
+    return ranges().find(
+      (r) => r.side === at?.side && r.first === at.first && r.last === at.last,
     );
   }
   function stepRange(direction: number) {
     const here = place();
     const list = ranges();
     if (!here || list.length < 2) return;
-    const previous = rangeIndex();
+    const from = rangeHere() ?? openingRange();
+    const previous = from ? list.indexOf(from) : -1;
     const index =
       previous < 0
         ? direction > 0
@@ -1347,13 +1399,10 @@ export function App() {
         return item;
     }
   }
-  // The range that a step to the next one starts from, while it is unticked.
   function unticked() {
     const item = current();
-    const at = ranges()[rangeIndex()];
+    const at = rangeHere();
     if (!item || !at) return;
-    // This snapshot may not have the reader's range. Another is not in its place.
-    if (place()?.range && !display()?.current) return;
     const { checks, partial } = ticks();
     const range = itemRanges(item, checks, partial).find(
       (r) => r.side === at.side && r.first === at.first && r.last === at.last,
@@ -1409,7 +1458,8 @@ export function App() {
       read &&
       (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
-      (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
+      // Old lines can only be read, and checked off, in the source.
+      (current()?.id !== item.id || documentMode() || !display()?.oldRanges)
     ) {
       if (range) goRange(item, range);
       else go(item);
@@ -1851,6 +1901,8 @@ export function App() {
       { signal: controller.signal },
     );
     const connection = (message: string) => {
+      if (!message && offline())
+        setMessages((messages) => messages.filter((m) => !m.unreached));
       setOffline(message);
       if (!message) retryBehaviour();
     };
@@ -2075,10 +2127,10 @@ export function App() {
                     items={items()}
                     checks={ticks().checks}
                     partial={ticks().partial}
-                    range={current() ? display()?.current : undefined}
+                    range={rangeHere()}
                     changed={data().revision.changed}
                     threads={data().threads}
-                    selected={selectedItem()?.id}
+                    selected={selectedId()}
                     editable={editable()}
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
@@ -2344,9 +2396,10 @@ export function App() {
                 <session.Banner />
                 <search.Bar />
                 <Code
-                  place={place() as Place}
+                  place={openedAt() as Place}
                   badge={arrival()?.badge ?? rangeLabel()}
                   input={input()}
+                  offline={!!offline()}
                   wrap={wrap()}
                   rendered={rendered()}
                   editorPath={setEditorPath}
