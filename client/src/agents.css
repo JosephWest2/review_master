@@ -19,7 +19,8 @@
   --pair: min(1.06rem, (var(--mark-room) - 0.06rem) / 2);
 }
 .code .marker.many:has(+ .annotation) {
-  font-size: min(0.78rem, var(--pair) * 0.8);
+  /* A bold digit is up to 0.7 of this wide in some system fonts. */
+  font-size: min(0.78rem, var(--pair) * 0.7);
 }
 .code .marker + .marker.annotation {
   left: calc(0.14rem + var(--mark-room) - var(--pair));
