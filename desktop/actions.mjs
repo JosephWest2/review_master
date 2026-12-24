@@ -2352,9 +2352,12 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     }
     const against = page.locator('.selector[aria-label="Compare with"]');
     const compared = (on) => against.filter({ [on ? "hasNotText" : "hasText"]: "None" }).waitFor();
-    const entries = await page.evaluate(() => history.length);
+    let loads = 0;
+    const both = page.waitForResponse(
+      (r) => r.url().endsWith("/owner/get_review") && ++loads === 2,
+    );
     await whileLoading("d", "u", "d");
-    await page.waitForFunction((n) => history.length === n + 2, entries);
+    await both;
     await compared(true);
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
     // Going elsewhere meanwhile keeps the comparison off. An item with old lines needs it.
