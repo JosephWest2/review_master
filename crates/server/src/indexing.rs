@@ -3,11 +3,12 @@
 //! the machine and how its failures read. Review Master fetches indexers only,
 //! never a language's toolchain.
 mod build;
+pub(crate) mod cargo;
 mod install;
 mod languages;
 mod projects;
 mod resolution;
-pub(crate) use projects::{Configs, inside, parent};
+pub(crate) use projects::{Configs, inside, parent, spelled};
 pub(crate) use resolution::{Resolution, Seen};
 #[cfg(test)]
 mod tests;
@@ -322,7 +323,10 @@ pub fn navigation_requirements(
             let root = repo.join(project);
             // The same words as the warning on the finished index.
             if let Some(warning) = languages::lacking(language, &root, repo, virtual_env) {
-                entry["warnings"] = json!([warning]);
+                // Another can be there about the projects inside it.
+                let inside = entry["warnings"].take();
+                let inside = inside.as_array().into_iter().flatten().cloned();
+                entry["warnings"] = [json!(warning)].into_iter().chain(inside).collect();
             }
         }
         if entry["attached"] != true
@@ -346,19 +350,20 @@ fn python_environment(environment: &[(String, String)]) -> Option<String> {
 }
 
 fn lacking(language: &str, root: &Path, repo: &Path, env: &[(String, String)]) -> Option<String> {
-    languages::lacking(language, root, repo, python_environment(env).is_some()).map(Into::into)
+    languages::lacking(language, root, repo, python_environment(env).is_some())
 }
 
 /// One line for the projects inside this one that lack packages. They can get
-/// indexes of their own. A warning about the outer project is enough for all,
-/// as is the one about the Python environment, which they share.
+/// indexes of their own. Where the outer project has no packages at all, the
+/// warning about it is enough for all, as is the one about the Python
+/// environment, which they share.
 fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<String> {
     let repo = Path::new(repo);
     let lacks = |p: &Project| {
         let root = repo.join(&p.directory);
         languages::lacking(p.recipe.language, &root, repo, true).is_some()
     };
-    if inside.is_empty() || lacks(outer) {
+    if inside.is_empty() || !languages::installed(&repo.join(&outer.directory)) && lacks(outer) {
         return None;
     }
     let names: Vec<_> = inside
@@ -372,7 +377,7 @@ fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<St
         n => format!("{n}: {} and {} more", names[..3].join(", "), n - 3),
     };
     Some(format!(
-        "Projects inside this one without node_modules, {more}. Names from uninstalled packages may be missing there. Install their dependencies with the project's package manager, then build the index."
+        "Projects inside this one with packages that are not installed, {more}. Names from those may be missing there. Install their dependencies with the project's package manager, then build the index."
     ))
 }
 
@@ -419,6 +424,28 @@ fn covered(
                 None => !failed.contains_key(&outer.key()),
             }
     })
+}
+
+/// Projects this index answers for, but that an index of their own could
+/// answer for in at least a tenth more of their files.
+fn partly_covered(
+    repo: &str,
+    snapshot: &rvw_git::Snapshot,
+    outer: &Project,
+    db: &crate::scip::Database,
+    found: &[Project],
+    current: &[Option<&crate::scip::Database>],
+) -> Vec<Value> {
+    let configs = Configs::new(snapshot);
+    let without = found.iter().zip(current).filter(|(_, db)| db.is_none());
+    without
+        .filter(|(p, _)| outer.covers(p))
+        .map(|(p, _)| (p, db.holds(&p.directory)))
+        .filter(|(p, held)| held * 2 >= p.sources && held * 10 < p.sources * 9)
+        .map(|(p, held)| (p, held, held + p.missing(repo, snapshot, &configs, db)))
+        .filter(|(_, held, all)| held * 10 < all * 9)
+        .map(|(p, held, all)| json!({"project":p.directory,"files":held,"of":all}))
+        .collect()
 }
 
 /// Projects without an index that wait for this one's to hold them.
@@ -534,7 +561,7 @@ impl crate::Api {
                         let Ok(snapshot) = reader.snapshot("WORKTREE") else {
                             continue;
                         };
-                        for row in api.indexes(&repo, &snapshot) {
+                        for mut row in api.indexes(&repo, &snapshot) {
                             if row["state"] != "attached" {
                                 let mut entry = json!({"repo":repo,"language":row["language"],"project":row["project"]});
                                 let attempt = entries[..builds].iter().find(|b| {
@@ -552,6 +579,10 @@ impl crate::Api {
                                     entry["warnings"] = json!([row["inside_warning"]]);
                                 }
                                 parser.push(entry);
+                                // Said there about what a build would do.
+                                for key in ["projects_inside", "inside_warning"] {
+                                    row.as_object_mut().unwrap().remove(key);
+                                }
                             }
                             // A build keeps running after it attaches its index,
                             // until what follows from it is chosen.
@@ -607,12 +638,7 @@ impl crate::Api {
                 }
             },
             BuildIndex => {
-                let project = v["project"].as_str().map(|p| {
-                    match p.trim_start_matches("./").trim_end_matches('/') {
-                        "" => ".".to_owned(),
-                        p => p.to_owned(),
-                    }
-                });
+                let project = v["project"].as_str().map(spelled).transpose()?;
                 let request = Request {
                     scope: scope.clone(),
                     named,
@@ -665,18 +691,7 @@ impl crate::Api {
         let mut entries: Vec<_> = found
             .iter()
             .filter(|p| index_of(&all, p).is_none() && !covered(p, &found, &current, &failed))
-            .map(|p| {
-                let mut entry =
-                    json!({"language":p.recipe.language,"project":p.directory,"state":"parser"});
-                let inside = waiting_inside(p, &found, &current, &failed);
-                if !inside.is_empty() {
-                    entry["projects_inside"] = json!(inside.len());
-                }
-                if let Some(warning) = lacking_inside(repo, p, &inside) {
-                    entry["inside_warning"] = json!(warning);
-                }
-                entry
-            })
+            .map(|p| json!({"language":p.recipe.language,"project":p.directory,"state":"parser"}))
             .collect();
         let usable: Vec<_> = all
             .iter()
@@ -689,6 +704,27 @@ impl crate::Api {
             .filter(|(p, db)| db.is_none() && answered(p, &found, snapshot, &usable))
             .map(|(p, _)| p.key())
             .collect();
+        let partly: Vec<_> = found
+            .iter()
+            .zip(&current)
+            .filter_map(|(p, db)| {
+                Some((
+                    p.key(),
+                    partly_covered(repo, snapshot, p, (*db)?, &found, &current),
+                ))
+            })
+            .filter(|(_, projects)| !projects.is_empty())
+            .collect();
+        let mut waiting = vec![];
+        for p in &found {
+            if index_of(&all, p).is_none() && covered(p, &found, &current, &failed) {
+                continue;
+            }
+            let inside = waiting_inside(p, &found, &current, &failed);
+            if !inside.is_empty() {
+                waiting.push((p.key(), inside.len(), lacking_inside(repo, p, &inside)));
+            }
+        }
         entries.extend(
             all.into_iter()
                 .zip(stale)
@@ -698,8 +734,19 @@ impl crate::Api {
             let same = |(language, project): &Key| {
                 entry["language"] == *language && entry["project"] == *project
             };
+            let partly = partly.iter().find(|(key, _)| same(key));
+            let waiting = waiting.iter().find(|(key, ..)| same(key));
             if answered.iter().any(same) {
                 entry["answered"] = json!(true);
+            }
+            if let Some((_, projects)) = partly {
+                entry["partly_covered"] = json!(projects);
+            }
+            if let Some((_, count, warning)) = waiting {
+                entry["projects_inside"] = json!(count);
+                if let Some(warning) = warning {
+                    entry["inside_warning"] = json!(warning);
+                }
             }
         }
         entries.sort_by_cached_key(|e| {

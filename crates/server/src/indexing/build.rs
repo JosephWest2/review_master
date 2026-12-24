@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -780,9 +780,24 @@ impl Builds {
                     .arg("--environment")
                     .arg(config(serde_json::json!([]))?);
             }
+            "rust" if resolution.cargo.asked => {
+                let cargo = super::cargo::packages(|| {
+                    let mut cmd = tokio::process::Command::new("cargo");
+                    configure(&mut cmd);
+                    cmd
+                });
+                // Another Cargo can hold a lock for long. Go on without.
+                let limit = Duration::from_secs(30);
+                resolution.cargo = tokio::select! {
+                    biased;
+                    _ = cancel.notified() => return Err(Outcome::Cancelled),
+                    found = tokio::time::timeout(limit, cargo) => found.unwrap_or_default(),
+                };
+            }
             _ => {}
         }
         command.stdout(Stdio::piped());
+        let started = SystemTime::now();
         let (success, log) = self
             .run_command(
                 id,
@@ -794,6 +809,7 @@ impl Builds {
                 time.saturating_sub(start.elapsed()),
             )
             .await?;
+        resolution.loaded = Some(log.loaded.unwrap_or(started));
         if success && let Some(report) = trace {
             resolution.include(
                 serde_json::from_reader(std::fs::File::open(report)?)
@@ -988,6 +1004,8 @@ struct Log {
     head: Vec<String>,
     lines: VecDeque<String>,
     last: String,
+    /// When rust-analyzer last reported a build script or a dependency.
+    loaded: Option<SystemTime>,
 }
 
 impl Log {
@@ -995,6 +1013,9 @@ impl Log {
         let line: String = line.chars().take(400).collect();
         if self.head.len() < 10_000 {
             self.head.push(line.clone());
+        }
+        if line.starts_with("rust-analyzer: Loading ") {
+            self.loaded = Some(SystemTime::now());
         }
         if self.progress.iter().any(|p| line.starts_with(p)) {
             self.last = line.trim().to_owned();

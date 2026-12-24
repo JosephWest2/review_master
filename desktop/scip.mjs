@@ -941,6 +941,9 @@ export async function repositoryIndexes(page, fixture) {
     const lib = python.getByRole("region", { name: "lib" });
     await show(lib, "Attached · current");
     assert.equal(list().length, 3);
+    // Both lack the same environment.
+    await show(python, "2 projects · No active Python");
+    assert.equal(await python.getByText("No active Python").count(), 1);
     await button(rust, "Detach").click();
     await show(rust, "No index");
     await button(panel, "Build all projects").click();

@@ -1588,7 +1588,7 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     use std::fs;
     let add = "fn add() {}\n";
     let (_dir, root) = repository(&[
-        // The root index holds lib but not tools.
+        // The root index holds half of lib and nothing of tools.
         ("pyproject.toml", ""),
         ("a.py", add),
         ("lib/setup.py", ""),
@@ -1666,18 +1666,29 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         ["typescript web failed", "typescript web/app/site"]
     );
     assert!(!list.to_string().contains("No node_modules"), "{list}");
+    let partly = |list: &Value| {
+        let mut rows = list["builds"].as_array().unwrap().iter();
+        let outer = rows.find(|r| r["language"] == "python" && r["project"] == ".");
+        outer.unwrap()["partly_covered"].clone()
+    };
+    assert_eq!(partly(&list), json!([{"project":"lib","files":1,"of":2}]));
 
     // A named project is built where another index already holds it.
     let named = build(json!({"project":"./lib/"})).await?;
     assert_eq!(names(&named["builds"]), ["python lib"]);
-    assert!(names(&settled().await["builds"]).contains(&"python lib".into()));
-    let only = (Some("python"), Some("lib".to_owned()));
-    api.change_index(scope.clone(), "WORKTREE".into(), None, only)
-        .await?;
+    let list = settled().await;
+    assert!(names(&list["builds"]).contains(&"python lib".into()));
+    assert_eq!(partly(&list), Value::Null);
+    let detach = json!({"repo":scope,"commit":"WORKTREE","language":"python","project":"./lib/"});
+    let mut operations = crate::operations::OPERATIONS.iter();
+    let op = operations.find(|o| o.name == "detach_index").unwrap();
+    let caller = rvw_core::AgentSession::new("test".into())?;
+    let detached = api.dispatch(op, caller, detach).await?;
+    assert_eq!(detached["removed"], true);
     let list = settled().await;
     assert!(names(&list["builds"]).contains(&"python .".into()));
     assert!(!names(&list["builds"]).contains(&"python lib".into()));
-    for project in ["..", "web/../lib", "a.py", "missing"] {
+    for project in ["..", "web/../lib", "a.py", "missing", "/", "/lib"] {
         assert!(
             build(json!({"language":"python","project":project}))
                 .await
@@ -1722,10 +1733,55 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         (None, Some(".".into())),
     )
     .await?;
-    let reused = api.reused(&api.code.reader(&scope)?, &scope)?;
-    assert!(reused.contains(&("rust", "native".into())));
-    assert!(!reused.contains(&("python", ".".into())));
+    let reused = || {
+        api.reused(&api.code.reader(&scope).unwrap(), &scope)
+            .unwrap()
+    };
+    assert!(reused().contains(&("rust", "native".into())));
+    assert!(!reused().contains(&("python", ".".into())));
+    // This applies to the module from outside, so the saved tree is the same.
+    let module = ("go", "api".into());
+    assert!(reused().contains(&module));
+    fs::write(root.join("../go.work"), "")?;
+    assert!(!reused().contains(&module));
     assert!(crate::scip::repositories(fake.data.path()).contains(&scope));
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+// Cargo runs the build scripts for rust-analyzer, which reports each and then
+// loads what they wrote.
+#[tokio::test]
+async fn generated_code_is_final_once_the_last_build_script_was_reported() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "target\nlate\n"),
+        ("Cargo.toml", ""),
+        ("a.rs", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.rs"])?;
+    let out = root.join("target/debug/build/fruit-1/out");
+    std::fs::create_dir_all(&out)?;
+    std::fs::write(out.join("a.rs"), "before")?;
+    let fake = Fake::new(&root).await?;
+    let recipe = super::recipe("rust").unwrap();
+    let release = fake.api.settings().value(&recipe.setting());
+    let program = install::target(recipe, fake.data.path(), &release).join(recipe.program);
+    let script = "#!/bin/sh\nset -e\nreport() { echo \"rust-analyzer: Loading build script $1 run\"; /bin/sleep 0.1; }\n\
+        code=target/debug/build/fruit-1/out/a.rs\n\
+        report stone\necho one > $code\nreport fruit\n\
+        if test -f late; then /bin/sleep 0.4; echo two > $code; fi\n\
+        echo 'Generating SCIP finished'\n/bin/cp index \"$4\"\n";
+    std::fs::write(&program, script)?;
+    let hash = blake3::hash(script.as_bytes()).to_string();
+    std::fs::write(program.with_extension("hash"), hash)?;
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    assert_eq!(list["builds"][0]["state"], "attached", "{list}");
+    std::fs::write(out.join("a.rs"), "before")?;
+    std::fs::write(root.join("late"), "")?;
+    fake.build(json!({})).await?;
+    let error = fake.settled().await["builds"][0]["error"].to_string();
+    assert!(error.contains("out/a.rs changed"), "{error}");
     fake.api.shutdown().await;
     Ok(())
 }
@@ -1758,7 +1814,8 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
     fake_index(&root, ".", &["root.ts"])?;
     let fake = Fake::new(&root).await?;
     fake.limit(1).await;
-    let line = "Projects inside this one without node_modules, 4: a, a/in, b and 1 more. ";
+    let line =
+        "Projects inside this one with packages that are not installed, 4: a, a/in, b and 1 more. ";
     let said = |row: &Value| {
         let warnings = row["warnings"].as_array().unwrap();
         assert!(
@@ -1777,7 +1834,43 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
         let warned = row["warnings"].is_array();
         assert_eq!(warned, row["project"] != "none", "{row}");
     }
+    // The root has packages installed now, all but one of its own. Those of
+    // a and a/in are still missing.
+    std::fs::create_dir(root.join("node_modules"))?;
+    std::fs::write(root.join("package.json"), PACKAGE)?;
+    std::fs::write(root.join("root.ts"), "fn add() {}\n\n")?;
+    let stale = fake.settled().await["parser"][0].clone();
+    assert_eq!(
+        (
+            &stale["project"],
+            &stale["state"],
+            &stale["projects_inside"]
+        ),
+        (&json!("."), &json!("not_built"), &json!(5))
+    );
+    let warnings = [0, 1].map(|i| stale["warnings"][i].as_str().unwrap());
+    assert!(warnings[0].contains("1 of 1"), "{stale}");
+    assert!(warnings[1].contains("not installed, 2: a, a/in. "));
     fake.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn packages_count_as_installed_where_node_finds_them() -> anyhow::Result<()> {
+    let own = r#"{"dependencies":{"@a/b":"1","c":"1"},"peerDependencies":{"d":"1"}}"#;
+    let (_dir, root) = repository(&[("package.json", PACKAGE), ("app/package.json", own)]);
+    let said = || languages::lacking("typescript", &root.join("app"), &root, false);
+    let starts = |text: &str| assert!(said().unwrap().starts_with(text), "{:?}", said());
+    let install = |at: &str| std::fs::create_dir_all(root.join(at));
+    starts("No node_modules.");
+    // Those of the root say nothing about an app that installs its own.
+    install("node_modules/@a/b")?;
+    starts("Packages named in package.json that are not installed: 1 of 2.");
+    install("app/node_modules/c")?;
+    assert_eq!(said(), None);
+    std::fs::remove_dir_all(root.join("node_modules"))?;
+    std::fs::write(root.join(".pnp.cjs"), "")?;
+    starts("Packages are installed with Yarn Plug'n'Play");
     Ok(())
 }
 
@@ -1843,9 +1936,10 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
     let call = format!("rvw index list --repo {}, or", fake.scope);
     assert!(note.contains(&call), "{note}");
     // Installed while its build was queued.
-    std::fs::create_dir(root.join("web/node_modules"))?;
+    std::fs::create_dir_all(root.join("web/node_modules/typescript"))?;
     std::fs::remove_file(root.join("wait"))?;
     let done = fake.settled().await;
+    // A busy machine can add a warning that memory was not measured.
     let warned = |i: usize| {
         let warnings = done["builds"][i]["warnings"].to_string();
         warnings.contains("No node_modules")
