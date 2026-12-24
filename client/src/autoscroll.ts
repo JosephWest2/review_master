@@ -149,6 +149,9 @@ function begin(e: PointerEvent, from: Element) {
     signal: controller.signal,
   });
   window.addEventListener("wheel", (e) => e.isTrusted && stop?.(), options);
+  // The desktop window keeps its zoom keys to itself, and the page only sees
+  // that its size changes.
+  window.addEventListener("resize", () => stop?.(), options);
   window.addEventListener(
     "keydown",
     (e) => {
