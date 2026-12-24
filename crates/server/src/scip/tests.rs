@@ -164,7 +164,7 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     // scip-python states no encoding. A name after "é" could be at UTF-8
     // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
-    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\n")]);
+    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\n")]);
     let d = doc(
         "a.py",
         vec![
@@ -172,9 +172,14 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
             record("local 0", false, &[0, 13, 14]),
             record("local 0", false, &[0, 12, 13]),
             record("local 0", false, &[1, 4, 5]),
+            record("scip-python python p 1 a/y.", true, &[0, 9, 10]),
+            record("scip-python python p 1 a/y.", false, &[2, 0, 1]),
         ],
     );
-    assert_eq!(f.attach(&[d]).unwrap()["occurrences"], 2);
+    assert_eq!(
+        f.attach(std::slice::from_ref(&d)).unwrap()["occurrences"],
+        3
+    );
     let db = f.open();
     let file = db.file("a.py", None).unwrap();
     assert!(file.lookup(1, 14, false, 0).is_none());
@@ -182,6 +187,23 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         panic!()
     };
     assert_eq!((target.span.line, target.span.columns), (1, [1, 1]));
+    // Both lists of uses lack a place, and say so.
+    for (line, column) in [(2, 5), (3, 1)] {
+        assert!(file.page(line, column, true, 0).unwrap().3);
+    }
+    // scip-python counts as JavaScript does.
+    fs::remove_file(&db.path).unwrap();
+    assert_eq!(
+        f.export(&[d], Some("scip-python")).unwrap()["occurrences"],
+        5
+    );
+    let db = f.open();
+    let file = db.file("a.py", None).unwrap();
+    assert!(!file.page(2, 5, true, 0).unwrap().3);
+    assert!(matches!(
+        file.lookup(3, 1, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 10]
+    ));
     // Read as UTF-8, the UTF-16 range of the second x is the first x.
     let f = Fixture::new(&[("b.py", "x = 1\néé x x\n")]);
     let d = doc(

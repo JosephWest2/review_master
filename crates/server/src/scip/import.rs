@@ -264,6 +264,8 @@ struct Import {
     locals: HashMap<String, usize>,
     symbols: Vec<Symbol>,
 }
+    /// The columns of documents that do not state how they count.
+    encoding: i32,
 
 pub(super) fn spelling(word: &str) -> &str {
     word.strip_prefix("r#")
@@ -380,9 +382,8 @@ impl Import {
         if supplied && doc.text != text {
             Err(Mismatch("SCIP source text differs from the snapshot"))?;
         }
-        // scip-clang states none and counts as Clang does, in UTF-8.
         let encoding = match doc.position_encoding {
-            0 if self.clang => 1,
+            0 => self.encoding,
             stated => stated,
         };
         let mut source = Source::new(text, encoding)?;
@@ -412,8 +413,10 @@ impl Import {
             let (Some((first, i)), Some((last, j))) =
                 (source.column(line, a)?, source.column(end, b)?)
             else {
-                if site.roles & 1 != 0 && !site.symbol.starts_with("local ") {
-                    let sym = self.intern(site.symbol)?;
+                // Line zero: a list of uses lacks something in this file.
+                let sym = self.intern(site.symbol)?;
+                put.execute(params![id, 0, 1, 1, sym, false, None::<&str>, None::<&str>])?;
+                if site.roles & 1 != 0 {
                     self.unread.push(sym);
                 }
                 continue;
@@ -667,6 +670,12 @@ pub(super) fn compile(
     while entries.peek().is_some() {
         let batch = batch(&mut entries, reader);
         let blobs = contents(&batch, reader, snapshot)?;
+        // Clang counts bytes. scip-python is JavaScript and counts as that does.
+        encoding: match index.tool.as_str() {
+            "scip-clang" => 1,
+            "scip-python" => 2,
+            _ => 0,
+        },
         for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
             // The reader returns None for saved regular blobs over its read limit.
             let Some(bytes) = bytes else {
