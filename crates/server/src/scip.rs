@@ -167,7 +167,8 @@ pub(crate) fn change(
                 ceiling,
             });
             let project = inputs.map_or(".", |i| i.built.project.as_str());
-            let stats = import::compile(input, project, reader, snapshot, conn, limits)?;
+            let place = (Path::new(scope), project);
+            let stats = import::compile(input, place, reader, snapshot, conn, limits)?;
             let language = inputs
                 .map(|i| i.built.language.as_str())
                 .or(language)
@@ -761,12 +762,11 @@ impl<'db> File<'db> {
         };
         // The import resolved a file with a slash in front from its package.
         // TypeScript names others from the project it was run in.
-        let (file, resolved) = match fallback.path.strip_prefix('/') {
-            Some(file) => (file, true),
-            None => (fallback.path.as_str(), false),
+        let (file, from) = match fallback.path.strip_prefix('/') {
+            Some(file) => (file, "."),
+            None => (fallback.path.as_str(), self.db.project()),
         };
-        let path = match self.db.project() {
-            _ if resolved => Some(target.path),
+        let path = match from {
             "." => Some(target.path),
             project => target
                 .path

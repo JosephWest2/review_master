@@ -3,7 +3,9 @@
 use super::*;
 use crate::navigation::Blobs;
 use crate::scip;
-use rvw_intelligence::navigation::{Answer, Badge, Candidates, Identifier, Index, Link, Span};
+use rvw_intelligence::navigation::{
+    Answer, Badge, Candidates, Identifier, Index, Link, Location, Span,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
@@ -326,8 +328,8 @@ impl Subject {
                     .name_span(&req.path, line, column)
                     .is_some_and(|s| s.columns == span.columns)
             {
-                let local = index.lookup(&req.path, line, column);
-                if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
+                let mut local = index.lookup(&req.path, line, column);
+                if prefer_parser(&mut local, &answer, semantic.as_ref(), &index, span) {
                     return parser_response(Some(span.columns), local);
                 }
             }
@@ -370,13 +372,13 @@ impl Subject {
 // A partial export can omit a declaration. Even scoped and resolved
 // parser targets can be namesakes, so check each against this same index.
 fn prefer_parser(
-    local: &Answer<'_>,
+    local: &mut Answer<'_>,
     external: &Answer<'_>,
     file: Option<&scip::File<'_>>,
     index: &Index,
     span: Span,
 ) -> bool {
-    let missing = |target| file.is_some_and(|f| f.can_define(span, index, target));
+    let missing = |target: &Location<'_>| file.is_some_and(|f| f.can_define(span, index, target));
     match local {
         Answer::Jump { target, .. } => missing(target),
         Answer::Matches {
@@ -385,11 +387,15 @@ fn prefer_parser(
             ..
         } => targets.iter().all(missing),
         // A guess list stays when one guess could be the omitted declaration.
+        // Put that one first.
         Answer::Matches {
             badge: Badge::BestMatches,
             targets,
             ..
-        } => targets.iter().any(missing),
+        } => {
+            targets.sort_by_cached_key(|target| !missing(target));
+            targets.first().is_some_and(missing)
+        }
         Answer::Outside {
             reference: Some(_), ..
         } => matches!(
@@ -493,9 +499,9 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
                 if matches!(local.answer, Answer::NameOnly) {
                     local = id.preload(&mut lists);
                 }
-                let answer = match local.answer {
-                    Answer::Candidates { id } => &lists.answers()[id],
-                    ref answer => answer,
+                let answer = match &mut local.answer {
+                    Answer::Candidates { id } => lists.answer_mut(*id),
+                    answer => answer,
                 };
                 if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
                     local

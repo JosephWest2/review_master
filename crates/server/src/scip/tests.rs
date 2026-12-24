@@ -1123,38 +1123,92 @@ make();
 async fn a_declaration_in_another_project_of_the_repository_is_not_external() -> Result<()> {
     let package = |name| format!(r#"{{"name":"{name}","version":"1.0.0"}}"#);
     let main = "\
-import { findAssetFile } from '~utils';
+import { findAssetFile, installed, linked } from '~utils';
 findAssetFile();
 findAssetFile();
+installed();
+linked();
 ";
+    let helper = "export function findAssetFile() {}\n";
     let f = Fixture::new(&[
+        (".gitignore", "node_modules\n"),
         ("playground/package.json", &package("@vitejs/playground")),
-        (
-            "playground/lib/utils.ts",
-            "export function findAssetFile() {}\n",
-        ),
+        ("playground/lib/utils.ts", helper),
         ("playground/wasm/package.json", &package("@vitejs/wasm")),
         ("playground/wasm/main.ts", main),
+        // The parser takes this for the closest one.
+        ("playground/wasm/other.ts", helper),
+        ("copied/package.json", &package("copied")),
+        ("copied/a.ts", "export function installed() {}\n"),
+        ("linked/package.json", &package("linked")),
+        ("linked/a.ts", "export function linked() {}\n"),
+        // An older version is no copy of the saved one.
+        (
+            "playground/node_modules/linked/package.json",
+            r#"{"name":"linked","version":"0.9.0"}"#,
+        ),
+        ("playground/node_modules/linked/a.ts", ""),
+        (
+            "playground/wasm/node_modules/copied/package.json",
+            &package("copied"),
+        ),
+        ("playground/wasm/node_modules/copied/a.ts", ""),
     ]);
+    let root = f.dir.path().canonicalize()?.join("source");
+    let modules = root.join("playground/wasm/node_modules");
+    std::os::unix::fs::symlink("../../../linked", modules.join("linked"))?;
     // The second is another version, as installed from a registry.
-    let calls = [(1, "1.0.0"), (2, "2.0.0")].map(|(line, version)| {
-        let package = format!("scip-typescript npm @vitejs/playground {version}");
-        let id = format!("{package} lib/`utils.ts`/findAssetFile().");
-        record(&id, false, &[line, 0, 13])
+    let calls = [
+        (
+            1,
+            13,
+            "@vitejs/playground 1.0.0 lib/`utils.ts`/findAssetFile().",
+        ),
+        (
+            2,
+            13,
+            "@vitejs/playground 2.0.0 lib/`utils.ts`/findAssetFile().",
+        ),
+        (3, 9, "copied 1.0.0 `a.ts`/installed()."),
+        (4, 6, "linked 1.0.0 `a.ts`/linked()."),
+    ];
+    let calls = calls.map(|(line, end, name)| {
+        let id = format!("scip-typescript npm {name}");
+        record(&id, false, &[line, 0, end])
     });
-    let mut main = doc("playground/wasm/main.ts", calls.to_vec());
+    // A build names files from the project.
+    let mut main = doc("main.ts", calls.to_vec());
     // The project's own package is in the export.
     main.symbols.push(wire::Symbol {
         symbol: "scip-typescript npm @vitejs/wasm 1.0.0 `main.ts`/".into(),
         ..Default::default()
     });
-    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
-    nav.refreshed("head").await?;
+    let file = f.write_index(&[main], Some("scip-typescript"), &[])?;
+    let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "typescript")?;
+    inputs.built.project = "playground/wasm".into();
+    inputs.built.resolution.environment = "recorded".into();
+    let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
+    let scope = root.to_str().unwrap();
+    api.attach_built(scope.into(), file, inputs).await?;
+    let shot = api.explore(json!({"repo":root})).await?;
+    let nav = Navigation {
+        api,
+        exploration: shot["exploration_id"].clone(),
+        path: "playground/wasm/main.ts".into(),
+    };
+    let page = nav.refreshed("head").await?;
     let helper = nav.point("head", "definition", 2, 2).await?;
-    let target = &helper["answer"]["targets"][0];
-    assert_eq!(target["path"], "playground/lib/utils.ts", "{helper}");
-    let other = nav.point("head", "definition", 3, 2).await?;
-    assert_eq!(other["answer"]["kind"], "external", "{other}");
+    // The index knows the file, so it comes first.
+    let targets = &helper["answer"]["targets"];
+    assert_eq!(targets[0]["path"], "playground/lib/utils.ts", "{helper}");
+    assert_eq!(targets[1]["path"], "playground/wasm/other.ts", "{helper}");
+    let id = link(&page, 2, 1)["answer"]["id"].as_u64().unwrap();
+    assert_eq!(page["candidates"][id as usize], helper["answer"]);
+    // The import reads the installed copy, not the saved file.
+    for (line, kind) in [(3, "external"), (4, "external"), (5, "matches")] {
+        let point = nav.point("head", "definition", line, 2).await?;
+        assert_eq!(point["answer"]["kind"], kind, "{point}");
+    }
     nav.api.shutdown().await;
     Ok(())
 }
@@ -3117,7 +3171,15 @@ fn import_limits_bound_pages_even_for_small_exports_with_large_excerpts() -> Res
     let file = f.write_index(&[d], None, &[])?;
     assert!(fs::metadata(&file)?.len() < 10_000);
     let e = output(&mut conn, reserve + page * 16, |db| {
-        import::compile(&file, ".", &f.reader, &f.snapshot, db, limits()).map(|_| ())
+        import::compile(
+            &file,
+            (f.dir.path(), "."),
+            &f.reader,
+            &f.snapshot,
+            db,
+            limits(),
+        )
+        .map(|_| ())
     })
     .unwrap_err();
     assert!(e.to_string().contains("16 pages"), "{e:#}");

@@ -374,7 +374,7 @@ fn rebase(project: &str, mut path: &str) -> Option<String> {
 
 pub(super) fn compile(
     path: &Path,
-    project: &str,
+    (root, project): (&Path, &str),
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
@@ -522,8 +522,8 @@ pub(super) fn compile(
                 packages.entry(scheme).or_default().insert(package);
             }
         }
-        let directories = if import.typescript {
-            Some(Directories::new(reader, snapshot)?)
+        let mut directories = if import.typescript {
+            Some(Directories::new(reader, snapshot, root, project)?)
         } else {
             None
         };
@@ -542,7 +542,7 @@ pub(super) fn compile(
             // Another project of this repository can own the declaration.
             let file = &mut symbol.display.file;
             if let Some(path) = directories
-                .as_ref()
+                .as_mut()
                 .and_then(|d| d.file(snapshot, key, file))
             {
                 *file = format!("/{path}/");

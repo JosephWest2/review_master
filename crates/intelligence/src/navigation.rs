@@ -614,6 +614,9 @@ impl<'a> Candidates<'a> {
     pub fn answers(&self) -> &[Answer<'a>] {
         &self.answers
     }
+    pub fn answer_mut(&mut self, id: usize) -> &mut Answer<'a> {
+        &mut self.answers[id]
+    }
 }
 
 enum Expansion<'a, 'b> {
