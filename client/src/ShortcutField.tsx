@@ -111,8 +111,12 @@ export function ShortcutField(props: {
   }
   function settle(other: Shortcut, key: string) {
     const swap = spare();
+    // A change being saved can already have freed the key. The other command
+    // still gets the old one.
     props.give(other, (keys) =>
-      keys.flatMap((k) => (k !== key ? k : swap ? [swap] : [])),
+      (keys.includes(key) ? keys : [...keys, key]).flatMap((k) =>
+        k !== key ? k : swap ? [swap] : [],
+      ),
     );
     // It is given away once, also before that is saved.
     setBefore((keys) => keys?.filter((k) => k !== swap));

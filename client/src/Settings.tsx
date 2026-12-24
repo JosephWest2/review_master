@@ -694,9 +694,13 @@ export function settingsWindow(
                 save={(value, base) => change(value, undefined, base)}
                 give={(id, edit) => {
                   const key = `shortcuts.${id}`;
-                  // Goes on from a change that is still being saved.
+                  // Goes on from a change that is still being saved. One
+                  // without a value is a reset.
                   const { pending, base } = edits()[key] ?? {};
-                  const keys = pending?.value ?? byKey().get(key)?.value;
+                  const s = byKey().get(key);
+                  const keys = pending
+                    ? (pending.value ?? s?.default)
+                    : s?.value;
                   save(
                     [{ key, value: edit(keys as string[]) }],
                     undefined,

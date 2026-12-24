@@ -236,6 +236,22 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // What was not saved has no clash to settle.
   assert.equal(await button("Keep both").count(), 0);
   await button("Use current").click();
+  // A swap starts from what an unsaved reset or removal comes to, and the old key
+  // is not lost when that has already freed the new one.
+  await elsewhere({ commands: ["?"] });
+  for (const [key, id, name, first, left] of [
+    ["?", "commands", "Commands and keys", "Reset Commands and keys", ["j", "Ctrl-Shift-p"]],
+    ["k", "previous_item", "Previous item", "Remove k from Previous item", ["j"]],
+  ]) {
+    await button("Change j for Next item").click();
+    await live(() => press(key));
+    const both = [button(first), clash.getByRole("button", { name: "Swap" })];
+    const [change, swap] = await Promise.all(both.map((el) => el.elementHandle()));
+    await live(() => change.evaluate((el, swap) => [el, swap].map((b) => b.click()), swap));
+    await gone(clash);
+    assert.deepEqual([read("next_item"), read(id)], [[key], left]);
+    for (const row of ["Next item", name]) await live(() => button(`Reset ${row}`).click());
+  }
   await elsewhere({ previous_item: ["k", "F7"] });
   await button("Change j for Next item").click();
   await button("Type it").click();
