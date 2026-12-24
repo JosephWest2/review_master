@@ -677,7 +677,7 @@ export async function clickedNames(page, review) {
     await page.goto(review.items[0].url);
     await page.locator(".code .source").first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("invoice.ts");
     await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
     await page.mouse.click(...(await point(page, "lineTotal(12)", "lineTotal")));
     await copy(/^lineTotal$/);
@@ -1610,7 +1610,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+    await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
@@ -3461,7 +3461,7 @@ export async function listsAtTheName(page, review, window) {
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("locations.ts");
     await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
     const file = page.locator('.code[aria-label="locations.ts"]');
     const line = file.locator("[data-side=head] .source").filter({ hasText: "tally(5)" }).first();
@@ -3933,7 +3933,7 @@ export async function setupPins(page, review, window, path = "invoice.ts") {
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+  await page.getByRole("combobox", { name: "Find a file" }).fill(path);
   await page.locator(".finder .option").filter({ hasText: path }).first().click();
   const file = page.locator(`.code[aria-label="${path}"]`);
   await file.locator(".source").first().waitFor();
@@ -4703,7 +4703,7 @@ export async function peekNames(page, review) {
   await peek.waitFor({ state: "hidden" });
 
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill("print.ts");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("print.ts");
   await page.locator(".finder .option").filter({ hasText: "print.ts" }).first().click();
   await page.locator('.code[aria-label="print.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -4810,7 +4810,7 @@ async function peekLists(page, review) {
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     if (path !== "main.ts") {
       await press("Control+p");
-      await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+      await page.getByRole("combobox", { name: "Find a file" }).fill(path);
       await page.locator(".finder .option").filter({ hasText: path }).first().click();
       await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     }

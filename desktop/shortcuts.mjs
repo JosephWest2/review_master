@@ -376,7 +376,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("F1");
   await page.getByLabel("Find a command").fill("Find a file");
   await press("Control+o");
-  const files = page.getByRole("textbox", { name: "Find a file" });
+  const files = page.getByRole("combobox", { name: "Find a file" });
   await files.waitFor();
   await files.fill("e");
   const chosen = () => page.locator(".finder .chosen").getAttribute("aria-label");

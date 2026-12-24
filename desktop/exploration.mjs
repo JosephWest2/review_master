@@ -367,15 +367,47 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await press("Shift+F8");
   await source("new value").waitFor();
   await button("Close locations").click();
-  await press("Control+p");
-  await page
-    .getByLabel("Find a file", { exact: true })
-    .filter({ visible: true })
-    .last()
-    .fill("untr nested");
-  await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
-  await press("Enter");
-  await source("Changed on disk").waitFor();
+  // Hold back the files after the first three.
+  const tree = "**/owner/file_tree";
+  const rest = Promise.withResolvers();
+  const paged = async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.offset) await rest.promise;
+    const limit = input.offset ? input.limit : 3;
+    // A failed check below removes the route first. Report that failure instead.
+    await route.continue({ postData: { ...input, limit } }).catch(() => {});
+  };
+  await page.route(tree, paged);
+  try {
+    await press("Control+p");
+    const field = page.getByRole("combobox", { name: "Find a file" });
+    const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+    // The field names the row that Enter opens, and only that row is selected.
+    const active = async (path, position) => {
+      assert.equal(await field.evaluate((el) => el.ariaActiveDescendantElement?.title), path);
+      assert.deepEqual(
+        await options.evaluateAll((rows) =>
+          rows.flatMap((row, i) => (row.ariaSelected === "true" ? [i] : [])),
+        ),
+        [position],
+      );
+    };
+    await field.fill("untr nested");
+    await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
+    await active("nested/untracked.txt", 0);
+    await field.fill("se");
+    await active("selection-additions.txt", 0);
+    await press("ArrowDown");
+    await active("nested/untracked.txt", 1);
+    rest.resolve();
+    await options.nth(5).waitFor();
+    await active("nested/untracked.txt", 5);
+    await press("Enter");
+    await source("Changed on disk").waitFor();
+  } finally {
+    rest.resolve();
+    await page.unroute(tree, paged);
+  }
   await page.locator(".filter").click();
   await page.getByLabel("Include", { exact: true }).fill("^nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");
