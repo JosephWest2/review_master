@@ -612,7 +612,7 @@ export function Explorer(props: {
                   aria-selected={!!here()}
                   style={{
                     top: `${size() * row()}px`,
-                    "padding-left": `${0.8 + Math.min(node.depth, 10) * 0.9}rem`,
+                    "--depth": Math.min(node.depth, 10),
                   }}
                   onClick={() => {
                     tree.focus({ preventScroll: true });

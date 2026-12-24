@@ -167,7 +167,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       .code .block, .code .row { transform: translateY(4lh) !important; }
       .code { padding-top: 80px; pointer-events: none; }
       @layer app { #source .row { margin-top: 60px !important; } }
-      .code .row { margin-top: 45px; top: 45px !important; height: 3lh !important;
+      .code .row { max-height: 3px; margin-top: 45px; top: 45px !important; height: 3lh !important;
         overflow: visible !important; }
       .code .row::after { content: ""; position: absolute; inset: 0 0 -4lh; }
       .code.split [data-side="base"] { order: 1; }
@@ -178,6 +178,12 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await pane.locator(".source").first().waitFor();
     await spaced();
     await drawn(".code .row", "overflow-y", "clip");
+    // Each line is as tall as the step to the next.
+    const [height, step] = await pane.evaluate((code) => {
+      const [a, b] = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
+      return [a.height, b.top - a.top];
+    });
+    assert.ok(Math.abs(height - step) < 1, `${height} px in a step of ${step} px`);
     await page.evaluate(() => {
       navigator.clipboard.write = async ([item]) => {
         window.copied = await (await item.getType("text/plain")).text();

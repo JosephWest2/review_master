@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
+import { motion } from "./installation.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -3753,6 +3754,16 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.ok(await dialog.locator(".refIntro .t-function").count());
     assert.match(await dialog.locator(".refActive").textContent(), expected);
     if (key === "v") {
+      // The buttons fill the header down to its line.
+      const gaps = await dialog.locator(".refHead").evaluate((head) => {
+        const bar = head.getBoundingClientRect();
+        return [...head.querySelectorAll("button")].flatMap((button) => {
+          const { top, bottom } = button.getBoundingClientRect();
+          return [top - bar.top, bar.bottom - bottom];
+        });
+      });
+      assert.equal(gaps.length, 4);
+      assert.ok(Math.max(...gaps) < 1.5, `${gaps}`);
       await dialog.getByText("Open source").click();
       await page.locator(".reference:not(.quick)").waitFor();
       assert.match(await dialog.locator(".refActive").textContent(), expected);
@@ -3837,7 +3848,29 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.equal(await compact(), true);
     await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
     await open("g", /builtin_sum_impl\(/, "Escape");
-    if (!window) await changeDelay(page, 0);
+    if (!window) {
+      await changeDelay(page, 0);
+      // It fades scrolled as it was, also when the browser asks it to close, and
+      // is gone after that.
+      await motion(page, "Full");
+      await page.locator(':root[data-motion="Full"]').waitFor();
+      await press("g");
+      await dialog.waitFor();
+      const [before, after] = await dialog.evaluate(async (node) => {
+        const source = node.querySelector(".refSource");
+        source.scrollTo(120, source.scrollTop);
+        const at = () => [source.scrollLeft, source.scrollTop];
+        const before = at();
+        node.requestClose();
+        await undefined;
+        return [before, document.querySelector(".reference.leaving") && at()];
+      });
+      assert.ok(before[0] > 0 && before[1] > 0, `${before}`);
+      assert.deepEqual(after, before);
+      await page.locator(".reference").waitFor({ state: "detached" });
+      await motion(page);
+      await page.locator(':root[data-motion="None"]').waitFor();
+    }
 
     const rustCard = async (name, narrow) => {
       const form =

@@ -99,7 +99,7 @@ export async function openReference(
     to.append(item);
     return item;
   };
-  const head = add(modal, "header", "refHead");
+  const head = add(modal, "header", "refHead bar");
   add(head, "span", "provenance", python);
   add(head, "span", "refFile", `${source.path} · ${source.at}`);
   const button = (title: string, fn: () => void) => {
@@ -203,6 +203,11 @@ export async function openReference(
       e.preventDefault();
       leave();
     }
+  });
+  // The browser and `requestClose()` ask with this event.
+  modal.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    leave();
   });
   modal.addEventListener("click", (e) => {
     if (e.target === modal && e.clientY < modal.getBoundingClientRect().top)
