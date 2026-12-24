@@ -1057,6 +1057,9 @@ impl Grammar {
                     // variable, inside its clause), the block is one more
                     // assignment of the function's variable.
                     for (name, pos, catch) in php_block_variables {
+                        if Instant::now() >= deadline {
+                            return Err(Limit::Timeout);
+                        }
                         let byte = out.names[pos as usize].byte;
                         let Some(defs) = out.definitions.get_mut(&name) else {
                             continue;
