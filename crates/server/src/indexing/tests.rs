@@ -2252,7 +2252,7 @@ async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<(
     use std::{fs, os::unix::fs::symlink};
     let add = "fn add() {}\n";
     let (dir, root) = repository(&[
-        (".gitignore", "out/\nindex\n"),
+        (".gitignore", "out/\nindex\nmvnw\n"),
         ("we are/app/pom.xml", ""),
         ("we are/app/mvnw", "echo new > target/kept"),
         ("we are/app/A.java", add),
