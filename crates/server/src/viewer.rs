@@ -20,7 +20,15 @@ use rvw_core::{Error, Result, Revision};
 use rvw_git::{Comparison, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
+
+/// How long a file or a Markdown text may take to colour before it is shown
+/// without colours. A test checks which colours arrive, not how fast.
+const HIGHLIGHT_TIME: Duration = if cfg!(test) {
+    Duration::from_secs(86_400)
+} else {
+    Duration::from_millis(500)
+};
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]

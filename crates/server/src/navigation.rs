@@ -4,7 +4,7 @@ pub(crate) use rust_sources::{link_texts, through_links};
 use rvw_git::{Budgets, Reader, Snapshot};
 use rvw_intelligence::{
     Grammar, Limit,
-    navigation::{Index, Symbols},
+    navigation::{Index, Symbols, UnreadFile, jvm_packages},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -1068,7 +1068,8 @@ impl Blobs {
                         } else {
                             Grammar::Rust
                         };
-                        index.write().unwrap().add_unread(path, grammar, None);
+                        let file = UnreadFile::skipped(path, grammar, None, &cancel);
+                        index.write().unwrap().add_unread(file);
                     }
                     if regular && jvm_source(path) {
                         large.push((path.as_str(), None, e.unavailable()));
@@ -1128,10 +1129,8 @@ impl Blobs {
                 }
                 if jvm_source(path) {
                     let text = bytes.as_deref().map(String::from_utf8_lossy);
-                    index
-                        .write()
-                        .unwrap()
-                        .add_jvm_packages(path, text.as_deref());
+                    let packages = text.and_then(|text| jvm_packages(path, &text));
+                    index.write().unwrap().add_jvm_packages(packages);
                 }
             }
             let cache = &self.parsed;
@@ -1173,7 +1172,8 @@ impl Blobs {
                     Err(reason) => {
                         let bytes = data[i].as_deref();
                         if let Some(grammar) = navigable(path, bytes) {
-                            index.write().unwrap().add_unread(path, grammar, bytes);
+                            let file = UnreadFile::skipped(path, grammar, bytes, &cancel);
+                            index.write().unwrap().add_unread(file);
                         }
                         stats.skipped += 1;
                         stats.skipped_paths.push((path.to_owned(), reason));
@@ -1183,7 +1183,8 @@ impl Blobs {
                 if let Some(bytes) = data[i].as_deref()
                     && std::str::from_utf8(bytes).is_err()
                 {
-                    (index.write().unwrap()).add_replaced(path, &symbols, bytes);
+                    let file = UnreadFile::replaced(path, &symbols, bytes, &cancel);
+                    index.write().unwrap().add_unread(file);
                 }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
@@ -1223,13 +1224,14 @@ impl Blobs {
                 .then(|| scan.contents(snapshot, &[path]).ok()?.pop().flatten())
                 .flatten();
             budget -= bytes.as_ref().map_or(0, |b| b.len());
-            let mut index = index.write().unwrap();
             if let Some(grammar) = grammar {
-                index.add_unread(path, grammar, bytes.as_deref());
+                let file = UnreadFile::skipped(path, grammar, bytes.as_deref(), &cancel);
+                index.write().unwrap().add_unread(file);
             } else {
                 // Only the packages of a Kotlin, Groovy or Scala file count.
                 let text = bytes.as_deref().map(String::from_utf8_lossy);
-                index.add_jvm_packages(path, text.as_deref());
+                let packages = text.and_then(|text| jvm_packages(path, &text));
+                index.write().unwrap().add_jvm_packages(packages);
             }
         }
         // A skipped source may be the only caller of an included file.
@@ -1351,6 +1353,46 @@ mod tests {
                 };
                 assert!(ok, "{candidate} line {line}: {result:?}");
             }
+        }
+    }
+
+    // Reading a skipped file takes longer the larger it is. A person's request
+    // reads the index meanwhile, so the index must not be locked for that.
+    #[test]
+    fn the_index_answers_while_the_text_of_a_skipped_file_is_read() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let polls = |source: &[u8]| {
+            let root = tempfile::tempdir().unwrap();
+            fs::write(root.path().join("big.ts"), source).unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            let polls = AtomicUsize::new(0);
+            let cancel = || {
+                polls.fetch_add(1, Ordering::Relaxed);
+                assert!(index.try_read().is_ok(), "locked while reading a file");
+                false
+            };
+            blobs()
+                .build(&reader, &shot, &HashSet::new(), &index, cancel)
+                .unwrap();
+            polls.into_inner()
+        };
+        for (case, unit, [less, more]) in [
+            ("over 1 MiB", b" ".as_slice(), [1_100_000, 2_200_000]),
+            ("line too long", b" ", [100_000, 1_000_000]),
+            ("replaced bytes", b"// \xe9\n", [10, 20_000]),
+        ] {
+            // The build asks more often only if it asks while it reads.
+            assert!(
+                polls(&unit.repeat(less)) < polls(&unit.repeat(more)),
+                "{case}"
+            );
         }
     }
 

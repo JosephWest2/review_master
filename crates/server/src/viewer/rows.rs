@@ -5,7 +5,7 @@ use rvw_intelligence::{Grammar, Limit, QUERY_VERSION, Styles, Token};
 use std::{
     collections::{HashMap, VecDeque},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[derive(Default, Deserialize)]
@@ -291,7 +291,7 @@ impl Cache {
             return side;
         }
         let source = source(rows());
-        let deadline = Instant::now() + Duration::from_millis(500);
+        let deadline = Instant::now() + HIGHLIGHT_TIME;
         let painted = if let Some(grammar) = known {
             grammar.highlight(&source, deadline).map(|s| (grammar, s))
         } else {
@@ -718,7 +718,8 @@ struct Page<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use serde_json::json;
+    use std::{fs, path::Path};
 
     // c.hl.header-uses-c-query
     #[test]
@@ -832,6 +833,106 @@ mod tests {
         assert_eq!(languages("tool", Some(&job)), [None, None]);
         let tool = || cache.file(&reader, &revision, "tool", Some(&job)).unwrap();
         assert!(Arc::ptr_eq(&tool(), &tool()));
+    }
+
+    async fn read(api: &Api, name: &str, input: Value) -> Value {
+        let reply = api.viewer_request(name, input).await.unwrap();
+        let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20).await;
+        serde_json::from_slice(&bytes.unwrap()).unwrap()
+    }
+
+    fn git(repo: &Path, args: &[&str]) {
+        let name = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let mut git = std::process::Command::new("git");
+        git.current_dir(repo).env("GIT_CONFIG_NOSYSTEM", "1");
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        assert!(git.args(name).args(args).status().unwrap().success());
+    }
+
+    #[tokio::test]
+    async fn rows_carry_the_colours_of_each_sides_language() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("old.rs"), "fn pear() {}\r\n// next").unwrap();
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "before"]);
+        fs::rename(repo.join("old.rs"), repo.join("new.py")).unwrap();
+        let api = Api::open(root.path(), 0, "a".repeat(64)).await.unwrap();
+        let shot = api.explore(json!({"repo":repo,"compare":"HEAD"})).await;
+        let id = &shot.unwrap()["exploration_id"];
+        let page = read(
+            &api,
+            "file_rows",
+            json!({"exploration_id":id,"path":"new.py"}),
+        )
+        .await;
+        let row = &page["rows"][0];
+        assert_eq!(row["base"]["tokens"][0], json!([1, 2, "keyword"]));
+        assert_ne!(row["base"]["tokens"], row["head"]["tokens"]);
+    }
+
+    #[tokio::test]
+    async fn javascript_bindings_in_rows_and_markdown() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        let source = r#"class X { [require("key")](require) { return require("val"); } } require("next");
+{ using console = open(); console.log(); } console.log();
+{ await using require = open(); require("in"); } require("out");
+function log(out = console) { out.log(1); } console.log(2);
+export { console, require } from "tools"; console.log(require("x"));"#;
+        let extensions = ["js", "jsx", "ts", "tsx"];
+        for ext in extensions {
+            fs::write(repo.join(format!("sample.{ext}")), source).unwrap();
+        }
+        let api = Api::open(root.path(), 0, "a".repeat(64)).await.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        let id = &shot["exploration_id"];
+        for ext in extensions {
+            let input = json!({"exploration_id":id,"path":format!("sample.{ext}")});
+            let page = read(&api, "file_rows", input).await;
+            let text = format!("~~~{ext}\n{source}\n~~~");
+            let doc = read(&api, "markdown", json!({"text":text})).await;
+            let parameter = if matches!(ext, "ts" | "tsx") {
+                "variable.parameter"
+            } else {
+                "variable"
+            };
+            // In source order, for each occurrence of require, console and out.
+            let global = "variable.builtin";
+            let loader = "function.builtin";
+            let expected: [&[&str]; 5] = [
+                &[loader, parameter, "function", loader],
+                &["variable", "variable", global],
+                &["variable", "function", loader],
+                &[parameter, global, "variable", global],
+                &["variable", "variable", global, loader],
+            ];
+            for (i, (line, want)) in source.lines().zip(expected).enumerate() {
+                let tokens = &page["rows"][i]["head"]["tokens"];
+                assert_eq!(tokens, &doc["events"][0]["tokens"][i], "{ext} {line}");
+                let classes: Vec<_> = tokens
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|token| {
+                        let start = token[0].as_u64().unwrap() as usize - 1;
+                        let end = token[1].as_u64().unwrap() as usize;
+                        matches!(&line[start..end], "require" | "console" | "out")
+                            .then(|| token[2].as_str().unwrap())
+                    })
+                    .collect();
+                assert_eq!(classes, want, "{ext} {line}");
+            }
+        }
     }
 
     #[test]
