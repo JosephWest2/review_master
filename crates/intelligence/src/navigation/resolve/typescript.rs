@@ -168,7 +168,6 @@ fn ts_members<'a>(
             if hits.len() > LIMIT && m.kind == Kind::Module {
                 continue;
             }
-            tally();
             let mut open = true;
             let outermost = around
                 .iter()
@@ -224,7 +223,7 @@ mod tests {
 
     // @types/woosmap.map reopens one namespace 256 times, and @types/winrt a
     // nested one. Going through every block for each block took over six times
-    // the resolve budget.
+    // the resolve budget. Every declaration `File::named` gives is counted.
     #[test]
     fn reopened_namespaces_do_not_repeat_lookup_work() {
         let work = |head: &str, tail: &str, blocks: usize| {
@@ -252,5 +251,22 @@ mod tests {
             let [few, many] = [64, 256].map(|blocks| work(head, tail, blocks));
             assert!(many <= few * 5, "{head}: {few} then {many} for each block");
         }
+    }
+
+    // A list is cut at its limit, but what the blocks are merged with counts.
+    #[test]
+    fn a_function_after_many_blocks_is_still_the_answer() {
+        let mut text = "declare namespace a.b { type T = 1 }\n".repeat(LIMIT + 5);
+        text += "declare namespace a { function b(): void }\ndeclare let x: typeof a.b;";
+        let mut index = Index::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let symbols = Grammar::Typescript.symbols(&text, deadline).unwrap();
+        index.insert("index.d.ts".into(), Arc::new(symbols), false);
+        let last = LIMIT as u32 + 7;
+        let answer = index.lookup("index.d.ts", last, 25);
+        assert!(
+            matches!(&answer, Answer::Jump { target, .. } if target.span.line == last - 1),
+            "{answer:?}"
+        );
     }
 }

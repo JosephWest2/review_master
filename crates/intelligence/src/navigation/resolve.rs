@@ -97,6 +97,7 @@ impl File {
             .get(name)
             .into_iter()
             .flatten()
+            .inspect(|_| typescript::tally())
             .filter(|d| !(self.cppm && self.symbols.directive(d)))
     }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
@@ -757,7 +758,7 @@ impl Index {
                 && d.kind == Kind::Module
                 && others
                     .get_or_insert_with(|| {
-                        (f.named(name).inspect(|_| typescript::tally()))
+                        (f.named(name))
                             .filter(|e| {
                                 e.kind != Kind::Module
                                     && e.scope.contains(&n.byte)

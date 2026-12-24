@@ -31,3 +31,18 @@ declare module "forge" {
   let copy: typeof pki.rsa;
   //                   ^ list rsa
 }
+// Another constant of a namespace's name is not merged with it.
+declare const parts: number;
+declare namespace Machine { namespace parts { const wheel: 1 } }
+//                                                  ^ def wheel
+declare let turning: typeof Machine.parts.wheel;
+//                                        ^ jump wheel
+// A type beside a namespace is not in it.
+declare namespace Shed { namespace Box {} type Beside = 1; let a: Box.Beside; }
+//                                                                    ^ nothing
+// A block can keep a namespace of the same name to itself.
+namespace Shut { namespace Room { export type Key = 1 } }
+namespace Shut { export namespace Room { export type Key = 2 } }
+//                                                   ^ def key
+declare let entry: Shut.Room.Key;
+//                           ^ jump key; known failure: gets nothing
