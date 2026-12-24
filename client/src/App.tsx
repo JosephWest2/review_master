@@ -2082,8 +2082,14 @@ export function App() {
                     editable={editable()}
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
-                    open={go}
-                    openRange={goRange}
+                    open={(item, keyboard) => {
+                      go(item, keyboard);
+                      explorer()?.show(item.target.path);
+                    }}
+                    openRange={(item, range) => {
+                      goRange(item, range);
+                      explorer()?.show(item.target.path);
+                    }}
                     check={(item, read, range) =>
                       check(item, read, false, range)
                     }
