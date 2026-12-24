@@ -66,7 +66,7 @@ pub(super) fn namespace(
 ) {
     let mut up = stack.iter().rev().map(|e| e.node);
     let parent = up.next().map_or("", |p| p.kind());
-    let tokens = parent == "token_tree";
+    let tokens = matches!(parent, "token_tree" | "token_repetition");
     let derive = tokens
         && up.next().is_some_and(|a| {
             a.kind() == "attribute" && source[a.start_byte()..].starts_with("derive")

@@ -62,4 +62,6 @@ mod stray {
     pub fn s() {}
 //         ^ def inline-s
 }
+mod visits;
+mod repeated;
 mod io_glob;
