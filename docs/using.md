@@ -236,7 +236,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   sources through a link out of the repository gets no index, because nothing can show whether
   those stayed the same. An edit to an ignored source that is undone during indexing can still leave
   a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
-  later, the reader falls back to the parser.
+  later, or Rust code that a build script wrote to a target directory in the repository, the
+  reader falls back to the parser. A target directory elsewhere is not checked.
 - Cargo can create `Cargo.lock` and leave build files in its target directory (usually
   `target/`). Git shows them as untracked unless you ignore them. Rust builds keep Cargo's
   choice of directory because moving it outside the project can hide generated signatures

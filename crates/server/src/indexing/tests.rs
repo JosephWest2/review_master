@@ -1401,10 +1401,14 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
             "{repeated}"
         );
     }
-    // The working tree moves on and back. That request's result does not return.
-    fs::write(root.join("extra.py"), "")?;
+    // Back at the first tree TypeScript has its first index, which this request
+    // did not reuse. Its result does not return with the tree it was for.
+    let lock = fs::read(root.join("Cargo.lock"))?;
+    fs::remove_file(root.join("Cargo.lock"))?;
+    let earlier = list(&restarted).await;
+    assert_eq!(earlier["builds"][0]["id"], first["builds"][0]["id"]);
     assert_eq!(restarted.reused(&reader, &scope)?, []);
-    fs::remove_file(root.join("extra.py"))?;
+    fs::write(root.join("Cargo.lock"), lock)?;
     assert_eq!(restarted.reused(&reader, &scope)?, []);
     restarted.shutdown().await;
     Ok(())
