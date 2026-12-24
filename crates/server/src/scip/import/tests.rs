@@ -8,6 +8,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
 
     let mut import = Import {
         typescript: false,
+        java: false,
         globals: Default::default(),
         locals: Default::default(),
         symbols: Vec::new(),

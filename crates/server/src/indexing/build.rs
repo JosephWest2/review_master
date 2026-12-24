@@ -1,11 +1,11 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own process group so that cancelling, a bound or stopping the
 //! daemon ends the processes still in that group.
-use super::{Cause, Format, Recipe, install::Transfer};
+use super::{Cause, Format, Recipe, install::Transfer, java};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -183,6 +183,8 @@ struct Place {
     repo: PathBuf,
     /// TypeScript projects below it that its index leaves out.
     separate: Vec<PathBuf>,
+    /// The private copy it is in, for a build that writes beside its sources.
+    copy: Option<java::Copy>,
 }
 
 impl Builds {
@@ -426,7 +428,8 @@ impl Builds {
             memory,
             time,
         } = plan;
-        let within = |root: &Path| match project.as_str() {
+        let below = project.clone();
+        let within = |root: &Path| match below.as_str() {
             "." => root.to_owned(),
             project => root.join(project),
         };
@@ -436,6 +439,7 @@ impl Builds {
             repo: root.clone(),
             directory: directory.clone(),
             separate: vec![],
+            copy: None,
         };
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -465,8 +469,12 @@ impl Builds {
                     let below = super::projects::separate(&snapshot, &project);
                     separate.extend(below.iter().map(|d| root.join(d)));
                 }
-                let mut inputs =
-                    crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
+                let mut inputs = crate::scip::Inputs::capture(
+                    &root,
+                    snapshot,
+                    transfer.clone(),
+                    recipe.language,
+                )?;
                 inputs.built.project = project;
                 inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
@@ -474,10 +482,13 @@ impl Builds {
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                anyhow::Ok(Ok((program, inputs, separate)))
+                let copy = (recipe.language == "java")
+                    .then(|| java::copy(&reader, &root, &inputs, &recipe.home(&data), &transfer))
+                    .transpose()?;
+                anyhow::Ok(Ok((program, inputs, separate, copy)))
             }
         });
-        let (program, mut inputs, separate) = tokio::select! {
+        let (program, mut inputs, separate, copy) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -493,6 +504,12 @@ impl Builds {
             },
         };
         place.separate = separate;
+        if let Some(copy) = copy {
+            place.directory = within(&copy.root);
+            place.expected.clone_from(&place.directory);
+            place.repo.clone_from(&copy.root);
+            place.copy = Some(copy);
+        }
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
             .map(Into::into)
@@ -530,6 +547,7 @@ impl Builds {
                 time,
             )
             .await;
+        let _ = tokio::task::spawn_blocking(move || drop(place)).await;
         let result = match result {
             Ok(warnings) => {
                 self.update(id, |b| {
@@ -554,6 +572,7 @@ impl Builds {
             Err(Outcome::Cancelled) => b.state = "cancelled",
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
+            Err(Outcome::Needs(missing, supply)) => b.lack(&missing, &supply),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
                 b.error = Some(format!(
@@ -775,6 +794,33 @@ impl Builds {
                     .arg(config(serde_json::json!([]))?);
                 warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
             }
+            "java" => {
+                let needs = |(missing, supply): (&str, &str), found: &str| {
+                    let supply = format!("{found} {supply}");
+                    Outcome::Needs(missing.into(), supply.trim().into())
+                };
+                let get = super::resolution::from(environment);
+                let jdk = java::working_jdk(java::jdks(&get))
+                    .await
+                    .map_err(|found| needs(java::JDK, &found))?;
+                let path = get("PATH").unwrap_or_default();
+                let tool = java::tool(root, &place.repo, &path)?.map_err(|n| needs(n, ""))?;
+                resolution.settings = serde_json::json!({
+                    "JAVA_HOME":jdk.home,
+                    "java":jdk.version,
+                    "build":tool.command
+                });
+                resolution.record(jdk.home.join("release"))?;
+                // scip-java's compiler script takes java and javac from PATH, and
+                // an installed build tool can share a directory with another JDK.
+                let mut dirs = vec![jdk.home.join("bin"), tool.directory.clone()];
+                dirs.extend(std::env::split_paths(&path));
+                let path = std::env::join_paths(dirs).map_err(std::io::Error::other)?;
+                command
+                    .args(java::arguments(&tool, place.repo.parent().unwrap()))
+                    .env("PATH", path)
+                    .env("JAVA_HOME", &jdk.home);
+            }
             _ => {}
         }
         command.stdout(Stdio::piped());
@@ -816,6 +862,8 @@ impl Builds {
             Ok(warnings)
         } else if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
             Err(Outcome::Lacks(cause, line))
+        } else if success && recipe.language == "java" {
+            Err(Outcome::Lacks(&java::NO_COMPILER, log.tail()))
         } else {
             Err(Outcome::Failed(format!(
                 "{} stopped without an index. Its last output:\n{}",
@@ -854,10 +902,11 @@ impl Builds {
         let mut child = command
             .spawn()
             .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;
-        let group = child.id().map(|p| p as i32);
-        let _guard = Group(group);
+        let group = Group::new(child.id().map(|p| p as i32), recipe.language == "java");
+        let copy = place.copy.as_ref();
         let log = Arc::new(Mutex::new(Log {
             progress: recipe.progress,
+            hide: copy.map_or(String::new(), |c| format!("{}/", c.root.display())),
             ..Log::default()
         }));
         for stream in [
@@ -894,7 +943,7 @@ impl Builds {
                 ))),
                 used = async {
                     tick.tick().await;
-                    if enforcing { self.measure(id, resident(group)).await } else { None }
+                    if enforcing { self.measure(id, group.resident()).await } else { None }
                 } => {
                     enforcing = used.is_some();
                     if used.is_some_and(|bytes| bytes > memory) {
@@ -972,6 +1021,7 @@ enum Outcome {
     Io(std::io::Error),
     Cancelled,
     Failed(String),
+    Needs(String, String),
     Lacks(&'static Cause, String),
 }
 
@@ -980,13 +1030,18 @@ enum Outcome {
 #[derive(Default)]
 struct Log {
     progress: &'static [&'static str],
+    /// The directory of a private copy, so that messages name repository paths.
+    hide: String,
     head: Vec<String>,
     lines: VecDeque<String>,
     last: String,
 }
 
 impl Log {
-    fn push(&mut self, line: String) {
+    fn push(&mut self, mut line: String) {
+        if !self.hide.is_empty() {
+            line = line.replace(&self.hide, "");
+        }
         let line: String = line.chars().take(400).collect();
         if self.head.len() < 10_000 {
             self.head.push(line.clone());
@@ -1031,68 +1086,126 @@ pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Opt
         })
 }
 
+struct Process {
+    id: i32,
+    parent: i32,
+    group: i32,
+    bytes: u64,
+}
+
 #[cfg(target_os = "linux")]
-pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
-    let group = group?;
-    tokio::task::spawn_blocking(move || {
-        // SAFETY: sysconf has no pointer arguments and getpgid only queries a PID.
-        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
-        let mut total = 0;
-        for entry in std::fs::read_dir("/proc").ok()? {
-            let entry = entry.ok()?;
-            let Ok(pid) = entry.file_name().to_str()?.parse::<i32>() else {
-                continue;
-            };
-            if unsafe { libc::getpgid(pid) } != group {
-                continue;
-            }
-            let stat = match std::fs::read_to_string(entry.path().join("statm")) {
-                Ok(s) => s,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return None,
-            };
-            total += stat.split_whitespace().nth(1)?.parse::<u64>().ok()?;
-        }
-        (total > 0).then_some(total * page)
-    })
-    .await
-    .ok()?
+fn processes() -> Option<Vec<Process>> {
+    // SAFETY: sysconf has no pointer arguments.
+    let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
+    let mut found = vec![];
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let entry = entry.ok()?;
+        let Ok(id) = entry.file_name().to_str()?.parse() else {
+            continue;
+        };
+        // It may have ended since the listing.
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // The name in parentheses can hold spaces and parentheses.
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+        found.push(Process {
+            id,
+            parent: fields.next()?.parse().ok()?,
+            group: fields.next()?.parse().ok()?,
+            bytes: fields.nth(18)?.parse::<u64>().ok()? * page,
+        });
+    }
+    Some(found)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
-    let group = group?;
-    let out = tokio::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .kill_on_drop(true)
+fn processes() -> Option<Vec<Process>> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid=,rss="])
         .output()
-        .await
         .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mut total = 0;
-    for line in std::str::from_utf8(&out.stdout).ok()?.lines() {
+    let text = std::str::from_utf8(&out.stdout).ok()?;
+    let process = |line: &str| {
         let mut fields = line.split_whitespace();
-        if fields.next()?.parse::<i32>().ok()? == group {
-            total += fields.next()?.parse::<u64>().ok()? << 10;
-        }
-    }
-    (total > 0).then_some(total)
+        let mut id = || fields.next()?.parse().ok();
+        Some(Process {
+            id: id()?,
+            parent: id()?,
+            group: id()?,
+            bytes: fields.next()?.parse::<u64>().ok()? << 10,
+        })
+    };
+    out.status
+        .success()
+        .then(|| text.lines().map(process).collect())?
 }
 
-fn kill(group: i32) {
-    // SAFETY: a negative pid names the group the indexer leads.
-    unsafe {
-        libc::kill(-group, libc::SIGKILL);
+/// The indexer's process group. For Java also what it started that has left
+/// the group: a Gradle daemon leads a session of its own and outlives its
+/// parent, so remember it by id and group. Other builds can start servers
+/// that the person's own builds go on to use, such as a compiler cache.
+#[derive(Clone)]
+struct Tree {
+    leader: Option<i32>,
+    follow: bool,
+    known: Arc<Mutex<HashSet<(i32, i32)>>>,
+}
+
+impl Tree {
+    /// Every process of the build now running, and the memory they hold.
+    fn find(&self) -> Option<(Vec<i32>, u64)> {
+        let group = self.leader?;
+        let all = processes()?;
+        let mut known = self.known.lock().ok()?;
+        let ours = |p: &&Process| p.group == group || known.contains(&(p.id, p.group));
+        let mut ids: HashSet<i32> = all.iter().filter(ours).map(|p| p.id).collect();
+        while self.follow
+            && all
+                .iter()
+                .any(|p| ids.contains(&p.parent) && ids.insert(p.id))
+        {}
+        let found = || all.iter().filter(|p| ids.contains(&p.id));
+        *known = found().map(|p| (p.id, p.group)).collect();
+        Some((
+            found().map(|p| p.id).collect(),
+            found().map(|p| p.bytes).sum(),
+        ))
     }
 }
 
-struct Group(Option<i32>);
+/// Ends the whole tree when dropped.
+pub(super) struct Group(Tree);
+
+impl Group {
+    pub(super) fn new(leader: Option<i32>, follow: bool) -> Self {
+        Self(Tree {
+            leader,
+            follow,
+            known: Default::default(),
+        })
+    }
+
+    pub(super) async fn resident(&self) -> Option<u64> {
+        let tree = self.0.clone();
+        let found = tokio::task::spawn_blocking(move || tree.find());
+        let (_, bytes) = found.await.ok()??;
+        (bytes > 0).then_some(bytes)
+    }
+}
+
 impl Drop for Group {
     fn drop(&mut self) {
-        if let Some(group) = self.0 {
-            kill(group);
+        // Twice, for what a process started before it was stopped.
+        for _ in 0..2 {
+            let found = self.0.find().map(|(ids, _)| ids).unwrap_or_default();
+            // A negative id names the group the indexer leads.
+            for id in self.0.leader.map(|g| -g).into_iter().chain(found) {
+                // SAFETY: kill takes no pointers. These are the build's own.
+                unsafe {
+                    libc::kill(id, libc::SIGKILL);
+                }
+            }
         }
     }
 }

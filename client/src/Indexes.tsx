@@ -41,6 +41,7 @@ const names: Record<string, string> = {
   typescript: "TypeScript / JavaScript",
   python: "Python",
   go: "Go",
+  java: "Java",
   prebuilt: "Prebuilt",
 };
 

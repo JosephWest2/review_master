@@ -88,12 +88,30 @@ pub(super) fn identity(language: &str, env: &Env) -> String {
         .filter(|(k, _)| match language {
             "go" => k.starts_with("GO") || k == "CGO_ENABLED",
             "python" => k == "VIRTUAL_ENV",
+            "java" => ["JAVA", "JDK", "MAVEN", "GRADLE", "ANDROID"]
+                .iter()
+                .any(|p| k.starts_with(p)),
             _ => false,
         })
         .collect();
     vars.sort();
-    let go = (language == "go").then(|| tool(env));
-    blake3::hash(format!("{vars:?}{go:?}").as_bytes()).to_string()
+    let tool = match language {
+        "go" => Some(tool(env)),
+        "java" => {
+            let found = java::jdks(from(env)).into_iter();
+            Some(found.map(|j| j.home).next())
+        }
+        _ => None,
+    };
+    blake3::hash(format!("{vars:?}{tool:?}").as_bytes()).to_string()
+}
+
+/// The caller's value, or the daemon's where the caller gave none.
+pub(super) fn from(env: &Env) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+    |name| {
+        let given = env.iter().find(|(k, _)| k == name);
+        given.map_or_else(|| std::env::var_os(name), |(_, v)| Some(v.into()))
+    }
 }
 
 fn tool(env: &Env) -> Option<PathBuf> {
@@ -146,6 +164,12 @@ impl Resolution {
                     if file.exists() { break; }
                 }
                 "go.mod go.sum vendor/modules.txt"
+            }
+            "java" => {
+                for file in java::settings(from(env)) {
+                    self.record(file)?;
+                }
+                ""
             }
             _ => "",
         };

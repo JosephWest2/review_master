@@ -144,11 +144,11 @@ operations! {
         &["repo","commit","file"], &["language"], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Detach the indexes of one language, one project or both from this snapshot. Without either, detach all.",
         &["repo","commit"], &["language","project"], &["commit","tree","removed"];
-    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group, and for Java also a Gradle daemon it starts. Another process that leaves the group can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
         &["repo"], &["language","project","environment"], &["build","builds","left_out"];
     ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. parser names the projects without a current index. Set wait to hold until a running build finishes, for up to a minute.",
         &[], &["repo","wait","environment"], &["indexers","builds","parser"];
-    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository. Processes that leave the group can continue. The parser's answers stay.",
+    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository, and for Java also a Gradle daemon it started. Another process that leaves the group can continue. The parser's answers stay.",
         &["repo"], &[], &["build"];
     InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
         &["language"], &["environment"], &["indexer"];
@@ -222,7 +222,7 @@ fn field(name: &str) -> Value {
         }
         "wait" => json!({"type":"boolean"}),
         "environment" => {
-            json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME and CARGO_HOME. The rvw command and MCP server send these themselves."})
+            json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME, CARGO_HOME and JAVA_HOME. The rvw command and MCP server send these themselves."})
         }
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),

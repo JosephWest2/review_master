@@ -65,6 +65,31 @@ fn relevant(language: &str, name: &str) -> bool {
             ext,
             "go" | "mod" | "sum" | "work" | "c" | "h" | "s" | "syso"
         ),
+        // The project's own build writes to these, and an index build does
+        // not read them. A package below src can have any of the names.
+        "java" => {
+            let output = |d| matches!(d, "target" | "build" | "out" | "bin" | ".gradle");
+            let mut above = name.split('/').take_while(|d| *d != "src");
+            matches!(
+                ext,
+                "java"
+                    | "kt"
+                    | "kts"
+                    | "groovy"
+                    | "gradle"
+                    | "xml"
+                    | "properties"
+                    | "toml"
+                    | "lockfile"
+                    | "jar"
+                    | "aar"
+                    | "proto"
+                    | "avsc"
+                    | "g4"
+                    | "xsd"
+                    | "wsdl"
+            ) && !above.any(|d| output(d) || d == "node_modules")
+        }
         _ => name.ends_with(".rs") || manifest(name),
     }
 }
@@ -115,6 +140,12 @@ impl Inputs {
         })
     }
 
+    /// Every input, with its Git mode if it is saved.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&String, Option<u32>)> {
+        let saved = self.saved.files().iter().map(|(p, e)| (p, Some(e.mode)));
+        saved.chain(self.ignored.keys().map(|p| (p, None)))
+    }
+
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
         ensure!(
             self.saved.checkout() == snapshot.checkout()
@@ -160,6 +191,10 @@ impl Inputs {
                     !entry.unavailable() && snapshot.files().get(name) == Some(entry),
                     CHANGED
                 );
+            } else if self.built.language == "java" && !self.ignored.contains_key(name) {
+                // Generated in the private copy from the inputs checked here.
+                // The import left it out.
+                continue;
             } else {
                 let before = self.ignored.get(name).context(CHANGED)?;
                 ensure!(digest(root, name).as_ref().ok() == Some(before), CHANGED);

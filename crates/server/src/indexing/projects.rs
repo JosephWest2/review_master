@@ -100,6 +100,7 @@ fn is_source(language: &str, name: &str) -> bool {
         "rust" => ext == "rs",
         "go" => ext == "go",
         "python" => matches!(ext, "py" | "pyi"),
+        "java" => ext == "java",
         _ => matches!(
             ext,
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"

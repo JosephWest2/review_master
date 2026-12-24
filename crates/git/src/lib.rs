@@ -362,6 +362,21 @@ impl Reader {
     pub fn contents(&self, snapshot: &Snapshot, paths: &[&str]) -> Result<Vec<Option<Arc<[u8]>>>> {
         self.saved_contents(snapshot, paths, |mode| matches!(mode, 0o100644 | 0o100755))
     }
+    /// Give a copy of the working tree at `to` a repository of its own with
+    /// this history. It reads the objects here and cannot write to them.
+    pub fn clone_history(&self, to: &Path) -> Result<()> {
+        let mut op = self.operation();
+        let mut clone = op.command()?;
+        clone
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .args(["clone", "--quiet", "--shared", "--no-checkout"])
+            .args(["--template=", "--", "."])
+            .arg(to);
+        op.run(clone, &[], 4096)?;
+        let mut index = op.command()?;
+        index.arg("-C").arg(to).args(["read-tree", "HEAD"]);
+        op.run(index, &[], 4096).map(drop)
+    }
     /// Link text from the saved blob only. The target is never opened.
     pub fn link_texts(
         &self,

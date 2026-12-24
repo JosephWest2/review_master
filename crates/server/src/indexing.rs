@@ -4,6 +4,7 @@
 //! never a language's toolchain.
 mod build;
 mod install;
+mod java;
 mod languages;
 mod projects;
 mod resolution;
@@ -50,6 +51,16 @@ pub const ENVIRONMENT: &[&str] = &[
     "GOCACHE",
     "VIRTUAL_ENV",
     "RUSTUP_TOOLCHAIN",
+    "JAVA_HOME",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "MAVEN_ARGS",
+    "MAVEN_OPTS",
+    "MAVEN_USER_HOME",
+    "GRADLE_OPTS",
+    "GRADLE_USER_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -65,6 +76,8 @@ pub(crate) enum Format {
     Gzip,
     /// A gzip-compressed tar archive holding the executable at `program`.
     TarGz,
+    /// The executable itself.
+    File,
     Node(&'static str),
 }
 
@@ -114,6 +127,7 @@ pub(crate) static RECIPES: &[Recipe] = &[
     languages::TYPESCRIPT,
     languages::PYTHON,
     languages::GO,
+    java::JAVA,
 ];
 
 const RUST: Recipe = Recipe {
@@ -309,13 +323,18 @@ pub fn navigation_requirements(status: &mut Value) {
     for entry in status.as_array_mut().into_iter().flatten() {
         if entry["attached"] == false
             && let Some(recipe) = entry["language"].as_str().and_then(recipe)
-            && let Some(need) = recipe
+            && let Some((missing, supply)) = recipe
                 .needs
                 .iter()
                 .find(|n| build::find(n.program, n.homes, &path).is_none())
+                .map(|n| (n.missing, n.supply))
+                .or_else(|| {
+                    let java = recipe.language == "java";
+                    (java && java::lacks_jdk(|k| std::env::var_os(k))).then_some(java::JDK)
+                })
         {
-            entry["missing"] = json!(need.missing);
-            entry["supply"] = json!(need.supply);
+            entry["missing"] = json!(missing);
+            entry["supply"] = json!(supply);
         }
     }
 }
@@ -354,7 +373,8 @@ fn index_of<'a>(
 }
 
 /// Whether an enclosing project answers for this one: its index holds most
-/// of the files here, or it has yet to be tried.
+/// of the files here, or it has yet to be tried. The modules of a Java build
+/// that failed need the rest of it, so they would fail one after another.
 fn covered(
     project: &Project,
     found: &[Project],
@@ -365,7 +385,7 @@ fn covered(
         outer.covers(project)
             && match db {
                 Some(db) => db.holds(&project.directory) * 2 >= project.sources,
-                None => !failed.contains_key(&outer.key()),
+                None => project.recipe.language == "java" || !failed.contains_key(&outer.key()),
             }
     })
 }
