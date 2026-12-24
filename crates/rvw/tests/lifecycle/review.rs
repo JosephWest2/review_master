@@ -2261,6 +2261,8 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
     home.git(&["init", "-q", "damaged"]);
     fs::write(repo.join("damaged/.git/HEAD"), "").unwrap();
     fs::create_dir(repo.join("damaged/deep")).unwrap();
+    home.git(&["init", "-q", "elsewhere"]);
+    fs::remove_dir_all(repo.join("elsewhere/.git/objects")).unwrap();
     fs::create_dir_all(root.join("linked/sub/build/deep")).unwrap();
     for (path, reason) in [
         ("repo/inner.git", "bare repository"),
@@ -2271,6 +2273,7 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
         ("linked/sub/build/deep", "submodule update --init"),
         ("repo/damaged", "damaged/.git is damaged"),
         ("repo/damaged/deep", "damaged/.git is damaged"),
+        ("repo/elsewhere", "elsewhere/.git is damaged"),
         ("repo/lost/deep", "does not lead to a repository"),
     ] {
         let output = submit(&root.join(path));
@@ -2284,6 +2287,27 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
     let list = ["reading-list", "set", "--title", "Bare", "--items", "[]"];
     let list = parse(&success(call(&repo.join("inner.git"), &list)));
     assert_eq!(list["repo"], repo.join("inner.git").to_str().unwrap());
+
+    // An empty .git is passed over by the command line and the daemon alike,
+    // so a retry from below it is the same call.
+    let stray = repo.join("stray");
+    fs::create_dir_all(stray.join(".git")).unwrap();
+    let keyed = |cwd: &Path| {
+        let args = ["submit", "--head", "HEAD", "--key", "retry"];
+        let mut command = home.agent();
+        command
+            .env_remove("RVW_SESSION")
+            .current_dir(cwd)
+            .args(args);
+        parse(&success(command.output().unwrap()))["review_id"].clone()
+    };
+    assert_eq!(keyed(&stray), keyed(&repo));
+
+    // Only the index can tell what a subdirectory belongs to.
+    fs::write(repo.join(".git/index"), "damaged").unwrap();
+    let output = submit(&stray);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("index file"), "{text}");
 }
 
 /// A Git directory's core.worktree can name a place that holds another
