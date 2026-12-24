@@ -91,9 +91,6 @@ pub(crate) struct Inputs {
     pub(super) transfer: Arc<Transfer>,
     stamps: rvw_git::IndexStamps,
     ignored: Hashes,
-    /// Checkouts with Cargo manifests inside this one, such as worktrees that
-    /// agents keep here and dependencies. A build can read any of them.
-    checkouts: BTreeSet<String>,
     pub built: Built,
 }
 
@@ -140,39 +137,12 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
     Ok(ignored)
 }
 
-fn nested_checkouts(root: &Path, ignored: &Hashes) -> BTreeSet<String> {
-    let manifests = ignored.keys().filter(|name| manifest(name));
-    let directories: BTreeSet<_> = manifests.flat_map(|name| above(name)).collect();
-    let nested = |dir: &&str| {
-        // A build script can fetch one into its output.
-        !dir.is_empty()
-            && output(&format!("{dir}/")).is_none()
-            && root.join(dir).join(".git").exists()
-    };
-    let nested = directories.into_iter().filter(nested);
-    nested.map(str::to_owned).collect()
-}
-
 /// The directories around a file, down to "" for the repository.
 fn above(name: &str) -> impl Iterator<Item = &str> {
     std::iter::successors(
         name.rsplit_once('/').map(|(dir, _)| dir).or(Some("")),
         |dir| (!dir.is_empty()).then(|| dir.rsplit_once('/').map_or("", |(dir, _)| dir)),
     )
-}
-
-/// Every text in a manifest that could name another package. The members
-/// that a workspace excludes are the one list of paths that Cargo leaves out.
-fn texts(value: &Value, found: &mut Vec<String>) {
-    match value {
-        Value::String(text) => found.push(text.clone()),
-        Value::Array(all) => all.iter().for_each(|v| texts(v, found)),
-        Value::Object(table) => {
-            let all = table.iter().filter(|(key, _)| *key != "exclude");
-            all.for_each(|(_, v)| texts(v, found));
-        }
-        _ => {}
-    }
 }
 
 /// The directory a build script wrote this to for Cargo.
@@ -299,13 +269,9 @@ impl Inputs {
         language: &'static str,
     ) -> Result<Self> {
         let ignored = ignored_files(root, &saved, language)?;
-        let checkouts = if language == "rust" {
-            nested_checkouts(root, &ignored)
-        } else {
-            BTreeSet::new()
-        };
         let stamps = Reader::index_stamps(root, &saved)?;
         let mut resolution = crate::indexing::Resolution::default();
+        resolution.cargo.asked = ignored.keys().any(|name| name.ends_with("/Cargo.toml"));
         for link in unsaved_targets(root, &saved, &ignored, language) {
             resolution.record(link)?;
         }
@@ -314,7 +280,6 @@ impl Inputs {
             stamps,
             transfer,
             ignored,
-            checkouts,
             built: Built {
                 language: language.to_owned(),
                 project: ".".into(),
@@ -374,60 +339,12 @@ impl Inputs {
         self.saved.files().contains_key(name) || self.ignored.contains_key(name)
     }
 
-    /// The directories of the manifests behind these sources: the ones around
-    /// them and, from there, every package that a manifest names by path. An
-    /// export leaves out packages outside the project it was made for.
-    fn packages(&self, root: &Path, sources: &[String]) -> BTreeSet<String> {
-        let base = root.canonicalize().unwrap_or_default();
-        let mut found = BTreeSet::new();
-        let mut names = sources.to_vec();
-        while let Some(name) = names.pop() {
-            for dir in above(&name) {
-                if !found.insert(dir.to_owned()) {
-                    break;
-                }
-                let mut named = vec![];
-                for file in ["Cargo.toml", ".cargo/config.toml", "rust-project.json"] {
-                    let text = fs::read_to_string(root.join(dir).join(file)).unwrap_or_default();
-                    let value = if file.ends_with(".toml") {
-                        toml::from_str(&text).ok()
-                    } else {
-                        serde_json::from_str(&text).ok()
-                    };
-                    texts(&value.unwrap_or_default(), &mut named);
-                }
-                for text in named {
-                    let path = root.join(dir).join(text);
-                    // Its links lead elsewhere. Without them it can be named
-                    // even if it is gone by now.
-                    let real = path.canonicalize().ok();
-                    let real = real.as_deref().and_then(|p| p.strip_prefix(&base).ok());
-                    let mut plain = PathBuf::new();
-                    for part in path.components() {
-                        match part {
-                            std::path::Component::ParentDir => drop(plain.pop()),
-                            part => plain.push(part),
-                        }
-                    }
-                    let plain = plain.strip_prefix(root).ok();
-                    let paths = [real, plain].into_iter().flatten().filter_map(Path::to_str);
-                    // It can be a package's directory or a file in one.
-                    names.extend(paths.map(|p| format!("{p}/")));
-                }
-            }
-        }
-        found.retain(|dir| self.package(dir));
-        found
-    }
-
-    /// Whether this directory had a manifest when the build began.
-    fn package(&self, dir: &str) -> bool {
-        ["Cargo.toml", "rust-project.json"]
-            .iter()
-            .any(|file| match dir {
-                "" => self.known(file),
-                dir => self.known(&format!("{dir}/{file}")),
-            })
+    /// The closest directory around a file with a manifest when the build began.
+    fn closest<'a>(&self, name: &'a str) -> Option<&'a str> {
+        above(name).find(|dir| match *dir {
+            "" => self.known("Cargo.toml"),
+            dir => self.known(&format!("{dir}/Cargo.toml")),
+        })
     }
 
     pub(super) fn verify(
@@ -456,30 +373,43 @@ impl Inputs {
                 self.target(root, reader, &mut links, name)?
             });
         }
-        let packages = if self.built.language == "rust" {
-            self.packages(root, &sources)
-        } else {
-            BTreeSet::new()
+        // Leave out a package only when Cargo is known not to read it, such as
+        // those in a worktree that an agent works in. A manifest can matter
+        // to the ones below it.
+        let cargo = &self.built.resolution.cargo;
+        let base = root.canonicalize().unwrap_or_default();
+        let packages = cargo.directories.iter();
+        let packages = packages.filter_map(|d| d.strip_prefix(&base).ok()?.to_str());
+        let packages: Vec<_> = packages.collect();
+        let read = |dir: &str| {
+            let mut used = sources
+                .iter()
+                .map(String::as_str)
+                .chain(packages.iter().copied());
+            dir.is_empty() || used.any(|path| inside(path, dir))
         };
-        // A checkout that the build read nothing from, such as a worktree
-        // that an agent works in.
-        let mut apart = self.checkouts.clone();
-        apart.retain(|checkout| !packages.iter().any(|p| inside(p, checkout)));
-        let apart = |name: &str| !apart.is_empty() && above(name).any(|dir| apart.contains(dir));
+        let mut unread = BTreeSet::new();
+        if cargo.complete {
+            let manifests = self.ignored.keys().filter(|name| manifest(name));
+            unread.extend(manifests.filter_map(|name| self.closest(name)));
+            unread.retain(|dir| !read(dir));
+        }
+        let unread = |name: &str| self.closest(name).is_some_and(|dir| unread.contains(dir));
         // The export has no documents for these, but their code decides what
         // names elsewhere mean.
         let mut unlisted = packages;
         unlisted.retain(|dir| !dir.is_empty() && !sources.iter().any(|name| inside(name, dir)));
         let of_unlisted = |name: &str| {
-            let package = || above(name).find(|dir| self.package(dir));
             name.ends_with(".rs")
                 && !generated(name)
                 && !unlisted.is_empty()
-                && package().is_some_and(|dir| unlisted.contains(dir))
+                && self
+                    .closest(name)
+                    .is_some_and(|dir| unlisted.contains(&dir))
         };
         let manifests = || {
             let all = self.saved.files().keys().chain(self.ignored.keys());
-            all.filter(|name| manifest(name) && !apart(name))
+            all.filter(|name| manifest(name) && !unread(name))
         };
         let unlisted = self.ignored.keys().filter(|name| of_unlisted(name));
         for name in sources.iter().chain(manifests()).chain(unlisted) {
@@ -512,9 +442,8 @@ impl Inputs {
                 return Err(changed(name, "changed"));
             }
             // What cargo clean removed meanwhile was read all the same.
-            let nested = |name: &str| above(name).any(|dir| self.checkouts.contains(dir));
             let before = self.ignored.iter();
-            let before = before.filter(|(name, _)| cleaned(root, name) && !nested(name));
+            let before = before.filter(|(name, _)| cleaned(root, name) && !unread(name));
             extra.extend(before.map(|(name, hash)| (name.clone(), hash.clone())));
             extra.extend(now);
         }

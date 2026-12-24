@@ -1499,95 +1499,122 @@ fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<(
     Ok(())
 }
 
-// A dependency can be any checkout inside this one: a submodule, or a
-// worktree of it, of this repository or of another. An agent's worktree is
-// none, and nothing that happens there counts.
-#[test]
-fn only_checkouts_that_cargo_reads_are_compared() -> Result<()> {
-    let ignore = (".gitignore", "copies/\n");
-    let manifest = r#"
-[workspace]
-exclude = ["copies/agent"]
-[dependencies]
-plum = { path = "deps/plum" }
-base = { path = "copies/base" }
-quiet = { path = "copies/quiet" }
-"#;
-    let f = Fixture::new(&[("a.rs", "pick();"), ("Cargo.toml", manifest), ignore]);
-    let at = |name: &str| f.dir.path().join(name);
-    let run = |repo: &Path, args: &str| {
-        let args = format!("-c protocol.file.allow=always {args}");
-        git_at(repo)(&args.split(' ').collect::<Vec<_>>());
+// Cargo has many ways to reach a package that Git ignores. rust-analyzer
+// lists no documents for one outside the project. A package is left out only
+// if Cargo is known not to read it, such as those of an agent's worktree.
+#[tokio::test]
+async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() -> Result<()> {
+    let package = |name: &str, more: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{more}\n")
     };
-    for repo in ["stone", "plum", "source"] {
-        let root = at(repo);
-        fs::create_dir_all(&root)?;
-        run(&root, "init -q -b main");
-        run(&root, &format!("remote add origin {}", root.display()));
-        fs::write(root.join("lib.rs"), "")?;
-        if repo != "source" {
-            fs::write(root.join("Cargo.toml"), "")?;
-        }
-        match repo {
-            "plum" => run(&root, "submodule add -q ../stone deps/stone"),
-            "source" => run(&root, "submodule add -q ../plum deps/plum"),
-            _ => {}
-        }
-        run(&root, "add .");
-        run(&root, "commit -qm start");
-    }
-    for (checkout, shared) in [("source", false), ("linked", false), ("shared", true)] {
-        let root = at(checkout);
-        if checkout != "source" {
-            let add = format!("worktree add -q {} -b {checkout}", root.display());
-            run(&at("source"), &add);
-        }
-        let worktree = |repo: &str, to: &str| {
-            let to = root.join(to);
-            run(
-                &at(repo),
-                &format!("worktree add -q --detach {}", to.display()),
-            );
+    let by_name = "[dependencies]\nhub = \"0.1\"";
+    let patch = "[patch.crates-io]\nhub = { path = \"ROOT/copies/hub\" }";
+    let vendored = "[source.crates-io]\nreplace-with = \"v\"\n[source.v]\ndirectory = \"copies\"";
+    let include = "include = [\"more.toml\"]";
+    let exclude = "[dependencies]\nexclude = { path = \"../copies/hub\", package = \"hub\" }";
+    let windows = "[target.\"cfg(windows)\".dependencies]\nhub = { path = \"../copies/hub\" }";
+    let onward = "[dependencies]\nstep = { path = \"../copies/link\" }";
+    let members = "[workspace]\nmembers = [\"app\", \"copies/*\"]";
+    let manifest_patch = &format!("{by_name}\n{patch}");
+    // How app gets to hub, files beside that, and whether Cargo tells enough
+    // to leave out the agent's worktree.
+    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+    let elsewhere = &package("hub", "workspace = \"../../copies/root\"");
+    let root = "[workspace]\nmembers = [\"../hub\"]";
+    let rows: [Row; 15] = [
+        (exclude, &[], true),
+        (windows, &[], true),
+        (onward, &[], true),
+        (
+            exclude,
+            &[
+                ("copies/hub/Cargo.toml", elsewhere),
+                ("copies/root/Cargo.toml", root),
+            ],
+            true,
+        ),
+        ("", &[("Cargo.toml", members)], true),
+        (manifest_patch, &[], false),
+        // Unused for now. An edit there can change that.
+        (patch, &[], false),
+        (by_name, &[(".cargo/config", patch)], false),
+        (by_name, &[("../.cargo/config.toml", patch)], false),
+        (by_name, &[("../home/config.toml", patch)], false),
+        (
+            by_name,
+            &[(".cargo/config.toml", include), (".cargo/more.toml", patch)],
+            false,
+        ),
+        (by_name, &[(".cargo/config.toml", vendored)], false),
+        // The lock file is older than the manifest, missing or not there to
+        // read, and the manifest is no longer one.
+        (exclude, &[("app/Cargo.lock", "version = 4")], false),
+        (exclude, &[("app/Cargo.lock", "")], false),
+        (exclude, &[("app/Cargo.toml", "edited")], false),
+    ];
+    for (app, files, known) in rows {
+        let f = Fixture::new(&[
+            (".gitignore", "copies/\nagents/\n"),
+            ("app/Cargo.toml", &package("app", app)),
+            ("app/src/main.rs", "pick();"),
+            ("copies/hub/Cargo.toml", &package("hub", "")),
+            ("copies/hub/.cargo-checksum.json", "{\"files\":{}}"),
+            ("copies/hub/src/lib.rs", ""),
+            ("agents/a/app/Cargo.toml", &package("app", "")),
+            ("agents/a/app/src/main.rs", ""),
+        ]);
+        let root = f.dir.path().canonicalize()?.join("source");
+        let write = |name: &str, text: &str| -> Result<()> {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            Ok(fs::write(
+                path,
+                text.replace("ROOT", root.to_str().unwrap()),
+            )?)
         };
-        let mut update = root.clone();
-        if shared {
-            update = root.join("deps/plum");
-            fs::remove_dir(&update)?;
-            worktree("source/deps/plum", "deps/plum");
+        write("app/Cargo.toml", &package("app", app))?;
+        if app == onward {
+            let to_hub = "[dependencies]\nhub = { path = \"../hub\" }";
+            write("copies/step/Cargo.toml", &package("step", to_hub))?;
+            write("copies/step/src/lib.rs", "")?;
+            std::os::unix::fs::symlink("step", root.join("copies/link"))?;
         }
-        run(&update, "submodule --quiet update --init --recursive");
-        worktree("source", "copies/base");
-        worktree("source", "copies/agent");
-        worktree("source/deps/plum", "copies/spare");
-        // Outside the project, so the export does not list these. The one
-        // that is named leads to the others, also through a link.
-        for name in ["quiet", "far", "real", "patch"] {
-            worktree("stone", &format!("copies/{name}"));
+        let cargo = || {
+            let mut command = tokio::process::Command::new(std::env::var_os("CARGO").unwrap());
+            command.current_dir(root.join("app"));
+            command.env("CARGO_HOME", root.join("../home"));
+            command
+        };
+        // A row's own app/ files come after the lock file.
+        let late = |(name, _): &&(&str, &str)| name.starts_with("app/");
+        for (name, text) in files.iter().filter(|file| !late(file)) {
+            write(name, text)?;
         }
-        let next = "[dependencies]\nfar = { path = \"../far\" }\nreal = { path = \"../link\" }";
-        fs::write(root.join("copies/quiet/Cargo.toml"), next)?;
-        std::os::unix::fs::symlink("real", root.join("copies/link"))?;
-        fs::create_dir(root.join(".cargo"))?;
-        fs::write(
-            root.join(".cargo/config.toml"),
-            r#"paths = ["copies/patch"]"#,
-        )?;
-        let root = root.canonicalize()?;
-        let store = || Arc::new(DirectoryStore::new(f.dir.path()).unwrap());
-        let reader = Reader::new(&root, store())?;
-        let snapshot = Reader::new(&root, store())?.snapshot("WORKTREE")?;
-        let listed = ["deps/plum", "deps/plum/deps/stone", "copies/base"];
-        let mut docs = vec![doc("a.rs", vec![record("local 1", true, &[0, 0, 4])])];
-        docs.extend(listed.map(|dir| doc(&format!("{dir}/lib.rs"), vec![])));
-        let file = f.write_index(&docs, None, &[])?;
+        let lock = cargo()
+            .args(["generate-lockfile", "--offline"])
+            .output()
+            .await?;
+        assert!(lock.status.success(), "{app} {files:?} {lock:?}");
+        for (name, text) in files.iter().filter(late) {
+            write(name, text)?;
+        }
+        let snapshot = f.reader.snapshot("WORKTREE")?;
+        let lock = fs::read(root.join("app/Cargo.lock")).ok();
+        let packages = crate::indexing::cargo::packages(cargo).await;
+        assert_eq!(packages.complete, known, "{app} {files:?}");
+        assert_eq!(fs::read(root.join("app/Cargo.lock")).ok(), lock);
+        let main = doc("app/src/main.rs", vec![record("local 1", true, &[0, 0, 4])]);
+        let file = f.write_index(&[main], None, &[])?;
         let scope = root.to_str().unwrap();
         let build = |during: &dyn Fn()| {
-            let inputs = Inputs::capture(&root, snapshot.clone(), Default::default(), "rust")?;
+            let mut inputs = Inputs::capture(&root, snapshot.clone(), Default::default(), "rust")?;
+            assert!(inputs.built.resolution.cargo.asked);
+            inputs.built.resolution.cargo = packages.clone();
             during();
             change(
                 f.dir.path(),
                 scope,
-                &reader,
+                &f.reader,
                 &snapshot,
                 Some(&file),
                 Some(&inputs),
@@ -1596,47 +1623,24 @@ quiet = { path = "copies/quiet" }
             )
         };
         build(&|| {})?;
-        let open = || Database::open(f.dir.path(), scope, &snapshot, None).unwrap();
-        let unlisted = ["quiet", "far", "real", "patch"].map(|d| format!("copies/{d}"));
-        for dir in listed.into_iter().chain(unlisted.iter().map(|d| &**d)) {
-            for name in ["lib.rs", "Cargo.toml"].map(|name| format!("{dir}/{name}")) {
-                let before = fs::read(root.join(&name))?;
-                let edit = || fs::write(root.join(&name), "# edited").unwrap();
-                let error = build(&edit).unwrap_err().to_string();
-                assert!(error.contains(&format!("{name} changed")), "{error}");
-                let reason = open().changed(scope, &mut Default::default());
-                assert!(reason.unwrap().contains(&name));
-                fs::write(root.join(&name), before)?;
-            }
+        let db = Database::open(f.dir.path(), scope, &snapshot, None).unwrap();
+        // The code there counts too where Cargo says that it is a dependency.
+        let code = if known { "copies/hub/src/lib.rs" } else { "" };
+        let manifests = ["hub", "step", "root"].map(|d| format!("copies/{d}/Cargo.toml"));
+        let read = manifests.iter().map(|name| &**name).chain([code]);
+        for name in read.filter(|name| root.join(name).is_file()) {
+            let before = fs::read(root.join(name))?;
+            let edit = || fs::write(root.join(name), "# edited").unwrap();
+            let error = build(&edit).unwrap_err().to_string();
+            assert!(error.contains(&format!("{name} changed")), "{error}");
+            let reason = db.changed(scope, &mut Default::default());
+            assert!(reason.unwrap().contains(name), "{app} {files:?}");
+            fs::write(root.join(name), before)?;
         }
-        let [far, away] = ["copies/far", "copies/away"].map(|d| root.join(d));
-        let error = build(&|| fs::rename(&far, &away).unwrap()).unwrap_err();
-        assert!(error.to_string().contains("copies/far/"), "{error}");
-        fs::rename(&away, &far)?;
-        let agent = root.join("copies/agent");
-        let out = agent.join("target/debug/build/fruit-1/out");
-        // A dependency built on its own has a target directory too.
-        let own = root.join("copies/quiet/target/debug/build/fruit-1/out");
-        for out in [&out, &own] {
-            fs::create_dir_all(out)?;
-            fs::write(out.join("a.rs"), "one")?;
-        }
-        let work = || {
-            fs::write(agent.join("Cargo.toml"), "[package]").unwrap();
-            fs::write(agent.join("Cargo.lock"), "").unwrap();
-            fs::write(root.join("copies/spare/Cargo.toml"), "[package]").unwrap();
-            fs::write(own.join("a.rs"), "two").unwrap();
-            fs::remove_dir_all(agent.join("target")).unwrap();
-        };
-        build(&work)?;
-        let db = open();
-        fs::write(agent.join("Cargo.lock"), "changed")?;
-        fs::write(root.join("copies/spare/Cargo.toml"), "")?;
-        fs::create_dir_all(&out)?;
-        fs::write(out.join("a.rs"), "two")?;
-        assert!(db.reusable(scope, &snapshot), "{checkout}");
-        build(&|| fs::remove_dir_all(&agent).unwrap())?;
-        assert!(open().reusable(scope, &snapshot), "{checkout}");
+        fs::write(root.join("agents/a/app/Cargo.toml"), "[package]")?;
+        assert_eq!(db.reusable(scope, &snapshot), known, "{app} {files:?}");
+        fs::remove_dir_all(root.join("agents"))?;
+        assert_eq!(db.reusable(scope, &snapshot), known);
     }
     Ok(())
 }

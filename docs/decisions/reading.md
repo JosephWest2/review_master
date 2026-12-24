@@ -199,8 +199,9 @@ Before starting the indexer, capture the checkout and working tree, and hash ign
 sources and configuration for the language under the repository root. Check the checkout,
 saved sources, manifests, locks and every exported document against the end of the build. If an input differs or a document has no
 starting identity, discard the whole export and report that the agent should build again.
-A new `Cargo.lock` is allowed. For Rust, a checkout inside the repository, such as an agent's
-worktree, counts only if an exported document is in it or the manifests used lead there by path. Attach to the final snapshot, checking it again after import.
+A new `Cargo.lock` is allowed. A Rust package that Git ignores, such as one in an agent's worktree,
+is left out only if Cargo is known not to read it. Following paths in the manifests missed other
+ways to reach one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final snapshot, checking it again after import.
 
 Compare file metadata too for paths in the starting snapshot, so a checkout and return that
 rewrites a file invalidates the export. Ignored sources use content alone because build

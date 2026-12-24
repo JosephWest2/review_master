@@ -3,6 +3,7 @@
 //! the machine and how its failures read. Review Master fetches indexers only,
 //! never a language's toolchain.
 mod build;
+pub(crate) mod cargo;
 mod install;
 mod languages;
 mod projects;
