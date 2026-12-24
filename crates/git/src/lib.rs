@@ -5,7 +5,7 @@ mod diff;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children};
-pub use repository::{IndexStamps, ShallowRepository};
+pub use repository::{IndexStamps, Refusal, Repository, ShallowRepository, refusal, repository_at};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
 pub use code::Code;
@@ -299,18 +299,11 @@ fn hash(bytes: &[u8], kind: gix_hash::Kind) -> Result<String> {
     )
 }
 
-/// Check for a checkout or bare repository before reopening a stored path.
-/// The reader still validates its Git metadata.
-pub fn repository_exists(root: &Path) -> std::io::Result<bool> {
-    Ok(root.join(".git").try_exists()?
-        || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
-}
-
 /// One reader per repository root or plain directory. No checkout is needed.
 #[derive(Clone)]
 pub struct Reader {
     root: PathBuf,
-    linked_common: Option<PathBuf>,
+    link: Option<repository::Link>,
     store: Arc<dyn SnapshotStore>,
     budgets: Budgets,
     timeout: Duration,
@@ -323,21 +316,68 @@ impl Reader {
             .canonicalize()
             .context("cannot open snapshot root")?;
         ensure!(root.is_dir(), "expected a directory");
-        let linked_common = repository::validate_root(&root)?;
-        Ok(Self {
+        let mut reader = Self {
             root,
-            linked_common,
+            link: None,
             store,
             timeout: Duration::from_millis(Budgets::default().timeout_ms as u64),
             budgets: Budgets::default(),
-        })
+        };
+        let link = reader.operation().link()?;
+        reader.link = link;
+        Ok(reader)
     }
     /// Verify the candidate with the same restricted Git used for snapshots.
+    /// What Git says against it reaches the person as a [`Refusal`].
     pub fn is_worktree_root(&self) -> Result<bool> {
-        Ok(self
+        let answer = self
             .operation()
-            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])?
-            == "true")
+            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])
+            .map_err(|e| {
+                let text = format!("{e:#}");
+                let Some((_, message)) = text.split_once("fatal: ") else {
+                    return e;
+                };
+                let root = self.root.display();
+                // In older Git the wording was "unsafe repository".
+                let message = if message.contains("dubious ownership")
+                    || message.contains("unsafe repository")
+                {
+                    format!("{root} belongs to another user, so Git does not read it here. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting.")
+                } else {
+                    format!("Git cannot read the repository at {root}: {message}")
+                };
+                e.context(Refusal(message))
+            })?;
+        Ok(answer == "true")
+    }
+    /// Whether a directory of this checkout is in a submodule without a
+    /// repository of its own yet. Git counts such a place as the outer checkout.
+    pub fn in_empty_submodule(&self, directory: &Path) -> Result<bool> {
+        let relative = directory.strip_prefix(&self.root)?.to_owned();
+        let Some(top) = relative.components().next() else {
+            return Ok(false);
+        };
+        let mut op = self.operation();
+        let mut cmd = op.command()?;
+        cmd.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+            .arg(top);
+        // The list can be long, so keep only the answer. Read all of it, or
+        // Git fails on the closed pipe.
+        op.run_with(cmd, &[], move |out, _| {
+            let mut found = false;
+            for record in std::io::BufReader::new(out).split(0) {
+                let record = record?;
+                // Mode, id and stage come before the tab.
+                if record.starts_with(b"160000 ")
+                    && let Some(tab) = record.iter().position(|b| *b == b'\t')
+                    && record[..tab].ends_with(b" 0")
+                {
+                    found |= relative.starts_with(std::ffi::OsStr::from_bytes(&record[tab + 1..]));
+                }
+            }
+            Ok((0, found))
+        })
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);

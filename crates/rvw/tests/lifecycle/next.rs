@@ -113,6 +113,46 @@ fn an_mcp_wait_names_the_session_that_submitted() {
     let amend = json!({"review_id":id,"revision":1,"title":"Changed"});
     let amended = mcp.call("amend_review", amend);
     assert!(amended["next"].as_str().unwrap().contains(call));
+    assert_eq!(amended["session"], "lead");
+
+    // This connection's name is fixed, and it refuses a wait as anyone else.
+    mcp.mcp = Some(Mcp::new(&h));
+    let amend = json!({"review_id":id,"revision":1,"title":"Again"});
+    let amended = mcp.call("amend_review", amend);
+    assert_eq!(amended["session"], "author");
+    let call = amended["next"].as_str().unwrap().split('`').nth(1).unwrap();
+    let args = parse(call.strip_prefix("wait_for_feedback ").unwrap());
+    assert_eq!(args["caller"], "author");
+    mcp.call("wait_for_feedback", args);
+}
+
+#[test]
+fn an_agent_that_amends_anothers_review_goes_on_under_its_own_name() {
+    let h = Home::repo();
+    let receipt = h.rvw(&["submit", "--head", "HEAD", "--mode", "blocking"]);
+    let id = receipt["review_id"].as_str().unwrap();
+    for args in [
+        &["amend", id, "--revision", "1", "--title", "Changed"][..],
+        &["revise", id, "--head", "HEAD"],
+    ] {
+        let reply = h.unnamed(&[args, &["--session=bob"]].concat());
+        assert_eq!(reply["session"], "bob");
+        let wait = format!("`rvw wait {id} --session=bob`");
+        assert!(reply["next"].as_str().unwrap().contains(&wait), "{reply}");
+    }
+}
+
+#[test]
+fn a_review_given_as_the_gates_commit_is_pointed_to_its_flag() {
+    let h = Home::repo();
+    let out = h
+        .agent()
+        .args(["gate", "rv_1", "--commit", "HEAD"])
+        .output();
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("--review names the review"), "{said}");
 }
 
 #[test]
@@ -121,6 +161,12 @@ fn an_unnamed_key_only_finds_an_exact_repeat() {
     let submit = ["submit", "--head", "HEAD", "--key", "main"];
     let first = h.unnamed(&submit);
     assert_eq!(h.unnamed(&submit), first);
+    let sub = h.root.path().join("repo/sub");
+    fs::create_dir(&sub).unwrap();
+    let mut below = h.agent();
+    below.env_remove("RVW_SESSION").current_dir(sub);
+    let again = below.args(submit).output().unwrap();
+    assert_eq!(parse(&success(again)), first);
     let list = r#"[{"path":"f","note":"Read this"}]"#;
     let changed = h.unnamed(&[&submit[..], &["--items", list]].concat());
     assert_ne!(changed["review_id"], first["review_id"]);
@@ -213,6 +259,22 @@ fn the_reason_is_kept_apart_from_the_text_it_comes_with() {
             let saved = agent.call("get_review", json!({"review_id":id}))["revision"].take();
             assert_eq!([&saved["why"], &saved["notes_why"]], reasons);
         }
+        // An event calls each reason what the review calls it.
+        let wait = json!({"reviews":[id],"until":"any"});
+        let events = agent.call("wait_for_feedback", wait)["events"].take();
+        let events = events.as_array().unwrap();
+        let reasons: Vec<_> = events[events.len() - 3..]
+            .iter()
+            .map(|e| (e["type"].as_str().unwrap(), &e["why"], &e["notes_why"]))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("revision.added", &Value::Null, &json!("Still late")),
+                ("review.amended", &Value::Null, &json!("Slow")),
+                ("review.amended", &json!("No receipts"), &Value::Null),
+            ]
+        );
     }
 }
 
@@ -247,11 +309,14 @@ fn the_first_revision_has_no_reason_of_its_own() {
     assert!(error["message"].as_str().unwrap().contains("as why"));
 }
 
+fn closed() -> std::io::PipeWriter {
+    std::io::pipe().unwrap().1
+}
+
 /// A script that retries on failure would otherwise save a second review.
 #[test]
 fn a_lost_reply_does_not_make_a_saved_change_a_failure() {
     let h = Home::repo();
-    let closed = || std::io::pipe().unwrap().1;
     let submit = ["submit", "--head", "HEAD", "--mode", "blocking"];
     let out = h.agent().args(submit).stderr(closed()).output().unwrap();
     let id = parse(&success(out))["review_id"].clone();
@@ -261,15 +326,61 @@ fn a_lost_reply_does_not_make_a_saved_change_a_failure() {
     assert!(said.contains("reply could not be written"), "{said}");
     assert_eq!(h.rvw(&["list"])["reviews"].as_array().unwrap().len(), 2);
 
-    // Nothing was done here but to read, or to refuse.
-    for args in [&["status", id.as_str().unwrap()][..], &["status", "rv_99"]] {
-        let mut command = h.agent();
-        let status = command
-            .args(args)
+    // Nothing was done here but to read, or to refuse. A hook takes the gate's
+    // status for its answer.
+    let id = id.as_str().unwrap();
+    h.rvw(&["withdraw", "rv_2"]);
+    h.rvw(&["decide", id, "--revision", "1", "--option", "approve"]);
+    let answer = ["--revision", "1", "--option", "approve"];
+    let gate = [&["gate", "HEAD", "--review", id][..], &answer].concat();
+    assert_eq!(h.rvw(&gate)["allowed"], true);
+    for args in [
+        &gate[..],
+        &["status", id],
+        &["status", "rv_99"],
+        &["wait", id, "--until", "any"],
+        &["list"],
+        &["amend", id, "--revision", "2", "--title", "Changed"],
+        &["install", "--dry-run"],
+    ] {
+        let out = h.agent().args(args).stdout(closed()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(!said.contains("succeeded"), "{args:?}: {said}");
+        assert!(said.contains("writ"), "{args:?}: {said}");
+        let mut unheard = h.agent();
+        unheard.args(args).stdout(closed()).stderr(closed());
+        assert_eq!(unheard.status().unwrap().code(), Some(2), "{args:?}");
+    }
+}
+
+/// These did their work, and what they had to say about it is gone.
+#[test]
+fn a_command_that_opens_or_installs_says_that_its_output_was_lost() {
+    let h = Home::repo();
+    for name in ["open", "xdg-open"] {
+        let opener = h.root.path().join(name);
+        fs::write(&opener, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir(h.root.path().join(".codex")).unwrap();
+    let paths = std::env::var_os("PATH").unwrap();
+    let paths = [h.root.path().to_owned()]
+        .into_iter()
+        .chain(std::env::split_paths(&paths));
+    let paths = std::env::join_paths(paths).unwrap();
+    for command in [".", "open", "install", "uninstall"] {
+        let out = h
+            .agent()
+            .env("PATH", &paths)
+            .arg(command)
             .stdout(closed())
-            .stderr(closed())
-            .status();
-        assert_eq!(status.unwrap().code(), Some(2), "{args:?}");
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{command}: {out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        let lost = "output could not be written";
+        assert_eq!(said.matches(lost).count(), 1, "{command}: {said}");
     }
 }
 

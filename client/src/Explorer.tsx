@@ -191,7 +191,7 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
-  const scrolled = rowsInView(
+  const { scroll: scrolled, place } = rowsInView(
     () => tree,
     size,
     setStart,
@@ -381,8 +381,8 @@ export function Explorer(props: {
           revealed = undefined;
           setToggles(new Map());
           setCursor(0);
-          tree.scrollTop = 0;
-          setStart(0);
+          // Also when the tree is hidden and cannot scroll.
+          place(0);
           const active =
             Object.values(filters).filter(Boolean).length + contentFilters;
           setErrors(invalid);

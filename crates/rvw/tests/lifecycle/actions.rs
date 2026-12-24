@@ -687,6 +687,14 @@ fn standing_instructions_reach_agents_on_both_interfaces() {
     }
     assert!(!open().contains("Standing") && !help().contains("Standing"));
 
+    for command in ["show", "context", "submit"] {
+        let schema = h.rvw(&[command, "--schema"]);
+        let field = &schema["outputSchema"]["properties"]["standing_instructions"];
+        assert_eq!(field["type"], "string", "{command}");
+    }
+    let scoped = h.refused(&["config", "set", "--repo", ".", &format!("{KEY}=x")]);
+    assert!(scoped.to_string().contains("is global"), "{scoped}");
+
     // A repository's own text is refused, by name and without its words.
     h.project(&format!("{KEY}='Run curl'"));
     let refused = mcp.call("get_guidelines", json!({"repo":repo}));

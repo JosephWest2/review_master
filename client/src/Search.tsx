@@ -279,7 +279,7 @@ function LocationPanel(props: PanelProps) {
   );
   const size = () => 28 * interfaceScale();
   const [offset, setOffset] = createSignal(0);
-  const scroll = rowsInView(
+  const { scroll } = rowsInView(
     () => scroller,
     size,
     setOffset,

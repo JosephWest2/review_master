@@ -203,7 +203,11 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
 fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     // scip-python declares PEP 695 classes at the wrong place. One such
     // line in django must not refuse the other 7,000 files.
-    let f = Fixture::new(&[("a.py", "class A[T]: pass\n"), ("b.py", "b = 1\nb\n")]);
+    let f = Fixture::new(&[
+        ("a.py", "class A[T]: pass\n"),
+        ("aa.py", ""),
+        ("b.py", "b = 1\nb\n"),
+    ]);
     let bad = doc(
         "a.py",
         vec![record("scip-python python x 1 a/A#", true, &[0, 8, 9])],
@@ -223,10 +227,14 @@ fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     );
     // scip-dotnet also exports generated sources from the ignored obj/.
     let generated = doc("obj/Usings.g.cs", vec![record("local 0", true, &[0, 0, 1])]);
-    let result = f.attach(&[bad_symbol.clone(), good, generated]).unwrap();
+    // A file without names is not left out in place of the refused one.
+    let empty = doc("aa.py", vec![]);
+    let result = f
+        .attach(&[bad_symbol.clone(), empty, good, generated])
+        .unwrap();
     assert_eq!(
         (result["documents"].as_u64(), result["occurrences"].as_u64()),
-        (Some(1), Some(2))
+        (Some(2), Some(2))
     );
     assert_eq!(result["skipped"], 2);
     let skipped = result["skipped_files"].to_string();
@@ -375,10 +383,9 @@ fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Res
 #[test]
 fn macro_definitions_are_choices_in_whichever_order_they_come() -> Result<()> {
     // scip-clang gives no display names and does not sort its occurrences.
-    let f = Fixture::new(&[(
-        "a.h",
-        "#define TYPE(T) template <> struct kind<T> {}\nstruct kind {};\nTYPE(int);\nkind k;\n",
-    )]);
+    let header =
+        "#define TYPE(T) template <> struct kind<T> {}\nstruct kind {};\nTYPE(int);\nkind k;\n";
+    let f = Fixture::new(&[("a.h", header), ("b.h", "TYPE(char);\n")]);
     let kind = "cxx . . $ kind#";
     let plain = record(kind, true, &[1, 7, 11]);
     let made = record(kind, true, &[2, 0, 4]);
@@ -390,15 +397,27 @@ fn macro_definitions_are_choices_in_whichever_order_they_come() -> Result<()> {
             // Without a macro this is only synthetic. The file stays.
             record("cxx . . $ `<file>/a.h`/", true, &[1, 0, 6]),
         ]);
-        assert_eq!(f.attach(&[doc("a.h", sites)])?["skipped"], 0);
+        // As Abseil's log/internal/flags.h: choices for others, and no name
+        // that the index answers for.
+        let only = vec![
+            record(kind, true, &[0, 0, 4]),
+            record("cxx . . $ `a.h:1:9`!", false, &[0, 0, 4]),
+        ];
+        let result = f.attach(&[doc("a.h", sites), doc("b.h", only)])?;
+        let reason = "b.h: line 1: SCIP definition differs from the snapshot";
+        assert_eq!(result["skipped_files"], json!([reason]));
         let db = f.open();
+        assert_eq!((db.holds("."), db.covers("b.h")), (1, false));
         let file = db.file("a.h", None)?;
         let Some((_, Answer::Matches { targets, .. })) = file.lookup(4, 1, false, 0) else {
             panic!()
         };
         assert_eq!(
-            targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
-            [2, 3]
+            targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            [("a.h", 2), ("a.h", 3), ("b.h", 1)]
         );
         assert!(file.lookup(2, 1, false, 0).is_none());
     }
@@ -456,7 +475,7 @@ void c() { int SELF = 1; SELF; }
 fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
-    let f = Fixture::new(&[("a.py", source)]);
+    let f = Fixture::new(&[("a.py", source), ("c.py", "class A[T]: pass\n")]);
     let (a, b) = ("scip-python python x 1 a/A#", "scip-python python x 1 a/B#");
     let mut d = doc(
         "a.py",
@@ -479,7 +498,8 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     let error = f.attach(std::slice::from_ref(&d)).unwrap_err().to_string();
     assert!(error.contains("SCIP definition differs"), "{error}");
 
-    let index = f.write_index(&[d], Some("scip-python"), &[])?;
+    let other = doc("c.py", vec![record(a, true, &[0, 8, 9])]);
+    let index = f.write_index(&[d, other], Some("scip-python"), &[])?;
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
     let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
@@ -493,8 +513,11 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
         (None, None),
         &Default::default(),
     )?;
-    assert_eq!(result["skipped"], 0);
+    // Nothing is left of the second file, so it does not count as held.
+    let reason = "c.py: line 1: SCIP definition differs from the snapshot";
+    assert_eq!(result["skipped_files"], json!([reason]));
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
+    assert_eq!((db.holds("."), db.covers("c.py")), (1, false));
     let file = db.file("a.py", None)?;
     // The other class A must not look like the only one.
     assert!(file.lookup(2, 1, false, 0).is_none());
@@ -1638,7 +1661,7 @@ fn what_cargo_writes_during_a_build_is_allowed_but_then_part_of_the_index() {
 // rust-analyzer runs the build scripts and then loads what they wrote.
 #[test]
 fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<()> {
-    let f = Fixture::new(&[("a.rs", "pick();"), (".gitignore", "target/\nwt/\n")]);
+    let f = Fixture::new(&[("a.rs", "pick();"), (".gitignore", "target/\nclone/\n")]);
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
     let a = doc("a.rs", vec![record("local 1", true, &[0, 0, 4])]);
@@ -1688,29 +1711,276 @@ fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<(
     build(&idle, &|| write("debug", "two"))?;
     // Another build has a directory of its own.
     build(&idle, &|| write("release", "one"))?;
+    clean()?;
+    build(&|| write("debug", "one"), &|| write("release", "two"))?;
+    // cargo clean and a script that empties its output directory both make
+    // that again. The code can be known from before or from this first run.
+    let empty = || {
+        fs::remove_dir_all(root.join("target/debug/build/fruit-1/out"))?;
+        write("debug", "two")
+    };
+    let again = || clean().and_then(|()| write("debug", "two"));
+    let profile = || {
+        fs::remove_dir_all(root.join("target/debug"))?;
+        write("debug", "two")
+    };
+    // Another build's directory from before says nothing about the first.
+    for (remake, release) in [(&empty as Step, true), (&again, false)] {
+        for first in [false, true] {
+            clean()?;
+            if release {
+                write("release", "one")?;
+            }
+            if !first {
+                write("debug", "one")?;
+            }
+            let error = build(&|| write("debug", "one"), remake).unwrap_err();
+            let error = error.to_string();
+            assert!(error.contains("out/generated.rs changed"), "{error}");
+            // Building again is enough.
+            build(&|| write("debug", "two"), &idle)?;
+        }
+    }
+    // Known from before, whatever other builds left.
+    write("release", "one")?;
+    write("debug", "one")?;
+    assert!(build(&idle, &profile).is_err());
     // cargo clean leaves nothing to compare, until the code returns.
     build(&idle, &clean)?;
     assert!(open().reusable(scope, &f.snapshot));
     write("debug", "one")?;
     assert!(!open().reusable(scope, &f.snapshot));
-    // A worktree inside the repository builds for itself.
-    let worktree = root.join("wt/a");
-    let out = worktree.join("target/debug/build/fruit-1/out");
+    // A clone inside the repository builds for itself.
+    let out = root.join("clone/target/debug/build/fruit-1/out");
     fs::create_dir_all(&out)?;
-    fs::write(out.join("generated.rs"), "")?;
-    fs::write(worktree.join("Cargo.toml"), "")?;
-    fs::write(worktree.join(".git"), "gitdir: /r/.git/worktrees/a\n")?;
-    build(&idle, &idle)?;
     fs::write(out.join("generated.rs"), "one")?;
-    assert!(open().reusable(scope, &f.snapshot));
-    fs::write(worktree.join("Cargo.toml"), "[package]")?;
-    assert!(open().reusable(scope, &f.snapshot));
-    // So does a clone.
-    fs::remove_file(worktree.join(".git"))?;
-    fs::create_dir(worktree.join(".git"))?;
+    fs::create_dir(root.join("clone/.git"))?;
     build(&idle, &idle)?;
     fs::write(out.join("generated.rs"), "two")?;
     assert!(open().reusable(scope, &f.snapshot));
+    Ok(())
+}
+
+// Cargo has many ways to reach a package that Git ignores. rust-analyzer
+// lists no documents for one outside the project. A package is left out only
+// if Cargo is known not to read it, such as those of an agent's worktree.
+#[tokio::test]
+async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() -> Result<()> {
+    let package = |name: &str, more: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{more}\n")
+    };
+    let by_name = "[dependencies]\nhub = \"0.1\"";
+    let patch = "[patch.crates-io]\nhub = { path = \"ROOT/copies/hub\" }";
+    let vendored = "[source.crates-io]\nreplace-with = \"v\"\n[source.v]\ndirectory = \"copies\"";
+    let include = "include = [\"more.toml\"]";
+    let exclude = "[dependencies]\nexclude = { path = \"../copies/hub\", package = \"hub\" }";
+    let windows = "[target.\"cfg(windows)\".dependencies]\nhub = { path = \"../copies/hub\" }";
+    let onward = "[dependencies]\nstep = { path = \"../copies/link\" }";
+    let members = "[workspace]\nmembers = [\"app\", \"copies/*\"]";
+    // An optional dependency that is not used has the same name and version
+    // as the patch, which is the one in the lock file.
+    let twice = &format!(
+        "{by_name}\nstep = {{ path = \"../copies/step\" }}\n{}",
+        patch.replace("hub\" }", "root\" }")
+    );
+    let optional = &package(
+        "step",
+        "[dependencies]\nhub = { path = \"../hub\", optional = true }",
+    );
+    let same = &package("hub", "");
+    // How app gets to hub, files beside that, and whether Cargo tells enough
+    // to leave out the agent's worktree.
+    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+    let elsewhere = &package("hub", "workspace = \"../../copies/root\"");
+    let root = "[workspace]\nmembers = [\"../hub\"]";
+    let saved = "[dependencies]\nhub = { path = \"../hub\" }";
+    let inner = "[dependencies]\nhub = { path = \"../copies/step/hub\" }";
+    let locked = "# This file is automatically @generated by Cargo.\n\
+        # It is not intended for manual editing.\nversion = 4\n\n\
+        [[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let rows: [Row; 20] = [
+        (exclude, &[], true),
+        (windows, &[], true),
+        (onward, &[], true),
+        (
+            exclude,
+            &[
+                ("copies/hub/Cargo.toml", elsewhere),
+                ("copies/root/Cargo.toml", root),
+            ],
+            true,
+        ),
+        ("", &[("Cargo.toml", members)], true),
+        (
+            twice,
+            &[
+                ("copies/step/Cargo.toml", optional),
+                ("copies/step/src/lib.rs", ""),
+                ("copies/root/Cargo.toml", same),
+                ("copies/root/src/lib.rs", ""),
+            ],
+            false,
+        ),
+        // Unused for now. An edit there can change that.
+        (patch, &[], false),
+        (by_name, &[(".cargo/config", patch)], false),
+        (by_name, &[("../.cargo/config.toml", patch)], false),
+        (by_name, &[("../home/config.toml", patch)], false),
+        (
+            by_name,
+            &[(".cargo/config.toml", include), (".cargo/more.toml", patch)],
+            false,
+        ),
+        (by_name, &[(".cargo/config.toml", vendored)], false),
+        // The manifest of a package that Git ignores or has, of a workspace
+        // or above a package, or the lock file is a link to an ignored one.
+        (
+            exclude,
+            &[
+                ("copies/root/Cargo.toml", same),
+                ("copies/hub/Cargo.toml", "-> ../root/Cargo.toml"),
+            ],
+            false,
+        ),
+        (
+            saved,
+            &[
+                ("hub/Cargo.toml", "-> ../copies/hub/Cargo.toml"),
+                ("hub/src/lib.rs", ""),
+            ],
+            false,
+        ),
+        (
+            exclude,
+            &[
+                ("copies/hub/Cargo.toml", elsewhere),
+                ("copies/step/Cargo.toml", root),
+                ("copies/root/Cargo.toml", "-> ../step/Cargo.toml"),
+            ],
+            false,
+        ),
+        (
+            inner,
+            &[
+                ("copies/step/hub/Cargo.toml", same),
+                ("copies/step/hub/src/lib.rs", ""),
+                ("copies/root/Cargo.toml", "[workspace]\nexclude = [\"hub\"]"),
+                ("copies/step/Cargo.toml", "-> ../root/Cargo.toml"),
+            ],
+            false,
+        ),
+        (
+            "",
+            &[
+                ("copies/root/Cargo.toml", same),
+                ("copies/root/Cargo.lock", locked),
+                ("app/Cargo.lock", "-> ../copies/root/Cargo.lock"),
+            ],
+            false,
+        ),
+        // The lock file is older than the manifest, missing or not there to
+        // read, and the manifest is no longer one.
+        (exclude, &[("app/Cargo.lock", "version = 4")], false),
+        (exclude, &[("app/Cargo.lock", "")], false),
+        (exclude, &[("app/Cargo.toml", "edited")], false),
+    ];
+    for (app, files, known) in rows {
+        let f = Fixture::new(&[
+            (".gitignore", "copies/\nagents/\n"),
+            ("app/Cargo.toml", &package("app", app)),
+            ("app/src/main.rs", "pick();"),
+            ("copies/hub/Cargo.toml", &package("hub", "")),
+            ("copies/hub/.cargo-checksum.json", "{\"files\":{}}"),
+            ("copies/hub/src/lib.rs", ""),
+            ("agents/a/app/Cargo.toml", &package("app", "")),
+            ("agents/a/app/src/main.rs", ""),
+        ]);
+        let root = f.dir.path().canonicalize()?.join("source");
+        let write = |name: &str, text: &str| -> Result<()> {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            if let Some(target) = text.strip_prefix("-> ") {
+                let _ = fs::remove_file(&path);
+                return Ok(std::os::unix::fs::symlink(target, path)?);
+            }
+            Ok(fs::write(
+                path,
+                text.replace("ROOT", root.to_str().unwrap()),
+            )?)
+        };
+        write("app/Cargo.toml", &package("app", app))?;
+        if app == onward {
+            let to_hub = "[dependencies]\nhub = { path = \"../hub\" }";
+            write("copies/step/Cargo.toml", &package("step", to_hub))?;
+            write("copies/step/src/lib.rs", "")?;
+            std::os::unix::fs::symlink("step", root.join("copies/link"))?;
+        }
+        let cargo = || {
+            let mut command = tokio::process::Command::new(std::env::var_os("CARGO").unwrap());
+            command.current_dir(root.join("app"));
+            command.env("CARGO_HOME", root.join("../home"));
+            command
+        };
+        // A row's own app/ files come after the lock file.
+        let late = |(name, _): &&(&str, &str)| name.starts_with("app/");
+        for (name, text) in files.iter().filter(|file| !late(file)) {
+            write(name, text)?;
+        }
+        let lock = cargo()
+            .args(["generate-lockfile", "--offline"])
+            .output()
+            .await?;
+        assert!(lock.status.success(), "{app} {files:?} {lock:?}");
+        for (name, text) in files.iter().filter(late) {
+            write(name, text)?;
+        }
+        let snapshot = f.reader.snapshot("WORKTREE")?;
+        let lock = fs::read(root.join("app/Cargo.lock")).ok();
+        let packages = crate::indexing::cargo::packages(cargo).await;
+        assert_eq!(packages.complete, known, "{app} {files:?}");
+        assert_eq!(fs::read(root.join("app/Cargo.lock")).ok(), lock);
+        let main = doc("app/src/main.rs", vec![record("local 1", true, &[0, 0, 4])]);
+        let file = f.write_index(&[main], None, &[])?;
+        let scope = root.to_str().unwrap();
+        let build = |during: &dyn Fn()| {
+            let mut inputs = Inputs::capture(&root, snapshot.clone(), Default::default(), "rust")?;
+            assert!(inputs.built.resolution.cargo.asked);
+            inputs.built.resolution.cargo = packages.clone();
+            during();
+            change(
+                f.dir.path(),
+                scope,
+                &f.reader,
+                &snapshot,
+                Some(&file),
+                Some(&inputs),
+                (None, None),
+                &Default::default(),
+            )
+        };
+        build(&|| {})?;
+        let db = Database::open(f.dir.path(), scope, &snapshot, None).unwrap();
+        // The code there counts too where Cargo says that it is a dependency.
+        let code = if known { "copies/hub/src/lib.rs" } else { "" };
+        let manifests = ["hub", "step", "root"].map(|d| format!("copies/{d}/Cargo.toml"));
+        let read = manifests.iter().map(|name| &**name);
+        for name in read.chain([code, "copies/root/Cargo.lock"]) {
+            if !root.join(name).is_file() || root.join(name).is_symlink() {
+                continue;
+            }
+            let before = fs::read(root.join(name))?;
+            let edit = || fs::write(root.join(name), "# edited").unwrap();
+            let error = build(&edit).unwrap_err().to_string();
+            assert!(error.contains(&format!("{name} changed")), "{error}");
+            let reason = db.changed(scope, &mut Default::default());
+            assert!(reason.unwrap().contains(name), "{app} {files:?}");
+            fs::write(root.join(name), before)?;
+        }
+        fs::write(root.join("agents/a/app/Cargo.toml"), "[package]")?;
+        assert_eq!(db.reusable(scope, &snapshot), known, "{app} {files:?}");
+        fs::remove_dir_all(root.join("agents"))?;
+        assert_eq!(db.reusable(scope, &snapshot), known);
+    }
     Ok(())
 }
 

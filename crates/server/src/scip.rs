@@ -256,7 +256,8 @@ pub(crate) struct Database {
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
     /// The path, whether it changed, whether it was too large to index and
-    /// whether it is left to the parser because of its configuration.
+    /// whether it is left to the parser because of its configuration or
+    /// because no name in it has an answer here.
     paths: Vec<(String, bool, bool, bool)>,
     /// It does not say which configurations it used, and that matters here.
     outdated: bool,
@@ -432,7 +433,8 @@ impl Database {
                     other.is_some_and(|b| b.files().get(&name) != snapshot.files().get(&name));
                 // Older attachments have no skipped column.
                 let skipped = row.get("skipped").unwrap_or(false);
-                Ok((name, changed, skipped, false))
+                let parser = row.get("parser").unwrap_or(false);
+                Ok((name, changed, skipped, parser))
             })
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()

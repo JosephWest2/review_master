@@ -495,6 +495,17 @@ async function installed(t, phase) {
   page = await launch(true, { XDG_CURRENT_DESKTOP: "GNOME" });
   const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
   const window = await app.browserWindow(page);
+  // No client has run in this window yet, and it zooms.
+  assert.deepEqual(
+    await window.evaluate((w) =>
+      ["=", "0"].map((key) => {
+        const input = { type: "keyDown", key, control: true };
+        w.webContents.emit("before-input-event", { preventDefault() {} }, input);
+        return Math.round(w.webContents.getZoomFactor() * 100);
+      }),
+    ),
+    [110, 100],
+  );
   const startupTiming = await page.addInitScript(traceStartup);
   phase("startup folder to visible source");
   await checkHandoff(t, page, window, async (state, elapsed) => {

@@ -101,7 +101,9 @@ function hint(s: Setting) {
 // A value can be a whole stylesheet or guide.
 export function shorten(value: string) {
   const text = value.replace(/\s+/g, " ");
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text || "empty";
+  // A cut can fall inside an emoji, which takes two places.
+  const start = text.slice(0, 80).replace(/[\ud800-\udbff]$/, "");
+  return text.length > 80 ? `${start}…` : text || "empty";
 }
 
 // Whether the browser drops all of a stylesheet's text.
@@ -117,13 +119,30 @@ function words(value: string) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// A button about to disappear hands focus to the field it belongs to,
-// or to the search field.
-function leave(button: HTMLElement) {
-  button
-    .closest("fieldset, dialog")
-    ?.querySelector<HTMLElement>("input, select, textarea, .shortcut button")
-    ?.focus();
+// Hands the focus to the field of a row, or to the search field.
+function leave(from: HTMLElement) {
+  const field = (area: string) =>
+    from
+      .closest(area)
+      ?.querySelector<HTMLElement>("input, select, textarea, .shortcut button");
+  (field("fieldset") ?? field("dialog"))?.focus();
+}
+
+// What has the focus can go away, such as a button that did its work or a row
+// that was removed elsewhere.
+function keepFocus(el: HTMLElement) {
+  let last: HTMLElement | undefined;
+  let row: HTMLElement | null = null;
+  el.addEventListener("focusin", (e) => {
+    last = e.target as HTMLElement;
+    row = last.closest("fieldset");
+  });
+  const watch = new MutationObserver(() => {
+    if (last && !last.isConnected && document.activeElement === document.body)
+      leave(row?.isConnected ? row : el);
+  });
+  watch.observe(el, { childList: true, subtree: true });
+  onCleanup(() => watch.disconnect());
 }
 
 // A one-line field that can hold line breaks, which an input would drop.
@@ -141,7 +160,9 @@ export const line = {
 
 export function settingsWindow(
   Preview: Component,
+  // Tells outside this window what is not saved, until the list here shows it.
   notSaved: (text: string, key: string) => void,
+  takeDown: (settled: (key: string) => boolean) => void,
 ) {
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
@@ -151,6 +172,8 @@ export function settingsWindow(
   const [typingIn, setTypingIn] = createSignal("");
   const [selected, setSelected] = createSignal("Appearance");
   const fail = (e: unknown) => setError(message(e));
+  // What a refused reset of several settings left, which no row here shows.
+  let notReset: string[] = [];
   let open = false;
   let version = 0;
   let latest = Promise.resolve(false);
@@ -167,7 +190,8 @@ export function settingsWindow(
       );
     try {
       const data = await find();
-      let rows = data.settings.filter((s) => s.control);
+      // One without a field is listed while the file has a value to correct.
+      let rows = data.settings.filter((s) => s.control || s.rejected);
       const found = new Set(rows.map((s) => s.key));
       const lost = [typingIn(), ...Object.keys(edits())].filter(
         (key, i, keys) => key && !found.has(key) && keys.indexOf(key) === i,
@@ -182,7 +206,11 @@ export function settingsWindow(
       setAll(reconcile(rows, { key: "key" }));
       // The other writer can choose the same value after the conflict too.
       for (const [key, { conflict, refused }] of Object.entries(edits()))
-        if (conflict && refused && isSaved(refused, rows)) discard(key);
+        if (conflict && refused && isSaved([refused], rows)) discard(key);
+      notReset = notReset.filter((key) =>
+        rows.some((s) => s.key === key && s.layer !== "default"),
+      );
+      takeDown((key) => !!key || !notReset.length);
       setError(data.file_error ?? "");
       return true;
     } catch (e) {
@@ -196,6 +224,19 @@ export function settingsWindow(
     all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
   );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  // The keys of each command, with the changes still being saved. A change
+  // without a value is a reset.
+  const bound = createMemo(
+    () =>
+      new Map(
+        all.flatMap((s) => {
+          const id = shortcutOf(s.key);
+          const { pending } = edits()[s.key] ?? {};
+          const keys = pending ? (pending.value ?? s.default) : s.value;
+          return id ? [[id, [...(keys as string[])]]] : [];
+        }),
+      ),
+  );
   const failed = () => shown().filter((s) => edits()[s.key]?.error);
   function report(key: string, label: string, error: string) {
     notSaved(`${label} was not saved. ${error}`, key);
@@ -205,14 +246,27 @@ export function settingsWindow(
     delete next[key];
     setEdits(next);
   }
-  function isSaved({ key, value }: Change, rows: Setting[]) {
-    const s = rows.find((s) => s.key === key);
-    return (
-      !!s && JSON.stringify(s.value) === JSON.stringify(value ?? s.default)
+  // Another writer can have made the same changes. Edits that followed them
+  // then go on from there.
+  function isSaved(changes: Change[], rows: Setting[]) {
+    const saved = changes.flatMap(
+      ({ key, value }) =>
+        rows.find(
+          (s) =>
+            s.key === key &&
+            (value === undefined
+              ? s.layer === "default"
+              : JSON.stringify(s.value) === JSON.stringify(value)),
+        ) ?? [],
     );
+    if (saved.length < changes.length) return false;
+    for (const { key, revision } of saved) {
+      const edit = edits()[key];
+      if (edit) edit.base.revision = revision;
+    }
+    return true;
   }
-  // Another writer can have made the same changes. A closed window has no list
-  // to compare with, so the settings are read for it.
+  // A closed window has no list to compare with, so the settings are read.
   async function areSaved(changes: Change[]) {
     try {
       const rows = (await refresh())
@@ -222,13 +276,13 @@ export function settingsWindow(
               keys: changes.map((c) => c.key),
             })
           ).settings;
-      return changes.every((c) => isSaved(c, rows));
+      return isSaved(changes, rows);
     } catch {
       return false;
     }
   }
-  // Consecutive edits share their starting revision. Only a successful
-  // write from this window advances it, never a refresh from outside.
+  // Consecutive edits share their starting revision. Only a change that this
+  // window asked for advances it, never another one from outside.
   let writes = Promise.resolve();
   function save(changes: Change[], draft?: Draft, base?: Base) {
     const submitted = { ...edits() };
@@ -261,11 +315,16 @@ export function settingsWindow(
         for (const { key, new: saved, after } of result.changes) {
           if (submitted[key]) submitted[key].base.revision = result.id;
           // Show what was saved even when the refresh below fails.
-          setAll((s) => s.key === key && s.revision < result.id, {
-            value: after,
-            layer: saved === null ? "default" : "user",
-            revision: result.id,
-          });
+          setAll(
+            (s) => s.key === key && s.revision < result.id,
+            (s) => ({
+              value: after,
+              color_hex: undefined,
+              modified: JSON.stringify(after) !== JSON.stringify(s.default),
+              layer: saved === null ? "default" : "user",
+              revision: result.id,
+            }),
+          );
         }
         await refresh();
       } catch (e) {
@@ -274,7 +333,10 @@ export function settingsWindow(
           // Nothing is left to save.
         } else if (changes.length > 1) {
           fail(e);
-          if (!open) notSaved(`Settings were not reset. ${message(e)}`, "");
+          if (!all.length) {
+            notReset = [...notReset, ...changes.map((c) => c.key)];
+            notSaved(`Settings were not reset. ${message(e)}`, "");
+          }
         } else
           failure = {
             base: submitted[first.key].base,
@@ -289,7 +351,7 @@ export function settingsWindow(
         if (next[key] !== submitted[key]) continue;
         if (failure) {
           next[key] = failure;
-          if (!open) report(key, label, failure.error ?? "");
+          if (!all.length) report(key, label, failure.error ?? "");
         } else delete next[key];
       }
       setEdits(next);
@@ -408,6 +470,8 @@ export function settingsWindow(
       if (current?.refused) save([current.refused], current.draft);
     }
     function commit(field: HTMLInputElement | HTMLTextAreaElement) {
+      // The browser also reports text that an arrow key already submitted.
+      if (!typing()) return;
       try {
         const parsed =
           s.control === "number"
@@ -518,22 +582,12 @@ export function settingsWindow(
                   <button
                     type="button"
                     class="btn"
-                    onClick={(e) => {
-                      leave(e.currentTarget);
-                      discard(s.key);
-                    }}
+                    onClick={() => discard(s.key)}
                   >
                     Use current
                   </button>
                   <Show when={edit()?.refused}>
-                    <button
-                      type="button"
-                      class="btn"
-                      onClick={(e) => {
-                        leave(e.currentTarget);
-                        retry();
-                      }}
-                    >
+                    <button type="button" class="btn" onClick={retry}>
                       {edit()?.conflict ? "Use mine" : "Retry"}
                     </button>
                   </Show>
@@ -711,20 +765,11 @@ export function settingsWindow(
                 value={list()}
                 base={base()}
                 save={(value, base) => change(value, undefined, base)}
-                give={(id, edit) => {
+                keys={(id) => bound().get(id) ?? []}
+                give={(id, value) => {
                   const key = `shortcuts.${id}`;
-                  // Goes on from a change that is still being saved. One
-                  // without a value is a reset.
                   const { pending, base } = edits()[key] ?? {};
-                  const s = byKey().get(key);
-                  const keys = pending
-                    ? (pending.value ?? s?.default)
-                    : s?.value;
-                  save(
-                    [{ key, value: edit(keys as string[]) }],
-                    undefined,
-                    pending && base,
-                  );
+                  save([{ key, value }], undefined, pending && base);
                 }}
               />
             )}
@@ -764,7 +809,11 @@ export function settingsWindow(
   function Controls(props: { first: boolean; children?: JSX.Element }) {
     let main!: HTMLDivElement;
     open = true;
-    void refresh();
+    // The settings arrive above a heading that already has the focus.
+    void refresh().then(() => {
+      const heading = main.querySelector("[data-first]");
+      if (heading === document.activeElement) heading?.scrollIntoView();
+    });
     onCleanup(() => {
       open = false;
       for (const s of failed())
@@ -889,7 +938,7 @@ export function settingsWindow(
           </select>
           <Reset always rows={all} label="Reset all settings" />
         </div>
-        <div class="settingsMain">
+        <div class="settingsMain" ref={keepFocus}>
           <div class="settingsNotes">
             <Show when={error()}>
               <div class="warning" role="alert">

@@ -10,6 +10,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
         macros: Default::default(),
         built: false,
         misplaced: Vec::new(),
+        withheld: Default::default(),
         typescript: false,
         globals: Default::default(),
         locals: Default::default(),

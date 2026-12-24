@@ -12,7 +12,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   CLI, Gemini CLI) and pairs a browser. `--dry-run` shows the plan; `rvw uninstall` removes it.
 - `rvw .`, `rvw <path>[:line]` or `rvw <path> --at <rev> --compare <rev>` opens a repository like
   an editor would; a plain directory opens without comparisons, and a subdirectory opens its
-  repository with the explorer there. Linked worktrees are separate scopes.
+  repository with the explorer there. Linked worktrees and submodules are separate scopes. A
+  `.git` directory without `objects` counts as none, and a damaged one is refused. Where Git
+  refuses a repository, the message says why.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
@@ -58,8 +60,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
   Reopen a review or a repository from the launcher to go to the first unchecked item, at its
-  first unticked range if you have read part of it. If all or none are checked, you start at the top. A link to
-  a specific item still takes you there.
+  first unticked range if you have read part of it. If every item is checked, or nothing is
+  ticked yet, you start at the top. A link to a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
   Scroll inside it to read a long note, or use *Collapse* to give the code more room.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
@@ -67,8 +69,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
-  them. Tick each range as you read it. The last one checks the item off, and the item's own box
-  ticks or clears them all. Going to a range does not tick it.
+  them. Tick each range as you read it: `Shift-x` ticks the one you are at, and a box ticks or
+  clears its own. The last one checks the item off, and the item's own box ticks or clears them
+  all. Going to a range does not tick it.
 - `x` checks the item off and moves to the next (`review.after_check` can make the boxes do so
   too, or stay), and the eye hides checked items. A check means
   "read", not a verdict. Agents see counts, and which ranges of an item
@@ -360,7 +363,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
   scales both. In a code font whose letters differ in width, a file with long lines can scroll
   past their end.
-- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`. Your
+- Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`.
+  `color-mix()`, `var()` and colours made `from` another are refused. Your
   colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
   start from another: search matches from *Warning*, added lines from *Success*, the current
   line from *Accent*. Changing the first changes both until the second has its own.

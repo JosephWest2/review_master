@@ -85,13 +85,36 @@
   height: 0.5rem;
   margin: 0.7rem 0.35rem;
 }
+/* Beside the panel the code would lose the ends of its lines. */
+@container window (max-width: 46.77rem) {
+  .previewBody {
+    flex-wrap: wrap;
+  }
+  .previewPanel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--edge);
+  }
+  .appearancePreview pre {
+    max-height: 18rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+/* The sample stays in sight, but slides up as far as it takes to leave room
+   for a setting below it. A focused control stops at its lower edge. */
 @media (min-height: 46rem) {
   .appearancePreview {
     position: sticky;
-    top: -1rem;
+    top: min(-1rem, 100% - var(--sample) - 8rem);
     z-index: 1;
   }
-  .settings:has(.appearancePreview) {
-    scroll-padding-top: 20rem;
+  /* Only then: the browser also keeps the text below this padding in place
+     when something grows, and would push what is above it out of sight. */
+  .settings:has(.appearancePreview ~ * :focus) {
+    scroll-padding-top: min(var(--sample), 100% - 8rem);
   }
 }

@@ -1749,6 +1749,43 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     Ok(())
 }
 
+// Cargo runs the build scripts for rust-analyzer, which reports each and then
+// loads what they wrote.
+#[tokio::test]
+async fn generated_code_is_final_once_the_last_build_script_was_reported() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "target\nlate\n"),
+        ("Cargo.toml", ""),
+        ("a.rs", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.rs"])?;
+    let out = root.join("target/debug/build/fruit-1/out");
+    std::fs::create_dir_all(&out)?;
+    std::fs::write(out.join("a.rs"), "before")?;
+    let fake = Fake::new(&root).await?;
+    let recipe = super::recipe("rust").unwrap();
+    let release = fake.api.settings().value(&recipe.setting());
+    let program = install::target(recipe, fake.data.path(), &release).join(recipe.program);
+    let script = "#!/bin/sh\nset -e\nreport() { echo \"rust-analyzer: Loading build script $1 run\"; /bin/sleep 0.1; }\n\
+        code=target/debug/build/fruit-1/out/a.rs\n\
+        report stone\necho one > $code\nreport fruit\n\
+        if test -f late; then /bin/sleep 0.4; echo two > $code; fi\n\
+        echo 'Generating SCIP finished'\n/bin/cp index \"$4\"\n";
+    std::fs::write(&program, script)?;
+    let hash = blake3::hash(script.as_bytes()).to_string();
+    std::fs::write(program.with_extension("hash"), hash)?;
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    assert_eq!(list["builds"][0]["state"], "attached", "{list}");
+    std::fs::write(out.join("a.rs"), "before")?;
+    std::fs::write(root.join("late"), "")?;
+    fake.build(json!({})).await?;
+    let error = fake.settled().await["builds"][0]["error"].to_string();
+    assert!(error.contains("out/a.rs changed"), "{error}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
 /// A project that needs a package installed.
 const PACKAGE: &str = r#"{"devDependencies":{"typescript":"5"}}"#;
 
@@ -1902,7 +1939,11 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
     std::fs::create_dir_all(root.join("web/node_modules/typescript"))?;
     std::fs::remove_file(root.join("wait"))?;
     let done = fake.settled().await;
-    let warned = |i: usize| done["builds"][i]["warnings"].is_array();
+    // A busy machine can add a warning that memory was not measured.
+    let warned = |i: usize| {
+        let warnings = done["builds"][i]["warnings"].to_string();
+        warnings.contains("No node_modules")
+    };
     assert_eq!(
         names(&done["builds"]),
         ["typescript .", "typescript in/one", "typescript web"]

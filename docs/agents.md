@@ -110,11 +110,13 @@ replaced in the meantime fails as a conflict and changes nothing.
 serves both. An amendment changes the mode, title, both reasons, summary and items, and only
 the ones it gives. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
-does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
-that has moved, leave it out to keep amending, or send the new code as a revision. Of files
-the snapshot left out, only the listed names are compared, not what is in them. `head` and
-`base` are resolved together, so the same head on another history can be refused for its merge
-base. On the command line, a flag and the file that give the same field have to agree.
+does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or
+`WORKTREE` counts by the code it names now: once that has moved, leave it out to keep amending, or
+send the new code as a revision. Of files the snapshot left out, only the listed names are compared,
+not what is in them, and of a large untracked file only its size. A file name that is not UTF-8 can
+count as a difference between a commit and `WORKTREE`: leave `head` out then. `head` and `base` are
+resolved together, so the same head on another history can be refused for its merge base. On the
+command line, a flag and the file that give the same field have to agree.
 
 **The reason for a change.** `why` on a submission is stored beside its summary, and the reader sees
 it first. Later revisions keep both. `why` on a revision is the reason for that revision, shown before its
@@ -130,10 +132,12 @@ not seen starts from its beginning. Cursors never expire. Push waits replay only
 
 **Paths.** MCP needs absolute paths; the command line resolves relative ones from its
 directory. A directory inside a working tree selects that tree's root, and file paths are relative
-to it. Linked worktrees have their own reviews, lists and gates. Reviews, guidelines and the gate
-need a Git working tree; reading lists, open threads and repository waits also work in a plain
-directory. A call that names a review or a thread can also give its repository. It is a check, and
-another repository is refused. The filesystem root, the home directory and missing directories are refused.
+to it. Linked worktrees and submodules have their own reviews, lists and gates. A submodule that is
+not checked out is refused, so that a review never goes to the outer repository by mistake.
+Reviews, guidelines and the gate need a Git working tree, which a bare repository lacks; reading
+lists, open threads and repository waits also work in a plain directory. A call that names a review
+or a thread can also give its repository. It is a check, and another repository is refused. The
+filesystem root, the home directory and missing directories are refused.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place

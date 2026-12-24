@@ -25,7 +25,9 @@ export function Finder(props: {
   // position is announced. An id cannot hold a space.
   const optionId = (path: string) => `${listId}-${encodeURIComponent(path)}`;
   let query = "",
-    moved = false;
+    moved = false,
+    // Enter came before any match. The next page that has one opens it.
+    waiting = false;
   let list!: HTMLDivElement;
   createEffect(() => {
     matches();
@@ -62,6 +64,7 @@ export function Finder(props: {
         );
         setMatches(next);
         if (selected) setIndex(next.findIndex((m) => m.file === selected));
+        if (waiting && next.length) return choose(index());
         offset = page.next;
       }
       setMessage("No matching files");
@@ -74,6 +77,7 @@ export function Finder(props: {
   };
   function choose(i: number) {
     const match = matches()[i];
+    waiting = !match;
     if (match) {
       props.close();
       props.open(match.file.path);
@@ -92,7 +96,7 @@ export function Finder(props: {
         placeholder="Type part of a file name or path"
         onInput={(e) => {
           query = e.currentTarget.value;
-          moved = false;
+          moved = waiting = false;
           setMatches(find(files, query));
           setIndex(0);
         }}
@@ -103,6 +107,7 @@ export function Finder(props: {
           if (id === "open") choose(index());
           else {
             moved = true;
+            waiting = false;
             setIndex((i) =>
               Math.max(
                 0,
@@ -123,6 +128,8 @@ export function Finder(props: {
         tabindex="-1"
         aria-label="Matching files"
         ref={list}
+        // Typing and the arrow keys go on in the field after a press here.
+        onMouseDown={(e) => e.preventDefault()}
       >
         <For each={matches()} fallback={<div class="hint">{message()}</div>}>
           {(match, i) => (

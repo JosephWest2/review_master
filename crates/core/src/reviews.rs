@@ -401,7 +401,7 @@ impl Store {
                 }
                 let base = db.snapshot(id)?;
                 if base.review.latest_revision != n {
-                    return Err(Conflict::Stale(Box::new(base.review)).into());
+                    return Err(Conflict::Superseded(n, base.review.latest_revision).into());
                 }
                 db.check_amendment(&base.review, mode)?;
                 if let Some(submitted) = &submitted {
@@ -735,7 +735,7 @@ impl Store {
             let id = input.review;
             let review = db.active(id)?;
             if review.latest_revision != input.revision {
-                return Err(Conflict::Stale(Box::new(review)).into());
+                return Err(Conflict::Superseded(input.revision, review.latest_revision).into());
             }
             db.ensure_no_hold(id)?;
             let actor = call.actor();
@@ -1316,7 +1316,7 @@ impl RevisionPlan {
             id,
             &call.actor(),
             "revision.added",
-            json!({"revision":number,"why":revision.notes_why,"notes":revision.notes,"carried":carried,
+            json!({"revision":number,"notes_why":revision.notes_why,"notes":revision.notes,"carried":carried,
                 "moved":section_moves(&self.base.revision.items, &revision.items)}),
         )?;
         db.move_threads(&review, number, call.agent_name(), &addresses, mapped)?;

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { motion, saved } from "./installation.mjs";
-import { point } from "./navigation.mjs";
+import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
@@ -124,8 +124,11 @@ async function generatedSettings(page) {
   const find = "**/owner/find_settings";
   const change = "**/owner/change_settings";
   let unreadable = false;
-  const read = (route) => {
-    if (unreadable) return route.abort();
+  let slow;
+  let stopped = false;
+  const read = async (route) => {
+    await slow?.promise;
+    if (unreadable || stopped) return route.abort();
     return Object.keys(route.request().postDataJSON()).length
       ? route.continue()
       : route.fulfill({ json: { settings: [...settings, ...extra] } });
@@ -135,6 +138,7 @@ async function generatedSettings(page) {
   let id = 0;
   const write = async (route) => {
     await held?.promise;
+    if (stopped) return route.abort();
     if (refuse) return route.fulfill({ status: refuse, json: { error: { message: "Refused" } } });
     id++;
     const changes = [];
@@ -192,6 +196,13 @@ async function generatedSettings(page) {
     await dialog.waitFor({ state: "detached" });
     await page.locator(".top .settingsButton").click();
     await group("Examples 7").waitFor();
+    assert.equal(
+      await page
+        .locator(".messages")
+        .getByText(/not saved/)
+        .count(),
+      0,
+    );
     await search.pressSequentially("g?");
     assert.equal(await search.inputValue(), "g?");
     await search.fill("extra.0");
@@ -208,15 +219,35 @@ async function generatedSettings(page) {
     assert.ok(await group("More 0").isDisabled());
     // A save that fails after the window closed says so, with a way back.
     const text = dialog.getByLabel("Example 3", { exact: true });
-    refuse = 400;
+    const gear = page.locator(".top .settingsButton");
+    const close = async () => {
+      await dialog.getByRole("button", { name: /Close/ }).click();
+      await dialog.waitFor({ state: "detached" });
+    };
+    const notSaved = page.locator(".messages > div").filter({ hasText: /not saved|not reset/ });
+    stopped = true;
+    held = Promise.withResolvers();
+    slow = Promise.withResolvers();
     await text.fill("late");
-    await page.keyboard.press("Escape");
-    await page
-      .locator(".messages > div")
-      .filter({ hasText: "Example 3 was not saved. Refused" })
-      .getByRole("button", { name: "Show" })
-      .click();
-    await dialog.getByRole("alert").filter({ hasText: "Refused" }).waitFor();
+    await close();
+    // It says so also when Settings is open again without its list.
+    await gear.click();
+    held.resolve();
+    await notSaved.filter({ hasText: "Example 3 was not saved. Failed to fetch" }).waitFor();
+    // The notice stays when the list comes too late, or never.
+    await close();
+    await gear.click();
+    await close();
+    slow.resolve();
+    assert.equal(await notSaved.count(), 1);
+    await notSaved.getByRole("button", { name: "Show" }).click();
+    await dialog.getByText("Cannot refresh settings.").waitFor();
+    await close();
+    assert.equal(await notSaved.count(), 1);
+    stopped = false;
+    await notSaved.getByRole("button", { name: "Show" }).click();
+    await dialog.getByRole("alert").filter({ hasText: "Current value" }).waitFor();
+    assert.equal(await notSaved.count(), 0);
     assert.equal(await text.inputValue(), "late");
     await search.fill("future.0");
     const unsaved = dialog.getByRole("status").filter({ hasText: "Not saved: Example 3" });
@@ -225,11 +256,10 @@ async function generatedSettings(page) {
     await search.fill("special");
     await dialog.locator(".setting").nth(200).waitFor();
     await dialog.locator(".setting").last().scrollIntoViewIfNeeded();
-    const [frame, notice] = [await dialog.boundingBox(), await unsaved.boundingBox()];
-    assert.ok(notice.y > frame.y && notice.y + notice.height < frame.y + frame.height);
+    const [frame, strip] = [await dialog.boundingBox(), await unsaved.boundingBox()];
+    assert.ok(strip.y > frame.y && strip.y + strip.height < frame.y + frame.height);
     await unsaved.getByRole("button").click();
     assert.ok(await search.evaluate((el) => el === document.activeElement));
-    refuse = 0;
     await button("Retry").click();
     await dialog.getByText("Modified").waitFor();
     assert.equal(await dialog.getByRole("alert").count(), 0);
@@ -276,10 +306,26 @@ async function generatedSettings(page) {
         await control.press("ArrowUp");
         await row.getByText("Modified").waitFor();
         assert.equal(settings[i].value, 6);
-        // Closing submits the field, so a refusal has to be told outside it.
+        // Leaving the field does not submit again what an arrow already did.
+        await control.pressSequentially("0");
+        await control.fill("7");
+        const before = id;
+        await control.press("ArrowUp");
+        await row.getByRole("button", { name: "Reset" }).click({ trial: true });
+        await control.press("Tab");
+        await control.press("ArrowDown");
+        await control.press("ArrowDown");
+        await row.getByRole("button", { name: "Reset" }).click({ trial: true });
+        assert.equal(settings[i].value, 6);
+        assert.equal(id, before + 3);
+        // Closing submits the field, so a refusal has to be told outside it,
+        // until the window that shows it is open again.
         await control.fill("10");
+        await page.keyboard.press("Escape");
+        const told = page.locator(".messages").getByText("Example 2 was not saved. Enter");
+        await told.waitFor();
         await reopen();
-        await page.locator(".messages").getByText("Example 2 was not saved. Enter").waitFor();
+        await told.waitFor({ state: "detached" });
         await row.getByRole("button", { name: "Use current" }).click();
         assert.equal(await control.inputValue(), "6");
       }
@@ -313,9 +359,20 @@ async function generatedSettings(page) {
     await count.press("Enter");
     await dialog.getByText("Cannot refresh settings.").waitFor();
     assert.equal(await count.inputValue(), "8");
+    const paint = dialog.getByRole("group", { name: "Example 6" });
+    const [picker, typed] = ["Pick Example 6", "Example 6"].map((name) =>
+      paint.getByLabel(name, { exact: true }),
+    );
+    await typed.fill("rgb(255, 240, 0)");
+    await typed.press("Enter");
+    await page.waitForFunction((el) => el.value === "#fff000", await picker.elementHandle());
+    await picker.fill("#101010");
+    await paint.getByText("Modified").waitFor({ state: "detached" });
+    assert.equal(await picker.inputValue(), "#101010");
     unreadable = false;
     await button("Retry").click();
     await dialog.getByRole("alert").waitFor({ state: "detached" });
+    assert.ok(await search.evaluate((el) => el === document.activeElement));
     const first = dialog.getByRole("group", { name: "Example 0" });
     await first.getByRole("button", { name: "Reset" }).click();
     await first.getByText("Modified").waitFor({ state: "detached" });
@@ -346,12 +403,16 @@ async function generatedSettings(page) {
     await dialog.getByRole("button", { name: /Close/ }).click();
     await dialog.waitFor({ state: "detached" });
     held.resolve();
-    await page.getByText("Settings were not reset. Refused").waitFor();
+    await notSaved.filter({ hasText: "Settings were not reset. Refused" }).waitFor();
     refuse = 0;
-    await page.locator(".top .settingsButton").click();
+    await gear.click();
     await search.fill("future.2");
+    // No row shows this one, so its notice stays until they are reset.
+    await button("Reset examples").click({ trial: true });
+    assert.equal(await notSaved.count(), 1);
     await button("Reset examples").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
+    await notSaved.waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");
     await button("Reset all settings").click();
     await dialog.locator("button:disabled").filter({ hasText: "Reset all settings" }).waitFor();
@@ -367,8 +428,8 @@ async function generatedSettings(page) {
       declarations.map(([, value]) => value),
     );
     await search.fill("");
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "detached" });
+    await close();
+    assert.equal(await notSaved.count(), 0);
   } finally {
     await page.unroute(find, read);
     await page.unroute(change, write);
@@ -509,16 +570,51 @@ async function outsideEdits(page, env, config) {
   await reset.click({ trial: true });
   assert.equal(await dialog.getByRole("alert").count(), 0);
   assert.equal(await page.locator(".messages").getByText("Model was not saved").count(), 0);
+  // What is typed after a value that both chose goes on from it.
+  const answered = Promise.withResolvers();
+  await page.route(
+    change,
+    async (route) => {
+      const response = await route.fetch();
+      await answered.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await model.fill("both");
+  config("set", "assistant.model=both");
+  await submit("both");
+  await submit("next");
+  answered.resolve();
+  await reset.click({ trial: true });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  assert.match(config("get", "assistant.model"), /next/);
   // A conflict ends once the other writer chooses the same value too.
   await model.fill("mine");
   config("set", "assistant.model=theirs");
   await model.press("Tab");
   await dialog.getByRole("alert").filter({ hasText: "theirs" }).waitFor();
+  await dialog.getByRole("button", { name: "Use mine" }).focus();
   config("set", "assistant.model=mine");
   await dialog.getByRole("alert").waitFor({ state: "detached" });
   assert.equal(await model.inputValue(), "mine");
-  await reset.click();
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  assert.ok(await model.evaluate((el) => el === document.activeElement));
+  // The default that another writer saved is not a reset.
+  const reached = Promise.withResolvers();
+  await page.route(
+    change,
+    async (route) => {
+      await reached.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const undo = dialog.getByRole("button", { name: "Reset Model" });
+  await undo.click();
+  config("set", "assistant.model=");
+  reached.resolve();
+  await dialog.getByRole("button", { name: "Use mine" }).click();
+  await undo.waitFor({ state: "detached" });
   config("set", "assistant.model=alpha\nbeta");
   await dialog.getByText("Modified").waitFor();
   assert.equal(await model.inputValue(), "alpha\nbeta");
@@ -554,6 +650,7 @@ async function outsideEdits(page, env, config) {
   await set.press("Tab");
   await dialog.getByRole("button", { name: "Use current" }).click();
   await set.waitFor({ state: "detached" });
+  assert.ok(await search.evaluate((el) => el === document.activeElement));
   await search.fill("viewer.usage_rows");
   // The pinned-list phases already saved the default in this file.
   config("set", "viewer.usage_rows=16");
@@ -568,11 +665,24 @@ async function outsideEdits(page, env, config) {
     assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "16");
     writeFileSync(file, original);
     await warning.waitFor({ state: "detached" });
+    // A pane's size has no field here, but its mistake is told.
+    writeFileSync(file, `viewer.panel_width = -20\n${original}`);
+    await dialog.getByRole("button", { name: "viewer.panel_width" }).click();
+    await dialog.getByText(/Rejected -20.*0–2000/).waitFor();
+    writeFileSync(file, original);
+    await dialog.getByText("0 matching settings").waitFor();
+    await search.fill("viewer.usage_rows");
   } finally {
     writeFileSync(file, original);
     config("unset", "viewer.usage_rows");
   }
   await dialog.getByText("Modified").waitFor({ state: "detached" });
+  // The address can hold a private path, so the notice leaves it out.
+  config("set", "assistant.address=http://example.invalid/private");
+  config("unset", "assistant.address");
+  const notice = page.locator(".messages > div").filter({ hasText: "changed assistant.address" });
+  await notice.nth(1).waitFor();
+  for (const text of await notice.allTextContents()) assert.doesNotMatch(text, /→|private/);
   await dialog.getByRole("button", { name: /Close/ }).click();
   // It fades for a moment, and the next phase opens Settings again.
   await dialog.waitFor({ state: "detached" });
@@ -855,9 +965,119 @@ async function schemeColors(page, config) {
     colors.filter(({ rgb }) => !shown.includes(rgb)).map(({ name }) => name),
     ["scrim"],
   );
+  // A small window shows all of it too.
+  await page.setViewportSize({ width: 360, height: 780 });
+  assert.deepEqual(
+    await preview
+      .locator("pre")
+      .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]),
+    [0, 0],
+  );
+  // It never covers the control that the keyboard is on, nor one typed in,
+  // even where a larger interface leaves less room than it takes.
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const query = settings.getByRole("searchbox");
+  const covered = () =>
+    page.evaluate(() => {
+      const control = document.activeElement;
+      if (!control.closest(".setting")) return;
+      const { top, bottom } = control.getBoundingClientRect();
+      const list = control.closest(".settings").getBoundingClientRect();
+      const sample = control
+        .closest("section")
+        .querySelector(".appearancePreview")
+        .getBoundingClientRect();
+      const visible = top >= Math.max(list.top, sample.bottom) - 1 && bottom <= list.bottom + 1;
+      return visible ? "" : control.closest(".setting").textContent;
+    });
+  for (const [scale, width, height] of [
+    [150, 720, 800],
+    [125, 360, 780],
+  ]) {
+    await page.setViewportSize({ width, height });
+    config("set", `viewer.interface_scale=${scale}`);
+    await page.waitForFunction(
+      (scale) =>
+        getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") === scale,
+      String(scale / 100),
+    );
+    await query.fill("appearance");
+    let visits = 0;
+    for (const key of ["Tab", "Shift+Tab"]) {
+      for (let i = 0; i < 40; i++) {
+        await page.keyboard.press(key);
+        const setting = await covered();
+        if (setting !== undefined) visits++;
+        assert.ok(!setting, `${key} at ${scale}%, ${width} px: ${setting}`);
+      }
+    }
+    assert.ok(visits > 50);
+    const size = settings.getByLabel("Code size", { exact: true });
+    await size.click();
+    await size.press("End");
+    await size.press("0");
+    assert.equal(await covered(), "", `Typing at ${scale}%, ${width} px`);
+    await size.press("Backspace");
+  }
+  config("unset", "viewer.interface_scale");
+  await query.fill("");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.keyboard.press("Escape");
+  // The outline of what the keyboard is on has a colour of its own.
+  const ring = colors.find(({ name }) => name === "focus").rgb;
+  const outlined = (selector) =>
+    page.waitForFunction(
+      ([selector, ring]) => {
+        // A list draws its rows again a moment after the window's size changes.
+        const el = document.querySelector(selector);
+        return el && getComputedStyle(el).outlineColor === ring;
+      },
+      [selector, ring],
+    );
+  await page.locator(".tree").focus();
+  await outlined(".tree .cursor");
+  await page.locator(".code").focus();
+  await page.keyboard.press("c");
+  await page.locator(".blurb textarea:focus").waitFor();
+  await outlined(".blurb textarea");
   await page.keyboard.press("Escape");
   config("set", "viewer.color_scheme=Nord");
   await settled("Nord", true);
+  const comparison = {
+    "viewer.added_line_tint": "Off",
+    "viewer.added_highlight": "Faint",
+    "viewer.added_keep_syntax": true,
+    "viewer.deleted_line_tint": "Faint",
+    "viewer.deleted_highlight": "Off",
+    "viewer.show.added_sign": false,
+  };
+  // The word, its line and its sign, on each side.
+  const changedLines = async () => {
+    for (const side of ["head", "base"])
+      await page.locator(`.code .${side} .word`).first().waitFor();
+    return page.evaluate(() =>
+      ["head", "base"].flatMap((side) => {
+        const word = document.querySelector(`.code .${side} .word`);
+        const cell = word.closest(".cell");
+        return [word, cell, cell.querySelector(".sign")].map((el) => {
+          const { color, backgroundColor } = getComputedStyle(el);
+          return `${color} on ${backgroundColor}`;
+        });
+      }),
+    );
+  };
+  const plain = await changedLines();
+  config(
+    "set",
+    "--changes",
+    JSON.stringify(Object.entries(comparison).map(([key, value]) => ({ key, value }))),
+  );
+  await page.waitForFunction(() => document.documentElement.dataset.hide === "added_sign");
+  const painted = await changedLines();
+  assert.deepEqual(
+    painted.map((style, i) => style !== plain[i]),
+    [true, true, true, true, true, false],
+  );
   // A window starts in its last colours, before any setting has arrived. What
   // the page cannot have stored is dropped: another property, or no colour.
   const inline = () =>
@@ -873,7 +1093,7 @@ async function schemeColors(page, config) {
   });
   const release = Promise.withResolvers();
   await page.route("**/owner/find_settings", async (route) => {
-    await release.promise;
+    if (route.request().postDataJSON().query === "appearance") await release.promise;
     await route.continue();
   });
   try {
@@ -885,17 +1105,49 @@ async function schemeColors(page, config) {
       colors.filter(({ name }) => name !== "paper"),
     );
     assert.deepEqual(await inline(), ["", ""]);
+    assert.deepEqual(await changedLines(), painted);
   } finally {
     release.resolve();
     await page.unrouteAll({ behavior: "wait" });
   }
   await settled("Nord", true);
   // A change without a value puts the default back.
-  const keys = ["viewer.color_scheme", ...colors.map(({ key }) => key)];
+  const keys = ["viewer.color_scheme", ...Object.keys(comparison), ...colors.map((c) => c.key)];
   config("set", "--changes", JSON.stringify(keys.map((key) => ({ key }))));
   await settled("One Dark", false);
   assert.equal(await background(), original);
   assert.equal(await drawn(), "dark");
+  // On a see-through page, equal colours have equal pickers, whichever was
+  // painted before them.
+  config(
+    "set",
+    "viewer.colors.background=rgb(30 40 50 / 50%)",
+    "viewer.colors.success=#f0f8",
+    "viewer.colors.accent=red",
+  );
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--green") === "#ff00ff88",
+  );
+  await page.locator(".top .settingsButton").click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox");
+  const pickers = () =>
+    Promise.all(
+      ["Added lines", "Added word highlight color", "Added underline"].map((name) =>
+        dialog.getByLabel(`Pick ${name}`, { exact: true }).inputValue(),
+      ),
+    );
+  await search.fill("comparisons");
+  const [first, ...others] = await pickers();
+  assert.deepEqual(others, [first, first]);
+  await search.fill("viewer.colors.current_line");
+  await search.fill("comparisons");
+  assert.deepEqual(await pickers(), [first, first, first]);
+  await dialog.getByRole("button", { name: "Reset colors", exact: true }).click();
+  await settled("One Dark", false);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
 }
 
 async function appearance(page, dialog) {
@@ -1101,8 +1353,25 @@ export async function reviewSettings(page) {
       ),
     ["Reading list", "Hide read items", "Add item"],
   );
-  const check = async () => {
-    await dialog.getByRole("heading", { name: "Rubric and policy", exact: true }).waitFor();
+  const check = async (name) => {
+    const heading = dialog.getByRole("heading", { name: "Rubric and policy", exact: true });
+    await heading.waitFor();
+    if (name === "Rubric and policy") {
+      // It stays in sight when the settings arrive above it and the rubric below.
+      await dialog.locator(".setting").first().waitFor({ state: "attached" });
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll(".reviewPolicy > div")].every((text) => text.offsetHeight),
+      );
+      await frames(page);
+      const seen = await heading.evaluate((heading) => {
+        const { left, top, bottom } = heading.getBoundingClientRect();
+        const list = heading.closest(".settings").getBoundingClientRect();
+        const front = document.elementFromPoint(left + 1, (top + bottom) / 2);
+        return { above: list.top - top, below: bottom - list.bottom, front: front === heading };
+      });
+      assert.ok(seen.above <= 0 && seen.below <= 0 && seen.front, JSON.stringify(seen));
+      assert.ok(await heading.evaluate((el) => el === document.activeElement));
+    }
     await dialog.getByText("Revision 1 · Read-only", { exact: true }).waitFor();
     assert.equal(await dialog.locator(".reviewPolicy").locator("input,select,textarea").count(), 0);
     assert.match(await dialog.textContent(), /require_read/);
@@ -1123,7 +1392,7 @@ export async function reviewSettings(page) {
     if (name === "Settings")
       assert.match(await result.locator("kbd").textContent(), /^(Ctrl|⌘)-,$/);
     await search.press("Enter");
-    await check();
+    await check(name);
   }
   await appearance(page, dialog);
   await motion(page);
@@ -2685,13 +2954,17 @@ export async function filesPanel(page, repo, agent) {
   const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
   const short = "QueueDeliveryNotice.java";
   mkdirSync(join(repo, folder), { recursive: true });
-  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {}\n");
+  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {\n}\n");
+  const two = [
+    [1, 1],
+    [2, 2],
+  ];
   const review = agent("submit", {
     repo,
     head: "WORKTREE",
     title: "Message delivery",
     mode: "non_blocking",
-    items: [long, short].map((name) => ({ path: `${folder}/${name}` })),
+    items: [long, short].map((name) => ({ path: `${folder}/${name}`, lines: two })),
   });
   await page.goto(review.items[0].url);
   const tree = page.locator(".tree");
@@ -2703,6 +2976,17 @@ export async function filesPanel(page, repo, agent) {
   await tree.press("ArrowRight");
   await tree.locator(".current").waitFor();
   assert.equal(await tree.locator(".current").getAttribute("aria-level"), "3");
+  // A long name leaves the count and its button in view, and on top.
+  const fold = page.locator(".items .fold").first();
+  assert.ok(
+    await fold.evaluate((el) => {
+      const list = el.closest(".items");
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      const end = list.getBoundingClientRect().left + list.clientWidth;
+      const over = document.elementFromPoint(left + 2, (top + bottom) / 2);
+      return list.scrollWidth > list.clientWidth && right <= end + 1 && over === el;
+    }),
+  );
   for (const panel of [tree, page.locator(".items")]) {
     const tip = async (name) => {
       const label = panel.getByText(name, { exact: true });
@@ -2732,6 +3016,17 @@ export async function filesPanel(page, repo, agent) {
       el.style.maxWidth = "150px";
     });
     await check(true);
+    // The name would fit here, but the count of its ranges covers the end.
+    if (panel !== tree) {
+      const { width } = await label.boundingBox();
+      await panel.evaluate(
+        (el, right) => {
+          el.style.maxWidth = `${right}px`;
+        },
+        left + width + 5,
+      );
+      await check(true);
+    }
     await panel.evaluate((el) => {
       el.style.maxWidth = "";
     });

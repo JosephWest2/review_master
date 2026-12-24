@@ -211,6 +211,22 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.equal(await clash.count(), 0);
   await live(() => button("Remove x from Next item").click());
   // Replacing a key offers the old one to the command that had the new one.
+  // Also when the list has the new key before the save has answered.
+  const write = "**/owner/change_settings";
+  await page.route(
+    write,
+    async (route) => {
+      const list = page.waitForResponse(
+        (r) =>
+          r.url().endsWith("/owner/find_settings") &&
+          !Object.keys(r.request().postDataJSON()).length,
+      );
+      const response = await route.fetch();
+      await (await list).finished();
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
   await button("Change Alt-n for Next item").click();
   await live(() => press("x"));
   await live(() => clash.getByRole("button", { name: "Swap" }).click());
@@ -236,12 +252,12 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // What was not saved has no clash to settle.
   assert.equal(await button("Keep both").count(), 0);
   await button("Use current").click();
-  // A swap starts from what an unsaved reset or removal comes to, and the old key
-  // is not lost when that has already freed the new one.
+  // A swap starts from what an unsaved reset comes to. An unsaved removal settles
+  // the clash by itself and leaves no swap to press.
   await elsewhere({ commands: ["?"] });
   for (const [key, id, name, first, left] of [
     ["?", "commands", "Commands and keys", "Reset Commands and keys", ["j", "Ctrl-Shift-p"]],
-    ["k", "previous_item", "Previous item", "Remove k from Previous item", ["j"]],
+    ["k", "previous_item", "Previous item", "Remove k from Previous item", []],
   ]) {
     await button("Change j for Next item").click();
     await live(() => press(key));
@@ -259,12 +275,37 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await live(() => typed.press("Enter"));
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
   assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
-  // The old key can be given away once, also before the first swap is saved. The
-  // next change to the same command keeps it.
-  await clash.evaluateAll((all) => {
-    for (const swap of all.map((el) => el.querySelector("button"))) swap.click();
-  });
-  await gone(clash.first());
+  // After a refused swap the old key is still there to give.
+  const settle = (key, name) => clash.filter({ hasText: `${key} is also` }).getByText(name);
+  await page.route(
+    write,
+    (route) => route.fulfill({ status: 500, json: { error: { message: "Refused" } } }),
+    { times: 1 },
+  );
+  await settle("k", "Swap").click();
+  await row("Previous item").getByText("Refused").waitFor();
+  assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
+  // It is given away once, also before that is saved. The next change to the same
+  // command goes on from it.
+  const sent = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await page.route(
+    write,
+    async (route) => {
+      const response = await route.fetch();
+      sent.resolve();
+      await answer.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await settle("F7", "Swap").click();
+  await sent.promise;
+  await settle("k", "Remove it there").click();
+  await settle("x", "Remove it there").click();
+  answer.resolve();
+  await row("Check off").getByRole("button", { name: "Reset Check off" }).waitFor();
+  assert.equal(await clash.count(), 0);
   assert.deepEqual([read("previous_item"), read("check_off")], [["j"], []]);
   for (const name of ["Previous item", "Check off"])
     await live(() => button(`Reset ${name}`).click());
@@ -348,7 +389,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       settings: ["F2", "o"],
       tree_down: ["s"],
       tree_open: ["a"],
-      zoom_in: ["F10", "Ctrl-+", "F12"],
+      zoom_in: ["F10", "Ctrl-+", "F12", "Ctrl-ArrowUp"],
       zoom_out: ["y", "F12"],
       zoom_reset: ["F11", "Enter", "ArrowUp"],
     }),
@@ -367,6 +408,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // A letter works beside a field and is typed in it.
   await row("Settings").getByText("In a text field, o goes to the text.").waitFor();
   assert.equal(await row("Settings").getByText("F2 goes to the text").count(), 0);
+  await row("Zoom out").getByText("In a text field, y goes to the text.").waitFor();
+  await row("Actual size").getByText("In a text field, Enter goes to the text.").waitFor();
   // A closing letter is typed in a field. Escape no longer closes anything,
   // also when pressed again.
   await search.fill("w");
@@ -483,6 +526,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       (el) => el.value === "Weigh\n" && el.selectionStart < 6,
       await draft.elementHandle(),
     );
+    await strike("Up", ["keyDown", "keyUp"], ["control"]);
+    assert.ok(await left({ key: "ArrowUp", ctrlKey: true }));
+    assert.equal(await scale(), start);
     await draft.fill("Weigh the pears");
   }
   await press("Control+s");
@@ -570,12 +616,41 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     // A key of two zoom commands does the first, as a letter does.
     await zoom("F12", (now) => now > start);
     await zoom("y", (now) => now === start);
+    // Any of them ends a middle-click scroll.
+    const box = await page.locator(".code").boundingBox();
+    const centre = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(...centre, { button: "middle" });
+    await page.locator(".autoscroll").waitFor();
+    await zoom("F10", (now) => now > start);
+    await gone(page.locator(".autoscroll"));
+    await zoom("y", (now) => now === start);
+    // An input method keeps its keys, and letting go of one does nothing. A message
+    // that is not a list changes none.
+    await window.evaluate((w) => {
+      for (const how of [{ type: "keyDown", isComposing: true }, { type: "keyUp" }])
+        w.webContents.emit("before-input-event", { preventDefault() {} }, { key: "F10", ...how });
+    });
+    assert.equal(await scale(), start);
+    await page.evaluate(() =>
+      document.dispatchEvent(new CustomEvent("rvw-zoom_keys", { detail: "F10" })),
+    );
     // The keys also work on a page that does not run the client.
     await page.goto(new URL("/health", review.url).href);
     await zoom("+", (now) => now > start, ["keyDown", "keyUp"], ["control", "shift"]);
     await zoom("F11", (now) => now === 1);
+    // They stay in use while a page waits for its settings.
+    const settled = Promise.withResolvers();
+    const find = "**/owner/find_settings";
+    await page.route(find, async (route) => {
+      await settled.promise;
+      await route.continue();
+    });
     await page.goBack();
+    await page.locator("#root > *").first().waitFor();
+    await zoom("F10", (now) => now > 1);
+    settled.resolve();
     await shown("code.js");
+    await page.unroute(find);
     await window.evaluate((w, start) => w.webContents.setZoomFactor(start), start);
   }
 
@@ -777,33 +852,56 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await other.keyboard.press("Escape");
   // Long shortcuts in large text do not fit in one row at the bottom.
   const size = other.viewportSize();
+  const footer = other.locator("footer");
+  // The status does not take a row for itself where the hints fit.
+  await other.setViewportSize({ width: 600, height: 900 });
+  const { height } = await footer.boundingBox();
+  const hints = await footer
+    .locator("button")
+    .evaluateAll((all) => all.reduce((sum, el) => sum + el.getBoundingClientRect().width, 0));
+  await other.setViewportSize({ width: Math.ceil(hints) + 40, height: 900 });
+  assert.equal((await footer.boundingBox()).height, height);
   await other.setViewportSize({ width: 1400, height: 900 });
-  const long = ["commands", "feedback", "next_item", "check_off", "reveal_file"];
+  const long = ["commands", "comment", "next_item", "check_off", "reveal_file"];
   await live(() =>
     change([
       { key: "viewer.interface_scale", value: 150 },
       ...long.map((id, i) => ({ key: `shortcuts.${id}`, value: [`Alt-Ctrl-Shift-F${i + 1}`] })),
     ]),
   );
-  await other.locator("footer kbd").getByText("F5").waitFor();
   await other.locator(".messages > div").first().waitFor();
-  // The notices above it leave both rows in view.
-  assert.deepEqual(
-    await other.locator("footer button").evaluateAll((all) => {
-      const notices = document.querySelector(".messages").getBoundingClientRect().bottom;
-      return all
-        .filter((el) => {
-          const box = el.getBoundingClientRect();
-          return box.right > innerWidth || box.bottom > innerHeight || box.top < notices - 1;
-        })
-        .map((el) => el.textContent);
-    }),
-    [],
-  );
+  // Any notices above it leave both rows in view, also in a narrow window and under
+  // the desktop title bar.
+  const bounds = window && (await window.evaluate((w) => w.getBounds()));
+  const resize = (width) => other.setViewportSize({ width, height: 900 });
+  for (const [at, narrow] of [
+    [other],
+    [other, () => resize(700)],
+    ...(window ? [[page, () => window.evaluate((w) => w.setSize(700, 900))]] : []),
+  ]) {
+    await narrow?.();
+    if (narrow) await at.waitForFunction(() => innerWidth === 700);
+    await at.locator("footer kbd").getByText("F1").waitFor();
+    assert.deepEqual(
+      await at.locator("footer button").evaluateAll((all) => {
+        const notices = document.querySelector(".messages")?.getBoundingClientRect().bottom ?? 0;
+        return all
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            // A narrow window leaves some hints out.
+            if (!box.width) return false;
+            return box.right > innerWidth || box.bottom > innerHeight || box.top < notices - 1;
+          })
+          .map((el) => el.textContent);
+      }),
+      [],
+    );
+  }
   await live(() =>
     change([{ key: "viewer.interface_scale" }, ...long.map((id) => ({ key: `shortcuts.${id}` }))]),
   );
   await other.setViewportSize(size);
+  await window?.evaluate((w, bounds) => w.setBounds(bounds), bounds);
   // Later phases start from the settings that this one found.
   change([{ key: "viewer.panel_width" }]);
   assert.deepEqual(modified(), untouched);

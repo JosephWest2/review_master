@@ -24,6 +24,8 @@ pub(crate) struct Resolution {
     pub elsewhere: BTreeSet<PathBuf>,
     /// When rust-analyzer had run the build scripts, or else when it started.
     #[serde(skip)]
+    pub cargo: cargo::Packages,
+    #[serde(skip)]
     pub loaded: Option<std::time::SystemTime>,
 }
 

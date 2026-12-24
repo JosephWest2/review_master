@@ -183,8 +183,9 @@ impl Api {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&repo).map_err(read_error)?;
-            let git = rvw_git::repository_exists(Path::new(&repo)).map_err(Error::Io)?;
-            let bare = git && !Path::new(&repo).join(".git").try_exists()?;
+            let found = rvw_git::repository_at(Path::new(&repo)).map_err(Error::Io)?;
+            let git = found.is_some();
+            let bare = found == Some(rvw_git::Repository::Bare);
             if !git
                 && (open.at.as_deref().is_some_and(|s| s != "WORKTREE") || open.compare.is_some())
             {

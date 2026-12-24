@@ -533,8 +533,8 @@ impl Operation {
         }
         if matches!(self.action, Action::Find | Action::SettingsList) {
             schema["properties"] = json!({
-                "settings":{"type":"array","description":"value_start replaces a long value, and layer is left out for a default. Name a setting in keys for the rest."},
-                "groups":{"type":"object","description":"With no input: settings per group. A group's name works as a query."}
+                "settings":{"type":"array","description":"value_start replaces a long value, withheld says why a value is left out, and layer is left out for a default. Name a setting in keys for the rest."},
+                "groups":{"type":"object","description":"With no input: settings per group. A group's name as a query finds these and any others that mention it."}
             });
         }
         if self.result == RECEIPT || self.action == Action::Status {
@@ -542,7 +542,7 @@ impl Operation {
                 json!({"type":"string","description":"What is still expected of you."});
         }
         if self.result == RECEIPT {
-            schema["properties"]["session"] = json!({"type":"string"});
+            schema["properties"]["session"] = json!({"type":"string","description":"The name to go on under: the one this call gave. When it gave none, the name the review was submitted under, so that its agent can go on after reconnecting."});
         }
         let properties = if self.action == Action::Status {
             schema["properties"]["review"] = json!({

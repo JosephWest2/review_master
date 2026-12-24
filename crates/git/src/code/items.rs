@@ -31,6 +31,13 @@ struct Target {
 }
 impl Target {
     fn parse(value: &Value) -> Result<Self> {
+        let known = ["path", "lines", "base_lines", "missing"];
+        let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
+        if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
+            anyhow::bail!(
+                "Unknown field {name:?} in an item. An item takes path, note, lines, base_lines, section and id."
+            );
+        }
         let mut t: Self = serde_json::from_value(value.clone())?;
         t.path = t.path.trim_start_matches("./").to_owned();
         path_ok(&t.path)?;

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
-import { motion } from "./installation.mjs";
+import { change, motion } from "./installation.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -2020,6 +2020,45 @@ export async function visibleDestinations(page, review, phase, window) {
     await press("Shift+F8");
     await visible(16);
     await placed("locations.ts", "tally(2)");
+    // The list can have another height while a row is chosen, or be hidden, or
+    // still be scrolling. For less than a frame that is not reported as a
+    // resize, as long as it ends as it was: here with its heading and one row.
+    for (const [passing, back] of [
+      [{ height: "200px" }],
+      [{ height: "10px", frames: 2 }, true],
+      [{ height: "56px", display: "none" }],
+      [{ height: "56px", scrolled: true }, true],
+    ]) {
+      await results.evaluate(
+        async (list, [{ height, display = "", frames, scrolled }, shiftKey]) => {
+          const box = (height, display) =>
+            Object.assign(list.style, { minHeight: height, maxHeight: height, display });
+          const painted = async (frames) => {
+            for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(r));
+          };
+          box("56px", "");
+          await painted(2);
+          // Between two frames, as a real key arrives.
+          await new Promise((r) => setTimeout(r));
+          box(height, display);
+          const press = { key: "F8", code: "F8", shiftKey, bubbles: true, cancelable: true };
+          document.activeElement.dispatchEvent(new KeyboardEvent("keydown", press));
+          // Otherwise in one task, before the panel is placed again.
+          if (frames) await painted(frames);
+          box("56px", "");
+          if (scrolled) list.scrollTop = 0;
+        },
+        [passing, !!back],
+      );
+      await visible(back ? 16 : 17);
+    }
+    // A click on a chosen row that was cut off shows the rest of it.
+    await results.evaluate((list) => {
+      list.scrollTop -= 10;
+    });
+    await painted();
+    await results.locator(".chosen").click({ position: { x: 60, y: 4 } });
+    await visible(16);
     await press("Escape");
     // Whatever moves the pane after a destination leaves it clear: the Find
     // bar opening and closing, a resize and the file tree.
@@ -3843,15 +3882,17 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.match(await dialog.locator(".refActive").textContent(), expected);
     if (key === "v") {
       // The buttons fill the header down to its line.
-      const gaps = await dialog.locator(".refHead").evaluate((head) => {
+      const buttons = await dialog.locator(".refHead").evaluate((head) => {
         const bar = head.getBoundingClientRect();
-        return [...head.querySelectorAll("button")].flatMap((button) => {
-          const { top, bottom } = button.getBoundingClientRect();
-          return [top - bar.top, bar.bottom - bottom];
+        return [...head.querySelectorAll("button")].map((button) => {
+          const { top, bottom, height } = button.getBoundingClientRect();
+          return { gap: Math.max(top - bar.top, bar.bottom - bottom), height };
         });
       });
-      assert.equal(gaps.length, 4);
-      assert.ok(Math.max(...gaps) < 1.5, `${gaps}`);
+      assert.equal(buttons.length, 2);
+      // A header that shrinks around small buttons leaves no gap either.
+      for (const { gap, height } of buttons)
+        assert.ok(gap < 1.5 && height > 35, `${gap} px beside a button of ${height} px`);
       await dialog.getByText("Open source").click();
       await page.locator(".reference:not(.quick)").waitFor();
       assert.match(await dialog.locator(".refActive").textContent(), expected);
@@ -3958,6 +3999,25 @@ export async function bundledReferences(page, { review, repo }, window) {
       await page.locator(".reference").waitFor({ state: "detached" });
       await motion(page);
       await page.locator(':root[data-motion="None"]').waitFor();
+      // The version keeps clear of the top edge on a line of its own.
+      await change(page, "viewer.interface_scale", 150);
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") ===
+          "1.5",
+      );
+      await resize(420, 900);
+      await point(page, "total =", "sum");
+      await card.waitFor();
+      await press("g");
+      await dialog.waitFor();
+      const above = await dialog.locator(".refHead").evaluate((head) => {
+        const version = head.querySelector(".provenance").getBoundingClientRect();
+        return version.top - head.getBoundingClientRect().top;
+      });
+      assert.ok(above > 5, `${above} px above the version`);
+      await press("Escape");
+      await change(page, "viewer.interface_scale");
     }
 
     const rustCard = async (name, narrow) => {

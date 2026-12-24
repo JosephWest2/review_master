@@ -252,6 +252,8 @@ struct Import {
     built: bool,
     /// Symbols with a definition that is not where the index says.
     misplaced: Vec<usize>,
+    /// The first line that lost a name to the parser, by file.
+    withheld: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
     globals: HashMap<String, usize>,
@@ -437,6 +439,9 @@ impl Import {
                         found.is_some_and(|m| m.word == word && !(nameless && m.own))
                     });
                 }
+                if expanded || differs && !unnamed {
+                    self.withheld.entry(id).or_insert(line + 1);
+                }
                 if differs {
                     if !expanded && unnamed {
                         continue;
@@ -579,7 +584,7 @@ pub(super) fn compile(
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-4096;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
         CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
-        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0);
+        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0,parser INTEGER DEFAULT 0);
         CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
@@ -593,6 +598,7 @@ pub(super) fn compile(
         macros: macros(&input, reader, snapshot)?,
         built,
         misplaced: Vec::new(),
+        withheld: BTreeMap::new(),
         strings: Strings::default(),
         globals: HashMap::new(),
         locals: HashMap::new(),
@@ -612,7 +618,10 @@ pub(super) fn compile(
             let Some(bytes) = bytes else {
                 // Line zero records presence only. No excerpt, so it cannot appear
                 // in a use list. Never trust coordinates in a blob we cannot read.
-                transaction.execute("INSERT INTO files VALUES(?,?,1)", params![id, name])?;
+                transaction.execute(
+                    "INSERT INTO files(id,path,skipped) VALUES(?,?,1)",
+                    params![id, name],
+                )?;
                 let mut mark = transaction.prepare(
                     "INSERT INTO sites VALUES(?,0,1,1,?,?,NULL,NULL)
                     ON CONFLICT DO UPDATE SET def=max(def,excluded.def)",
@@ -638,6 +647,7 @@ pub(super) fn compile(
                 Err(e) if e.downcast_ref::<Mismatch>().is_some() => {
                     // The reader numbers files by position, so the next
                     // document takes this id.
+                    import.withheld.remove(&id);
                     transaction.execute_batch(&format!(
                         "DELETE FROM sites WHERE file={id}; DELETE FROM excerpts WHERE file={id};
                         DELETE FROM files WHERE id={id};"
@@ -733,6 +743,22 @@ pub(super) fn compile(
         DELETE FROM sites WHERE word='' AND NOT EXISTS (
         SELECT 1 FROM sites s WHERE s.sym=sites.sym AND s.def=1 AND s.word IS NOT '')",
     )?;
+    // Such a file can still hold choices for names elsewhere. When the index
+    // answers for none of its own, it does not count as covered.
+    for (id, line) in import.withheld {
+        let mut leave = transaction.prepare_cached(
+            "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (
+            SELECT 1 FROM sites JOIN symbols s ON s.id=sym
+            WHERE file=?1 AND line>0 AND word IS NOT '' AND s.name<>'') RETURNING path",
+        )?;
+        let mut found = leave.query([id])?;
+        if let Some(row) = found.next()? {
+            let path: String = row.get(0)?;
+            skipped.push(format!(
+                "{path}: line {line}: SCIP definition differs from the snapshot"
+            ));
+        }
+    }
     let occurrences: usize =
         transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {
             row.get(0)

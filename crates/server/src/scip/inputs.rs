@@ -5,7 +5,7 @@ use crate::indexing::{Seen, Transfer};
 use anyhow::Context;
 use rvw_git::diagnostic;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::Read,
     os::unix::fs::MetadataExt,
     time::{Duration, SystemTime},
@@ -113,12 +113,6 @@ fn relevant(language: &str, name: &str) -> bool {
     }
 }
 
-/// Whether this is another worktree of a repository, as agents keep inside
-/// it. Its manifests are copies that no build here reads.
-fn worktree(directory: &Path) -> bool {
-    fs::read_to_string(directory.join(".git")).is_ok_and(|link| link.contains("git/worktrees/"))
-}
-
 fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes> {
     let mut ignored = Hashes::new();
     let mut dirs = vec![root.to_owned()];
@@ -130,9 +124,7 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
             let context = || format!("Cannot read index input {path:?}");
             let kind = entry.file_type().with_context(context)?;
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                if language != "rust" || !worktree(&path) {
-                    dirs.push(path);
-                }
+                dirs.push(path);
             } else if kind.is_file()
                 && let Some(name) = path.strip_prefix(root)?.to_str()
                 && !saved.files().contains_key(name)
@@ -143,6 +135,14 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
         }
     }
     Ok(ignored)
+}
+
+/// The directories around a file, down to "" for the repository.
+fn above(name: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(
+        name.rsplit_once('/').map(|(dir, _)| dir).or(Some("")),
+        |dir| (!dir.is_empty()).then(|| dir.rsplit_once('/').map_or("", |(dir, _)| dir)),
+    )
 }
 
 /// The directory a build script wrote this to for Cargo.
@@ -161,21 +161,48 @@ fn cleaned(root: &Path, name: &str) -> bool {
     generated(name) && root.join(name).symlink_metadata().is_err()
 }
 
-/// Whether this was written once rust-analyzer had finished running build
-/// scripts. It loads their code next. A new output directory belongs to a
-/// build of someone else's, such as one for release.
-fn rewritten(root: &Path, name: &str, loaded: SystemTime) -> bool {
-    let later = |time: SystemTime| time > loaded;
-    let Ok(file) = fs::metadata(root.join(name)) else {
-        return false;
+/// Generated code that is not what rust-analyzer loaded. It loads the code
+/// once it has run the build scripts, and those can write it first.
+fn rewritten<'a>(
+    root: &Path,
+    before: &Hashes,
+    now: &'a Hashes,
+    loaded: SystemTime,
+) -> Option<&'a str> {
+    // Cargo's directory for one run of a script, such as build/fruit-0f1e.
+    // A script can make the output directory in it again.
+    let run = |name: &'a str| output(name)?.strip_suffix("/out");
+    let package = |name: &'a str| {
+        let (_, directory) = run(name)?.rsplit_once('/')?;
+        Some(directory.rsplit_once('-').map_or(directory, |(p, _)| p))
     };
-    // A copy can bring an old modification time along.
-    let changed = Duration::new(file.ctime().max(0) as u64, file.ctime_nsec() as u32);
-    let new = || {
-        let directory = output(name).map(|out| fs::metadata(root.join(out)));
-        directory.is_some_and(|d| d.and_then(|d| d.created()).is_ok_and(later))
+    let new = |name: &'a str| {
+        let directory = run(name).map(|run| fs::metadata(root.join(run)));
+        directory.is_some_and(|d| d.and_then(|d| d.created()).is_ok_and(|t| t > loaded))
     };
-    later(SystemTime::UNIX_EPOCH + changed) && !new()
+    let later = |name: &str| {
+        fs::metadata(root.join(name)).is_ok_and(|file| {
+            // A copy can bring an old modification time along.
+            let changed = Duration::new(file.ctime().max(0) as u64, file.ctime_nsec() as u32);
+            SystemTime::UNIX_EPOCH + changed > loaded
+        })
+    };
+    let names = || now.keys().map(String::as_str);
+    let written: Vec<_> = names()
+        .filter(|name| before.get(*name) != now.get(*name) && later(name))
+        .collect();
+    // Another build, such as one for release, has a new directory beside the
+    // one rust-analyzer used. Without that one, this can be its replacement.
+    let mut kept = None;
+    written.into_iter().find(|name| {
+        before.contains_key(*name)
+            || !new(name)
+            || !kept
+                .get_or_insert_with(|| -> std::collections::HashSet<_> {
+                    names().filter(|name| !new(name)).map(package).collect()
+                })
+                .contains(&package(name))
+    })
 }
 
 /// rust-analyzer reads these for its answers and leaves them out of its export.
@@ -244,6 +271,7 @@ impl Inputs {
         let ignored = ignored_files(root, &saved, language)?;
         let stamps = Reader::index_stamps(root, &saved)?;
         let mut resolution = crate::indexing::Resolution::default();
+        resolution.cargo.asked = ignored.keys().any(|name| name.ends_with("/Cargo.toml"));
         for link in unsaved_targets(root, &saved, &ignored, language) {
             resolution.record(link)?;
         }
@@ -307,6 +335,18 @@ impl Inputs {
         );
     }
 
+    fn known(&self, name: &str) -> bool {
+        self.saved.files().contains_key(name) || self.ignored.contains_key(name)
+    }
+
+    /// The closest directory around a file with a manifest when the build began.
+    fn closest<'a>(&self, name: &'a str) -> Option<&'a str> {
+        above(name).find(|dir| match *dir {
+            "" => self.known("Cargo.toml"),
+            dir => self.known(&format!("{dir}/Cargo.toml")),
+        })
+    }
+
     pub(super) fn verify(
         &self,
         root: &Path,
@@ -325,20 +365,54 @@ impl Inputs {
         }
         let mut extra = Hashes::new();
         let mut links = None;
-        for name in docs.iter().chain(
-            self.saved
-                .files()
-                .keys()
-                .chain(self.ignored.keys())
-                .filter(|p| manifest(p)),
-        ) {
-            let target;
-            let name = if self.saved.files().contains_key(name) || self.ignored.contains_key(name) {
-                name
+        let mut sources = vec![];
+        for name in docs {
+            sources.push(if self.known(name) {
+                name.clone()
             } else {
-                target = self.target(root, reader, &mut links, name)?;
-                &target
-            };
+                self.target(root, reader, &mut links, name)?
+            });
+        }
+        // Leave out a package only when Cargo is known not to read it, such as
+        // those in a worktree that an agent works in. A manifest can matter
+        // to the ones below it.
+        let cargo = &self.built.resolution.cargo;
+        let base = root.canonicalize().unwrap_or_default();
+        let packages = cargo.directories.iter();
+        let packages = packages.filter_map(|d| d.strip_prefix(&base).ok()?.to_str());
+        let packages: Vec<_> = packages.collect();
+        let read = |dir: &str| {
+            let mut used = sources
+                .iter()
+                .map(String::as_str)
+                .chain(packages.iter().copied());
+            dir.is_empty() || used.any(|path| inside(path, dir))
+        };
+        let mut unread = BTreeSet::new();
+        if cargo.complete {
+            let manifests = self.ignored.keys().filter(|name| manifest(name));
+            unread.extend(manifests.filter_map(|name| self.closest(name)));
+            unread.retain(|dir| !read(dir));
+        }
+        let unread = |name: &str| self.closest(name).is_some_and(|dir| unread.contains(dir));
+        // The export has no documents for these, but their code decides what
+        // names elsewhere mean.
+        let mut unlisted = packages;
+        unlisted.retain(|dir| !dir.is_empty() && !sources.iter().any(|name| inside(name, dir)));
+        let of_unlisted = |name: &str| {
+            name.ends_with(".rs")
+                && !generated(name)
+                && !unlisted.is_empty()
+                && self
+                    .closest(name)
+                    .is_some_and(|dir| unlisted.contains(&dir))
+        };
+        let manifests = || {
+            let all = self.saved.files().keys().chain(self.ignored.keys());
+            all.filter(|name| manifest(name) && !unread(name))
+        };
+        let unlisted = self.ignored.keys().filter(|name| of_unlisted(name));
+        for name in sources.iter().chain(manifests()).chain(unlisted) {
             if let Some(entry) = self.saved.files().get(name) {
                 if snapshot.files().get(name) != Some(entry) {
                     return Err(changed(name, "changed"));
@@ -352,13 +426,7 @@ impl Inputs {
             }
         }
         // Cargo may create the first lock file, even in an ignored location.
-        for name in self
-            .saved
-            .files()
-            .keys()
-            .chain(self.ignored.keys())
-            .filter(|p| p.ends_with("Cargo.toml"))
-        {
+        for name in manifests().filter(|p| p.ends_with("Cargo.toml")) {
             let lock = format!("{}Cargo.lock", name.trim_end_matches("Cargo.toml"));
             if !snapshot.files().contains_key(&lock) && root.join(&lock).is_file() {
                 extra.entry(lock.clone()).or_insert(digest(root, &lock)?);
@@ -368,16 +436,14 @@ impl Inputs {
             // Build scripts can have written these after the capture. The
             // code itself must not change once it is loaded.
             let now = generated_sources(root, snapshot);
-            let loaded = self.built.resolution.loaded;
-            let changes = |(name, hash): &(&String, &String)| {
-                let before = self.ignored.get(*name);
-                before != Some(hash) && loaded.is_some_and(|at| rewritten(root, name, at))
-            };
-            if let Some((name, _)) = now.iter().find(changes) {
+            if let Some(loaded) = self.built.resolution.loaded
+                && let Some(name) = rewritten(root, &self.ignored, &now, loaded)
+            {
                 return Err(changed(name, "changed"));
             }
             // What cargo clean removed meanwhile was read all the same.
-            let before = self.ignored.iter().filter(|(name, _)| cleaned(root, name));
+            let before = self.ignored.iter();
+            let before = before.filter(|(name, _)| cleaned(root, name) && !unread(name));
             extra.extend(before.map(|(name, hash)| (name.clone(), hash.clone())));
             extra.extend(now);
         }

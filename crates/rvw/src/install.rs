@@ -472,6 +472,10 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         if !remove {
             say!("Would start the daemon on demand and open the browser for pairing");
         }
+        ensure!(
+            !crate::LOST.is_completed(),
+            "Nothing was changed, and what would change was not shown"
+        );
         return Ok(());
     }
     if !changes.is_empty() {

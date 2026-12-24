@@ -780,6 +780,20 @@ impl Builds {
                     .arg("--environment")
                     .arg(config(serde_json::json!([]))?);
             }
+            "rust" if resolution.cargo.asked => {
+                let cargo = super::cargo::packages(|| {
+                    let mut cmd = tokio::process::Command::new("cargo");
+                    configure(&mut cmd);
+                    cmd
+                });
+                // Another Cargo can hold a lock for long. Go on without.
+                let limit = Duration::from_secs(30);
+                resolution.cargo = tokio::select! {
+                    biased;
+                    _ = cancel.notified() => return Err(Outcome::Cancelled),
+                    found = tokio::time::timeout(limit, cargo) => found.unwrap_or_default(),
+                };
+            }
             _ => {}
         }
         command.stdout(Stdio::piped());
