@@ -373,6 +373,86 @@ fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Res
 }
 
 #[test]
+fn macro_definitions_are_choices_in_whichever_order_they_come() -> Result<()> {
+    // scip-clang gives no display names and does not sort its occurrences.
+    let f = Fixture::new(&[(
+        "a.h",
+        "#define TYPE(T) template <> struct kind<T> {}\nstruct kind {};\nTYPE(int);\nkind k;\n",
+    )]);
+    let kind = "cxx . . $ kind#";
+    let plain = record(kind, true, &[1, 7, 11]);
+    let made = record(kind, true, &[2, 0, 4]);
+    for order in [[&plain, &made], [&made, &plain]] {
+        let mut sites = order.map(Bytes::clone).to_vec();
+        sites.extend([
+            record("cxx . . $ `a.h:1:9`!", false, &[2, 0, 4]),
+            record(kind, false, &[3, 0, 4]),
+            // Without a macro this is only synthetic. The file stays.
+            record("cxx . . $ `<file>/a.h`/", true, &[1, 0, 6]),
+        ]);
+        assert_eq!(f.attach(&[doc("a.h", sites)])?["skipped"], 0);
+        let db = f.open();
+        let file = db.file("a.h", None)?;
+        let Some((_, Answer::Matches { targets, .. })) = file.lookup(4, 1, false, 0) else {
+            panic!()
+        };
+        assert_eq!(
+            targets.iter().map(|t| t.span.line).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert!(file.lookup(2, 1, false, 0).is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_that_a_macro_declares_leaves_the_macros_word_to_the_parser() -> Result<()> {
+    // As scip-clang 0.4.3 exports it: a local has no name anywhere.
+    let source = "\
+#define VAR(e) int value = check(\"VAR\", e)
+#define USE (void)value
+#define SELF SELF
+void a() { VAR(1); USE; value; }
+void b() { int VAR = 1; VAR; }
+void c() { int SELF = 1; SELF; }
+";
+    let f = Fixture::new(&[("a.cc", source)]);
+    let macros = [1, 2, 3].map(|line| format!("cxx . . $ `a.cc:{line}:9`!"));
+    let [var, used, own] = macros.each_ref().map(String::as_str);
+    let sites = vec![
+        record("local 0", true, &[3, 11, 14]),
+        record("local 0", false, &[3, 11, 14]),
+        record(var, false, &[3, 11, 14]),
+        record("local 0", false, &[3, 19, 22]),
+        record(used, false, &[3, 19, 22]),
+        record("local 0", false, &[3, 24, 29]),
+        // Without parentheses this is no use of VAR.
+        record("local 1", true, &[4, 15, 18]),
+        record("local 1", false, &[4, 24, 27]),
+        // SELF expands to itself, so the local is called that.
+        record("local 2", true, &[5, 15, 19]),
+        record(own, false, &[5, 15, 19]),
+        record("local 2", false, &[5, 25, 29]),
+        record(own, false, &[5, 25, 29]),
+    ];
+    f.attach(&[doc("a.cc", sites)])?;
+    let db = f.open();
+    let file = db.file("a.cc", None)?;
+    for column in [12, 20, 25] {
+        assert!(file.lookup(4, column, false, 0).is_none(), "{column}");
+        assert!(file.lookup(4, column, true, 0).is_none(), "{column}");
+    }
+    for (line, column) in [(5, 25), (6, 26)] {
+        assert!(matches!(
+            file.lookup(line, column, false, 0),
+            Some((_, Answer::Jump { target, .. }))
+                if (target.span.line, target.span.columns[0]) == (line, 16)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";

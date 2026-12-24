@@ -137,6 +137,13 @@ struct Symbol {
     described: bool,
 }
 
+struct Macro {
+    word: String,
+    /// It stands for its own name, as in "#define errno errno". A local on
+    /// it can really be called that.
+    own: bool,
+}
+
 type Documents = BTreeMap<String, (u64, Bytes)>;
 
 /// The next files that fit one read, each with its size.
@@ -176,7 +183,7 @@ fn macros(
     docs: &Documents,
     reader: &Reader,
     snapshot: &Snapshot,
-) -> Result<HashMap<String, String>> {
+) -> Result<HashMap<String, Macro>> {
     let mut places = BTreeMap::<String, (u64, BTreeSet<(usize, usize)>)>::new();
     for (_, record) in docs.values() {
         if !record.windows(2).any(|w| w == b"`!") {
@@ -213,8 +220,10 @@ fn macros(
                     && hash.trim() == "#"
                 {
                     let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
-                    let word = &name[..end.unwrap_or(name.len())];
-                    words.insert(format!("{path}:{line}:{column}"), word.to_owned());
+                    let (word, body) = name.split_at(end.unwrap_or(name.len()));
+                    let own = body.trim() == word;
+                    let word = word.to_owned();
+                    words.insert(format!("{path}:{line}:{column}"), Macro { word, own });
                 }
             }
         }
@@ -238,7 +247,7 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
 
 struct Import {
     limit: Limit,
-    macros: HashMap<String, String>,
+    macros: HashMap<String, Macro>,
     /// Review Master built the index and compares the sources itself.
     built: bool,
     /// Symbols with a definition that is not where the index says.
@@ -414,13 +423,21 @@ impl Import {
                 } else {
                     name != evidence.name
                 };
-                if differs {
+                // scip-clang gives a local no name, and puts one that a macro
+                // declares on the macro's word. That is not what it is called.
+                let nameless = unnamed && terminal.is_empty();
+                if differs || nameless {
                     if used.is_none() && !self.macros.is_empty() {
                         used = Some(expansions(&doc.occurrences)?);
                     }
                     let here = used.as_ref().and_then(|m| m.get(&[line, a, end, b]));
                     let mut here = here.into_iter().flatten();
-                    expanded = here.any(|p| self.macros.get(p).is_some_and(|w| w == word));
+                    expanded = here.any(|p| {
+                        let found = self.macros.get(p);
+                        found.is_some_and(|m| m.word == word && !(nameless && m.own))
+                    });
+                }
+                if differs {
                     if !expanded && unnamed {
                         continue;
                     }
