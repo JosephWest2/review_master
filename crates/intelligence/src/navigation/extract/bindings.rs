@@ -1007,7 +1007,15 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(self.node);
             owner = None;
         }
-        let mut uncertain_from = if recovered { 0 } else { u32::MAX };
+        // A type parameter list in an error node can be the arguments of a
+        // type, so a name in it is not surely a declaration.
+        let misread = js
+            && matches!(k, "type_parameter" | "ERROR")
+            && (outer.iter().skip(1).any(|e| e.node.is_error())
+                || (outer.iter().rev())
+                    .find(|e| !matches!(e.node.kind(), "type_parameter" | "type_parameters"))
+                    .is_some_and(|e| e.node.is_error()));
+        let mut uncertain_from = if recovered || misread { 0 } else { u32::MAX };
         let pattern_scope = match (g, k) {
             (Grammar::Go, _) if kind == Parameter && go_signature && go_own => {
                 Some((scope.clone(), 0..go_body?.start))

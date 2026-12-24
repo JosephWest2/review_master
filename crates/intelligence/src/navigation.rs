@@ -67,6 +67,10 @@ pub struct Span {
 enum OccurrenceKind {
     Definition,
     TypeQualifier,
+    // A name in a TypeScript type that no type parameter or namespace around
+    // it declares: a package's member, an index signature's key, or a name the
+    // grammar misread.
+    Unbound,
     Reference,
     // A property key or import can still have a syntactic match in the
     // snapshot, but isn't eligible for a bundled reference.

@@ -336,7 +336,10 @@ impl Index {
                 if let Some(answer) = self.required(origin, i, wanted) {
                     return Some(answer);
                 }
-                let exported = if let Some(module) = self.js_ambient.get(i.module.as_str()) {
+                // Another package's import says nothing about `pkg.T`.
+                let ambient = (self.js_ambient.get(i.module.as_str()))
+                    .filter(|_| n.kind != OccurrenceKind::Unbound);
+                let exported = if let Some(module) = ambient {
                     module.get(wanted)
                 } else {
                     self.js_imported(origin, &i.module, wanted)
@@ -481,10 +484,7 @@ impl Index {
                 if external
                     && !self.incomplete
                     && (g == Grammar::Java
-                        || !self
-                            .definitions
-                            .get(&family(g))
-                            .is_some_and(|map| map.contains_key(wanted))
+                        || !self.declared(f, n, wanted)
                         || family(g) == Grammar::Typescript && i.name.is_empty()
                         || i.module.starts_with("node:")
                         || i.name != i.alias && !wild)

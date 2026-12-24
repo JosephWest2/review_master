@@ -353,6 +353,14 @@ impl Index {
             })
     }
 
+    /// Whether the repository declares `name` in a form that `n` could name.
+    fn declared(&self, f: &File, n: &Occurrence, name: &str) -> bool {
+        let g = family(f.symbols.grammar);
+        (self.definitions.get(&g)).is_some_and(|map| map.contains_key(name))
+            && (g != Grammar::Typescript
+                || (self.candidates(f, name)).any(|(_, d)| typescript::declares(n, d)))
+    }
+
     /// The hits `candidates` gives in files with `f`'s package name, the
     /// only ones `package` accepts, in the same order.
     fn package_candidates<'a, 'n>(
@@ -394,10 +402,7 @@ impl Index {
         }
         let g = f.symbols.grammar;
         let name = &*n.name;
-        let known = self
-            .definitions
-            .get(&family(g))
-            .is_some_and(|map| map.contains_key(name));
+        let known = self.declared(f, n, name);
         // A namespace in a PHP name declares nothing. The first one can be
         // a `use` alias.
         if g == Php && n.qualified && n.receiver.as_deref().is_none_or(|r| !r.ends_with('\\')) {
@@ -728,11 +733,12 @@ impl Index {
                 continue;
             }
             // A Go case variable is declared before its scope begins.
-            // An inferred type parameter is declared before its true branch.
+            // A TypeScript type parameter's name is not a use of its list, and
+            // an inferred one is declared before its true branch.
             if d.js_member
                 || own
-                    && (g == Go || d.type_parameter && family(g) == Typescript)
-                    && !d.scope.contains(&n.byte)
+                    && (g == Go && !d.scope.contains(&n.byte)
+                        || d.type_parameter && family(g) == Typescript && byte < d.uncertain_from)
             {
                 if own {
                     return Some(answer(vec![(f, d)], Badge::Scoped));
@@ -784,7 +790,7 @@ impl Index {
             {
                 continue;
             }
-            if n.byte >= d.uncertain_from {
+            if n.byte >= d.uncertain_from && !(family(g) == Typescript && d.type_parameter) {
                 possible.push((f, d));
                 continue;
             }
@@ -801,6 +807,15 @@ impl Index {
                 }
                 scoped.push((f, d))
             }
+        }
+        // Alone, a class's type parameter is no answer for a value.
+        if family(g) == Typescript
+            && n.role != Role::Type
+            && scoped
+                .iter()
+                .all(|(_, d)| d.type_parameter && d.owner.is_some())
+        {
+            scoped.clear();
         }
         // A record component's name is also its accessor's, and each
         // declaration's own name names itself.
@@ -1206,10 +1221,7 @@ impl Index {
             && (g != Grammar::Rust
                 || self
                     .candidates(f, name)
-                    .any(|(o, d)| !trait_type_hidden(f, n, o, d)))
-            && (family(g) != Grammar::Typescript
-                || n.receiver.is_some()
-                || self.candidates(f, name).any(|(_, d)| !bare_enum(d)));
+                    .any(|(o, d)| !trait_type_hidden(f, n, o, d)));
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
                 && !self.incomplete

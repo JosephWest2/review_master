@@ -437,6 +437,7 @@ impl Grammar {
         let mut last = 0;
         let mut column = 1;
         let mut directive_end = 0;
+        let mut misread_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
@@ -546,6 +547,20 @@ impl Grammar {
                 && cpp_directive(node, source)
             {
                 directive_end = node.end_byte();
+            }
+            // Type arguments stay on their type's line. Without a semicolon
+            // before it, the grammar reads the next signature's parameters as
+            // arguments of the type that ends the line above.
+            if kind == "type_arguments"
+                && resolve::family(self) == Grammar::Typescript
+                && stack
+                    .last()
+                    .is_some_and(|p| p.node.kind() == "generic_type")
+                && node
+                    .prev_sibling()
+                    .is_some_and(|name| name.end_position().row < node.start_position().row)
+            {
+                misread_end = misread_end.max(node.end_byte());
             }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
@@ -817,6 +832,9 @@ impl Grammar {
                         out.cpp.directive_bytes.insert(n.byte);
                         out.cpp.directives.insert(n.name.clone());
                     }
+                    if node.start_byte() < misread_end {
+                        n.kind = OccurrenceKind::Unbound;
+                    }
                     if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
@@ -883,12 +901,13 @@ impl Grammar {
                             .map(|i| i.alias.as_str())
                             .collect();
                         for n in &mut out.names {
-                            if n.role == Role::Type
+                            if (n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier)
                                 && let Some(root) =
                                     n.receiver.as_deref().and_then(|r| r.split('.').next())
                                 && packages.contains(root)
                             {
                                 n.receiver = None;
+                                n.kind = OccurrenceKind::Unbound;
                             }
                         }
                     }
@@ -2985,7 +3004,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         self.ancestors[..i]
                             .iter()
                             .rev()
-                            .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
+                            // The root of a misread file is an error node.
+                            .find(|e| {
+                                e.node.kind() == "statement_block" || e.node.parent().is_none()
+                            })
                             .map(|e| range(e.node))
                     } else {
                         body.map(range)
@@ -3033,6 +3055,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                     if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
                 {
                     symbols.uncertain_names.insert(n.name.clone());
+                    break;
+                }
+                (Typescript, "index_signature", "name") => {
+                    n.kind = OccurrenceKind::Unbound;
                     break;
                 }
                 (Typescript, "nested_type_identifier", "module") => {
@@ -3249,6 +3275,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("qualified_type", "name") => Some("package"),
             // `ns.Type` and `Color.Red` in a TypeScript type.
             ("nested_type_identifier", "name") => Some("module"),
+            ("nested_identifier", "property") => Some("object"),
             ("selector_expression", "field") => Some("operand"),
             ("field_expression", "field") => Some(if self.grammar == Grammar::Rust {
                 "value"

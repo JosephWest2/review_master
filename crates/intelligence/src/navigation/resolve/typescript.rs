@@ -10,17 +10,39 @@ pub(super) fn enum_member(d: &Definition) -> bool {
 /// An exported member of a TypeScript namespace: block scoped, yet named
 /// from outside its block as `N.x`.
 pub(super) fn namespace_export(f: &File, d: &Definition) -> bool {
-    d.exported
+    (d.exported || declaration_file(f))
         && family(f.symbols.grammar) == Grammar::Typescript
         && (f.symbols.containers.iter())
             .any(|(r, s)| d.owner.as_ref() == Some(s) && r.end == d.scope.end)
 }
 
+/// A namespace in a `.d.ts` file exports what it declares, with or without
+/// `declare`. Only the path says so, and files with equal text share symbols.
+fn declaration_file(f: &File) -> bool {
+    [".d.ts", ".d.mts", ".d.cts"]
+        .iter()
+        .any(|end| f.path.ends_with(end))
+}
+
+/// Whether declaring `d` makes its name known where `n` stands. An enum
+/// member is named only through its enum, and a namespace is not always
+/// what a type or a call can name.
+pub(super) fn declares(n: &Occurrence, d: &Definition) -> bool {
+    !(enum_member(d) && n.receiver.is_none())
+        && (d.kind != Kind::Module || accepts(Grammar::Typescript, n.role, d.kind))
+}
+
 // A type parameter has no value, even in a `typeof` query. Conversely
 // a parameter or variable cannot hide the type side of an enum.
 pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
+    if n.kind == OccurrenceKind::Unbound && (d.type_parameter || d.kind == Kind::Module) {
+        return false;
+    }
     if d.type_parameter {
-        return n.role == Role::Type && n.receiver.is_none();
+        // A misread file can turn a type into a value. The parameter then
+        // competes with a value of its name, see `lexical`.
+        let misread = f.symbols.parse_error && n.kind != OccurrenceKind::TypeQualifier;
+        return n.receiver.is_none() && (n.role == Role::Type || misread);
     }
     if n.role == Role::Type
         || n.kind == OccurrenceKind::TypeQualifier
@@ -63,16 +85,18 @@ impl Index {
         for segment in segments {
             decls = self.ts_members(&decls, segment)?;
         }
-        let hits = self.ts_members(&decls, &n.name)?;
-        // A type-only export cannot supply a property read on a merged value.
-        if hits.iter().any(|(_, d)| {
-            !enum_member(d)
-                && if n.role == Role::Type {
-                    d.kind != Kind::Type
+        let mut hits = self.ts_members(&decls, &n.name)?;
+        // A type-only export cannot supply a property read on a merged value,
+        // nor a namespace or value the type merged with it.
+        hits.retain(|(_, d)| {
+            enum_member(d)
+                || if n.role == Role::Type {
+                    d.kind == Kind::Type
                 } else {
-                    d.kind == Kind::Type && !d.js_value_name
+                    d.kind != Kind::Type || d.js_value_name
                 }
-        }) {
+        });
+        if hits.is_empty() {
             return None;
         }
         // A file the parser misread may hold another member of that name.
@@ -113,11 +137,12 @@ impl Index {
             for m in o.named(name) {
                 // A body declares its members; a block nested in it declares
                 // only locals.
-                if !bodies.contains(&m.scope.end) {
+                if m.type_parameter || !bodies.contains(&m.scope.end) {
                     continue;
                 }
                 // A class's member, or one the namespace keeps to itself.
-                if !(enum_member(m) || m.exported) {
+                let property = matches!(m.kind, Kind::Field | Kind::Method);
+                if !(enum_member(m) || m.exported || declaration_file(o) && !property) {
                     return None;
                 }
                 if !hits
