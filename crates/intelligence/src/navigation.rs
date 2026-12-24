@@ -14,7 +14,7 @@ use crate::Grammar;
 pub use includes::{RustIncludes, RustModulePath};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -769,7 +769,7 @@ pub struct Index {
     // import path, and whether an unread manifest can change it. Built once,
     // after every file of the snapshot is in.
     go_found: HashMap<String, HashMap<String, (gomod::Found, bool)>>,
-    go_directories: HashSet<String>,
+    go_directories: BTreeSet<String>,
     // The package names declared in each directory, outside `_test.go` files,
     // with those under the root `vendor/` by import path. Then each name that
     // differs from its directory's last segment, or is declared at the root,

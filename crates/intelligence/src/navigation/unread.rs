@@ -209,6 +209,15 @@ impl Index {
         }
     }
 
+    /// Whether a Go file, read or not, is in a directory below `prefix`.
+    pub(super) fn go_below(&self, prefix: &str) -> bool {
+        let unread = self.unread.get(&Grammar::Go);
+        (self.go_directories.range(prefix.to_owned()..))
+            .next()
+            .is_some_and(|dir| dir.starts_with(prefix))
+            || unread.is_some_and(|u| u.packages.keys().any(|dir| dir.starts_with(prefix)))
+    }
+
     /// The indexed file at `path`. An unread one there marks the answer.
     pub(super) fn file_at(&self, path: &str) -> Option<usize> {
         noted(self.unread_paths.contains(path));

@@ -54,8 +54,11 @@ impl Index {
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
         let work = (self.go_above(main, "go.work", &self.go_works))
-            .map(|(_, w)| w)
-            .filter(|w| w.uses.iter().any(|u| u == main));
+            .filter(|(_, w)| w.uses.iter().any(|u| u == main));
+        // Beside the `go.work` or `go.mod` that applies. With one, Go builds
+        // the copy there of a replaced module, and never the directory.
+        let vendor = join(work.map_or(main, |(d, _)| d), "vendor/");
+        let work = work.map(|(_, w)| w);
         let alone = [main.to_owned()];
         let used = work.map_or(&alone[..], |w| &w.uses);
         for u in used {
@@ -103,6 +106,7 @@ impl Index {
                     // for the lower one then no longer applies.
                     if mods()
                         .all(|(_, o)| o.requires.get(prefix).is_none_or(|v| Some(v) == required))
+                        && !(dir.is_some() && self.go_below(&vendor))
                     {
                         return from(dir);
                     }
@@ -124,10 +128,11 @@ impl Index {
         dirs.retain(|dir| self.go_directories.contains(dir));
         dirs.sort();
         dirs.dedup();
-        match dirs.is_empty() {
-            true => Found::Outside,
-            false => Found::Copies(dirs),
+        if dirs.is_empty() {
+            return Found::Outside;
         }
+        dirs.insert(0, vendor + module);
+        Found::Copies(dirs)
     }
 
     /// The nearest directory at or above `dir` with the manifest `name`, and
@@ -190,11 +195,11 @@ impl Index {
         // Only an assumed name ends a path with a digit.
         } else if !i.module.ends_with(|c: char| c.is_ascii_digit())
             && !renamed.is_some_and(|keys| {
-                keys.iter().any(|k| {
-                    *k == *self
-                        .go_path(&f.path, &i.module)
-                        .as_deref()
-                        .unwrap_or(&i.module)
+                let found = self.go_import(&f.path, &i.module);
+                keys.iter().any(|k| match &*found {
+                    Found::Dir(dir) => k == dir,
+                    Found::Copies(dirs) => *k == i.module || dirs.contains(k),
+                    Found::Outside => *k == i.module,
                 })
             })
         {
@@ -226,9 +231,13 @@ impl Index {
     /// declares one. `package main` names no importable package, so it counts
     /// only alone.
     fn go_package(&self, from: &str, module: &str) -> Option<Option<&str>> {
-        let names = match self.go_path(from, module) {
-            Some(dir) => self.go_packages.get(&*dir),
-            None => self.go_vendored.get(module),
+        let vendored = || self.go_vendored.get(module);
+        let names = match &*self.go_import(from, module) {
+            Found::Dir(dir) => self.go_packages.get(dir),
+            Found::Copies(dirs) => {
+                vendored().or_else(|| dirs.iter().find_map(|d| self.go_packages.get(d)))
+            }
+            Found::Outside => vendored(),
         }?;
         let mut names = names.iter().filter(|p| *p != "main" || names.len() == 1);
         Some(
