@@ -632,10 +632,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     #[rustfmt::skip]
     let behaviour = [
         ("viewer.side_panel", OPENING, "Show the side panel", json!(true), switch(),
-            "Applies until you open or close the panel in a window. A narrow window always starts without it.",
+            "Applies until you open or close the panel in a window, and again once the window turns narrow or wide. A narrow window starts without it.",
             "sidebar left files reading list"),
         ("viewer.reading_list", OPENING, "Unfold the reading list", json!(true), switch(),
-            "Applies until you fold or unfold the list in a window.", "collapse expand items"),
+            "Applies until you fold or unfold the list in a window, and again after a repository without a list.", "collapse expand items"),
         ("viewer.hide_read", OPENING, "Hide read items", json!(false), switch(),
             "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
             "checked done unread filter"),
@@ -694,7 +694,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "alert system notification"),
         ("viewer.markdown", OPENING, "Markdown files", json!("automatic"),
             json!(["automatic", "rendered", "source"]),
-            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines always open the source.",
+            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines, and items with old lines, always open the source.",
             "document preview md"),
     ];
     for (key, place, label, default, accepted, description, aliases) in behaviour {

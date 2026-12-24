@@ -74,13 +74,30 @@ export async function readSettings(keys: string[], repo?: string) {
   return settings;
 }
 
+// Whether the newest read has been answered. After a failed one, the values
+// already here are the ones to go by.
+const [answered, setAnswered] = createSignal(false);
+
+export { answered };
+
+let latest: Promise<void>;
 let version = 0;
-export async function loadBehaviour() {
-  const id = ++version;
-  const settings = await readSettings([...signals.keys()]);
-  // A later change has its own read.
-  if (id !== version) return;
-  batch(() => {
-    for (const { key, value } of settings) signals.get(key)?.[1](() => value);
-  });
+export function loadBehaviour() {
+  latest = load(++version);
+  return latest;
+}
+// A read that a newer one overtook waits for it.
+async function load(id: number): Promise<void> {
+  try {
+    const settings = await readSettings([...signals.keys()]);
+    if (id !== version) return latest;
+    batch(() => {
+      for (const { key, value } of settings) signals.get(key)?.[1](() => value);
+      setAnswered(true);
+    });
+  } catch (error) {
+    if (id !== version) return latest;
+    setAnswered(true);
+    throw error;
+  }
 }
