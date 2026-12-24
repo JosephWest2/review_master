@@ -6,7 +6,9 @@
 macro_rules! say {
     ($($text:tt)*) => {{
         use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($text)*);
+        if let Err(error) = writeln!(std::io::stdout(), $($text)*) {
+            crate::lost(error);
+        }
     }};
 }
 macro_rules! note {
@@ -32,6 +34,7 @@ use std::{
     env, fs,
     io::{self, Read, Write},
     process::ExitCode,
+    sync::Once,
 };
 
 /// The most a call can send. The daemon refuses more.
@@ -47,6 +50,14 @@ fn reply(text: impl std::fmt::Display, changed: bool) -> Result<()> {
         }
         written => written.context("Cannot write the reply"),
     }
+}
+
+static LOST: Once = Once::new();
+
+/// Says once that lines of a command's output are missing. Such a command
+/// goes on, because what it does matters more than what it prints.
+fn lost(error: io::Error) {
+    LOST.call_once(|| note!("rvw: The output could not be written: {error}"));
 }
 
 // Keep agent credentials out of the detached daemon.
@@ -395,8 +406,13 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             ensure!(
                 fields.get(name).is_none_or(|prior| prior == &value
                     || name == "repo" && path(prior).is_some() && path(prior) == path(&value)),
-                "Conflicting {name} values for {}",
-                op.command
+                "Conflicting {name} values for {}{}",
+                op.command,
+                if op.action == Action::Gate && name == "commit" {
+                    ". Its argument is the commit, and --review names the review"
+                } else {
+                    ""
+                }
             );
         }
         fields.insert(name.into(), value);

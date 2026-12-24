@@ -154,7 +154,7 @@ impl Store {
                         // Readers can post an old draft. An agent must address the
                         // exact current revision, including after preparation below.
                         if matches!(writer, Writer::Agent(_)) && n != review.latest_revision {
-                            return Err(Conflict::Stale(Box::new(review)).into());
+                            return Err(Conflict::Superseded(n, review.latest_revision).into());
                         }
                         let mut revisions = vec![db.revision(id, n)?];
                         for number in n + 1..=review.latest_revision {
