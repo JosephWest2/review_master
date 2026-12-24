@@ -1,4 +1,5 @@
 import type { Interval, Side } from "../api";
+import { tip } from "../commands";
 import type { Place } from "../navigation";
 import type { Cell, Page, Row, Token } from "./rows";
 
@@ -57,26 +58,27 @@ export function highlight(
 export function paintRow(
   row: Row,
   index: number,
-  page: Page,
-  split: boolean,
+  total: number,
+  layout: "unified" | "split" | "single",
   current?: Place["range"],
+  open = false,
 ) {
   const line = element("div", "row");
   line.id = `row-${index}`;
   line.role = "option";
   line.ariaPosInSet = String(index + 1);
-  line.ariaSetSize = String(page.total);
+  line.ariaSetSize = String(total);
   line.dataset.row = String(index);
   const labels: string[] = [];
   function cell(side: Side) {
     const c = row[side];
     const changed = row.changed && c;
-    const range = c?.selected || (!split && row.base?.selected);
+    const range = c?.selected || (layout === "unified" && row.base?.selected);
     const box = element(
       "div",
       `cell ${changed ? side : ""}${range ? " range" : ""}`,
     );
-    if (range && current && (!split || side === current.side)) {
+    if (range && current && (layout !== "split" || side === current.side)) {
       const line = row[current.side]?.line;
       if (line && current.first <= line && line <= current.last)
         box.classList.add("currentRange");
@@ -86,20 +88,50 @@ export function paintRow(
     if (!c) return;
     const number = (value: Cell | null) =>
       element("span", "number", value ? String(value.line) : "");
-    if (page.comparison && !split)
-      box.append(number(row.base), number(row.head));
+    if (layout === "unified") box.append(number(row.base), number(row.head));
     else box.append(number(c));
-    const source = element("code", "source");
-    highlight(source, c.text, c.tokens, c.words);
-    box.append(
-      element("span", "sign", changed ? (side === "head" ? "+" : "−") : ""),
-      source,
+    const removed = row.removed_before || row.removed_after;
+    // On an open removed line the count carries the sign.
+    const sign = element(
+      "span",
+      "sign",
+      changed ? (side === "head" ? "+" : removed ? "" : "−") : "",
     );
+    if (removed) {
+      const count = (row.removed_before ?? 0) + (row.removed_after ?? 0);
+      const mark = element("span", "removed", "−" + count);
+      if (row.removed_before) mark.classList.add("before");
+      if (row.removed_after) mark.classList.add("after");
+      const where =
+        row.removed_before && row.removed_after
+          ? "before and after"
+          : row.removed_before
+            ? "before"
+            : "after";
+      const label =
+        count +
+        (count === 1 ? " line" : " lines") +
+        " removed " +
+        (side === "base"
+          ? "here, shown"
+          : `${where} this line${open ? ", shown" : ""}`);
+      const act = open ? "to fold" : "to show";
+      labels.push(tip(label, "removed_lines", ", ", ` ${act}`));
+      if (open)
+        sign.title = tip("Click to fold the removed lines", "removed_lines");
+      sign.append(mark);
+    }
+    // The pane moves the ink sideways. The box around it stays and clips it.
+    const source = element("code", "source");
+    const ink = element("span", "ink");
+    highlight(ink, c.text, c.tokens, c.words);
+    source.append(ink);
+    box.append(sign, source);
     labels.push(
       `${side} line ${c.line}${changed ? (side === "head" ? ", added" : ", removed") : ""}, ${c.text || "blank"}`,
     );
   }
-  if (split) {
+  if (layout === "split") {
     cell("base");
     cell("head");
   } else cell(row.head ? "head" : "base");
@@ -128,9 +160,9 @@ export class Heights {
   }
   measure(i: number, height: number) {
     if (!this.tree) return;
-    // offsetHeight rounds to whole pixels. Keep the exact fractional pitch
-    // for one line and use the measured height once a second line fits.
-    const extra = height < 1.5 * this.line ? 0 : height - this.line;
+    // offsetHeight rounds to whole pixels, and the count of removed lines
+    // makes a row slightly taller. Keep the exact pitch for one line.
+    const extra = height < 1.1 * this.line ? 0 : height - this.line;
     const delta = extra - (this.extra(i + 1) - this.extra(i));
     if (delta)
       for (let j = i + 1; j <= this.count; j += j & -j) this.tree[j] += delta;
@@ -149,6 +181,44 @@ export class Heights {
   }
 }
 
+// More rows than a window can show. A person's stylesheet can make the element
+// they scroll in as tall as all of them.
+export const mostRows = 2000;
+
+// The height rows are counted in. A person's stylesheet can leave none.
+export function lineHeight(host: HTMLElement) {
+  return Math.max(1, parseFloat(getComputedStyle(host).lineHeight) || 0);
+}
+
+export function wheelPixels(e: WheelEvent, host: HTMLElement) {
+  return e.deltaMode === WheelEvent.DOM_DELTA_LINE
+    ? lineHeight(host)
+    : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+      ? host.clientHeight
+      : 1;
+}
+
+// The width of a column of code. Nothing is counted in columns in a font
+// whose letters differ in width: each line is measured instead.
+export function column(host: HTMLElement) {
+  const pen = document.createElement("canvas").getContext("2d");
+  if (!pen) return { width: 0, fixed: false };
+  // The font shorthand is empty when ligatures are switched off.
+  const { fontSize, fontFamily } = getComputedStyle(host);
+  pen.font = `${fontSize} ${fontFamily}`;
+  const width = (letter: string) =>
+    pen.measureText(letter.repeat(100)).width / 100;
+  const zero = width("0");
+  const same = (letter: string) => Math.abs(width(letter) - zero) < 0.01;
+  return { width: zero, fixed: same("i") && same("W") };
+}
+
+// A canvas needs the colour a property comes to, not the property.
+export function color(canvas: HTMLElement, property: string) {
+  canvas.style.color = `var(--${property})`;
+  return getComputedStyle(canvas).color;
+}
+
 export function strip(
   root: HTMLElement,
   host: HTMLElement,
@@ -161,15 +231,15 @@ export function strip(
   root.replaceChildren(canvas, vp);
   const { total, marks } = page;
   const ranges: { row: number; side: Side; top: number; bottom: number }[] = [];
-  const amberLeft = () => canvas.width - 6;
-  const amberWidth = 3;
+  // Leave the outer four pixels free for Find results.
+  const amberLeft = 5;
+  const amberWidth = 5;
   function draw() {
     ranges.length = 0;
     canvas.width = root.clientWidth;
     canvas.height = root.clientHeight;
     const ctx = canvas.getContext("2d");
     if (!ctx || !marks) return;
-    const colors = getComputedStyle(root);
     const ratio = canvas.height / total;
     function bars(
       intervals: Interval[],
@@ -178,20 +248,28 @@ export function strip(
       side?: Side,
     ) {
       if (!ctx) return;
-      ctx.fillStyle = colors.getPropertyValue(side ? "--amber" : "--green");
+      ctx.fillStyle = color(canvas, side ? "range" : "added");
       for (const [start, end] of intervals) {
         const top = Math.min(canvas.height - 3, Math.floor(start * ratio));
-        const height = Math.max(3, Math.min(24, (end - start + 1) * ratio));
+        const height = Math.max(
+          3,
+          side
+            ? Math.ceil((end + 1) * ratio) - top
+            : Math.min(24, (end - start + 1) * ratio),
+        );
         ctx.fillRect(x, top, width, height);
         if (side) ranges.push({ row: start, side, top, bottom: top + height });
       }
     }
-    bars(marks.changes, 2, 5);
-    bars(marks.base, amberLeft(), amberWidth, "base");
-    bars(marks.head, amberLeft(), amberWidth, "head");
+    const hidden = (document.documentElement.dataset.hide ?? "").split(" ");
+    if (!hidden.includes("overview_changes"))
+      bars(marks.changes, canvas.width - 10, 5);
+    if (hidden.includes("overview_listed_lines")) return;
+    bars(marks.base, amberLeft, amberWidth, "base");
+    bars(marks.head, amberLeft, amberWidth, "head");
   }
   // Keep the marks at their file positions. The thumb follows the actual
-  // scroll range, including measured wraps and a horizontal scrollbar.
+  // scroll range, including measured wraps.
   function geometry() {
     const height = root.clientHeight;
     const visible = host.clientHeight;
@@ -218,7 +296,7 @@ export function strip(
   let moved = false;
   let bottom = false;
   function atEnd() {
-    // Loading the final rows can add wraps or a horizontal scrollbar.
+    // Loading the final rows can add wraps or a sideways scroll bar.
     // Follow that edge until the reader actually scrolls away from it.
     if (bottom && host.scrollTop + host.clientHeight < host.scrollHeight - 1)
       bottom = false;
@@ -311,13 +389,7 @@ export function strip(
     "wheel",
     (e) => {
       if (e.ctrlKey || !e.deltaY) return;
-      const unit =
-        e.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? parseFloat(getComputedStyle(host).lineHeight)
-          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? host.clientHeight
-            : 1;
-      host.scrollTop += e.deltaY * unit;
+      host.scrollTop += e.deltaY * wheelPixels(e, host);
       e.preventDefault();
     },
     { signal, passive: false },
@@ -330,7 +402,7 @@ export function strip(
       // pixels. Test the pixel's intersection with the painted rectangle.
       const x = e.clientX - left;
       const y = e.clientY - top;
-      if (x + 1 > amberLeft() && x < amberLeft() + amberWidth) {
+      if (x + 1 > amberLeft && x < amberLeft + amberWidth) {
         // The minimum paint height can put several ranges under one pixel.
         // Only jump to an exact cell when the click identifies one range.
         const hits = ranges.filter((r) => y + 1 > r.top && y < r.bottom);
@@ -344,5 +416,8 @@ export function strip(
     },
     { signal },
   );
-  return { draw, move, atEnd };
+  const leaveEnd = () => {
+    bottom = false;
+  };
+  return { draw, move, atEnd, leaveEnd };
 }

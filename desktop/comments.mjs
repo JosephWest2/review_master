@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
 import { selectionFiles } from "./selections.mjs";
 
@@ -54,24 +54,33 @@ export function fixture(root, env, rvw) {
   }
   commit("base", removed);
   const paths = commit("head", "new value");
-  const agent = (op, body) =>
+  const agent = (op, body, session = "author") =>
     JSON.parse(
       execFileSync(rvw, [op, "--json", "--input", "-"], {
         ...cwd,
-        env: { ...env, RVW_SESSION: "author" },
+        env: { ...env, RVW_SESSION: session },
         input: JSON.stringify(body),
       }),
     );
-  const review = agent("submit", {
-    repo,
-    head: "HEAD",
-    base: "HEAD~1",
-    title: "Read labels",
-    summary: "Check the new label.",
-    mode: "non_blocking",
-    items: [path, ...paths].map((path) => ({ path })),
-  });
-  return { agent, review, path, common, removed };
+  // A push wait on a session returns at once when one of its reviews was withdrawn,
+  // and then counts as listening for a while. So no two fixtures share one.
+  const session = basename(root);
+  const review = agent(
+    "submit",
+    {
+      repo,
+      head: "HEAD",
+      base: "HEAD~1",
+      title: "Read labels",
+      summary: "Check the new label.",
+      mode: "non_blocking",
+      items: [path, ...paths].map((path) => ({ path })),
+    },
+    session,
+  );
+  const wait = { ...cwd, env: { ...env, RVW_SESSION: "listener" } };
+  const listens = (page, ...watches) => listeningLine(page, rvw, wait, ...watches);
+  return { agent, review, session, path, common, removed, listens };
 }
 
 export async function desktopComment(page) {
@@ -118,7 +127,57 @@ export async function desktopComment(page) {
   await close();
 }
 
-export async function browserComments(page, { agent, review, path, common, removed }) {
+// With a push editor open, the line follows a wait that starts and one that stops.
+export async function listeningLine(page, rvw, options, deaf, ...watches) {
+  const box = page.locator(".blurb");
+  const yes = box.getByText("An agent is listening.");
+  const no = box.getByText("No agent is listening. The next one will get this.");
+  await no.waitFor();
+  // Narrow enough for the longer line to wrap.
+  const width = (value) =>
+    box.evaluate((el, w) => {
+      el.style.width = w;
+      return new Promise(requestAnimationFrame);
+    }, value);
+  await width("14rem");
+  const size = await box.boundingBox();
+  const start = (watch) =>
+    spawn(rvw, ["wait", "--until", "push", ...watch], { ...options, stdio: "ignore" });
+  // The window hears of waits on something else and still says no.
+  const told = page.waitForResponse(
+    async (r) =>
+      r.url().endsWith("/owner/events") && (await r.json()).listening.length === deaf.length,
+  );
+  const others = deaf.map(start);
+  try {
+    await told;
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.ok(await no.isVisible());
+  } finally {
+    for (const other of others) other.kill();
+  }
+  for (const watch of watches) {
+    const wait = start(watch);
+    try {
+      await yes.waitFor();
+      assert.equal(await no.isVisible(), false);
+      assert.deepEqual(await box.boundingBox(), size);
+    } finally {
+      wait.kill();
+    }
+    await no.waitFor();
+    assert.equal(await yes.isVisible(), false);
+  }
+  await width("");
+  await box.getByRole("checkbox", { name: "Push" }).uncheck();
+  assert.equal(await box.locator(".listening").count(), 0);
+  await box.getByRole("checkbox", { name: "Push" }).check();
+}
+
+export async function browserComments(
+  page,
+  { agent, review, session, path, common, removed, listens },
+) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(review.items[0].url);
@@ -167,7 +226,7 @@ export async function browserComments(page, { agent, review, path, common, remov
   const boundary = (line, offset) =>
     line.evaluate((node, offset) => {
       const range = document.createRange();
-      range.setStart(node.firstChild, offset);
+      range.setStart((node.querySelector(".ink") ?? node).firstChild, offset);
       range.collapse(true);
       const box = range.getBoundingClientRect();
       return [box.left + 0.5, box.top + box.height / 2];
@@ -381,6 +440,22 @@ export async function browserComments(page, { agent, review, path, common, remov
   await push.uncheck();
   await page.getByRole("button", { name: /^Hold / }).waitFor();
   await push.check();
+  // An older daemon behind an open window does not say who listens.
+  const polls = "**/owner/events";
+  let answered = false;
+  const next = page.waitForRequest((r) => answered && r.url().endsWith("/owner/events"));
+  const answer = async (route) => {
+    const response = await route.fetch();
+    const { listening, ...json } = await response.json();
+    answered = true;
+    await route.fulfill({ response, json });
+  };
+  await page.route(polls, answer, { times: 1 });
+  assert.deepEqual((await next).postDataJSON().listening, []);
+  const other = agent("submit", { repo: ".", head: "HEAD", mode: "non_blocking" });
+  const deaf = [[other.review_id], ["--watch-session", "nobody"], ["--repo", "."]];
+  await listens(page, deaf, [review.review_id], ["--watch-session", session]);
+  agent("withdraw", { review_id: other.review_id });
   await field.press("Control+Enter");
   await page.getByText("You · Push").waitFor();
   const { events: pushes } = agent("wait", { reviews: [review.review_id], until: "push" });
@@ -734,9 +809,227 @@ async function zoomBackBeforeNextFrame(page, zoom) {
   try {
     await zoom("=", 1.1);
     // Zoom back only once the viewer has laid out the zoomed page.
-    await page.waitForFunction(() => window.heldFrames.length > 0);
+    await page.waitForFunction(() => window.heldFrames.length > 0, null, { polling: 20 });
     await zoom("-", 1);
   } finally {
     await page.evaluate(() => window.releaseFrames());
+  }
+}
+
+// The same list in the installed reader and a paired browser.
+export async function feedbackList(page, root, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = "backoff.js";
+  const file = join(repo, path);
+  const code = [
+    "export function delay(attempt) {",
+    "  const initial = 500;",
+    "  const ceiling = 30000;",
+    "  return Math.min(ceiling, initial * 2 ** attempt);",
+    "}",
+  ].join("\n");
+  writeFileSync(file, code);
+  const deleted = "selection-peek.js";
+  const removed = join(repo, deleted);
+  const original = readFileSync(removed);
+  let review;
+  try {
+    unlinkSync(removed);
+    review = agent("submit", {
+      repo,
+      head: "WORKTREE",
+      base: "HEAD",
+      title: "Cap retry delays",
+      mode: "non_blocking",
+      items: [{ path }, { path: deleted }],
+    });
+  } finally {
+    writeFileSync(removed, original);
+  }
+  const { review_id, url } = review;
+  const press = (key) => page.keyboard.press(key);
+  const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
+  const list = page.getByRole("listbox", { name: "Feedback" });
+  const rows = list.getByRole("option");
+  const field = page.locator(".blurb textarea");
+  const topic = page.locator(".blurbTitle");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const send = async (text, body, key) => {
+    await source(text).hover();
+    await press(key);
+    await field.fill(body);
+    await field.press("Control+Enter");
+    if (key === "p") {
+      await page.getByText("You · Push").waitFor();
+      await press("Escape");
+    }
+    await field.waitFor({ state: "detached" });
+  };
+  try {
+    await page.goto(url);
+    await source("function delay").waitFor();
+    await page.locator(".code").focus();
+    await press("t");
+    await list.waitFor();
+    await press("Escape");
+    assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+    await source("function delay").hover();
+    await press("c");
+    await field.fill("Still editing");
+    await press("Tab");
+    await press("Tab");
+    const post = page.locator(".blurbActions .primary");
+    const focused = (el) => el === document.activeElement;
+    assert.ok(await post.evaluate(focused));
+    await press("t");
+    await list.waitFor();
+    await press("Escape");
+    assert.ok((await post.isVisible()) && (await post.evaluate(focused)));
+    assert.equal(await field.inputValue(), "Still editing");
+    await field.fill("");
+    await press("Escape");
+    await page.locator(".feedbackButton").click();
+    await page.getByLabel("Hold until I publish").click();
+    await page.locator(".feedbackButton").filter({ hasText: "Holding" }).waitFor();
+    await press("Escape");
+    await send("initial =", "Name this value in milliseconds.", "c");
+    await send("ceiling =", "Should this limit be configurable?", "p");
+    await send("Math.min", "How long is the first retry delayed?", "p");
+    await press("t");
+    await rows.nth(2).filter({ hasText: "Waiting" }).waitFor();
+    assert.match(await rows.first().textContent(), /Held/);
+    const thread_id = agent("wait", { reviews: [review_id], until: "push" }).events.at(-1).thread
+      .id;
+    agent("reply", {
+      thread_id,
+      claim: true,
+      body: "The first retry waits 500 ms. The delay then doubles up to 30 seconds.",
+    });
+    await rows.nth(2).filter({ hasText: "Answered" }).waitFor();
+    assert.match(await rows.nth(1).textContent(), /Waiting/);
+    await press("ArrowDown");
+    await press("j");
+    await press("Enter");
+    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await page
+      .locator(".reply")
+      .filter({ hasText: "Answer" })
+      .filter({ hasText: "500 ms" })
+      .waitFor();
+    await button("Resolve").click();
+    await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+    await press("Escape");
+    for (const layout of ["Split", "New only", "Unified"]) {
+      await button(layout).click();
+      await source("Math.min").waitFor();
+      await press("t");
+      await rows.nth(2).filter({ hasText: "Answered" }).click();
+      await topic.filter({ hasText: "head line 4" }).waitFor();
+      await press("Escape");
+    }
+
+    await press("t");
+    await page.getByLabel("Hold until I publish").click();
+    await page.locator(".feedbackButton").filter({ hasNotText: "Holding" }).waitFor();
+    await press("Escape");
+    const postOn = async (scope, text) => {
+      await press("t");
+      await button(`Comment on ${scope}`).click();
+      await field.fill(text);
+      await field.press("Control+Enter");
+      await field.waitFor({ state: "detached" });
+    };
+    const choose = async (text, label) => {
+      await press("t");
+      await rows.filter({ hasText: text }).click();
+      await topic.getByText(label, { exact: true }).waitFor();
+    };
+    await postOn("review", "Whole change");
+    await choose("Whole change", "Whole review");
+    await source("function delay").waitFor();
+    await press("Escape");
+    await postOn("file", "Retry policy file");
+    // Choosing another thread must leave the original draft on its line.
+    const push = page.getByRole("checkbox", { name: "Push" });
+    for (const kind of ["comment", "push", "reply"]) {
+      const line = kind === "reply" ? "Math.min" : "function delay";
+      if (kind === "reply") {
+        await press("t");
+        await rows.nth(2).click();
+        await topic.filter({ hasText: "head line 4" }).waitFor();
+      } else {
+        await source(line).hover();
+        await press(kind === "push" ? "p" : "c");
+      }
+      const draft = `Unfinished ${kind}`;
+      await field.fill(draft);
+      for (const method of ["click", "Enter"]) {
+        await post.focus();
+        await press("t");
+        await list.waitFor();
+        if (method === "click") await rows.nth(1).click();
+        else {
+          await press("ArrowDown");
+          await press("Enter");
+        }
+        await page.locator(".reply").filter({ hasText: "Should this limit" }).waitFor();
+        await press("Escape");
+        await source(line).hover();
+        await press("c");
+        assert.equal(await field.inputValue(), draft);
+        if (kind !== "reply") assert.equal(await push.isChecked(), kind === "push");
+      }
+      if (kind === "push") await push.uncheck();
+      await field.fill("");
+      await press("Escape");
+    }
+    await page.goto(review.items[1].url);
+    await source("function twice").waitFor();
+    await postOn("file", "Why was this helper removed?");
+    for (const layout of ["Unified", "Split", "New only"]) {
+      await button(layout).click();
+      await choose("Why was this helper removed?", deleted);
+      await source("function twice").waitFor();
+      assert.equal(
+        await button(layout === "New only" ? "Split" : layout).getAttribute("aria-pressed"),
+        "true",
+      );
+      await press("Escape");
+      await choose("Retry policy file", path);
+      await source("function delay").waitFor();
+      assert.equal(await button(layout).getAttribute("aria-pressed"), "true");
+      await press("Escape");
+    }
+    await button("Unified").click();
+    writeFileSync(file, `// Retry policy\n${code}`);
+    agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
+    await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();
+    await source("Retry policy").waitFor();
+    await press("Control+p");
+    await page
+      .getByLabel("Find a file", { exact: true })
+      .filter({ visible: true })
+      .last()
+      .fill("selection-peek");
+    await page.locator(".finder .option").first().click();
+    await source("function twice").waitFor();
+    await press("t");
+    await rows.nth(2).filter({ hasText: "Moved" }).click();
+    await topic.filter({ hasText: "head line 5" }).waitFor();
+    await source("Math.min").waitFor();
+    await button("Open original").click();
+    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await press("Escape");
+    writeFileSync(file, "// Replaced\n");
+    agent("revise", { review_id, head: "WORKTREE", notes: "Remove old implementation" });
+    await page.locator(".top .link").filter({ hasText: "newer revision 3" }).click();
+    await source("Replaced").waitFor();
+    await press("t");
+    await rows.nth(2).filter({ hasText: "Outdated" }).click();
+    await page.locator(".threadLog pre").filter({ hasText: "Math.min" }).waitFor();
+    await press("Escape");
+  } finally {
+    agent("withdraw", { review_id });
+    unlinkSync(file);
   }
 }

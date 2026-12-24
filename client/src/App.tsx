@@ -15,6 +15,7 @@ import { AnswerButtons, Hold, Respond, ReviewPolicy, Summary } from "./Answers";
 import { appearance } from "./Appearance";
 import { agents } from "./agents";
 import {
+  basename,
   type Choice,
   type Comparison,
   checked,
@@ -22,31 +23,77 @@ import {
   type Entry,
   type Inbox,
   type Item,
+  type ItemRange,
+  itemRanges,
   removeItem,
   request,
+  response,
+  type Side,
+  type Target,
   transient,
   type View,
 } from "./api";
+import {
+  behaves,
+  behaviour,
+  loadBehaviour,
+  readSettings,
+  shortcutOf,
+  starting,
+} from "./behaviour";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
-import { type Command, dispatch } from "./commands";
+import {
+  type Command,
+  closes,
+  desktop,
+  dispatch,
+  firstKey,
+  is,
+  label,
+  leaves,
+  shown,
+  tellZoomKeys,
+  tip,
+  zoomBy,
+} from "./commands";
 import { feedback } from "./comments/Feedback";
+import {
+  Divider,
+  listHeight,
+  loadSizes,
+  panelWidth,
+  sizes,
+  splitWidth,
+} from "./Divider";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
 import { capture, type Exploration, loadView, type Workspace } from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
+import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
-import { loadMouse, mouseKeys } from "./viewer/mouse";
+import { shorten } from "./Settings";
 import "./explore.css";
 import { Icon } from "./Icon";
+import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
-import { itemPlace, link, type Place, remember } from "./navigation";
-import { Overlay } from "./Overlay";
+import { readNotes } from "./Markdown";
+import { fades } from "./motion";
+import {
+  itemPlace,
+  link,
+  type Place,
+  type Position,
+  remember,
+} from "./navigation";
+import { Keys, Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
-import { type FileInfo, query } from "./viewer/rows";
+import { records } from "./viewer/links";
+import { type FileInfo, query, type Rows } from "./viewer/rows";
+import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
 type Panel =
@@ -59,10 +106,17 @@ type Panel =
   | "line";
 interface Message {
   text: string;
+  toast?: "brief" | "failed" | "kept";
   appearance?: string[];
   action?: string;
   run?: () => void;
 }
+// A whole set of colours can change at once. `rvw config log` has them all.
+function some(texts: string[], most = 5) {
+  const rest = texts.length - most;
+  return `${texts.slice(0, most).join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+}
+
 export function App() {
   const [view, setView] = createSignal<Workspace>();
   const [shot, setShot] = createSignal<Exploration>();
@@ -109,28 +163,32 @@ export function App() {
     setArrivals(0);
   }
   createEffect(seenLauncher);
-  const narrow = window.matchMedia("(max-width: 57rem)");
-  let compact = narrow.matches;
-  const [sidebar, setSidebar] = createSignal(!compact);
+  const [compact, setCompact] = createSignal(compactWindow());
+  const [panelChoice, setSidebar] = createSignal<boolean>();
+  const sidebar = () =>
+    panelChoice() ?? (!compact() && behaviour("viewer.side_panel"));
   const resize = () => {
-    // A key can arrive at the new zoom before the media query change
-    // event. Apply the breakpoint before the viewer tests the pointer.
-    if (narrow.matches === compact) return;
-    compact = narrow.matches;
-    // Keep a focused filter visible when zoom turns the sidebar into
-    // an overlay. Hiding it would send the next letter to the reader.
-    if (compact && document.activeElement?.closest(".workspace > aside"))
-      return;
-    setSidebar(!compact);
+    // A key can arrive at the new zoom before the resize event. Apply the
+    // breakpoint before the viewer tests the pointer.
+    const now = compactWindow();
+    if (now === compact()) return;
+    // Keep a focused filter visible when zoom turns the sidebar into an
+    // overlay or back. Hiding it would send the next letter to the reader.
+    const keep = document.activeElement?.closest(".workspace > aside");
+    batch(() => {
+      setCompact(now);
+      setSidebar(keep ? true : undefined);
+    });
   };
   const dismissSidebar = () => {
-    if (narrow.matches) setSidebar(false);
+    if (compactWindow()) setSidebar(false);
   };
-  const [hidden, setHidden] = createSignal(false);
+  const [hidden, setHidden] = starting("viewer.hide_read");
   const [summary, setSummary] = createSignal(false);
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
+  const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
   const [changes, setChanges] = createSignal(false);
   const [wrap, setWrap] = createSignal(
@@ -139,13 +197,35 @@ export function App() {
   const [rendered, setRendered] = createSignal<boolean>();
   const [display, setDisplay] = createSignal<Display>();
   const documentMode = () => !!display()?.document;
+  let openMarkdown = "automatic";
+  // Old lines can only be read, and checked off, in the source.
+  const startRendered = (target?: Target) =>
+    openMarkdown === "automatic"
+      ? undefined
+      : openMarkdown === "rendered" && !target?.base_lines?.length;
   const [status, setStatus] = createSignal("");
+  const [indexed, setIndexed] = createSignal<boolean>();
+  const [indexes, setIndexes] = createSignal<Side>();
+  const [indexChange, setIndexChange] = createSignal(0);
+  let statusSide: Side = "head";
+  function toggleIndexes() {
+    setSummary(false);
+    if (indexes()) {
+      setIndexes();
+      viewer()?.focus();
+    } else setIndexes(statusSide);
+  }
+  function toggleSummary() {
+    setIndexes();
+    setSummary(!summary());
+  }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
+  let started: Promise<void> | undefined;
   let navigation = 0,
     refreshId = 0,
     initialized = false,
@@ -200,13 +280,44 @@ export function App() {
       !place()?.target?.missing &&
       painted() !== snapshot(),
   );
+  // A base destination overrides New only for this visit, not the next file.
+  const [baseVisit, setBaseVisit] = createSignal(false);
+  const showingNew = () => newOnly() && !baseVisit();
+  const showingSplit = () => (newOnly() ? baseVisit() : split());
+  function arrive(next: Place) {
+    const base = next.range
+      ? next.range.side === "base"
+      : !!next.target?.base_lines?.length ||
+        (next.target?.base_lines?.length === 0 &&
+          next.position?.side === "base");
+    setBaseVisit(base);
+    if (base && (newOnly() || next.item)) setChanges(false);
+    setPlace(next);
+  }
   const layout = () => ({
-    layout: split() ? ("split" as const) : ("unified" as const),
+    layout:
+      compared() && showingNew()
+        ? ("new" as const)
+        : showingSplit()
+          ? ("split" as const)
+          : ("unified" as const),
     changes_only: compared() && changes(),
   });
+  // The runs of removed lines open in New only. They stay open in any
+  // layout, and fold with another file or comparison.
+  const fileKey = createMemo(() =>
+    JSON.stringify([snapshot(), place()?.target?.path]),
+  );
+  const opened = createMemo(on(fileKey, () => createSignal<number[]>([])));
   const input = createMemo(() => {
     const target = place()?.target;
-    if (target) return query(snapshot(), target, layout(), !place()?.item);
+    if (!target) return;
+    const shown = layout();
+    const runs = opened()[0]();
+    return {
+      ...query(snapshot(), target, shown, !place()?.item),
+      expanded: shown.layout === "new" && runs.length ? runs : undefined,
+    };
   });
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
@@ -222,9 +333,53 @@ export function App() {
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
-  const fail = (e: unknown) =>
-    notify(e instanceof Error ? e.message : String(e));
-  const look = appearance();
+  const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const fail = (e: unknown) => notify(reason(e));
+  // A new toast replaces the one on screen. A kept one stays until dismissed.
+  // It comes first and in view, because the stack of notices can scroll.
+  let notices!: HTMLElement;
+  let toastTimer: number | undefined;
+  onCleanup(() => clearTimeout(toastTimer));
+  function toast(
+    text: string,
+    kind: Message["toast"] = "brief",
+    next?: Pick<Message, "action" | "run">,
+  ) {
+    const clear = () =>
+      setMessages((items) =>
+        items.filter(
+          (m) => !m.toast || (m.toast === "kept" && m.text !== text),
+        ),
+      );
+    clearTimeout(toastTimer);
+    clear();
+    setMessages((items) => [{ text, toast: kind, ...next }, ...items]);
+    notices.scrollTop = 0;
+    if (kind === "brief")
+      toastTimer = window.setTimeout(clear, behaviour("notify.brief_ms"));
+  }
+  // The key and the button choose for this browser, until the setting changes.
+  let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
+  const look = appearance(
+    (text, key) => {
+      setMessages((messages) => messages.filter((m) => m.text !== text));
+      notify(text, "Show", () => {
+        look.find(key);
+        modal("settings");
+      });
+    },
+    scope,
+    (on) => {
+      if (String(on) === wrapSetting) return;
+      wrapSetting = String(on);
+      localStorage.setItem("rvw.wrap.setting", wrapSetting);
+      if (wrap() !== on) toggleWrap();
+    },
+  );
+  createEffect(on(scope, () => void look.load(), { defer: true }));
+  createEffect(on(interfaceScale, resize, { defer: true }));
+  createEffect(tellZoomKeys);
+  let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
     snapshot,
@@ -233,13 +388,43 @@ export function App() {
     () => active() || (!!view() && !review()),
     refresh,
     fail,
+    (at, a, show) => {
+      visit(at, {
+        target: {
+          path: a.path,
+          // A file-level comment still selects a side, with no line range.
+          [a.side === "base" ? "base_lines" : "lines"]: a.lines
+            ? [a.lines]
+            : [],
+        },
+        column: a.columns?.[0],
+        lastColumn: a.columns?.[1],
+      });
+      discussion = { id: navigation, show };
+    },
   );
   function setting(event: Notice) {
-    if (event.changes?.some((c) => mouseKeys.includes(c.key)))
-      loadMouse().catch(fail);
+    if (event.file_diagnostics) {
+      void look.refresh();
+      return;
+    }
+    const panes = sizes.filter((pane) =>
+      event.changes?.some((c) => c.key === pane.key),
+    );
+    if (panes.length) void loadSizes().catch(fail);
+    if (
+      panes.length &&
+      panes.length === event.changes?.length &&
+      event.by.startsWith("browser:")
+    )
+      return;
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
+    if (event.changes?.length) void look.refresh();
+    if (event.changes?.some((c) => follow.keys.includes(c.key)))
+      follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
+    if (event.changes?.some((c) => behaves(c.key))) loadBehaviour().catch(fail);
     if (event.name === "settings.warning") {
       notify(
         `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
@@ -249,15 +434,20 @@ export function App() {
     const changes = event.changes;
     if (
       changes?.length &&
-      changes.every((c) => look.includes(c.key)) &&
+      changes.every((c) => look.includes(c.key) || shortcutOf(c.key)) &&
       event.by.startsWith("browser:")
     ) {
-      // Trying several fonts in succession replaces the previous choice.
+      // Trying several fonts or keys in succession replaces the previous choice.
       // Its Undo would conflict with the new value, so keep the current one.
       const keys = changes.map((c) => c.key);
-      const text = changes
-        .map((c) => `${look.label(c.key)} · ${c.after}`)
-        .join(", ");
+      const text = some(
+        changes.map((c) => {
+          const id = shortcutOf(c.key);
+          return id
+            ? `${label(id)} · ${(c.after as string[]).map(shown).join(" ") || "no key"}`
+            : `${look.label(c.key)} · ${shorten(String(c.after))}`;
+        }),
+      );
       setMessages((messages) => [
         ...messages.filter(
           (m) => !m.appearance?.some((key) => keys.includes(key)),
@@ -271,21 +461,42 @@ export function App() {
       ]);
       return;
     }
-    const text = changes
-      ?.map(
+    const text = some(
+      (changes ?? []).map(
         (c) =>
-          `${c.key} → ${JSON.stringify(c.after)}${c.scope ? ` · ${c.scope}` : ""}`,
-      )
-      .join(", ");
+          `${c.key} → ${shorten(JSON.stringify(c.after))}${c.scope ? ` · ${c.scope}` : ""}`,
+      ),
+    );
     notify(`${event.by} changed ${text}`, "Undo", () =>
       act("undo_settings", { id: event.id }),
     );
   }
-  function blocking(item: Entry) {
-    const r = item.review;
-    const title = `Blocking review · ${r.title}`;
+  async function announce({ review: r }: Entry) {
+    const blocking = r.mode === "blocking";
+    const keys = [
+      blocking ? "notify.blocking" : "notify.non_blocking",
+      "notify.desktop_alerts",
+    ];
+    let told = blocking,
+      alerts = true;
+    try {
+      let rows = await readSettings(keys);
+      if (rows.some((s) => s.overrides))
+        rows = await readSettings(keys, r.scope);
+      [told, alerts] = keys.map(
+        (key) => rows.find((s) => s.key === key)?.value === true,
+      );
+    } catch {
+      // A review an agent waits on is worth a notice without its settings.
+    }
+    if (!told) return;
+    const title = `${blocking ? "Blocking review" : "New review"} · ${r.title}`;
     notify(title, "Open", () => open({ review_id: r.id }));
-    if ("Notification" in window && Notification.permission === "granted") {
+    if (
+      alerts &&
+      "Notification" in window &&
+      Notification.permission === "granted"
+    ) {
       const alert = new Notification(title, { body: r.scope, tag: r.id });
       alert.onclick = () => {
         window.focus();
@@ -319,6 +530,20 @@ export function App() {
     trackDelivery(null);
     return !!same && review.status === "responded" && !!review.response;
   }
+  async function afterAnswer() {
+    const place = behaviour("review.after_answer");
+    if (place === "stay") return;
+    if (place === "next_review" && !initialized) {
+      // After a reload the review can arrive before the queue.
+      const here = navigation;
+      await refresh().catch(fail);
+      if (navigation !== here) return;
+    }
+    // The queue has blocking reviews first, then the newest.
+    const next = inbox().queue.find((e) => e.review.id !== review()?.id);
+    if (place === "next_review" && next) open({ review_id: next.review.id });
+    else setLauncher(true);
+  }
   let latestRefresh: Promise<void>;
   function refresh() {
     latestRefresh = loadState(++refreshId);
@@ -341,7 +566,6 @@ export function App() {
       for (const item of next.queue) {
         const r = item.review;
         if (
-          r.mode === "blocking" &&
           !inbox().queue.some(
             (e) =>
               e.review.id === r.id &&
@@ -353,7 +577,7 @@ export function App() {
               e.review.latest_revision === r.latest_revision,
           )
         )
-          blocking(item);
+          void announce(item);
       }
     initialized = true;
     setInbox(next);
@@ -373,7 +597,7 @@ export function App() {
       )
         updated.view.revision.options = options;
       setView(updated.view);
-      if (completed(updated.view.entry)) setLauncher(true);
+      if (completed(updated.view.entry)) void afterAnswer();
       if (old && !current())
         notify("The list changed. Select an item again to check it off.");
     }
@@ -387,7 +611,10 @@ export function App() {
       refresh().catch(fail);
     }
   }
-  const closePanel = () => setPanel(undefined);
+  function closePanel() {
+    document.querySelector<HTMLElement>(".reviewSettings :focus")?.blur();
+    setPanel(undefined);
+  }
   function modal(name: Panel) {
     setSummary(false);
     setPanel(name);
@@ -415,6 +642,7 @@ export function App() {
       badge: atDestination ? arrival()?.badge : undefined,
       changes: changes(),
       split: split(),
+      newOnly: newOnly(),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -442,32 +670,132 @@ export function App() {
     }
     focusNext = !initial;
     batch(() => {
-      setExpanded(false);
-      setRendered(undefined);
+      setExpanded(behaviour("viewer.expand_notes"));
+      setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
       if (next.changes !== undefined) setChanges(next.changes);
-      setPlace(next);
+      if (next.newOnly !== undefined) setNewOnly(next.newOnly);
+      arrive(next);
     });
     remember(next, initial);
   }
-  function go(item: Item, itemJump = true) {
-    move({ ...itemPlace(snapshot(), item), itemJump });
+  function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
+    const { review_id, revision, base_revision } = snapshot();
+    if (
+      item.target.base_lines?.length &&
+      review_id &&
+      base_revision !== undefined
+    ) {
+      void open({
+        ...itemPlace({ review_id, revision }, item),
+        itemJump,
+        ...at,
+      });
+      return;
+    }
+    move({ ...itemPlace(snapshot(), item), itemJump, ...at });
+  }
+  // The viewer counts an item's ranges across both sides.
+  function displayed(item: Item, range: ItemRange) {
+    const before = range.side === "base" ? (item.target.lines?.length ?? 0) : 0;
+    return { ...range, index: before + range.index };
+  }
+  function atRange({ index, side, first, last }: NonNullable<Place["range"]>) {
+    return {
+      range: { index, side, first, last },
+      changes: false,
+      split: split(),
+      position: {
+        side,
+        line: first,
+        active: { side, line: first, column: 1, offset: 0 },
+      },
+    };
+  }
+  function goRange(item: Item, range: ItemRange) {
+    batch(() => {
+      go(item, true, atRange(displayed(item, range)));
+      setRendered(false);
+    });
   }
   function file(path: string) {
     move({ ...snapshot(), target: { path } });
   }
-  function preserve(action: () => void) {
+  function showLayout(splitView: boolean) {
+    preserve(() => {
+      setNewOnly(false);
+      setSplit(splitView);
+    });
+  }
+  function showNew(value: boolean) {
+    preserve(() => {
+      setBaseVisit(false);
+      setNewOnly(value);
+    });
+  }
+  function preserve(
+    action: () => void,
+    focused = document.activeElement?.classList.contains("code") ?? false,
+    position?: Position,
+  ) {
     const here = place();
     if (!here) return;
-    const focused = document.activeElement?.classList.contains("code") ?? false;
     batch(() => {
       action();
       focusNext = focused;
       const next = state(here);
+      if (position) next.position = position;
       setPlace(next);
       remember(next, true);
     });
+  }
+  // Open the runs, or fold them if they are all open. A click made before
+  // the last one is answered adds to it, and one answer then shows both.
+  let expanding:
+    | { file: ReturnType<typeof opened>; runs: number[] }
+    | undefined;
+  async function expandRemoved(
+    keys: number[],
+    place?: (next: Rows) => Promise<Position | undefined>,
+  ) {
+    const from = input();
+    if (!from) return;
+    const file = opened();
+    const [runs, setRuns] = file;
+    const before = expanding?.file === file ? expanding.runs : runs();
+    const others = before.filter((n) => !keys.includes(n));
+    const open = keys.some((n) => !before.includes(n));
+    const mine = { file, runs: open ? [...others, ...keys] : others };
+    expanding = mine;
+    const current = () => expanding === mine && opened() === file;
+    try {
+      const next = openRows({
+        ...from,
+        expanded: mine.runs.length ? mine.runs : undefined,
+      });
+      await next.ready;
+      const position = await place?.(next);
+      if (!current()) return;
+      // Another layout can have replaced the code the place was taken from.
+      if (input() === from) preserve(() => setRuns(mine.runs), true, position);
+      else preserve(() => setRuns(mine.runs));
+    } catch (e) {
+      if (current()) fail(e);
+    } finally {
+      if (expanding === mine) expanding = undefined;
+    }
+  }
+  // Whether newly opened content takes the keyboard.
+  function takeFocus() {
+    const take =
+      focusNext &&
+      !comments.visible() &&
+      !panel() &&
+      !launcher() &&
+      !document.activeElement?.matches("input,textarea");
+    if (take) focusNext = false;
+    return take;
   }
   function comparison(base_revision?: number | null) {
     const { review_id, revision } = snapshot();
@@ -529,22 +857,26 @@ export function App() {
       let observed = refreshId;
       let { view: data, shot: exploration } = await read(() => loadView(route));
       if (navigation !== id) return;
-      let layoutSetting: string | undefined;
+      const git = exploration?.git !== false;
+      let layoutSetting = git ? undefined : "unified";
+      let markdownSetting = openMarkdown;
       const repo = data.entry?.review.scope ?? exploration?.repo;
-      if (exploration?.git === false) layoutSetting = "unified";
-      else if (repo && (review()?.id !== route.review_id || repo !== scope())) {
+      const another = review()?.id !== route.review_id;
+      if (repo && (another || repo !== scope())) {
+        layoutSetting = "unified";
+        markdownSetting = "automatic";
         try {
-          const { settings } = await request<{ settings: { value: string }[] }>(
-            "get_setting",
-            { setting: "viewer.default_layout", repo },
-          );
-          layoutSetting = settings[0].value;
+          const keys = ["viewer.default_layout", "viewer.markdown"];
+          for (const s of await readSettings(keys, git ? repo : undefined))
+            if (s.key === "viewer.markdown") markdownSetting = String(s.value);
+            else if (git) layoutSetting = String(s.value);
         } catch (error) {
           fail(error);
-          layoutSetting = "unified";
         }
         if (navigation !== id) return;
       }
+      await started;
+      if (navigation !== id) return;
       const snapshot: Comparison = {
         review_id: route.review_id,
         revision: route.review_id ? data.revision.revision : undefined,
@@ -593,10 +925,14 @@ export function App() {
       const revision = data.revision;
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
-        : route.review_id && !route.target
-          ? (revision.items.find((item) => !checked(data.checks, item)) ??
-            revision.items[0])
-          : revision.items[0];
+        : (revision.items.find((item) => !checked(data.checks, item)) ??
+          revision.items[0]);
+      // Take up a partly read item at its first unticked range.
+      const parts =
+        target && !route.item
+          ? itemRanges(target, data.checks, data.partial)
+          : [];
+      const resume = parts.some((r) => r.read) && parts.find((r) => !r.read);
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
       const next: Place =
@@ -613,9 +949,16 @@ export function App() {
               badge: route.badge,
               changes: route.changes,
               split: route.split,
+              newOnly: route.newOnly,
             }
           : target
-            ? itemPlace(snapshot, target)
+            ? {
+                ...itemPlace(snapshot, target),
+                ...(resume && {
+                  ...atRange(displayed(target, resume)),
+                  split: undefined,
+                }),
+              }
             : snapshot);
       if (enteringReview)
         setReturnTo({
@@ -637,24 +980,38 @@ export function App() {
         document.activeElement?.classList.contains("code") === true;
       batch(() => {
         if (layoutSetting) {
+          setNewOnly(layoutSetting === "new");
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
         }
         if (next.changes !== undefined) setChanges(next.changes);
+        if (next.newOnly !== undefined) setNewOnly(next.newOnly);
         if (next.split !== undefined) setSplit(next.split);
         setShot(exploration);
         setPending();
         setWatchError("");
         setView(data);
-        setRendered(initial?.lines || initial?.base_lines ? false : undefined);
-        setExpanded(false);
+        openMarkdown = markdownSetting;
+        setRendered(
+          initial?.lines || initial?.base_lines || next.range
+            ? false
+            : startRendered(next.target),
+        );
+        setExpanded(behaviour("viewer.expand_notes"));
         setReady(false);
         if (seq === undefined) session.navigate(next);
-        setPlace(next);
-        setLauncher(completed(data.entry));
-        setSummary(false);
+        arrive(next);
+        setLauncher(false);
+        setSummary(
+          behaviour("viewer.open_summary") &&
+            !!route.review_id &&
+            another &&
+            !restore,
+        );
+        setIndexes();
         closePanel();
       });
+      if (completed(data.entry)) void afterAnswer();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
@@ -807,7 +1164,7 @@ export function App() {
       } finally {
         running = false;
       }
-    }, 2500);
+    }, behaviour("viewer.refresh_ms"));
     onCleanup(() => {
       stopped = true;
       clearInterval(timer);
@@ -827,6 +1184,7 @@ export function App() {
       target,
       position,
       split: split(),
+      newOnly: newOnly(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
@@ -883,7 +1241,9 @@ export function App() {
     path,
     viewer,
     compared,
+    showingNew,
     locations,
+    follow,
     () => {
       setRendered(false);
       setChanges(false);
@@ -949,15 +1309,8 @@ export function App() {
         : previous + direction;
     const range = list[index];
     if (!range) return;
-    const { side, first: line } = range;
     batch(() => {
-      move({
-        ...here,
-        range,
-        changes: false,
-        split: split(),
-        position: { side, line, active: { side, line, column: 1, offset: 0 } },
-      });
+      move({ ...here, ...atRange(range) });
       setRendered(false);
     });
   }
@@ -974,18 +1327,79 @@ export function App() {
     const item = nextItem(direction);
     if (item) go(item);
   }
-  async function check(item: Item, read: boolean, advance = false) {
-    if (checking) return;
+  // Check writes go out one after another, in click order. The list shows
+  // them at once, so the next click acts on what the reader sees.
+  let saving: Promise<unknown> = Promise.resolve();
+  const [writes, setWrites] = createSignal<
+    { entry: string; read: boolean; range?: ItemRange }[]
+  >([]);
+  const entryKey = (item: Item) =>
+    JSON.stringify([destination(), item.id, item.target]);
+  const ticks = createMemo(() => {
+    let { checks = {}, partial = {} } = view() ?? {};
+    for (const { entry, read, range } of writes()) {
+      const item = rev()?.items.find((i) => entryKey(i) === entry);
+      if (!item) continue;
+      const parts = itemRanges(item, checks, partial);
+      const left = parts.filter((r) =>
+        r.side === range?.side && r.index === range.index ? read : r.read,
+      );
+      const { [item.id]: _check, ...others } = checks;
+      const { [item.id]: _ticks, ...rest } = partial;
+      checks = others;
+      partial = rest;
+      if (range ? left.length === parts.length : read)
+        checks = { ...checks, [item.id]: { at: 0, carried: false } };
+      else if (range) partial = { ...partial, [item.id]: left };
+    }
+    return { checks, partial };
+  });
+  async function check(
+    item: Item,
+    read: boolean,
+    advance = false,
+    range?: ItemRange,
+  ) {
+    // Holding x waits for each item instead of racing through the list.
+    if (advance && checking) return;
+    const after = behaviour("review.after_check");
+    const onward =
+      read &&
+      (after === "always_next"
+        ? current()?.id === item.id
+        : after !== "stay" && advance);
+    if (
+      read &&
+      (range ? range.side === "base" : item.target.base_lines?.length) &&
+      !item.target.missing &&
+      (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
+    ) {
+      if (range) goRange(item, range);
+      else go(item);
+      return;
+    }
     const here = place();
-    checking = true;
+    if (advance) checking = true;
+    const write = { entry: entryKey(item), read, range };
+    setWrites((all) => [...all, write]);
+    const to = destination();
+    const save = saving.then(() =>
+      checkItem(
+        to,
+        item,
+        read,
+        range && { side: range.side, index: range.index },
+      ),
+    );
+    saving = save.catch(() => {});
     try {
-      await checkItem(destination(), item, read);
+      await save;
       await refresh();
       if (
-        advance &&
+        onward &&
         here === place() &&
         current() &&
-        checked(view()?.checks ?? {}, item)
+        checked(ticks().checks, item)
       ) {
         const next = nextItem(1, true);
         if (next) go(next);
@@ -994,7 +1408,8 @@ export function App() {
       fail(e);
       await refresh().catch(fail);
     } finally {
-      checking = false;
+      setWrites((all) => all.filter((w) => w !== write));
+      if (advance) checking = false;
     }
   }
   async function remove(item: Item) {
@@ -1014,17 +1429,57 @@ export function App() {
       onCleanup(() => clearTimeout(timer));
     }
   });
+  createEffect(() => {
+    const list = items();
+    const at = list.findIndex((i) => i.id === selectedItem()?.id);
+    if (!ready() || at < 0) return;
+    const nearby = [
+      ...list.slice(at + 1, at + 4),
+      ...list.slice(Math.max(0, at - 3), at),
+    ];
+    const abort = new AbortController();
+    onCleanup(() => abort.abort());
+    void readNotes(
+      nearby.filter((i) => !i.note_events).map((i) => i.note),
+      abort.signal,
+    );
+  });
   function reveal(filter = false) {
     setSidebar(true);
     if (filter) explorer()?.filter();
     else explorer()?.reveal();
   }
   function toggleWrap() {
-    preserve(() => setWrap(!wrap()));
+    const change = () => setWrap(!wrap());
+    if (place()) preserve(change);
+    else change();
     localStorage.setItem("rvw.wrap", String(wrap()));
   }
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
+  }
+  let copyId = 0;
+  function copyLocation(withReference: boolean) {
+    const file = path();
+    if (!file) return reveal();
+    const id = ++copyId;
+    let text: Promise<string>;
+    if (withReference) {
+      const v = viewer();
+      const data = payload();
+      const doc = display()?.document;
+      const rows = v?.rows ?? doc?.rows;
+      if (!rows || !data) return;
+      text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
+    } else text = Promise.resolve(fullPath(scope(), file));
+    writeClipboard(text)
+      .then(() => text)
+      .then(
+        // A reference can carry the source below its first line.
+        (value) => id === copyId && toast(`Copied ${value.split("\n", 1)[0]}`),
+        (e) =>
+          id === copyId && toast(`Could not copy · ${reason(e)}`, "failed"),
+      );
   }
   const [editorPath, setEditorPath] = createSignal<string>();
   const [editorReason, setEditorReason] = createSignal("Select a file first");
@@ -1057,80 +1512,129 @@ export function App() {
       window.removeEventListener("focus", check);
     });
   });
-  function openEditor() {
+  const watching: AbortController[] = [];
+  async function openEditor() {
     const v = viewer();
     const position = v?.position();
+    const aim = v?.commandTarget();
+    const excerpt =
+      aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
     const line =
+      excerpt?.line ??
       v?.target()?.cell.line ??
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    request("open_editor", { ...snapshot(), path: editorPath(), line }).catch(
-      fail,
-    );
+    const path = excerpt?.path ?? editorPath();
+    const file = basename(path ?? "");
+    const control = new AbortController();
+    let started = false;
+    toast(`Opening ${file}…`);
+    try {
+      const { body } = await response(
+        "open_editor",
+        { ...snapshot(), path, line },
+        control.signal,
+      );
+      // Each reply stays open while its editor may still fail. Watch the
+      // newest three, because a browser limits its connections.
+      if (watching.push(control) > 3) watching.shift()?.abort();
+      if (!body) return;
+      for await (const { name, error } of records(body)) {
+        if (control.signal.aborted) return;
+        if (error)
+          toast(error, "kept", {
+            action: "Choose an editor",
+            run: () => {
+              look.find("editor.command");
+              modal("settings");
+            },
+          });
+        else toast(`Opening ${file} in ${name}`);
+        started = true;
+      }
+    } catch (e) {
+      // Losing the connection later says nothing about the editor.
+      if (!started && !control.signal.aborted)
+        toast(`Could not open ${file} · ${reason(e)}`, "kept");
+    } finally {
+      const i = watching.indexOf(control);
+      if (i >= 0) watching.splice(i, 1);
+    }
   }
+  function change(direction: number) {
+    locations.seek();
+    viewer()?.change(direction);
+  }
+  const checkOff = () =>
+    behaviour("review.after_check") === "stay"
+      ? "Check off"
+      : "Check off and next";
   function commands(): Command[] {
     const compareOn = compared();
     return [
       ...comments.commands(),
-      ...follow.commands(),
+      ...follow.commands(search.peekWord),
       ...session.commands(),
       ...search.commands(),
-      { name: "Find a file", key: "Ctrl-p", run: () => modal("finder") },
+      { id: "find_file", run: () => modal("finder") },
       ...(viewer()?.commands() ?? []),
       {
-        name: "Reviews and repositories",
-        key: "l",
+        id: "copy_reference",
+        enabled: !!viewer() || documentMode(),
+        run: () => copyLocation(true),
+      },
+      {
+        id: "launcher",
         run: () => setLauncher(true),
       },
       {
-        name: "Toggle left panel",
-        key: "[",
+        id: "left_panel",
         run: () => setSidebar(!sidebar()),
       },
       {
-        name: "Review summary",
-        enabled: !!review(),
-        key: "i",
-        run: () => setSummary(!summary()),
+        id: "indexes",
+        enabled: git(),
+        run: toggleIndexes,
       },
       {
-        name: "Settings",
-        key: "Ctrl-,",
+        id: "summary",
+        enabled: !!review(),
+        run: toggleSummary,
+      },
+      {
+        id: "settings",
         run: () => modal("settings"),
       },
       {
-        name: "Rubric and policy",
+        id: "policy",
         enabled: !!review(),
         run: () => modal("policy"),
       },
-      { name: "Respond", key: "r", run: () => answer(), enabled: canAnswer() },
-      { name: "Add item", run: () => modal("add"), enabled: editable() },
-      { name: "Next item", key: "j", run: () => step(1) },
-      { name: "Previous item", key: "k", run: () => step(-1) },
+      { id: "respond", run: () => answer(), enabled: canAnswer() },
+      { id: "add_item", run: () => modal("add"), enabled: editable() },
+      { id: "next_item", run: () => step(1) },
+      { id: "previous_item", run: () => step(-1) },
       {
-        name: "Next range",
-        key: "Shift-j",
+        id: "next_range",
         enabled: ranges().length > 1,
         run: () => stepRange(1),
       },
       {
-        name: "Previous range",
-        key: "Shift-k",
+        id: "previous_range",
         enabled: ranges().length > 1,
         run: () => stepRange(-1),
       },
       {
-        name: "Return to current item",
-        key: "b",
+        id: "current_item",
         run: () => {
           const item = selectedItem();
           if (item) go(item);
         },
       },
       {
-        name: "Check off and next",
-        key: "x",
+        id: "check_off",
+        name: checkOff(),
         run: () => {
           const item = current();
           if (item) check(item, true, true);
@@ -1138,21 +1642,19 @@ export function App() {
         enabled: !!current(),
       },
       {
-        name: "Open in editor",
-        key: "o",
+        id: "open_editor",
         run: openEditor,
         enabled: !editorReason(),
       },
-      { name: "Reveal file", key: "e", run: () => reveal() },
-      { name: "Filter files", key: "Shift-e", run: () => reveal(true) },
+      { id: "reveal_file", run: () => reveal() },
+      { id: "filter_files", run: () => reveal(true) },
       {
-        name: "Toggle comparison",
-        key: "d",
+        id: "comparison",
         run: toggleComparison,
         enabled: git(),
       },
       {
-        name: "Choose snapshot",
+        id: "snapshot",
         enabled: git(),
         run: () =>
           document
@@ -1160,7 +1662,7 @@ export function App() {
             ?.click(),
       },
       {
-        name: "Return to repository",
+        id: "repository",
         enabled: !!returnTo(),
         run: () => {
           const route = returnTo();
@@ -1168,131 +1670,141 @@ export function App() {
         },
       },
       {
-        name: "Compare with",
-        key: "Shift-d",
+        id: "compare_with",
         run: () => compare?.(),
         enabled: git(),
       },
       {
-        name: "Toggle split",
-        key: "s",
-        run: () => preserve(() => setSplit(!split())),
+        id: "split",
+        run: () => showLayout(!showingSplit()),
         enabled: compareOn,
       },
       {
-        name: "Toggle changes only",
-        key: "z",
+        id: "new_side",
+        run: () => showNew(!showingNew()),
+        enabled: compareOn,
+      },
+      {
+        id: "changes_only",
         run: () => preserve(() => setChanges(!changes())),
         enabled: compareOn,
       },
       {
-        name: "Next change",
-        key: "Alt-ArrowDown",
-        run: () => viewer()?.change(1),
+        id: "next_change",
+        run: () => change(1),
         enabled: compareOn,
       },
       {
-        name: "Previous change",
-        key: "Alt-ArrowUp",
-        run: () => viewer()?.change(-1),
+        id: "previous_change",
+        run: () => change(-1),
         enabled: compareOn,
       },
-      { name: "Wrap lines", key: "y", run: toggleWrap },
+      { id: "wrap", run: toggleWrap },
       {
-        name: "Toggle Markdown",
-        key: "m",
+        id: "markdown",
         run: toggleDocument,
         enabled: markdown(path()),
       },
       {
-        name: "Go to line",
-        key: "Ctrl-g",
+        id: "go_to_line",
         run: () => modal("line"),
         enabled: !!viewer(),
       },
-      { name: "Focus code", key: "Escape", run: () => viewer()?.focus() },
-      { name: "Back", key: "Alt-ArrowLeft", run: () => history.back() },
-      { name: "Forward", key: "Alt-ArrowRight", run: () => history.forward() },
-      ...["?", "Ctrl-Shift-p"].map((key) => ({
-        name: "Commands and keys",
-        key,
-        run: () => modal("commands"),
+      { id: "focus_code", run: () => viewer()?.focus() },
+      { id: "back", run: () => history.back() },
+      { id: "forward", run: () => history.forward() },
+      { id: "commands", run: () => modal("commands") },
+      ...(["zoom_in", "zoom_out", "zoom_reset"] as const).map((id) => ({
+        id,
+        enabled: desktop,
+        run: () => zoomBy(id),
       })),
     ];
   }
   function key(e: KeyboardEvent) {
-    if (
-      panel() ||
-      session.open() ||
-      e.isComposing ||
-      e.defaultPrevented ||
-      !document.hasFocus()
-    )
+    if (panel() || session.open() || e.defaultPrevented || !document.hasFocus())
       return;
-    if (
-      comments.visible() &&
-      (e.ctrlKey || e.metaKey) &&
-      e.shiftKey &&
-      e.key.toLowerCase() === "p"
-    ) {
+    if (comments.visible() && is(e, "commands")) {
       e.preventDefault();
       modal("commands");
       return;
     }
-    if (
-      launcher() &&
-      (e.ctrlKey || e.metaKey) &&
-      !e.altKey &&
-      !e.shiftKey &&
-      e.key === ","
-    ) {
+    if (launcher() && is(e, "settings")) {
       e.preventDefault();
       modal("settings");
       return;
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
-    if (e.key === "Escape") {
-      if (comments.visible()) {
-        comments.close();
+    if (closes(e)) {
+      const close = comments.visible()
+        ? comments.close
+        : launcher() && view()
+          ? () => setLauncher(false)
+          : indexes()
+            ? toggleIndexes
+            : summary()
+              ? () => setSummary(false)
+              : undefined;
+      if (close) {
+        e.preventDefault();
+        close();
         return;
       }
-      if (launcher() && view()) {
-        setLauncher(false);
-        return;
-      }
-      if (summary()) {
-        setSummary(false);
-        return;
-      }
+      const covered = compactWindow() && sidebar();
       dismissSidebar();
-      if (document.activeElement?.matches("input,select,textarea"))
+      if (
+        leaves(e)
+          ? document.activeElement?.matches("input,select,textarea")
+          : covered
+      )
         viewer()?.focus();
     }
+    // The browser scrolls a focused Peek with the arrow keys, whichever
+    // commands have them.
+    if (
+      e.key.startsWith("Arrow") &&
+      e.target instanceof Element &&
+      e.target.matches(".excerpt")
+    )
+      return;
     if (!launcher() && view()) dispatch(commands(), e);
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
   onMount(() => {
-    narrow.addEventListener("change", resize);
     void look.load();
+    follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
+    window.addEventListener("keydown", firstKey, true);
     follow.settings().catch(fail);
-    loadMouse().catch(fail);
+    started = loadBehaviour().catch(fail);
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
     document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
+    window.addEventListener(
+      "focus",
+      () => {
+        setIndexChange((n) => n + 1);
+        // A stale index can become current again while the parser is answering.
+        const rows = viewer()?.rows;
+        rows?.links.check(rows.input).catch(() => {});
+      },
+      { signal: controller.signal },
+    );
     stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
-      refreshIndexes(viewer(), !repo || repo === scope());
+      const affected = !repo || repo === scope();
+      refreshIndexes(viewer(), affected);
+      if (affected) setIndexChange((n) => n + 1);
     });
     open(history.state ?? link(), "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();
-      narrow.removeEventListener("change", resize);
       window.removeEventListener("resize", resize);
       window.removeEventListener("keydown", resize, true);
+      window.removeEventListener("keydown", firstKey, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
       window.removeEventListener("focus", seenLauncher);
@@ -1314,7 +1826,7 @@ export function App() {
       <Show when={view()}>
         {(data) => (
           <>
-            <header class="top" inert={launcher()}>
+            <header class="top bar" data-area="top-bar" inert={launcher()}>
               <button
                 type="button"
                 class="panelButton"
@@ -1322,7 +1834,9 @@ export function App() {
                 aria-pressed={sidebar()}
                 onClick={() => setSidebar(!sidebar())}
               >
-                <Icon name="panel" />
+                <Icon name="panel">
+                  <path class="shade" d="M4.8 5v14M6 5v14M7.2 5v14" />
+                </Icon>
               </button>
               <button
                 type="button"
@@ -1340,21 +1854,18 @@ export function App() {
                   <span class="arrivals">{arrivals()}</span>
                 </Show>
               </button>
-              <h1 class="cut" title={rev()?.title}>
-                {rev()?.title}
-              </h1>
               <Show when={review()?.mode === "blocking"}>
                 <span class="badge">Blocking</span>
               </Show>
               <Show when={returnTo()}>
                 {(here) => (
                   <button
-                    class="link cut"
+                    class="link"
                     type="button"
                     title="Back to repository"
                     onClick={() => open(here())}
                   >
-                    Back to repository
+                    <span class="cut">Back to repository</span>
                   </button>
                 )}
               </Show>
@@ -1362,10 +1873,12 @@ export function App() {
                 <button
                   type="button"
                   class="link"
-                  title={`r${num()} · Open newer revision ${latest()}`}
+                  title={`Revision ${num()} · Open newer revision ${latest()}`}
                   onClick={() => switchTo(latest())}
                 >
-                  <span class="cut">r{num()} · Open newer revision</span>{" "}
+                  <span class="cut">
+                    Revision {num()} · Open newer revision
+                  </span>{" "}
                   {latest()}
                 </button>
               </Show>
@@ -1391,7 +1904,7 @@ export function App() {
                       aria-label="Summary"
                       title="Summary"
                       aria-expanded={summary()}
-                      onClick={() => setSummary(!summary())}
+                      onClick={toggleSummary}
                     >
                       <Icon name="summary" />
                       <span>Summary</span>
@@ -1411,9 +1924,10 @@ export function App() {
                           <span
                             class="response cut"
                             classList={{ statusOnly: !data().response }}
+                            title={`${data().response?.option.label ?? review()?.status} · Revision ${num()}`}
                           >
                             {data().response?.option.label ?? review()?.status}{" "}
-                            · r{num()}
+                            · Revision {num()}
                           </span>
                         </Show>
                       }
@@ -1434,19 +1948,38 @@ export function App() {
                 )}
               </Show>
             </header>
-            <div class="workspace" inert={launcher()}>
-              <Show when={sidebar()}>
-                <button
-                  type="button"
-                  class="scrim"
-                  aria-label="Dismiss left panel"
-                  onClick={dismissSidebar}
-                />
-              </Show>
-              <aside hidden={!sidebar()}>
+            <div
+              class="workspace"
+              // Only a press slides the panel. Resizing the window does not.
+              classList={{ slides: panelChoice() !== undefined }}
+              inert={launcher()}
+              style={{
+                "--panel-width": panelWidth.value()
+                  ? `${panelWidth.value()}px`
+                  : "22rem",
+                "--list-max": listHeight.value() ? "85%" : "49%",
+                "--list-height": listHeight.value()
+                  ? `${listHeight.value()}%`
+                  : "auto",
+                "--split-width": `${splitWidth.value()}%`,
+              }}
+            >
+              <button
+                type="button"
+                class="scrim"
+                aria-label="Dismiss left panel"
+                hidden={!sidebar()}
+                inert={!sidebar()}
+                onClick={dismissSidebar}
+              />
+              <aside
+                data-area="side-panel"
+                hidden={!sidebar()}
+                inert={!sidebar()}
+              >
                 <Show when={!review() && waiting().length}>
                   <section class="waiting">
-                    <div class="cap">
+                    <div class="cap bar">
                       <span>Waiting reviews</span>
                     </div>
                     <For each={waiting()}>
@@ -1479,7 +2012,9 @@ export function App() {
                   <Reading
                     title={!review() ? shot()?.list_title : undefined}
                     items={items()}
-                    checks={data().checks}
+                    checks={ticks().checks}
+                    partial={ticks().partial}
+                    range={current() ? display()?.current : undefined}
                     changed={data().revision.changed}
                     threads={data().threads}
                     selected={selectedItem()?.id}
@@ -1487,9 +2022,17 @@ export function App() {
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
                     open={go}
-                    check={check}
+                    openRange={goRange}
+                    check={(item, read, range) =>
+                      check(item, read, false, range)
+                    }
                     remove={remove}
                     add={() => modal("add")}
+                  />
+                  <Divider
+                    size={listHeight}
+                    label="Reading list height"
+                    fail={fail}
                   />
                 </Show>
                 <Show when={policyWarning()}>
@@ -1518,121 +2061,189 @@ export function App() {
                   }}
                 />
               </aside>
+              <Show when={sidebar()}>
+                <Divider
+                  size={panelWidth}
+                  label="Side panel width"
+                  fail={fail}
+                />
+              </Show>
               <main>
-                <div class="toolbar">
-                  <button
-                    type="button"
-                    class="path cut"
-                    title={path()}
-                    onClick={() => reveal()}
-                  >
-                    {path()?.split("/").join(" / ") ?? "Files"}
-                  </button>
-                  <Show when={review()}>
-                    <select
-                      aria-label="Revision"
-                      value={num()}
-                      onChange={(e) => switchTo(Number(e.currentTarget.value))}
+                <div class="readerHead">
+                  <div class="toolbar bar">
+                    <h1 class="cut" title={rev()?.title}>
+                      {rev()?.title}
+                    </h1>
+                    <Show when={review()}>
+                      <Show when={latest() > 1}>
+                        <span class="revision">
+                          <select
+                            class="selector btn"
+                            aria-label="Revision"
+                            title={`Versions of this review the agent has sent. ${latest()} is the newest.`}
+                            value={num()}
+                            onChange={(e) =>
+                              switchTo(Number(e.currentTarget.value))
+                            }
+                          >
+                            <For
+                              each={Array.from(
+                                { length: latest() },
+                                (_, i) => latest() - i,
+                              )}
+                            >
+                              {(n) => (
+                                <option value={n} selected={n === num()}>
+                                  Revision {n}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                          <Icon name="down" />
+                        </span>
+                      </Show>
+                      <Show when={num() > 1}>
+                        <button
+                          type="button"
+                          onClick={() => comparison(num() - 1)}
+                        >
+                          Previous revision
+                        </button>
+                      </Show>
+                    </Show>
+                    <Selectors
+                      snapshot={snapshot()}
+                      payload={payload() as View["revision"]["payload"]}
+                      git={git()}
+                      base={base()}
+                      choose={choose}
+                      revision={comparison}
+                      focus={() => viewer()?.focus()}
+                      bind={(fn) => {
+                        compare = fn;
+                      }}
+                    />
+                    <Show
+                      when={
+                        review() &&
+                        (shot() || place()?.base_revision !== undefined)
+                      }
                     >
-                      <For
-                        each={Array.from(
-                          { length: latest() },
-                          (_, i) => latest() - i,
-                        )}
-                      >
-                        {(n) => (
-                          <option value={n} selected={n === num()}>
-                            r{n}
-                          </option>
-                        )}
-                      </For>
-                    </select>
-                    <Show when={num() > 1}>
                       <button
                         type="button"
-                        onClick={() => comparison(num() - 1)}
+                        class="link"
+                        onClick={() => comparison()}
                       >
-                        Previous revision
+                        Submitted
                       </button>
                     </Show>
-                  </Show>
-                  <Selectors
-                    snapshot={snapshot()}
-                    payload={payload() as View["revision"]["payload"]}
-                    git={git()}
-                    base={base()}
-                    choose={choose}
-                    revision={comparison}
-                    focus={() => viewer()?.focus()}
-                    bind={(fn) => {
-                      compare = fn;
-                    }}
-                  />
-                  <Show
-                    when={
-                      review() &&
-                      (shot() || place()?.base_revision !== undefined)
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="link"
-                      onClick={() => comparison()}
-                    >
-                      Submitted
-                    </button>
-                  </Show>
-                  <div class="spacer" />
-                  <Show when={markdown(path())}>
-                    <button type="button" onClick={toggleDocument}>
-                      {documentMode() ? "Source" : "Rendered"}
-                    </button>
-                  </Show>
-                  <Show when={compared() && !documentMode()}>
-                    <div class="segment">
+                    <div class="pathSlot">
                       <button
                         type="button"
-                        aria-pressed={!split()}
-                        onClick={() => preserve(() => setSplit(false))}
+                        class="path"
+                        title={path()}
+                        aria-description={
+                          path() ? "Copy the full path" : undefined
+                        }
+                        onClick={() => copyLocation(false)}
                       >
-                        Unified
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={split()}
-                        onClick={() => preserve(() => setSplit(true))}
-                      >
-                        Split
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={changes()}
-                        onClick={() => preserve(() => setChanges(!changes()))}
-                      >
-                        {changes() ? "Whole file" : "Changes only"}
+                        <Show when={path()?.includes("/")}>
+                          <span class="folders">
+                            <bdi dir="ltr">
+                              {`${path()?.split("/").slice(0, -1).join(" / ")} /`}
+                            </bdi>
+                          </span>
+                        </Show>
+                        <span class="name">{basename(path() ?? "Files")}</span>
+                        <Show when={path()}>
+                          <Icon name="copy" />
+                        </Show>
                       </button>
                     </div>
+                    <Show when={markdown(path())}>
+                      <button type="button" onClick={toggleDocument}>
+                        {documentMode() ? "Source" : "Rendered"}
+                      </button>
+                    </Show>
+                    <Show when={compared() && !documentMode()}>
+                      <div class="segment">
+                        <button
+                          type="button"
+                          aria-pressed={!newOnly() && !split()}
+                          onClick={() => showLayout(false)}
+                        >
+                          Unified
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={showingSplit()}
+                          onClick={() => showLayout(true)}
+                        >
+                          Split
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={showingNew()}
+                          title={tip("New only", "new_side")}
+                          onClick={() => showNew(true)}
+                        >
+                          New only
+                        </button>
+                      </div>
+                      <div class="segment">
+                        <button
+                          type="button"
+                          aria-pressed={!changes()}
+                          onClick={() => preserve(() => setChanges(false))}
+                        >
+                          Whole file
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={changes()}
+                          onClick={() => preserve(() => setChanges(true))}
+                        >
+                          Changes only
+                        </button>
+                      </div>
+                    </Show>
+                    <button
+                      type="button"
+                      aria-label="Open in editor"
+                      title={editorReason() || undefined}
+                      aria-description={
+                        editorReason() ||
+                        (payload()?.head.live && !pending()
+                          ? tip(
+                              "Open the file from the working tree",
+                              "open_editor",
+                            )
+                          : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
+                      }
+                      class="editorTip"
+                      disabled={!!editorReason()}
+                      onClick={openEditor}
+                    >
+                      <Icon name="editor" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Wrap lines"
+                      title="Wrap lines"
+                      aria-pressed={wrap()}
+                      onClick={toggleWrap}
+                    >
+                      <Icon name="wrap" />
+                    </button>
+                  </div>
+                  <Show when={current()?.note} keyed>
+                    <Note
+                      text={current()?.note ?? ""}
+                      events={current()?.note_events}
+                      expanded={expanded()}
+                      expand={setExpanded}
+                    />
                   </Show>
-                  <button
-                    type="button"
-                    aria-label="Open in editor"
-                    title={
-                      editorReason() || "Open working-tree file in editor (O)"
-                    }
-                    disabled={!!editorReason()}
-                    onClick={openEditor}
-                  >
-                    <Icon name="editor" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Wrap lines"
-                    title="Wrap lines"
-                    aria-pressed={wrap()}
-                    onClick={toggleWrap}
-                  >
-                    <Icon name="wrap" />
-                  </button>
                 </div>
                 <Show
                   when={
@@ -1642,13 +2253,6 @@ export function App() {
                   }
                 >
                   <div class="banner">The submitted base also changed.</div>
-                </Show>
-                <Show when={current()?.note}>
-                  <Note
-                    text={current()?.note ?? ""}
-                    expanded={expanded()}
-                    expand={setExpanded}
-                  />
                 </Show>
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>
@@ -1685,37 +2289,44 @@ export function App() {
                     // same file must leave an already open Feedback menu alone.
                     if (!v) comments.close(false);
                     setViewer(v);
-                    if (
-                      v &&
-                      focusNext &&
-                      !comments.visible() &&
-                      !panel() &&
-                      !launcher() &&
-                      !document.activeElement?.matches("input,textarea")
-                    ) {
-                      v.focus();
-                      focusNext = false;
-                    }
+                    if (v && takeFocus()) v.focus();
                   }}
-                  report={setStatus}
+                  report={(text, side, attached) => {
+                    setStatus(text);
+                    statusSide = side ?? "head";
+                    setIndexed(attached);
+                  }}
                   display={setDisplay}
+                  expand={expandRemoved}
+                  takeFocus={takeFocus}
                   fail={fail}
                   ready={() => {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={(action) =>
-                    action === "search"
-                      ? search.findName()
-                      : follow.follow(action)
-                  }
+                  follow={() => follow.follow("definition", search.peekWord)}
                   moved={follow.moved}
                   beginJump={locations.beginJump}
+                  landed={() => {
+                    if (discussion?.id === navigation) discussion.show();
+                    discussion = undefined;
+                  }}
                 >
                   <search.Panel />
                 </Code>
                 <follow.Panel />
               </main>
+              <Show when={indexes() && snapshot()} keyed>
+                {(shot) => (
+                  <Indexes
+                    snapshot={shot}
+                    side={indexes() ?? "head"}
+                    compared={compared()}
+                    changed={indexChange()}
+                    close={toggleIndexes}
+                  />
+                )}
+              </Show>
               <Show when={summary()}>
                 <Summary
                   view={data() as View}
@@ -1730,9 +2341,14 @@ export function App() {
                 />
               </Show>
             </div>
-            <footer inert={launcher()}>
-              <button type="button" onClick={() => modal("commands")}>
-                <kbd>?</kbd> Commands
+            <footer class="bar" inert={launcher()}>
+              <button
+                type="button"
+                class="commandsButton"
+                onClick={() => modal("commands")}
+              >
+                <Keys id="commands" first />
+                Commands
               </button>
               <comments.Controls />
               <session.Controls />
@@ -1740,7 +2356,8 @@ export function App() {
                 Search
               </button>
               <button type="button" onClick={() => step(1)}>
-                <kbd>j</kbd> Next
+                <Keys id="next_item" first />
+                Next
               </button>
               <button
                 type="button"
@@ -1750,14 +2367,31 @@ export function App() {
                   if (item) check(item, true, true);
                 }}
               >
-                <kbd>x</kbd> Check off and next
+                <Keys id="check_off" first />
+                {checkOff()}
               </button>
               <button type="button" onClick={() => reveal()}>
-                <kbd>e</kbd> Explorer
+                <Keys id="reveal_file" first />
+                Explorer
               </button>
               <span class="cut">
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
+              <Show when={git()}>
+                <button
+                  type="button"
+                  class="link indexSource"
+                  title={tip("Repository indexes", "indexes")}
+                  aria-expanded={!!indexes()}
+                  onClick={toggleIndexes}
+                >
+                  {indexed() === undefined
+                    ? "Indexes"
+                    : indexed()
+                      ? "SCIP"
+                      : "Parser"}
+                </button>
+              </Show>
             </footer>
             <comments.Popup />
             <session.Popup />
@@ -1767,6 +2401,7 @@ export function App() {
                   view={data() as View}
                   option={choice()}
                   close={closePanel}
+                  saved={() => saving}
                   sent={(submitted) => {
                     if (
                       submitted.entry.review.id !== review()?.id ||
@@ -1785,7 +2420,14 @@ export function App() {
                 <Finder snapshot={snapshot()} open={file} close={closePanel} />
               </Match>
               <Match when={panel() === "commands"}>
-                <Palette commands={commands()} close={closePanel} />
+                <Palette
+                  commands={commands()}
+                  change={() => {
+                    look.choose("Shortcuts");
+                    modal("settings");
+                  }}
+                  close={closePanel}
+                />
               </Match>
               <Match when={panel() === "add"}>
                 <AddItem
@@ -1823,7 +2465,10 @@ export function App() {
                           closePanel();
                           if (i === undefined)
                             notify("Line hidden by Changes only.");
-                          else v.jump(i, side);
+                          else {
+                            locations.seek();
+                            v.jump(i, side);
+                          }
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {
@@ -1833,7 +2478,9 @@ export function App() {
                         });
                     }}
                   >
-                    <Show when={viewer()?.rows.page?.base.lines}>
+                    <Show
+                      when={!showingNew() && viewer()?.rows.page?.base.lines}
+                    >
                       <select name="side" aria-label="Line side">
                         <Show when={viewer()?.rows.page?.head.lines}>
                           <option value="head" selected>
@@ -1870,33 +2517,50 @@ export function App() {
           close={() => setLauncher(false)}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
-          unflag={(review_id) => act("unflag", { review_id })}
+          setFlag={(review_id, flagged) =>
+            act("set_flag", { review_id, flagged })
+          }
           undo={undo}
         />
       </Show>
       <Show when={panel() === "settings" || panel() === "policy"}>
-        <Overlay title="Settings" class="reviewSettings" close={closePanel}>
-          <look.Controls first={panel() !== "policy"} />
-          <Show when={!launcher() && reviewing()}>
-            {(data) => (
-              <ReviewPolicy
-                revision={data().revision}
-                first={panel() === "policy"}
-              />
-            )}
-          </Show>
+        <Overlay
+          title="Settings"
+          area="settings"
+          class="reviewSettings"
+          close={closePanel}
+        >
+          <look.Controls first={panel() !== "policy"}>
+            <Show when={!launcher() && reviewing()}>
+              {(data) => (
+                <ReviewPolicy
+                  revision={data().revision}
+                  first={panel() === "policy"}
+                />
+              )}
+            </Show>
+          </look.Controls>
         </Overlay>
       </Show>
-      <section class="messages" aria-live="polite">
+      <section class="messages" aria-live="polite" ref={notices}>
         <Show when={offline()}>
-          <div>{offline()}</div>
+          <div class="bar" ref={fades}>
+            <span>{offline()}</span>
+          </div>
         </Show>
         <For each={messages()}>
           {(message) => {
             const dismiss = () =>
               setMessages((items) => items.filter((m) => m !== message));
             return (
-              <div classList={{ appearanceNotice: !!message.appearance }}>
+              <div
+                class="bar"
+                ref={fades}
+                classList={{
+                  appearanceNotice: !!message.appearance,
+                  brief: message.toast === "brief",
+                }}
+              >
                 <span>{message.text}</span>
                 <Show when={message.action}>
                   <button
@@ -1910,9 +2574,11 @@ export function App() {
                     {message.action}
                   </button>
                 </Show>
-                <button type="button" aria-label="Dismiss" onClick={dismiss}>
-                  <Icon name="close" />
-                </button>
+                <Show when={message.toast !== "brief"}>
+                  <button type="button" aria-label="Dismiss" onClick={dismiss}>
+                    <Icon name="close" />
+                  </button>
+                </Show>
               </div>
             );
           }}

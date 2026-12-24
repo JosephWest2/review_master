@@ -1,0 +1,923 @@
+//! Indexers fetched on request and the builds that run them. Each language is
+//! a recipe: where its indexer comes from, how to run it, what it needs from
+//! the machine and how its failures read. Review Master fetches indexers only,
+//! never a language's toolchain.
+mod build;
+mod install;
+mod languages;
+mod projects;
+mod resolution;
+pub(crate) use projects::{Configs, inside, parent};
+pub(crate) use resolution::{Resolution, Seen};
+#[cfg(test)]
+mod tests;
+
+pub(crate) use build::Builds;
+pub(crate) use install::{Transfer, install, installed, remove};
+use projects::{Project, projects};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+
+// A dropped request must not leave its blocking worker free to publish.
+struct ExplicitInstall(std::sync::Arc<Transfer>);
+impl Drop for ExplicitInstall {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// What a build takes from the caller's environment: where toolchains live
+/// and how to reach the network for dependencies.
+pub const ENVIRONMENT: &[&str] = &[
+    "PATH",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "GOARCH",
+    "GOOS",
+    "GOFLAGS",
+    "GOWORK",
+    "GOENV",
+    "CGO_ENABLED",
+    "GOPATH",
+    "GOMODCACHE",
+    "GOROOT",
+    "GOCACHE",
+    "VIRTUAL_ENV",
+    "RUSTUP_TOOLCHAIN",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+pub(crate) enum Format {
+    /// One gzip-compressed executable.
+    Gzip,
+    /// A gzip-compressed tar archive holding the executable at `program`.
+    TarGz,
+    Node(&'static str),
+}
+
+/// A program the indexer runs that Review Master does not provide.
+pub(crate) struct Need {
+    pub program: &'static str,
+    /// Directories under the home directory where its installer puts it,
+    /// for a daemon started without them on PATH.
+    pub homes: &'static [&'static str],
+    pub missing: &'static str,
+    /// Also reported when a project opens, before anyone has asked for a
+    /// build, so it states the need and asks for nothing.
+    pub supply: &'static str,
+}
+
+/// Text in the indexer's output that names a cause it cannot fix itself.
+pub(crate) struct Cause {
+    pub text: &'static str,
+    pub missing: &'static str,
+    pub supply: &'static str,
+}
+
+pub(crate) struct Recipe {
+    pub language: &'static str,
+    pub indexer: &'static str,
+    /// Any of these in a directory marks a project of this language.
+    pub markers: &'static [&'static str],
+    pub program: &'static str,
+    pub format: Format,
+    /// Platform names in the release, by Rust's OS and architecture names.
+    pub platforms: &'static [(&'static str, &'static str, &'static str)],
+    pub args: fn(root: &Path, output: &Path) -> Vec<std::ffi::OsString>,
+    /// Output lines that start with one of these report progress.
+    pub progress: &'static [&'static str],
+    pub needs: &'static [Need],
+    /// Checked in order against the indexer's output when it fails.
+    pub causes: &'static [Cause],
+    /// Output that leaves a usable index with gaps.
+    pub warnings: &'static [Cause],
+    pub version: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static [(&'static str, &'static str)],
+}
+
+pub(crate) static RECIPES: &[Recipe] = &[
+    RUST,
+    languages::TYPESCRIPT,
+    languages::PYTHON,
+    languages::GO,
+];
+
+const RUST: Recipe = Recipe {
+    language: "rust",
+    indexer: "rust-analyzer",
+    markers: &["Cargo.toml", "rust-project.json"],
+    program: "rust-analyzer",
+    format: Format::Gzip,
+    platforms: &[
+        ("linux", "x86_64", "x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64", "aarch64-unknown-linux-gnu"),
+        ("macos", "x86_64", "x86_64-apple-darwin"),
+        ("macos", "aarch64", "aarch64-apple-darwin"),
+    ],
+    args: |root, output| vec!["scip".into(), root.into(), "--output".into(), output.into()],
+    progress: &["rust-analyzer: ", "Generating SCIP"],
+    needs: &[Need {
+        program: "cargo",
+        homes: &[".cargo/bin"],
+        missing: "cargo, from a Rust toolchain",
+        supply: "An index needs cargo, which rustup installs (https://rustup.rs).",
+    }],
+    causes: &[
+        Cause {
+            text: "no default is configured",
+            missing: "a default Rust toolchain",
+            supply: "Run rustup default stable, then build again.",
+        },
+        Cause {
+            text: "is not installed",
+            missing: "the Rust toolchain this project pins (rust-toolchain.toml)",
+            supply: "Run rustup toolchain install in the repository, then build again.",
+        },
+        Cause {
+            text: "as a dependency of package",
+            missing: "the project's dependencies, which cargo could not fetch",
+            supply: "Run cargo fetch in the repository with network access, then build again.",
+        },
+        Cause {
+            text: "failed to parse manifest",
+            missing: "a Cargo.toml that cargo can read",
+            supply: "Fix the manifest error cargo reports, then build again.",
+        },
+        Cause {
+            text: "failed to find any projects",
+            missing: "a Cargo workspace at the repository root",
+            supply: "Build the index from the directory that holds Cargo.toml.",
+        },
+    ],
+    warnings: &[Cause {
+        text: "rust-src",
+        missing: "the rust-src component, for definitions in the standard library",
+        supply: "Run rustup component add rust-src, then build again.",
+    }],
+    version: "2026-12-14",
+    url: "https://github.com/rust-lang/rust-analyzer/releases/download/{version}/rust-analyzer-{platform}.gz",
+    sha256: &[
+        (
+            "x86_64-unknown-linux-gnu",
+            "44c2436c03cc11c5d937bcb6724f7af28ee82912bc8dfd40d93d552b4f683584",
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            "f09f3e77c07f928b9dc8d56589fb33104f8fe0a4c2a7ea8cf3984d33f3f34058",
+        ),
+        (
+            "x86_64-apple-darwin",
+            "558f50537c3852ca9f911c08fbc9252def05aedfa45f9c0ad641e93b4eab04db",
+        ),
+        (
+            "aarch64-apple-darwin",
+            "ee92f8dc78d46b0e8929d18da8184f40f6e839c009a7bc1b64a3d4ad00ee9e4f",
+        ),
+    ],
+};
+
+pub(crate) fn recipe(language: &str) -> Option<&'static Recipe> {
+    let language = if language == "javascript" {
+        "typescript"
+    } else {
+        language
+    };
+    RECIPES.iter().find(|r| r.language == language)
+}
+
+impl Recipe {
+    pub(crate) fn setting(&self) -> String {
+        format!("index.{}", self.language)
+    }
+    /// The release the settings registry starts from.
+    pub(crate) fn release(&self) -> Value {
+        let sha256: serde_json::Map<_, _> = self
+            .sha256
+            .iter()
+            .map(|(platform, hash)| (platform.to_string(), json!(hash)))
+            .collect();
+        let mut release = json!({"version":self.version,"url":self.url,"sha256":sha256});
+        if matches!(self.format, Format::Node(_)) {
+            release["node"] = languages::node();
+            release["packages"] = if self.language == "typescript" {
+                serde_json::from_str(include_str!("indexing/typescript.json")).unwrap()
+            } else {
+                json!({})
+            };
+        }
+        release
+    }
+    pub(crate) fn platform(&self) -> Option<&'static str> {
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        self.platforms
+            .iter()
+            .find(|(o, a, _)| *o == os && *a == arch)
+            .map(|(_, _, name)| *name)
+    }
+    /// Where each version is unpacked, under the daemon's data directory.
+    pub(crate) fn home(&self, data: &Path) -> PathBuf {
+        data.join("indexers").join(self.language)
+    }
+}
+
+/// A setting's release, checked by the registry before it is saved.
+pub(crate) fn valid_release(language: &str, v: &Value) -> bool {
+    if recipe(language).is_some_and(|r| matches!(r.format, Format::Node(_))) {
+        let mut release = v.clone();
+        let Some(o) = release.as_object_mut() else {
+            return false;
+        };
+        let Some(node) = o.remove("node") else {
+            return false;
+        };
+        let Some(Value::Object(packages)) = o.remove("packages") else {
+            return false;
+        };
+        return valid_pin(&release)
+            && valid_pin(&node)
+            && packages.iter().all(|(name, pin)| {
+                let part = |s: &str| {
+                    !matches!(s, "" | "." | "..")
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                };
+                let safe = match name.split_once('/') {
+                    Some((scope, leaf)) => scope.strip_prefix('@').is_some_and(part) && part(leaf),
+                    None => part(name),
+                };
+                safe && valid_pin(pin) && pin["sha256"]["any"].is_string()
+            });
+    }
+    valid_pin(v)
+}
+fn valid_pin(v: &Value) -> bool {
+    let Some(o) = v.as_object() else {
+        return false;
+    };
+    let text = |k: &str| o.get(k).and_then(Value::as_str);
+    o.keys()
+        .all(|k| matches!(k.as_str(), "version" | "url" | "sha256"))
+        && text("version").is_some_and(|s| {
+            !s.is_empty()
+                && s.len() <= 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        && text("url").is_some_and(|s| s.starts_with("https://") || s.starts_with("http://"))
+        && o.get("sha256").and_then(Value::as_object).is_some_and(|m| {
+            m.values().all(|h| {
+                h.as_str()
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            })
+        })
+}
+
+/// One entry of list_indexers.
+pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
+    let version = release["version"].as_str().unwrap_or_default();
+    json!({
+        "language": recipe.language,
+        "indexer": recipe.indexer,
+        "version": version,
+        "installed": installed(recipe, data, release).is_some(),
+        "available": recipe.platform().is_some_and(|p| match recipe.format {
+            Format::Node(_) => release["node"]["sha256"][p].is_string() && release["sha256"]["any"].is_string(),
+            _=>release["sha256"][p].is_string()
+        }),
+    })
+}
+
+/// What the projects without an index lack for a build with these variables.
+/// The CLI and MCP server have the caller's toolchain path and Python
+/// environment, which may differ from the daemon's. Use the same checks as
+/// the build.
+pub fn navigation_requirements(
+    status: &mut Value,
+    repo: &str,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) {
+    let path = get("PATH").unwrap_or_default();
+    let virtual_env = get("VIRTUAL_ENV").is_some_and(|v| !v.is_empty());
+    for entry in status.as_array_mut().into_iter().flatten() {
+        if entry["attached"] != true
+            && let Some(language) = entry["language"].as_str()
+            && let Some(project) = entry["project"].as_str()
+        {
+            let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
+            let root = repo.join(project);
+            // The same words as the warning on the finished index.
+            if let Some(warning) = languages::lacking(language, &root, repo, virtual_env) {
+                entry["warnings"] = json!([warning]);
+            }
+        }
+        if entry["attached"] != true
+            && let Some(recipe) = entry["language"].as_str().and_then(recipe)
+            && let Some(need) = recipe
+                .needs
+                .iter()
+                .find(|n| build::find(n.program, n.homes, &path).is_none())
+        {
+            entry["missing"] = json!(need.missing);
+            entry["supply"] = json!(need.supply);
+        }
+    }
+}
+
+fn python_environment(environment: &[(String, String)]) -> Option<String> {
+    environment
+        .iter()
+        .find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty())
+        .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
+}
+
+fn lacking(language: &str, root: &Path, repo: &Path, env: &[(String, String)]) -> Option<String> {
+    languages::lacking(language, root, repo, python_environment(env).is_some()).map(Into::into)
+}
+
+/// One line for the projects inside this one that lack packages. They can get
+/// indexes of their own. A warning about the outer project is enough for all,
+/// as is the one about the Python environment, which they share.
+fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<String> {
+    let repo = Path::new(repo);
+    let lacks = |p: &Project| {
+        let root = repo.join(&p.directory);
+        languages::lacking(p.recipe.language, &root, repo, true).is_some()
+    };
+    if inside.is_empty() || lacks(outer) {
+        return None;
+    }
+    let names: Vec<_> = inside
+        .iter()
+        .filter(|p| lacks(p))
+        .map(|p| p.directory.as_str())
+        .collect();
+    let more = match names.len() {
+        0 => return None,
+        n @ 1..=3 => format!("{n}: {}", names.join(", ")),
+        n => format!("{n}: {} and {} more", names[..3].join(", "), n - 3),
+    };
+    Some(format!(
+        "Projects inside this one without node_modules, {more}. Names from uninstalled packages may be missing there. Install their dependencies with the project's package manager, then build the index."
+    ))
+}
+
+/// A language and a directory name one index of a snapshot.
+type Key = (&'static str, String);
+
+struct Request {
+    scope: String,
+    named: Option<&'static Recipe>,
+    project: Option<String>,
+    environment: Vec<(String, String)>,
+    settings: crate::settings::Snapshot,
+}
+
+/// What to build now, and what the limit leaves for another request.
+struct Chosen {
+    builds: Vec<build::Build>,
+    left_out: Vec<Value>,
+    /// Projects expected to come with the index of one of these.
+    inside: usize,
+    budget: usize,
+}
+
+fn index_of<'a>(
+    all: &'a [crate::scip::Database],
+    project: &Project,
+) -> Option<&'a crate::scip::Database> {
+    all.iter()
+        .find(|db| db.language == project.recipe.language && db.project() == project.directory)
+}
+
+/// Whether an enclosing project answers for this one: its index holds most
+/// of the files here, or it has yet to be tried.
+fn covered(
+    project: &Project,
+    found: &[Project],
+    current: &[Option<&crate::scip::Database>],
+    failed: &HashMap<Key, u64>,
+) -> bool {
+    found.iter().zip(current).any(|(outer, db)| {
+        outer.covers(project)
+            && match db {
+                Some(db) => db.holds(&project.directory) * 2 >= project.sources,
+                None => !failed.contains_key(&outer.key()),
+            }
+    })
+}
+
+/// Projects without an index that wait for this one's to hold them.
+fn waiting_inside<'a>(
+    outer: &Project,
+    found: &'a [Project],
+    current: &[Option<&crate::scip::Database>],
+    failed: &HashMap<Key, u64>,
+) -> Vec<&'a Project> {
+    let missing = || found.iter().zip(current).filter(|(_, db)| db.is_none());
+    if failed.contains_key(&outer.key()) || !missing().any(|(p, _)| p.key() == outer.key()) {
+        return vec![];
+    }
+    let missing = missing().map(|(p, _)| p);
+    missing.filter(|p| outer.covers(p)).collect()
+}
+
+impl crate::Api {
+    // Match the snapshot the reader sees, even when the checkout has moved.
+    pub(crate) fn navigation_status(
+        &self,
+        reader: &rvw_git::Reader,
+        repo: &str,
+        payload: &Value,
+    ) -> Value {
+        let mut status = vec![];
+        let revision = rvw_core::Revision {
+            payload: payload.clone(),
+            ..Default::default()
+        };
+        if let Ok((head, _)) = reader.saved(&revision) {
+            let mut guided = false;
+            for row in self.indexes(repo, &head) {
+                let attached = row["state"] == "attached";
+                let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":attached,"settings":row["settings"]});
+                if !attached {
+                    if row["inside_warning"].is_string() {
+                        entry["warnings"] = json!([row["inside_warning"]]);
+                    }
+                    // One build request covers them all. Say it once.
+                    if !std::mem::replace(&mut guided, true) {
+                        entry["guidance"] = self.settings().value("guidance.navigation");
+                    }
+                    entry["reason"] = row["error"]
+                        .as_str()
+                        .unwrap_or("The parser answers for this language.")
+                        .into();
+                }
+                status.push(entry);
+            }
+        }
+        json!(status)
+    }
+
+    pub(crate) async fn indexing(
+        &self,
+        action: crate::operations::Action,
+        scope: String,
+        v: Value,
+    ) -> rvw_core::Result<Value> {
+        use crate::operations::Action::*;
+        use rvw_core::Error;
+        let invalid = |m: String| Error::Invalid(m);
+        let settings = self.settings();
+        let data = self.directory.clone();
+        let named = v["language"].as_str().and_then(recipe);
+        let release = |r: &Recipe| settings.value(&r.setting());
+        let environment: Vec<_> = v["environment"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect();
+        Ok(match action {
+            ListIndexers => {
+                let repo = (!scope.is_empty()).then_some(scope.as_str());
+                let wait = v["wait"].as_u64().or((v["wait"] == true).then_some(60));
+                if let Some(seconds) = wait {
+                    let limit = Duration::from_secs(seconds.min(60));
+                    self.builds.settle(repo, limit).await;
+                }
+                let indexers = self.indexers();
+                let api = self.clone();
+                let (builds, parser) = tokio::task::spawn_blocking(move || {
+                    let filter = (!scope.is_empty()).then_some(scope.as_str());
+                    let mut entries: Vec<_> = api
+                        .builds
+                        .list(filter)?
+                        .into_iter()
+                        .map(|b| json!(b))
+                        .collect();
+                    let repos = match filter {
+                        Some(repo) => [repo.to_owned()].into(),
+                        None => crate::scip::repositories(&data),
+                    };
+                    let builds = entries.len();
+                    let mut parser = vec![];
+                    for repo in repos {
+                        let path = Path::new(&repo);
+                        if path.canonicalize().ok().as_deref() != Some(path) {
+                            continue;
+                        }
+                        let Ok(reader) = api.code.reader(&repo) else {
+                            continue;
+                        };
+                        let Ok(snapshot) = reader.snapshot("WORKTREE") else {
+                            continue;
+                        };
+                        for row in api.indexes(&repo, &snapshot) {
+                            if row["state"] != "attached" {
+                                let mut entry = json!({"repo":repo,"language":row["language"],"project":row["project"]});
+                                let attempt = entries[..builds].iter().find(|b| {
+                                    ["repo", "language", "project"].iter().all(|k| b[k] == entry[k])
+                                });
+                                entry["state"] = match attempt {
+                                    Some(b) => b["state"].clone(),
+                                    None if row["state"] == "parser" => json!("not_built"),
+                                    None => row["state"].clone(),
+                                };
+                                if row["projects_inside"].is_number() {
+                                    entry["projects_inside"] = row["projects_inside"].clone();
+                                }
+                                if row["inside_warning"].is_string() {
+                                    entry["warnings"] = json!([row["inside_warning"]]);
+                                }
+                                parser.push(entry);
+                            }
+                            // A build keeps running after it attaches its index,
+                            // until what follows from it is chosen.
+                            if row["state"] != "parser"
+                                && !entries[..builds].iter().any(|b| b["id"] == row["id"])
+                            {
+                                entries.push(row)
+                            }
+                        }
+                    }
+                    let mut parser = json!(parser);
+                    navigation_requirements(&mut parser, "", |name| {
+                        let given = environment.iter().find(|(k, _)| k == name);
+                        // As in a build, only the path can be the daemon's.
+                        given.map(|(_, v)| v.into()).or_else(|| {
+                            (name == "PATH").then(|| std::env::var_os(name)).flatten()
+                        })
+                    });
+                    Ok::<_, Error>((entries, parser))
+                })
+                .await
+                .map_err(|_| Error::Panic)??;
+                json!({"indexers":indexers,"builds":builds,"parser":parser})
+            }
+            InstallIndexer => {
+                let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
+                let release = release(recipe);
+                let request = ExplicitInstall(self.builds.transfer()?);
+                let transfer = request.0.clone();
+                let program = {
+                    let (release, data) = (release.clone(), data.clone());
+                    tokio::task::spawn_blocking(move || {
+                        install(&transfer, recipe, &release, &data, &environment)
+                    })
+                    .await
+                    .map_err(|_| Error::Panic)?
+                    .map_err(|e| invalid(format!("{e:#}")))?
+                };
+                debug_assert!(program.is_file());
+                json!({"indexer":describe(recipe, &release, &data)})
+            }
+            RemoveIndexer => {
+                let recipe = named.ok_or_else(|| invalid("Unknown language".into()))?;
+                let removed = remove(recipe, &data).map_err(|e| invalid(format!("{e:#}")))?;
+                json!({"language":recipe.language,"removed":removed})
+            }
+            CancelBuild => match self.builds.cancel(&scope)? {
+                Some(build) => json!({"build":build}),
+                None => {
+                    return Err(invalid(
+                        "No index build is running for this repository".into(),
+                    ));
+                }
+            },
+            BuildIndex => {
+                let project = v["project"].as_str().map(|p| {
+                    match p.trim_start_matches("./").trim_end_matches('/') {
+                        "" => ".".to_owned(),
+                        p => p.to_owned(),
+                    }
+                });
+                let request = Request {
+                    scope: scope.clone(),
+                    named,
+                    project,
+                    environment,
+                    settings,
+                };
+                let (builds, left_out, inside) = self.build(request).await?;
+                let mut answer = json!({"build":builds[0],"builds":builds,"left_out":left_out});
+                if inside > 0 {
+                    answer["note"] = json!(format!(
+                        "Projects inside these and not named here: {inside}. The outer index normally holds them too. Those it leaves out are built next, within index.max_projects. After that, parser names every project still without an index in rvw index list --repo {}, or list_indexers with that repo.",
+                        quoted(&scope)
+                    ));
+                }
+                answer
+            }
+            _ => unreachable!(),
+        })
+    }
+
+    pub(crate) fn indexers(&self) -> Vec<Value> {
+        let settings = self.settings();
+        RECIPES
+            .iter()
+            .map(|r| describe(r, &settings.value(&r.setting()), &self.directory))
+            .collect()
+    }
+
+    fn indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot) -> Vec<Value> {
+        let entries = self.snapshot_indexes(repo, snapshot);
+        if entries.iter().any(|e| e["state"] == "stale") {
+            self.viewer.index_changed(repo);
+        }
+        entries
+    }
+
+    // The window also reads this in response to an index change. Don't
+    // announce stale entries back to the same listener on every read.
+    pub(crate) fn snapshot_indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot) -> Vec<Value> {
+        let all = crate::scip::Database::all(&self.directory, repo, snapshot, None);
+        let found = projects(snapshot, None);
+        let failed = self.builds.failed(repo);
+        let seen = &mut Seen::default();
+        let stale: Vec<_> = all.iter().map(|db| db.changed(repo, seen)).collect();
+        let current: Vec<_> = found
+            .iter()
+            .map(|p| index_of(&all, p).filter(|db| db.changed(repo, seen).is_none()))
+            .collect();
+        let mut entries: Vec<_> = found
+            .iter()
+            .filter(|p| index_of(&all, p).is_none() && !covered(p, &found, &current, &failed))
+            .map(|p| {
+                let mut entry =
+                    json!({"language":p.recipe.language,"project":p.directory,"state":"parser"});
+                let inside = waiting_inside(p, &found, &current, &failed);
+                if !inside.is_empty() {
+                    entry["projects_inside"] = json!(inside.len());
+                }
+                if let Some(warning) = lacking_inside(repo, p, &inside) {
+                    entry["inside_warning"] = json!(warning);
+                }
+                entry
+            })
+            .collect();
+        entries.extend(
+            all.into_iter()
+                .zip(stale)
+                .map(|(db, stale)| self.describe_index(repo, snapshot, db, stale)),
+        );
+        entries.sort_by_cached_key(|e| {
+            let language = RECIPES.iter().position(|r| e["language"] == r.language);
+            let project = e["project"].as_str().unwrap_or_default().to_owned();
+            (language.unwrap_or(RECIPES.len()), project)
+        });
+        entries
+    }
+
+    fn describe_index(
+        &self,
+        repo: &str,
+        snapshot: &rvw_git::Snapshot,
+        db: crate::scip::Database,
+        stale: Option<String>,
+    ) -> Value {
+        let project = db.project().to_owned();
+        let report = db
+            .report()
+            .unwrap_or_else(|| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+        let Some((built, r)) = db.built.zip(recipe(&db.language)) else {
+            return json!({"repo":repo, "language":db.language,"project":project,"state":"attached", "indexer":report["tool"], "attached":report});
+        };
+        let mut b = build::Build::new(repo.into(), r, built.version);
+        b.project = project;
+        b.id = built.id;
+        b.seconds = built.seconds;
+        b.resolution = built.resolution;
+        b.warnings = built.warnings;
+        b.attached = Some(report);
+        if let Some(reason) = stale {
+            b.state = "stale";
+            b.error = Some(reason);
+        } else {
+            b.state = "attached";
+        }
+        json!(b)
+    }
+
+    /// Choose from the working tree as it is now. Projects a request has
+    /// settled are not tried again. The first choice has settled none.
+    fn choose(
+        &self,
+        reader: &rvw_git::Reader,
+        request: &Request,
+        mut budget: usize,
+        settled: Option<&HashSet<Key>>,
+    ) -> anyhow::Result<Chosen> {
+        let Request { scope, named, .. } = request;
+        let snapshot = reader.snapshot("WORKTREE")?;
+        let selected = request.project.as_deref();
+        if let Some(directory) = selected.filter(|p| *p != ".") {
+            let prefix = format!("{directory}/");
+            anyhow::ensure!(
+                snapshot.files().keys().any(|f| f.starts_with(&prefix)),
+                "{directory:?} is not a directory in the saved tree. Give a path relative to the repository."
+            );
+        }
+        let mut found = projects(&snapshot, selected);
+        found.retain(|p| named.is_none_or(|r| r.language == p.recipe.language));
+        if let Some(recipe) = named.filter(|_| found.is_empty()) {
+            found.push(Project::new(recipe, selected.unwrap_or(".")));
+        }
+        // Rust may create Cargo.lock, so it goes before the others. What
+        // failed goes after what has not had its turn, longest ago first.
+        let mut failed = self.builds.failed(scope);
+        found.sort_by_cached_key(|p| (failed.get(&p.key()).copied(), p.recipe.language != "rust"));
+        // The last job of a request is settled before its failure is listed.
+        failed.extend(settled.into_iter().flatten().map(|k| (k.clone(), 0)));
+        let all = crate::scip::Database::all(&self.directory, scope, &snapshot, None);
+        let seen = &mut Seen::default();
+        let current: Vec<_> = found
+            .iter()
+            .map(|p| index_of(&all, p).filter(|db| db.changed(scope, seen).is_none()))
+            .collect();
+        let mut builds = vec![];
+        let mut left_out = vec![];
+        let mut inside = 0;
+        // Decide reuse on the tree a Rust build leaves behind.
+        let mut defer = false;
+        for (p, db) in found.iter().zip(&current) {
+            if settled.is_some_and(|s| {
+                db.is_some() || s.contains(&p.key()) || self.builds.detached(scope, &p.key())
+            }) || covered(p, &found, &current, &failed)
+            {
+                continue;
+            }
+            let within = waiting_inside(p, &found, &current, &failed);
+            inside += within.len();
+            let release = request.settings.value(&p.recipe.setting());
+            let version = release["version"].as_str().unwrap_or_default().into();
+            let mut b = build::Build::new(scope.clone(), p.recipe, version);
+            b.project.clone_from(&p.directory);
+            let root = Path::new(scope).join(&p.directory);
+            b.warnings.extend(lacking(
+                b.language,
+                &root,
+                Path::new(scope),
+                &request.environment,
+            ));
+            b.warnings.extend(lacking_inside(scope, p, &within));
+            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
+            if let Some(built) = reuse.filter(|_| !defer) {
+                b.id = built.id;
+                b.resolution = built.resolution.clone();
+                b.version = built.version.clone();
+                b.warnings = built.warnings.clone();
+                b.state = "attached";
+                b.attached = Some(json!({"commit":"WORKTREE","tree":snapshot.tree()}));
+            } else if reuse.is_none() {
+                if budget == 0 {
+                    left_out.push(json!({"language":p.recipe.language,"project":p.directory}));
+                    continue;
+                }
+                budget -= 1;
+                b.counted = true;
+                defer |= p.recipe.language == "rust";
+            }
+            builds.push(b);
+        }
+        Ok(Chosen {
+            builds,
+            left_out,
+            inside,
+            budget,
+        })
+    }
+
+    async fn build(
+        &self,
+        request: Request,
+    ) -> rvw_core::Result<(Vec<build::Build>, Vec<Value>, usize)> {
+        use rvw_core::Error;
+        let request = std::sync::Arc::new(request);
+        let choose = {
+            let (api, request) = (self.clone(), request.clone());
+            move |budget, settled: Option<HashSet<Key>>| {
+                let (api, request) = (api.clone(), request.clone());
+                tokio::task::spawn_blocking(move || {
+                    let reader = api.code.reader(&request.scope)?;
+                    let chosen = api.choose(&reader, &request, budget, settled.as_ref())?;
+                    anyhow::Ok((reader, chosen))
+                })
+            }
+        };
+        let limit = request.settings.number("index.max_projects");
+        let (reader, chosen) = choose(limit, None)
+            .await
+            .map_err(|_| Error::Panic)?
+            .map_err(|e| Error::Invalid(format!("Cannot read the working tree: {e:#}")))?;
+        let Chosen {
+            mut builds,
+            left_out,
+            inside,
+            mut budget,
+        } = chosen;
+        if builds.is_empty() {
+            let markers: Vec<_> = RECIPES
+                .iter()
+                .map(|r| format!("{} for {}", r.markers[0], r.language))
+                .collect();
+            return Err(Error::Invalid(format!(
+                "No project with an indexer found in {} (looked for {}). Name a language to build without one.",
+                request.project.as_deref().unwrap_or("the saved tree"),
+                markers.join(", ")
+            )));
+        }
+        let mut jobs = VecDeque::from(self.builds.start(&mut builds)?);
+        // Wake open panels even for builds started outside the window.
+        self.viewer.index_changed(&request.scope);
+        let api = self.clone();
+        tokio::spawn(async move {
+            let settings = &request.settings;
+            let mut settled = HashSet::new();
+            while let Some((b, cancel)) = jobs.pop_front() {
+                let recipe = recipe(b.language).unwrap();
+                let (counted, recheck) = (b.counted, b.state == "queued");
+                let plan = build::Plan {
+                    recheck,
+                    allowed: counted || budget > 0,
+                    project: b.project.clone(),
+                    reader: reader.clone(),
+                    recipe,
+                    release: settings.value(&recipe.setting()),
+                    data: api.directory.clone(),
+                    root: request.scope.clone().into(),
+                    environment: request.environment.clone(),
+                    memory: (settings.number("index.memory_mb") as u64) << 20,
+                    time: Duration::from_secs(settings.number("index.timeout_minutes") as u64 * 60),
+                };
+                let attach = |file, inputs| async {
+                    api.attach_built(b.repo.clone(), file, inputs)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
+                    return;
+                };
+                // An index to reuse was out of date after an earlier build.
+                if !counted && done.state != "reused" {
+                    budget = budget.saturating_sub(1);
+                }
+                if done.state == "failed" {
+                    settled.insert(b.key());
+                }
+                // An enclosing project may have failed or left projects out,
+                // and a build that changes the tree detaches earlier ones.
+                // Look again before the last job ends, so waiters see no gap.
+                let mut more = vec![];
+                if jobs.is_empty()
+                    && budget > 0
+                    && request.project.is_none()
+                    && done.state != "cancelled"
+                    && let Ok(Ok((_, next))) = choose(budget, Some(settled.clone())).await
+                {
+                    more = next.builds;
+                    budget = next.budget;
+                }
+                jobs.extend(api.builds.finish(done, more));
+            }
+        });
+        Ok((builds, left_out, inside))
+    }
+}
+
+/// A path as one shell word.
+fn quoted(path: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
+    if path.chars().all(plain) {
+        return path.into();
+    }
+    format!("'{}'", path.replace('\'', r"'\''"))
+}
+
+fn reusable<'a>(
+    db: &'a crate::scip::Database,
+    scope: &str,
+    snapshot: &rvw_git::Snapshot,
+    env: &[(String, String)],
+) -> Option<&'a crate::scip::Built> {
+    let built = db.built.as_ref()?;
+    let language = db.language.as_str();
+    ((language == "rust" || built.resolution.environment == resolution::identity(language, env))
+        && db.reusable(scope, snapshot))
+    .then_some(built)
+}

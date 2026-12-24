@@ -358,6 +358,9 @@ impl Grammar {
             js_exports: vec![],
             js_ambient: vec![],
             js_exports_cut: false,
+            commonjs: HashMap::new(),
+            member_writes: Vec::new(),
+            unsafe_loader: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
@@ -374,10 +377,14 @@ impl Grammar {
             js_derived: HashSet::new(),
             java_derived: vec![],
             java_cases: vec![],
+            java_excluded: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
             declared_imports: Vec::new(),
+            python_stars: Vec::new(),
+            python_all: None,
+            python_deleted: Vec::new(),
             python_defaults: Vec::new(),
         };
         if !self.navigable() {
@@ -387,6 +394,10 @@ impl Grammar {
             out.cpp.branches = cpp_branches(source);
         }
         let js_receivers = out.read_imports(source, tree, deadline)?;
+        if self == Grammar::Python {
+            out.python_all = python::read_all(tree.root_node(), source);
+            out.python_deleted = python::module_deletions(tree.root_node(), source);
+        }
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
@@ -410,7 +421,7 @@ impl Grammar {
         let mut stack = Vec::new();
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
-        let mut call_writes = HashMap::new();
+        let mut call_writes: CallWrites<'_> = HashMap::new();
         let mut aliases = JavascriptAliases::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
@@ -425,6 +436,7 @@ impl Grammar {
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
+        let mut directive_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
@@ -505,8 +517,7 @@ impl Grammar {
                     }
                 }
             }
-            if self == Grammar::Python && kind == "wildcard_import"
-                || self == Grammar::Rust && kind == "use_wildcard"
+            if self == Grammar::Rust && kind == "use_wildcard"
                 || self == Grammar::Go && kind == "dot"
             {
                 out.uncertain_bindings = true;
@@ -527,6 +538,15 @@ impl Grammar {
                 }
                 out.containers.push((range(node), intern(&mut pool, owner)));
             }
+            if self == Grammar::Cpp
+                && matches!(
+                    kind,
+                    "declaration" | "labeled_statement" | "expression_statement"
+                )
+                && cpp_directive(node, source)
+            {
+                directive_end = node.end_byte();
+            }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
             }
@@ -537,7 +557,43 @@ impl Grammar {
                     .into_iter()
                     .map(|t| intern(&mut pool, t))
                     .collect();
-                out.java_derived.push((range(node), supertypes));
+                let body =
+                    (node.named_children(&mut node.walk())).find(|c| c.kind().ends_with("body"));
+                let body = body.map_or(node.end_byte(), |b| b.start_byte()) as u32;
+                out.java_derived.push((range(node), body, supertypes));
+            }
+            // Member-type precedence models only simple names in the bodies
+            // of ordinary top-level or member classes, interfaces and enums.
+            // Exclude a whole unsupported scope, including its header and any
+            // declarations that would otherwise look like outer members.
+            if self == Grammar::Java
+                && match kind {
+                    "record_declaration"
+                    | "annotation_type_declaration"
+                    | "permits"
+                    | "scoped_type_identifier" => true,
+                    "class_declaration" | "enum_declaration" | "interface_declaration" => {
+                        !matches!(
+                            node.parent().map(|p| p.kind()),
+                            Some(
+                                "program"
+                                    | "class_body"
+                                    | "interface_body"
+                                    | "enum_body_declarations"
+                            )
+                        )
+                    }
+                    "class_body" => matches!(
+                        node.parent().map(|p| p.kind()),
+                        Some("object_creation_expression" | "enum_constant")
+                    ),
+                    "object_creation_expression" => {
+                        node.child(0).is_some_and(|c| c.kind() != "new")
+                    }
+                    _ => false,
+                }
+            {
+                out.java_excluded.push(range(node));
             }
             if self == Grammar::Java && node.kind() == "switch_label" {
                 let mut cursor = node.walk();
@@ -584,6 +640,47 @@ impl Grammar {
                 c_cpp,
             };
             if js {
+                // The Node wrapper exposes its loader as arguments[1].
+                // Escaped identifiers can also spell any wrapper binding.
+                if is_name(kind)
+                    && (source[node.byte_range()].contains('\\')
+                        || &source[node.byte_range()] == "arguments"
+                            && !stack.iter().any(|e| {
+                                function(e.node.kind()) && e.node.kind() != "arrow_function"
+                            }))
+                {
+                    out.unsafe_loader = true;
+                }
+                if matches!(kind, "member_expression" | "subscript_expression")
+                    && (matches!(site.javascript_write(), Some(JavascriptWrite::Binding))
+                        || stack.last().is_some_and(|p| {
+                            p.node.kind() == "unary_expression"
+                                && p.node
+                                    .child_by_field_name("operator")
+                                    .is_some_and(|op| op.kind() == "delete")
+                        }))
+                    && let Some(key) = node.child_by_field_name("property").or_else(|| {
+                        node.child_by_field_name("index")
+                            .map(javascript_ungroup)
+                            .filter(|k| matches!(k.kind(), "string" | "template_string"))
+                    })
+                {
+                    let text = source[key.byte_range()].trim_matches(['\'', '"', '`']);
+                    out.member_writes
+                        .push((javascript_identifier(text).into(), key.start_byte() as u32));
+                }
+                if let Some((_, pending)) = call_writes.get(&node.id()) {
+                    for write in pending {
+                        if let JavascriptWrite::Members { keys, .. } = write {
+                            for key in keys.iter().flatten() {
+                                out.member_writes.push((
+                                    intern(&mut pool, &source[key.byte_range()]),
+                                    key.start_byte() as u32,
+                                ));
+                            }
+                        }
+                    }
+                }
                 if kind == "class_heritage"
                     && let Some(class) = stack.last()
                     && let Some(name) = class.node.child_by_field_name("name")
@@ -715,6 +812,10 @@ impl Grammar {
                         && let Some(receiver) = site.javascript_this()
                     {
                         out.js_this.insert(n.byte, receiver);
+                    }
+                    if node.start_byte() < directive_end {
+                        out.cpp.directive_bytes.insert(n.byte);
+                        out.cpp.directives.insert(n.name.clone());
                     }
                     if let Some(mut def) = site.binding(
                         &n,
@@ -1080,6 +1181,32 @@ fn javascript_ungroup(mut node: Node<'_>) -> Node<'_> {
         node = inner;
     }
     node
+}
+
+// Compare a write with the exported key even when the writer escaped it.
+fn javascript_identifier(text: &str) -> String {
+    let mut value = String::new();
+    let mut rest = text;
+    while let Some((prefix, escape)) = rest.split_once('\\') {
+        let Some((hex, suffix)) = (if let Some(escaped) = escape.strip_prefix('u') {
+            escaped
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+                .or_else(|| escaped.split_at_checked(4))
+        } else {
+            escape.strip_prefix('x').and_then(|s| s.split_at_checked(2))
+        }) else {
+            break;
+        };
+        let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) else {
+            break;
+        };
+        value.push_str(prefix);
+        value.push(c);
+        rest = suffix;
+    }
+    value.push_str(rest);
+    value
 }
 
 fn javascript_property<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -1678,6 +1805,10 @@ fn javascript_write_targets<'t>(
                     && let Some(object) = node.child_by_field_name("object")
                 {
                     pending.push((object, true));
+                } else {
+                    // No binding to blame, but `module.exports` or `a.b` can
+                    // be an exported object, so its keys count as written.
+                    targets.push((node, false));
                 }
             }
             _ => {
@@ -1981,6 +2112,8 @@ impl Symbols {
                 _ => {}
             }
         }
+        self.unsafe_loader |=
+            shadowed_loader || definitions("require").any(|d| !d.local && !d.js_member);
         self.imports.retain(|i| {
             if !i.commonjs {
                 return true;
@@ -2034,6 +2167,17 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The grammar can wrap the keyword in an ERROR or a declarator.
+/// Read the first token after export and attributes in the parsed statement.
+fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
+    while let Some(first) = node.children(&mut node.walk()).find(|c| {
+        !matches!(c.kind(), "comment" | "attribute_declaration") && &src[c.byte_range()] != "export"
+    }) {
+        node = first;
+    }
+    matches!(&src[node.byte_range()], "module" | "import")
+}
+
 fn is_name(k: &str) -> bool {
     matches!(
         k,
@@ -2213,7 +2357,7 @@ fn simple(s: &str) -> &str {
 /// type an anonymous class extends. None for any other node.
 fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
     let k = node.kind();
-    let types = if k == "object_creation_expression" {
+    let types = if matches!(k, "object_creation_expression" | "enum_constant") {
         node.named_children(&mut node.walk())
             .find(|c| c.kind() == "class_body")?;
         node.child_by_field_name("type").into_iter().collect()
@@ -2233,9 +2377,6 @@ fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
                     types.push(t);
                 }
             }
-        }
-        if types.is_empty() {
-            return None;
         }
         types
     } else {

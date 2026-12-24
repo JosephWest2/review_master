@@ -59,7 +59,8 @@ fn add_${i}(count: usize) -> usize {
       const text = document.querySelector(".row .source,.document h3");
       if (!path || !text || tagged.has(path)) return;
       tagged.add(path);
-      text.setAttribute("elementtiming", path);
+      // Text is reported for its block: the ink, or its box when wrapped.
+      for (const el of [text, text.querySelector(".ink")]) el?.setAttribute("elementtiming", path);
     }).observe(document, { childList: true, subtree: true });
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {

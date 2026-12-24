@@ -132,3 +132,18 @@ added, without anyone being told.
 **What would change it.** None recorded.
 
 **Alternatives.** An agent's list replaces the whole list: it drops the owner's items.
+
+## D39: Agents can read the reader's ticks
+
+**Decision.** The reader ticks each range of an item that has several. Agents can read which are
+ticked, in a review and in a repository's list. Only the reader sets them.
+
+**Status.** Accepted 2026-12-22. Built.
+
+**Reason.** An agent can then explain or go on from what the reader has not reached. Before this,
+agents saw only counts.
+
+**What would change it.** Readers who want to keep their progress to themselves.
+
+**Alternatives.** Ticks that stay private: the agent cannot tell where the reader is. Matching
+ticks to ranges that an edit moved: left out, because a wrong match marks unread code as read.

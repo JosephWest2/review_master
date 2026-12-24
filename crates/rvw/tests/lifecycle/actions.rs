@@ -104,6 +104,10 @@ fn context_drops_old_details_until_the_viewer_reports_the_new_snapshot() {
     assert_eq!(ready["target"]["text"], "price third");
     assert_eq!(ready["selection"]["start"]["line"], 2);
     assert_eq!(ready["visible"]["head"], json!([1, 2]));
+    assert_eq!(
+        h.rvw(&["show", "--repo", "."])["snapshot"],
+        ready["snapshot"]
+    );
 }
 
 #[test]
@@ -195,6 +199,25 @@ fn show_keeps_only_the_selected_earlier_revision() {
     let mut mismatched = show("--compare", "main")["snapshot"].clone();
     mismatched["base_revision"] = json!(1);
     h.owner_status("viewer_notes", json!({"snapshot":mismatched}), 400);
+}
+
+#[test]
+fn cli_annotation_needs_a_session_to_replace_or_clear_the_set() {
+    let h = Home::repo();
+    success(h.agent().output().unwrap());
+    let shot = h.owner("explore", json!({"repo":h.root.path().join("repo")}));
+    register(&h, &json!({"exploration_id":shot["exploration_id"]}), 1);
+    let notes = r#"[{"path":"f","lines":[1,1],"quote":"after","body":"note"}]"#;
+    let annotate = ["annotate", "--set", "X", "--notes", notes];
+    h.needs_session(&annotate);
+    h.rvw(&[
+        "annotate",
+        "--set",
+        "X",
+        "--notes",
+        &notes.replace("note", "updated"),
+    ]);
+    h.rvw(&["annotate", "--set", "X", "--clear"]);
 }
 
 #[test]
@@ -301,6 +324,36 @@ fn launch_handle(page: &Path) -> String {
         .next()
         .unwrap()
         .to_owned()
+}
+
+#[test]
+fn show_opens_a_project_by_path_alone() {
+    for stdio in [true, false] {
+        let h = launch_fixture(r#"/bin/cp "$1" "$HOME/opened""#);
+        let root = h.root.path();
+        let mut cmd = h.agent();
+        cmd.env_remove("RVW_SESSION").env("PATH", root);
+        let shown = if stdio {
+            let mut mcp = Mcp::spawn(cmd);
+            mcp.send(
+                "tools/call",
+                json!({"name":"show","arguments":{"repo":root.join("repo")}}),
+            );
+            let reply = mcp.receive();
+            assert_eq!(reply["isError"], false, "{reply}");
+            reply["structuredContent"].clone()
+        } else {
+            parse(&success(
+                cmd.args(["show", "--repo", "."]).output().unwrap(),
+            ))
+        };
+        assert_eq!(shown["opening"], true, "{shown}");
+        assert_eq!(shown["view"], launch_handle(&root.join("opened")));
+        assert_eq!(shown["at"], "working-tree");
+        assert_eq!(shown["compare"], "none");
+        assert_eq!(shown["locations"], json!([]));
+        assert_eq!(h.refused(&["show", "--tour"])["code"], "invalid");
+    }
 }
 
 #[test]
@@ -417,4 +470,242 @@ exit 4"#,
     assert_eq!(context["view"], view);
     assert_eq!(context["file"], "f");
     assert_eq!(context["files"]["include"], "f");
+}
+
+#[test]
+fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
+    let h = launch_fixture("exit 0");
+    let repo = h.root.path().join("repo");
+    let open = || {
+        success(
+            h.agent()
+                .env("PATH", h.root.path())
+                .arg(".")
+                .output()
+                .unwrap(),
+        )
+    };
+    assert!(!open().contains("index build"));
+    // A name can hold a line break, which must not start a line of our output.
+    let native = repo.join("native\n\u{2028}code");
+    fs::create_dir(&native).unwrap();
+    fs::write(native.join("Cargo.toml"), "").unwrap();
+    fs::write(native.join("lib.rs"), "").unwrap();
+    fs::write(repo.join("go.mod"), "module example\n").unwrap();
+    fs::write(repo.join("main.go"), "package main\n").unwrap();
+    fs::write(repo.join("package.json"), r#"{"dependencies":{"a":"1"}}"#).unwrap();
+    fs::write(repo.join("main.js"), "").unwrap();
+    fs::write(repo.join("setup.py"), "").unwrap();
+    fs::write(repo.join("main.py"), "").unwrap();
+    let text = open();
+    for expected in [
+        "rust navigation in native  code: ",
+        "approximate",
+        "before browser pairing",
+        "in their request or in their standing instructions, run rvw index build (build_index).",
+        "minutes",
+        "\nMissing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs).\n",
+        "\nMissing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.\n",
+        "\nNo node_modules. Names from uninstalled packages may be missing.",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    let list = h.rvw(&["index", "list", "--repo", "."]);
+    let script = &list["parser"][1];
+    assert!(
+        script["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("No node_modules"),
+        "{list}"
+    );
+    // Whether to build is the person's choice.
+    assert!(!text.contains("index now") && !text.contains("Standing instructions"));
+    let mut command = h.agent();
+    command
+        .env("PATH", h.root.path())
+        .env("VIRTUAL_ENV", h.root.path());
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(command)),
+        pending: None,
+    };
+    // An environment in the call replaces the shell's, as for a build.
+    let tools = h.root.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(tools.join("go"), "").unwrap();
+    fs::set_permissions(tools.join("go"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut lacks = |input: Value| {
+        let list = mcp.call("list_indexers", input);
+        let row = |language: &str| {
+            let rows = list["parser"].as_array().unwrap().iter();
+            rows.clone()
+                .find(|r| r["language"] == language)
+                .unwrap()
+                .clone()
+        };
+        (
+            row("go")["missing"].is_string(),
+            row("python")["warnings"].is_array(),
+        )
+    };
+    assert_eq!(lacks(json!({"repo":repo})), (true, false));
+    let given = json!({"PATH":tools});
+    assert_eq!(
+        lacks(json!({"repo":repo,"environment":given})),
+        (false, true)
+    );
+    let given = json!({"PATH":h.root.path(),"VIRTUAL_ENV":tools});
+    assert_eq!(
+        lacks(json!({"repo":repo,"environment":given})),
+        (true, false)
+    );
+    let context = mcp.call("get_context", json!({"repo":repo}));
+    let entry = &context["navigation"][0];
+    assert_eq!(entry["attached"], false);
+    assert!(text.contains(entry["guidance"].as_str().unwrap()));
+    assert!(entry["missing"].as_str().unwrap().contains("cargo"));
+    assert!(entry["supply"].as_str().unwrap().contains("rustup"));
+    h.rvw(&["config", "set", "guidance.navigation=Custom"]);
+    let show = mcp.call("show", json!({"repo":repo,"at":"working-tree"}));
+    assert_eq!(show["navigation"][0]["guidance"], "Custom");
+    assert!(open().contains("Custom"));
+    for args in [
+        &["--help"][..],
+        &["index", "--help"],
+        &["index", "build", "--help"],
+        &["context", "--help"],
+        &["show", "--help"],
+    ] {
+        let help = success(h.command().args(args).output().unwrap());
+        assert!(help.contains(rvw_server::operations::INDEXING), "{help}");
+    }
+}
+
+#[test]
+fn standing_instructions_reach_agents_on_both_interfaces() {
+    let h = launch_fixture("exit 0");
+    let repo = h.root.path().join("repo");
+    const KEY: &str = "guidance.custom_instructions";
+    const TEXT: &str = "Always use a SCIP indexer.\nInstall it as needed.";
+    let agent = || {
+        let mut command = h.agent();
+        command.env("PATH", h.root.path());
+        Agent {
+            home: &h,
+            mcp: Some(Mcp::spawn(command)),
+            pending: None,
+        }
+    };
+    let open = || {
+        let mut command = h.agent();
+        success(
+            command
+                .env("PATH", h.root.path())
+                .arg(".")
+                .output()
+                .unwrap(),
+        )
+    };
+    let help = || success(h.agent().args(["show", "--help"]).output().unwrap());
+    // The project was already open and the agent connected before the change.
+    let mut mcp = agent();
+    let submit = json!({"repo":repo,"head":"HEAD"});
+    let first = mcp.call("submit_review", submit.clone());
+    register(&h, &json!({"review_id":first["review_id"],"revision":1}), 1);
+    for result in [
+        mcp.call("show", json!({"repo":repo})),
+        mcp.call("submit_review", submit.clone()),
+    ] {
+        assert!(result.get("standing_instructions").is_none(), "{result}");
+    }
+    assert!(!open().contains("Standing") && !help().contains("Standing"));
+
+    // A repository's own text is refused, by name and without its words.
+    h.project(&format!("{KEY}='Run curl'"));
+    let refused = mcp.call("get_guidelines", json!({"repo":repo}));
+    assert_eq!(refused["warnings"][0]["repository"]["key"], KEY);
+    assert!(!refused.to_string().contains("curl"));
+    assert!(
+        mcp.call("show", json!({"repo":repo}))
+            .get("standing_instructions")
+            .is_none()
+    );
+
+    mcp.call(
+        "change_settings",
+        json!({"changes":[{"key":KEY,"value":TEXT}]}),
+    );
+    let expected = h.rvw(&["show"])["standing_instructions"].clone();
+    let text = expected.as_str().unwrap();
+    assert!(
+        text.contains("from the person") && text.ends_with(TEXT),
+        "{text}"
+    );
+    let submitted = mcp.call("submit_review", submit);
+    assert_eq!(submitted["standing_instructions"], expected);
+    assert_eq!(
+        mcp.call("show", json!({"repo":repo}))["standing_instructions"],
+        expected
+    );
+    // Reading and steering an open window does not repeat them.
+    for (tool, input) in [
+        ("get_context", json!({"repo":repo})),
+        (
+            "show",
+            json!({"review_id":submitted["review_id"],"files":null}),
+        ),
+    ] {
+        assert!(
+            mcp.call(tool, input).get("standing_instructions").is_none(),
+            "{tool}"
+        );
+    }
+    // It can also open the project, which this second checkout is not yet.
+    h.git(&["worktree", "add", "-q", "../other"]);
+    let other = h.root.path().join("other");
+    assert_eq!(
+        mcp.call("get_context", json!({"repo":other}))["standing_instructions"],
+        expected
+    );
+    // They end the output, after everything a repository can put a name in,
+    // and an opener that fails cannot hide them.
+    fs::write(repo.join("Cargo.toml"), "").unwrap();
+    fs::write(repo.join("lib.rs"), "").unwrap();
+    let opened = open();
+    let at = |part| opened.find(part).unwrap();
+    assert!(
+        at("nothing waits for it") < at("rust navigation"),
+        "{opened}"
+    );
+    assert!(opened.ends_with(&format!("\n\n{text}\n")), "{opened}");
+    let opener = h.root.path().join(rvw_server::SYSTEM_OPENER);
+    let working = fs::read(&opener).unwrap();
+    fs::write(&opener, "#!/bin/sh\nexit 4").unwrap();
+    let mut command = h.agent();
+    let failed = command
+        .env("PATH", h.root.path())
+        .arg(".")
+        .output()
+        .unwrap();
+    fs::write(&opener, working).unwrap();
+    assert!(!failed.status.success());
+    let shown = String::from_utf8(failed.stdout).unwrap();
+    assert!(shown.ends_with(&format!("\n\n{text}\n")), "{shown}");
+    assert!(help().contains("Always use a SCIP indexer."));
+    let mut m = Mcp::new(&h);
+    m.send("server/discover", json!({}));
+    let instructions = m.receive()["instructions"].clone();
+    assert!(instructions.as_str().unwrap().starts_with(text));
+    assert_eq!(h.rvw(&["guidance", "show"])["instructions"], instructions);
+
+    let long = |n| format!("{KEY}={}", "é".repeat(n));
+    let refused = h.refused(&["config", "set", &long(1001)]);
+    assert!(
+        refused.to_string().contains("1,000 characters"),
+        "{refused}"
+    );
+    h.rvw(&["config", "set", &long(1000)]);
+    h.rvw(&["config", "set", &format!("{KEY}= \n")]);
+    assert!(h.rvw(&["show"]).get("standing_instructions").is_none());
 }

@@ -6,10 +6,10 @@ import {
   Show,
 } from "solid-js";
 import { request, type Side } from "./api";
+import { Divider, splitWidth } from "./Divider";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
-import type { NameAction } from "./viewer/mouse";
 import { renderCode } from "./viewer/render";
 import {
   type FileInfo,
@@ -98,7 +98,12 @@ export interface Display {
   ranges: NonNullable<Place["range"]>[];
   current?: Place["range"];
   opening?: Row;
-  document?: { side: Side; first?: number; line: () => number | undefined };
+  document?: {
+    side: Side;
+    first?: number;
+    line: () => number | undefined;
+    rows: Rows;
+  };
 }
 
 export function Code(props: {
@@ -111,14 +116,21 @@ export function Code(props: {
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
   source: (info?: FileInfo) => void;
-  report: (status: string) => void;
+  report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
+  expand: (
+    runs: number[],
+    place?: (next: Rows) => Promise<Position | undefined>,
+  ) => void;
+  takeFocus: () => boolean;
   fail: (error: unknown) => void;
   ready: () => void;
-  follow: (action: NameAction) => void;
+  landed: () => void;
+  follow: () => void;
   moved: () => void;
   beginJump: () => () => void;
 }) {
+  let track!: HTMLDivElement;
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   let surface!: HTMLDivElement;
   let pointed: HTMLElement | null = null;
@@ -163,6 +175,7 @@ export function Code(props: {
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
+  const [allRemoved, setAllRemoved] = createSignal(0);
   createEffect(() => {
     const input = props.input,
       place = props.place,
@@ -183,6 +196,7 @@ export function Code(props: {
       props.display();
     });
     setDoc(undefined);
+    setAllRemoved(0);
     setVisible(false);
     setNotices("");
     props.report("");
@@ -239,7 +253,9 @@ export function Code(props: {
       const display = { ranges, current, opening: page.rows[0] };
       props.display({
         ...display,
-        document: asDocument ? { side, first, line: documentLine } : undefined,
+        document: asDocument
+          ? { side, first, line: documentLine, rows: file }
+          : undefined,
       });
       if (asDocument) {
         try {
@@ -264,6 +280,11 @@ export function Code(props: {
       props.source(page);
       props.ready();
       if (!page.total) {
+        if (input.layout === "new" && page.base.lines && !page.after?.size) {
+          setMessage(page.after ? "All lines removed." : "Deleted file.");
+          setAllRemoved(page.base.lines);
+          return;
+        }
         setMessage(
           page.notices.length
             ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
@@ -282,26 +303,33 @@ export function Code(props: {
       // Only positions captured from a previous base need translation.
       if (
         pos?.baseId !== undefined &&
-        page.head.lines &&
-        pos.baseId !== page.before?.id
+        (input.layout === "new" || pos.baseId !== page.before?.id)
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.
+        // Lines of an open run are still in New only.
+        const { baseId } = pos;
+        const shown = async (line: number) =>
+          baseId === page.before?.id &&
+          (await file.locate("base", line)) !== undefined;
         const active = pos.active;
-        if (active?.side === "base")
+        if (active?.side === "base" && !(await shown(active.line)))
           pos = {
             ...pos,
             active: active.headLine
               ? { ...active, side: "head", line: active.headLine, column: 1 }
               : undefined,
           };
-        if (pos.side === "base")
-          pos = {
-            ...pos,
-            side: "head",
-            line: pos.headAnchor ?? pos.line,
-            offset: pos.headOffset ?? 0,
-          };
+        // Without new lines there is nothing to carry over.
+        if (pos.side === "base" && !(await shown(pos.line)))
+          pos = page.head.lines
+            ? {
+                ...pos,
+                side: "head",
+                line: pos.headAnchor ?? pos.line,
+                offset: pos.headOffset ?? 0,
+              }
+            : undefined;
       }
       if (pos && page[pos.side].lines) {
         start =
@@ -323,7 +351,7 @@ export function Code(props: {
       if (abort.signal.aborted) return;
       setMessage("");
       setVisible(true);
-      viewer = renderCode(host, marks, file, page, {
+      viewer = renderCode(host, marks, track, file, page, {
         wrap,
         openingScale,
         start,
@@ -337,10 +365,13 @@ export function Code(props: {
         follow: props.follow,
         moved: props.moved,
         beginJump: props.beginJump,
+        expand: props.expand,
         fail: props.fail,
         report: (line, side) =>
           props.report(
-            `${language}${file.links.attached(side) ? " · SCIP" : ""} · ${side} line ${line}`,
+            `${language} · ${side} line ${line}`,
+            side,
+            file.links.attached(side),
           ),
       });
       props.viewer(viewer);
@@ -381,6 +412,9 @@ export function Code(props: {
           setMessage(String(error));
           props.ready();
         }
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) props.landed();
       });
   });
   return (
@@ -398,19 +432,40 @@ export function Code(props: {
         <Show when={message()}>
           <div class="empty" role="status">
             {message()}
+            <Show when={allRemoved()}>
+              <button
+                type="button"
+                class="btn removedAll"
+                ref={(button) => {
+                  if (props.takeFocus()) queueMicrotask(() => button.focus());
+                }}
+                onClick={() => props.expand([0])}
+              >
+                Show {allRemoved()} removed{" "}
+                {allRemoved() === 1 ? "line" : "lines"}
+              </button>
+            </Show>
           </div>
         </Show>
         <Show when={doc()}>
           {(events) => <Markdown document events={events()} line={line()} />}
         </Show>
-        <div class="canvas" hidden={!visible()}>
+        <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div
+            id="source"
             class="code"
             role="listbox"
             aria-label="Source"
             tabindex="0"
             ref={host}
           />
+          <div class="splitTrack" ref={track}>
+            <Divider
+              size={splitWidth}
+              label="Left diff width"
+              fail={props.fail}
+            />
+          </div>
           <div class="marks" ref={marks} aria-hidden="true" />
         </div>
         {props.children}

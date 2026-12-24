@@ -1,195 +1,133 @@
-import { createSignal, For, Show } from "solid-js";
 import { request } from "./api";
+import { type Colors, cssColor } from "./ColorField";
+import { readSizes } from "./Divider";
+import { applyLook, applyStylesheet, applyText, settingsStyle } from "./look";
+import { applyMotion, holdMotion } from "./motion";
+import { Preview } from "./Preview";
+import { previewed, type Setting, settingsWindow } from "./Settings";
 
-const fontKey = "viewer.code_font";
-const themeKey = "viewer.color_scheme";
-const ligaturesKey = "viewer.code_ligatures";
-const addedKey = "viewer.added_color";
-const deletedKey = "viewer.deleted_color";
-const signsKey = "viewer.diff_signs";
-const fields = [fontKey, themeKey, addedKey, deletedKey];
-const toggles = [ligaturesKey, signsKey];
-const keys = [...fields, ...toggles];
-const labels: Record<string, string> = {
-  [fontKey]: "Code font",
-  [themeKey]: "Color scheme",
-  [ligaturesKey]: "Ligatures and arrows",
-  [addedKey]: "Added lines",
-  [deletedKey]: "Deleted lines",
-  [signsKey]: "Show + and − in comparisons",
-};
-const label = (key: string) => labels[key];
+const systemFonts = new Map([
+  ["System", "system-ui"],
+  ["System monospace", "ui-monospace"],
+]);
+const parts = "viewer.show.";
 
-interface Setting {
-  key: string;
-  accepted: string[];
-  value: string | boolean;
-  layer: string;
-}
-
-export function appearance() {
-  const [settings, setSettings] = createSignal<Setting[]>([]);
-  const [error, setError] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
-  const setting = (key: string) => settings().find((s) => s.key === key);
+export function appearance(
+  notSaved: (text: string, key: string) => void,
+  repo: () => string,
+  wrap: (on: boolean) => void,
+) {
+  const settings = settingsWindow(Preview, notSaved);
+  let current = new Map<string, Setting>();
   let version = 0;
-  let font = "";
-  let ligatures: boolean | undefined;
+  let loaded = "";
+
+  // A repository can have its own. Without one, or if it is gone, the
+  // window's value counts.
+  async function ownTabWidth(repo: string) {
+    if (!repo) return;
+    try {
+      const { settings } = await request<{ settings: { value: number }[] }>(
+        "get_setting",
+        { setting: "viewer.tab_width", repo },
+      );
+      return settings[0].value;
+    } catch {
+      return;
+    }
+  }
 
   // A file edit, another reader or Undo can supersede a pending font load.
   async function load() {
     const id = ++version;
+    const initial = id === 1 ? readSizes() : undefined;
     try {
-      const data = await request<{ settings: Setting[]; file_error?: string }>(
-        "find_settings",
-        { keys },
+      const [{ settings: rows }, tab] = await Promise.all([
+        request<{ settings: Setting[] }>("find_settings", {
+          query: "appearance",
+        }),
+        ownTabWidth(repo()),
+      ]);
+      initial?.(rows);
+      if (id !== version) return;
+      current = new Map(
+        rows
+          .filter((s) => previewed.includes(s.group) && s.control)
+          .map((s) => [s.key, s]),
       );
-      if (id !== version) return;
-      setSettings(data.settings);
-      setError(data.file_error ?? "");
+      const setting = (key: string) => current.get(key)?.value;
+      const theme = setting("viewer.color_scheme");
       const root = document.documentElement;
-      for (const [key, property] of [
-        [addedKey, "--added"],
-        [deletedKey, "--deleted"],
-      ]) {
-        const color = setting(key)?.value;
-        if (typeof color === "string")
-          root.style.setProperty(property, `var(--${color.toLowerCase()})`);
+      const colors: Record<string, string | undefined> = {};
+      for (const s of current.values())
+        if (s.control === "color")
+          colors[(s.accepted as Colors).property] = cssColor(s);
+      holdMotion();
+      const restyled = applyStylesheet(
+        setting("viewer.stylesheet_enabled") === true
+          ? String(setting("viewer.stylesheet"))
+          : "",
+      );
+      const changed = applyLook({ theme: String(theme), colors }, restyled);
+      for (const side of ["added", "deleted"]) {
+        const get = (suffix: string) => setting(`viewer.${side}_${suffix}`);
+        const set = (suffix: string, value: string) =>
+          settingsStyle.setProperty(`--${side}${suffix}`, value);
+        const tint = get("line_tint");
+        set("-tint", tint === "Off" ? "0%" : tint === "Faint" ? "5%" : "10%");
+        set("-strength", get("highlight") === "Faint" ? "14%" : "20%");
+        root.toggleAttribute(`data-${side}-off`, get("highlight") === "Off");
+        root.toggleAttribute(
+          `data-${side}-syntax`,
+          get("keep_syntax") === true,
+        );
       }
-      root.dataset.diffSigns =
-        setting(signsKey)?.value === false ? "off" : "on";
-      const theme = setting(themeKey)?.value;
-      if (typeof theme === "string" && root.dataset.theme !== theme) {
-        root.dataset.theme = theme;
-        document.dispatchEvent(new Event("rvw-theme"));
-      }
-      const value = setting(fontKey)?.value;
-      const enabled = setting(ligaturesKey)?.value === true;
-      if (
-        typeof value !== "string" ||
-        (value === font && enabled === ligatures)
-      )
-        return;
-      const system = value === "System monospace";
-      const family = system ? "ui-monospace" : JSON.stringify(value);
-      if (!system && value !== font)
-        await document.fonts.load(`13px ${family}`);
+      if (changed) document.dispatchEvent(new Event("rvw-theme"));
+      applyMotion(setting("viewer.motion"));
+      const wrapped = setting("viewer.wrap_lines");
+      if (typeof wrapped === "boolean") wrap(wrapped);
+      const font = (key: string) => {
+        const name = String(setting(key));
+        return systemFonts.get(name) ?? JSON.stringify(name);
+      };
+      const share = (key: string) => String(Number(setting(key)) / 100);
+      const text = {
+        css: {
+          "interface-scale": share("viewer.interface_scale"),
+          "code-scale": share("viewer.code_scale"),
+          "line-spacing": share("viewer.line_spacing"),
+          "tab-width": String(tab ?? setting("viewer.tab_width")),
+          "interface-font": font("viewer.interface_font"),
+          "code-font": font("viewer.code_font"),
+        },
+        data: {
+          font: String(setting("viewer.code_font")),
+          ligatures: setting("viewer.code_ligatures") === true ? "on" : "off",
+          hide: [...current.values()]
+            .filter((s) => s.key.startsWith(parts) && s.value === false)
+            .map((s) => s.key.slice(parts.length))
+            .join(" "),
+        },
+      };
+      // Nothing is measured in a bundled font before it has arrived.
+      const fonts = `${text.css["code-font"]}, ${text.css["interface-font"]}`;
+      const arrived = fonts !== loaded;
+      if (arrived) await document.fonts.load(`13px ${fonts}`);
       if (id !== version) return;
-      font = value;
-      ligatures = enabled;
-      root.dataset.font = font;
-      root.dataset.ligatures = enabled ? "on" : "off";
-      root.style.setProperty("--code-font", family);
-      document.dispatchEvent(new Event("rvw-font"));
+      loaded = fonts;
+      applyText(text, arrived || restyled);
     } catch (e) {
-      if (id === version) setError(e instanceof Error ? e.message : String(e));
+      if (id === version) settings.fail(e);
     }
   }
 
-  // Keep native selects focusable while arrow keys generate successive edits.
-  let writes = Promise.resolve();
-  function save(changes: { key: string; value?: string | boolean }[]) {
-    setSaving(true);
-    const written = writes.then(async () => {
-      try {
-        await request("change_settings", { changes });
-        if (written === writes) await load();
-      } catch (e) {
-        await load();
-        setError(e instanceof Error ? e.message : String(e));
-      } finally {
-        if (written === writes) setSaving(false);
-      }
-    });
-    writes = written;
-  }
-
-  const modified = () => settings().filter((s) => s.layer !== "default");
-  function Controls(props: { first: boolean }) {
-    return (
-      <section class="appearance" aria-label="Appearance">
-        <div class="flex">
-          <h2>Appearance</h2>
-          <div class="spacer" />
-          <button
-            type="button"
-            class="btn"
-            disabled={saving() || !modified().length}
-            onClick={() => save(modified().map(({ key }) => ({ key })))}
-          >
-            Reset appearance
-          </button>
-        </div>
-        <Show when={error()}>
-          <div class="warning" role="alert">
-            {error()}
-            <button type="button" class="link" onClick={load}>
-              Retry
-            </button>
-          </div>
-        </Show>
-        <div class="appearanceFields">
-          <For each={fields}>
-            {(key) => (
-              <label>
-                {label(key)}
-                <select
-                  data-first={props.first && key === fontKey ? "" : undefined}
-                  disabled={!setting(key)}
-                  onChange={(event) =>
-                    save([{ key, value: event.currentTarget.value }])
-                  }
-                >
-                  <For each={setting(key)?.accepted}>
-                    {(option) => (
-                      <option selected={setting(key)?.value === option}>
-                        {option}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </label>
-            )}
-          </For>
-        </div>
-        <For each={toggles}>
-          {(key) => (
-            <label class="appearanceToggle">
-              <input
-                type="checkbox"
-                checked={setting(key)?.value === true}
-                disabled={!setting(key)}
-                onChange={(e) =>
-                  save([{ key, value: e.currentTarget.checked }])
-                }
-              />
-              {label(key)}
-            </label>
-          )}
-        </For>
-        <pre class="appearancePreview">
-          <code>
-            <span class="t-comment">{"// Check the status"}</span>
-            {"\n"}
-            <span class="t-keyword">const</span>{" "}
-            <span class="t-function">ready</span>
-            {" = (status) "}
-            <span class="t-operator">{"=>"}</span>
-            {" {\n  "}
-            <span class="t-keyword">return</span>
-            {" status "}
-            <span class="t-operator">===</span>{" "}
-            <span class="t-string">"ready"</span>
-            {";\n};"}
-          </code>
-        </pre>
-      </section>
-    );
-  }
   return {
     load,
-    Controls,
-    label,
-    includes: (key: string) => keys.includes(key),
+    Controls: settings.Controls,
+    refresh: settings.refresh,
+    find: settings.find,
+    choose: settings.choose,
+    label: (key: string) => current.get(key)?.label ?? key,
+    includes: (key: string) => !current.size || current.has(key),
   };
 }

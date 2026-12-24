@@ -1,3 +1,5 @@
+import type { JSX } from "solid-js";
+
 const icons = {
   panel: "M3 4h18v16H3z M9 4v16",
   eye: "M2 12Q12 -2 22 12Q12 26 2 12z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
@@ -9,17 +11,24 @@ const icons = {
   flag: "M5 21V4h14l-3 5 3 5H5",
   filter: "M3 5h18l-7 8v7l-4-2v-5z",
   down: "m6 9 6 6 6-6",
+  // Turns down when its section is open.
+  arrow: "m9 6 6 6-6 6",
   right: "m9 6 6 6-6 6",
   summary: "M6 3h9l4 4v14H5V3h1m8 0v5h5M9 12h6m-6 4h5",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   editor: "M14 4H4v16h16V10M10 14 21 3m-7 0h7v7",
   wrap: "M3 6h18M3 12h14a3 3 0 1 1 0 6h-6m3-3-3 3 3 3M3 18h3",
 };
-export function Icon(props: { name: keyof typeof icons }) {
+export function Icon(props: {
+  name: keyof typeof icons;
+  children?: JSX.Element;
+}) {
   return (
     <svg
       width="16"
       height="16"
       viewBox="0 0 24 24"
+      data-icon={props.name}
       fill="none"
       aria-hidden="true"
       stroke="currentColor"
@@ -28,6 +37,7 @@ export function Icon(props: { name: keyof typeof icons }) {
       stroke-linecap="round"
     >
       <path d={icons[props.name]} />
+      {props.children}
     </svg>
   );
 }

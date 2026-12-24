@@ -1,10 +1,12 @@
 import type { Comparison, Item, Side, Target } from "./api";
+import type { Source } from "./viewer/target";
 
 export interface Position {
+  went?: Source;
   side: Side;
   line: number;
   offset?: number;
-  left?: number;
+  left?: Partial<Record<Side, number>>;
   passive?: boolean;
   baseId?: string;
   headAnchor?: number;
@@ -28,6 +30,7 @@ export interface Place extends Comparison {
   reading?: Pick<Item, "id" | "target">;
   changes?: boolean;
   split?: boolean;
+  newOnly?: boolean;
   badge?: string;
 }
 

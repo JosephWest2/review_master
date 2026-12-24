@@ -210,6 +210,7 @@ impl Kind for Sample {
         Ok(Anchor {
             summary,
             quote: Some("expired".into()),
+            source: None,
             data,
         })
     }
@@ -578,11 +579,14 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     let clock = Clock::default();
     let db = clock.memory().await;
     let id = submit(&db, "flag").await;
+    db.set_flag(id, true).await.unwrap();
+    assert!(db.inbox().await.unwrap().0[0].flagged);
+    db.set_flag(id, false).await.unwrap();
     let answer = || ReaderAnswer {
         option: "approve".into(),
         displayed: None,
         note: None,
-        flag: true,
+        flag: Some(true),
     };
     db.respond_from(None, id, 1, answer(), Value::Null)
         .await
@@ -604,8 +608,15 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     assert!(snapshot["response"].get("flag").is_none());
     db.revise("s".into(), None, next(id)).await.unwrap();
     assert!(db.inbox().await.unwrap().0[0].flagged);
-    db.unflag(id).await.unwrap();
+    let mut clear = answer();
+    clear.flag = Some(false);
+    db.respond_from(None, id, 3, clear, Value::Null)
+        .await
+        .unwrap();
     assert!(!db.view(id, None).await.unwrap().entry.flagged);
+    db.set_flag(id, true).await.unwrap();
+    db.undo(id).await.unwrap();
+    assert!(db.view(id, None).await.unwrap().entry.flagged);
 }
 
 #[tokio::test]
@@ -651,12 +662,43 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
     assert!(db.reply("a".into(), None, answer(false)).await.is_err());
     db.reply("a".into(), None, answer(true)).await.unwrap();
     assert!(db.reply("b".into(), None, answer(true)).await.is_err());
+    db.reply(
+        "a".into(),
+        None,
+        Reply {
+            thread,
+            release: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        db.reply("b".into(), None, answer(true)).await,
+        Err(Error::Conflict(Conflict::PushAnswered))
+    ));
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert!(names(&poll(&db, id, Until::Any).await).contains(&"thread.created"));
     db.publish(id).await.unwrap();
     let all = poll(&db, id, Until::Actionable).await;
     let published = &all.events[all.events.len() - 3..];
     assert_eq!(published[0].data["thread"]["id"], thread_id::format(first));
     assert_eq!(published[1].data["comment"]["body"], "Second");
     assert_eq!(published[2].data["thread"]["id"], thread_id::format(third));
+    // Follow-ups can be discussed, without re-queuing the original push.
+    db.human_reply(thread, "And this?".into(), false)
+        .await
+        .unwrap();
+    db.publish(id).await.unwrap();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    db.reply("b".into(), None, answer(true)).await.unwrap();
+    // An ordinary thread can still be claimed after another agent replied.
+    let ordinary = |claim| Reply {
+        thread: first,
+        ..answer(claim)
+    };
+    db.reply("a".into(), None, ordinary(false)).await.unwrap();
+    db.reply("b".into(), None, ordinary(true)).await.unwrap();
     assert!(
         db.wait(
             "b".into(),
@@ -668,6 +710,96 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
         .await
         .unwrap()
         .timed_out
+    );
+}
+
+#[tokio::test]
+async fn a_published_clarification_does_not_answer_a_push() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "a").await;
+    let thread = db
+        .comment(on_review(id), json!("line"), "Why?".into(), false, true)
+        .await
+        .unwrap();
+    db.human_reply(thread, "I mean the early return.".into(), false)
+        .await
+        .unwrap();
+    assert_eq!(db.threads(id).await.unwrap()[0].comments.len(), 2);
+    let pushes = poll(&db, id, Until::Push).await;
+    assert_eq!(names(&pushes), ["thread.created"]);
+    assert_eq!(
+        pushes.events[0].data["thread"]["id"],
+        thread_id::format(thread)
+    );
+}
+
+#[tokio::test]
+async fn push_pages_pass_a_busy_thread_then_recover_it_once_after_expiry() {
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "a").await;
+    let push = |n: usize| db.comment(on_review(id), json!("line"), n.to_string(), false, true);
+    let busy = push(0).await.unwrap();
+    let closed = push(1).await.unwrap();
+    db.reply(
+        "other".into(),
+        None,
+        Reply {
+            thread: busy,
+            claim: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    db.resolve(closed, true).await.unwrap();
+    for n in 2..103 {
+        push(n).await.unwrap();
+    }
+    let wait = |cursor| {
+        db.wait(
+            "s".into(),
+            Watch::Reviews(vec![id]),
+            cursor,
+            Until::Push,
+            Duration::ZERO,
+        )
+    };
+    let page = wait(None).await.unwrap();
+    assert!(page.more);
+    let bodies = |page: &Feedback| {
+        page.events
+            .iter()
+            .map(|e| {
+                e.data["thread"]["comments"][0]["body"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(&page), (2..102).collect::<Vec<_>>());
+    let last = wait(page.cursor).await.unwrap();
+    assert!(!last.more);
+    assert_eq!(bodies(&last), [102]);
+    clock.advance(1_800_000);
+    let recovered = wait(last.cursor).await.unwrap();
+    assert_eq!(bodies(&recovered), [0]);
+    db.resolve(closed, false).await.unwrap();
+    let reopened = wait(recovered.cursor).await.unwrap();
+    assert_eq!(bodies(&reopened), [1]);
+    assert!(wait(reopened.cursor).await.unwrap().timed_out);
+    db.close(id).await.unwrap();
+    assert_eq!(names(&wait(None).await.unwrap()), ["review.closed"]);
+    let other = submit(&db, "b").await;
+    db.comment(on_review(other), json!("line"), String::new(), false, true)
+        .await
+        .unwrap();
+    db.withdraw("s".into(), None, other).await.unwrap();
+    assert_eq!(
+        names(&poll(&db, other, Until::Push).await),
+        ["review.withdrawn"]
     );
 }
 
@@ -2257,7 +2389,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
     assert_eq!(
         sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        5
+        7
     );
     for version in [27, 0] {
         sql.pragma_update(None, "user_version", version).unwrap();
@@ -2265,7 +2397,7 @@ async fn schema_is_versioned_and_unknown_versions_are_left_alone() {
         let Err(error) = Store::open(&path, vec![], Settings::default()).await else {
             panic!("accepted schema {version}")
         };
-        assert!(matches!(error, Error::Schema { found, supported:5 } if found == version));
+        assert!(matches!(error, Error::Schema { found, supported:7 } if found == version));
         assert!(error.to_string().contains(&format!("version {version}")));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
@@ -5173,7 +5305,8 @@ async fn version_three_upgrade_recovers_only_the_current_agent_and_keeps_old_rep
     // Version 3 stored neither the release flag nor the current state's session.
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
-        "ALTER TABLE comments DROP COLUMN push;
+        "ALTER TABLE reading_lists DROP COLUMN partial;
+        ALTER TABLE comments DROP COLUMN push;
         ALTER TABLE threads DROP COLUMN state_session;
          UPDATE calls SET input=json_remove(input,'$.release'), result=json_remove(result,'$.state_session')
          WHERE tool='reply_to_thread';
@@ -5203,6 +5336,13 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let db = clock.open(file.path()).await;
     let id = submit(&db, "old").await;
     db.check(id, 1, "it_1".into(), true).await.unwrap();
+    db.set_reading_list("s".into(), None, reading_list())
+        .await
+        .unwrap();
+    db.check_list_item("example".into(), "a".into(), true)
+        .await
+        .unwrap();
+    let list = db.list_view("example".into()).await.unwrap();
     let thread = comment(&db, id).await;
     let reply = Reply {
         thread,
@@ -5220,6 +5360,8 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         r#"
+        DROP TABLE partial_checks;
+        ALTER TABLE reading_lists DROP COLUMN partial;
         ALTER TABLE comments DROP COLUMN push;
         ALTER TABLE threads DROP COLUMN state_session;
         ALTER TABLE threads DROP COLUMN legacy_intent;
@@ -5234,6 +5376,11 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     let db = clock.open(file.path()).await;
     let view = db.view(id, None).await.unwrap();
     assert_eq!(json!(view.checks), json!(before.checks));
+    assert_eq!(view.checks.len(), 1);
+    assert_eq!(
+        json!(db.list_view("example".into()).await.unwrap()),
+        json!(list)
+    );
     let mut expected = json!(before.threads[0]);
     expected["intent"] = json!("question");
     assert_eq!(json!(view.threads[0]), expected);
@@ -5276,4 +5423,111 @@ impl DbFile {
     fn path(&self) -> std::path::PathBuf {
         self.0.path().join("reviews.sqlite")
     }
+}
+
+async fn listening_store() -> Store {
+    Store::open(
+        ":memory:",
+        vec![Arc::new(Sample::default())],
+        Settings::default(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn only_waits_that_would_return_a_push_are_listening() {
+    let db = listening_store().await;
+    let id = submit(&db, "first").await;
+    // A finished wait would still count, so this also shows that none was registered.
+    let answer = poll(&db, id, Until::Response).await;
+    assert!(answer.timed_out);
+    assert_eq!(db.listening(), Listening::new());
+    // Read past the opening event so each wait below is held.
+    let cursor = poll(&db, id, Until::Any).await.cursor;
+    tokio::time::pause();
+    tokio::time::advance(LISTENING_GAP).await;
+    tokio::time::resume();
+    let one = |watch, name: String| Listening::from([(watch, name)]);
+    let here = one("review", review_id::format(id));
+    for (watch, until, expected) in [
+        (Watch::Reviews(vec![id]), Until::Push, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Actionable, here.clone()),
+        (Watch::Reviews(vec![id]), Until::Any, here),
+        (
+            Watch::Session("s".into()),
+            Until::Push,
+            one("session", "s".into()),
+        ),
+        (
+            Watch::Scope("example".into()),
+            Until::Push,
+            one("repo", "example".into()),
+        ),
+    ] {
+        assert_eq!(db.listening(), Listening::new());
+        let mut changes = db.listening_changes();
+        let wait = tokio::spawn({
+            let (db, cursor) = (db.clone(), cursor.clone());
+            async move {
+                db.wait("s".into(), watch, cursor, until, Duration::from_secs(600))
+                    .await
+            }
+        });
+        // Only guards against a hang.
+        tokio::time::timeout(Duration::from_secs(30), changes.changed())
+            .await
+            .expect("a wait that starts wakes windows")
+            .unwrap();
+        assert_eq!(db.listening(), expected);
+        wait.abort();
+        assert!(wait.await.is_err());
+        assert!(
+            changes.has_changed().unwrap(),
+            "a stopped wait wakes windows"
+        );
+        assert_eq!(db.listening(), Listening::new());
+    }
+}
+
+// Nothing here is held, so the paused clock moves only when told to.
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_ended_well_is_listening_for_a_while() {
+    let db = listening_store().await;
+    let id = submit(&db, "first").await;
+    let here = Listening::from([("review", review_id::format(id))]);
+    let fail = async |session: &str, ids, cursor: Option<&str>| {
+        let watch = Watch::Reviews(ids);
+        let cursor = cursor.map(str::to_owned);
+        db.wait(session.into(), watch, cursor, Until::Push, Duration::ZERO)
+            .await
+            .unwrap_err()
+    };
+    fail("s", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), Listening::new());
+    fail("s", vec![id, id + 1], None).await;
+    assert_eq!(db.listening(), Listening::new());
+
+    let mut changes = db.listening_changes();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert_eq!(db.listening(), here);
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    assert!(
+        !changes.has_changed().unwrap(),
+        "waiting again changes nothing"
+    );
+    // The session's next wait takes over from the ended ones, and another's does not.
+    fail("other", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), here);
+    fail("s", vec![id], Some("bad")).await;
+    assert_eq!(db.listening(), Listening::new());
+
+    assert!(poll(&db, id, Until::Push).await.timed_out);
+    let instant = Duration::from_millis(1);
+    tokio::time::advance(LISTENING_GAP - instant).await;
+    assert_eq!(db.listening(), here);
+    tokio::time::advance(instant).await;
+    assert_eq!(db.listening(), Listening::new());
 }

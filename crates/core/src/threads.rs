@@ -138,9 +138,6 @@ impl Store {
         if !push && body.trim().is_empty() {
             return Err(Error::Invalid("A comment needs a body".into()));
         }
-        if push && !matches!(target, Target::Review { .. }) {
-            return Err(Error::Invalid("Pushes need a review".into()));
-        }
         let plan = self
             .run(move |db| {
                 if let Writer::Agent(call) = &writer
@@ -175,14 +172,16 @@ impl Store {
             Continue(plan) => plan,
         };
         let (scope, name, original, n, mapped) = blocking(move || {
-            let original = match anchor {
+            let mut original = match anchor {
                 CommentAnchor::Request(data) => kind.anchor(&scope, revisions.first(), data)?,
                 CommentAnchor::Snapshot(data, revision) => {
                     kind.anchor(&scope, Some(&revision), data)?
                 }
                 CommentAnchor::Quoted(quoted) => quoted,
             };
-            if push && original.quote.is_none() {
+            if !push {
+                original.source = None;
+            } else if original.quote.is_none() {
                 return Err(Error::Invalid(
                     "Point at a line or select code to push".into(),
                 ));
@@ -312,6 +311,14 @@ impl Store {
                     "Claim the push before or with your reply so only one listener answers".into(),
                 ));
             }
+            // A listener may have seen this push before another listener
+            // answered and released its claim. A new question can still follow.
+            if input.claim
+                && t.comments[0].push
+                && matches!(t.comments.last().unwrap().by, Author::Agent { .. })
+            {
+                return Err(Conflict::PushAnswered.into());
+            }
             if input.release && (input.claim || input.state.is_some()) {
                 return Err(Error::Invalid(
                     "Release a claim without claiming or changing the thread state".into(),
@@ -360,6 +367,16 @@ impl Store {
         .await
     }
 
+    pub async fn thread_scope(&self, id: Id) -> Result<String> {
+        self.run(move |db| {
+            db.sql
+                .query_row("SELECT scope FROM threads WHERE id=?", [id], |r| r.get(0))
+                .optional()?
+                .ok_or(Error::Missing(Missing::Thread))
+        })
+        .await
+    }
+
     pub async fn threads(&self, review: Id) -> Result<Vec<Thread>> {
         self.run(move |db| db.review_threads(review, db.summary(review)?.latest_revision, false))
             .await
@@ -392,7 +409,15 @@ impl Store {
 }
 
 impl Thread {
-    fn available(&self, session: &str) -> Result<()> {
+    // Called on the published discussion. A state change or a claim
+    // without a message does not answer the reader.
+    pub(super) fn answered(&self) -> bool {
+        self.comments
+            .iter()
+            .any(|c| matches!(c.by, Author::Agent { .. }))
+    }
+
+    pub(super) fn available(&self, session: &str) -> Result<()> {
         if let Some(owner) = &self.claimed_by
             && owner != session
         {
@@ -460,7 +485,7 @@ impl Db {
             .collect()
     }
 
-    fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
+    pub(super) fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
         let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session) = self
             .sql
             .query_row(

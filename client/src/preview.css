@@ -1,0 +1,97 @@
+.appearancePreview {
+  overflow: hidden;
+  margin-bottom: 0.6rem;
+  background: var(--paper);
+  border: 1px solid var(--edge);
+  border-radius: 0.45rem;
+}
+/* It covers settings while it sticks, so a click has to stop at it. */
+.appearancePreview * {
+  pointer-events: none;
+}
+.appearancePreview > .flex {
+  flex-wrap: wrap;
+  min-height: var(--bar-height);
+  padding: 0.2rem 0.8rem;
+}
+.appearancePreview .btn {
+  background: var(--rest);
+  height: 1.9rem;
+  display: flex;
+  align-items: center;
+}
+.appearancePreview .btn.primary {
+  margin-left: auto;
+}
+.previewSubtle {
+  color: var(--subtle);
+}
+.appearancePreview > small {
+  display: block;
+  border-top: 1px solid var(--line);
+  padding: 0.2rem 0.8rem;
+}
+.previewBody {
+  display: flex;
+}
+.previewPanel {
+  flex: none;
+  width: 9rem;
+  background: var(--panel);
+  border-right: 1px solid var(--edge);
+}
+.previewPanel > div {
+  padding: 0.08rem 0.6rem;
+}
+.previewPanel .badge {
+  margin-left: 0.6rem;
+}
+.previewFocus {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.appearancePreview pre {
+  --digits: 1;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  background: var(--code-paper);
+  max-height: 14rem;
+  font-size: var(--code-size);
+  line-height: var(--code-line);
+  tab-size: var(--tab-width, 4);
+}
+.appearancePreview .range .number {
+  box-shadow: inset 4px 0 var(--range);
+}
+.previewCurrent > :last-child {
+  flex: 1;
+  background: linear-gradient(90deg, var(--current-line), transparent 80%);
+}
+.previewCurrent > :nth-child(2) {
+  border-left: 2px solid var(--current-mark);
+}
+.previewLink {
+  text-decoration: underline var(--jump);
+}
+.previewStrip {
+  position: relative;
+  width: 1.6rem;
+  background: var(--strip);
+}
+.previewStrip i {
+  display: block;
+  height: 0.5rem;
+  margin: 0.7rem 0.35rem;
+}
+@media (min-height: 46rem) {
+  .appearancePreview {
+    position: sticky;
+    top: -1rem;
+    z-index: 1;
+  }
+  .settings:has(.appearancePreview) {
+    scroll-padding-top: 20rem;
+  }
+}

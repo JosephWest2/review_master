@@ -16,6 +16,7 @@ export interface Selection {
   anchor: Point;
   focus: Point;
   whole: boolean;
+  clicked?: boolean;
   // A unified keyboard selection can start on a row still in flight.
   pendingSide?: Promise<Side>;
 }
@@ -29,15 +30,38 @@ export interface CodeTarget extends Point {
 export interface Preview {
   element: HTMLElement;
   box: DOMRect;
-  beside: boolean;
+}
+// A name a list was opened from, in the file it was opened in.
+export interface Source {
+  excerpt?: true;
+  path: string;
+  side: Side;
+  line: number;
+  columns: Interval;
+}
+export interface CommandTarget {
+  row?: HTMLElement;
+  selection?: Selection;
+  peek?: Range;
+  clicked?: boolean;
+  hiddenPeek?: boolean;
 }
 export interface Viewer {
+  commandTarget(rows?: boolean): CommandTarget;
+  selectPeek(range: Range): void;
   rows: Rows;
   restoreName(side: Side, line: number, column: number): boolean;
   takePreview(column: number): Preview | undefined;
-  holdPreview(active: boolean): void;
+  holdPreview(sources: Source[]): void;
   rect(row: number, columns?: Interval): DOMRect;
-  destinationRect(columns?: Interval): DOMRect | undefined;
+  // How far a side's code is drawn scrolled sideways.
+  across(side: Side): number;
+  // The place the cursor last went to, to measure again with nameRect.
+  destination(): Source | undefined;
+  // Where that name is now, also above or below the visible rows.
+  nameRect(source: Source): DOMRect | undefined;
+  // Where its line is in the scrolled content, and its text while painted.
+  lineAt(source: Source): { top: number; bottom: number } | undefined;
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
@@ -45,6 +69,11 @@ export interface Viewer {
   commands(): Command[];
   target(): CodeTarget | undefined;
   selected(): Selection | undefined;
+  referenceSelection(): {
+    selection: Selection;
+    highlighted: boolean;
+    peek?: Range;
+  };
   position(): Position | undefined;
   context(refresh: () => void): object;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
@@ -58,11 +87,22 @@ export function ordered({ anchor, focus }: Selection) {
     ? [anchor, focus]
     : [focus, anchor];
 }
-// Point columns are exclusive at the end. Stopping at column one includes
-// the previous newline, but none of the line under that final caret.
+// Both native ranges and viewer selections end at an exclusive caret.
+// At offset zero the preceding newline belongs to the previous row.
+export function coveredRows(
+  first: number,
+  last: number,
+  endOffset: number,
+): Interval {
+  return [first, endOffset === 0 ? last - 1 : last];
+}
 export function selectionBounds(selection: Selection) {
   const [first, last] = ordered(selection);
-  const end = !selection.whole && last.column === 1 ? last.row - 1 : last.row;
+  const [, end] = coveredRows(
+    first.row,
+    last.row,
+    selection.whole ? 1 : last.column - 1,
+  );
   return { first, last, end };
 }
 export function units(text: string, column: number) {
@@ -74,9 +114,20 @@ export function units(text: string, column: number) {
   return index;
 }
 
+// Changes only leaves out lines between hunks. New only leaves out the old
+// lines between open runs.
+function hasGaps({ input }: Rows, side: Side) {
+  return input.changes_only || openRuns({ input }, side);
+}
+
+// The old lines on screen in New only. A selection covers just these.
+const openRuns = ({ input }: Pick<Rows, "input">, side: Side) =>
+  input.layout === "new" && side === "base";
+
 function continuous(rows: Rows, side: Side, line: number) {
   return new Rows({
     ...rows.input,
+    layout: "unified",
     changes_only: false,
     lines: undefined,
     base_lines: undefined,
@@ -110,18 +161,37 @@ function sourceEdge(
   }
 }
 
-// Context uses exclusive carets. A known caret at column one already
-// describes the preceding newline, even across hidden rows between hunks.
+// The first and last cells of a selection, for the reader and for agents.
+// A caret at the start of a line after a hunk also covers the hidden lines
+// before it. Old lines that New only leaves out are not selected.
+function selectedEdges(rows: Rows, side: Side, selection: Selection) {
+  const { first: a, last: b, end } = selectionBounds(selection);
+  const first = sourceEdge(rows, side, a.row, end, 1);
+  const last = sourceEdge(rows, side, a.row, end, -1);
+  const caret =
+    end !== b.row && !openRuns(rows, side)
+      ? sourceEdge(rows, side, b.row, b.row, 1)
+      : undefined;
+  if (
+    first instanceof Promise ||
+    last instanceof Promise ||
+    caret instanceof Promise
+  )
+    return Promise.all([first, last, caret]);
+  return first && last && { first, last, caret };
+}
+
+// Context uses exclusive carets.
 export function selectionContext(rows: Rows, page: Page, selection: Selection) {
   if (selection.pendingSide) return selection.pendingSide;
-  const { first: a, last: b, end } = selectionBounds(selection);
+  const { first: a, last: b } = selectionBounds(selection);
   const { whole } = selection;
   const side = selection.anchor.side;
   if (!whole && a.row === b.row && a.column === b.column) return null;
   if (!page[side].lines) return null;
   if (
     whole &&
-    !rows.input.changes_only &&
+    !hasGaps(rows, side) &&
     a.row === 0 &&
     b.row === page.total - 1
   ) {
@@ -133,17 +203,17 @@ export function selectionContext(rows: Rows, page: Page, selection: Selection) {
       end: { line, column: 1 },
     };
   }
-  const first = sourceEdge(rows, side, a.row, end, 1);
-  const last = sourceEdge(rows, side, a.row, b.row, -1);
-  if (first instanceof Promise || last instanceof Promise)
-    return Promise.all([first, last]);
-  if (!first || !last) return null;
+  const edges = selectedEdges(rows, side, selection);
+  if (edges instanceof Promise) return edges;
+  if (!edges) return null;
+  const { first, last, caret } = edges;
   const start = {
     line: first.cell.line,
     column: whole || first.row !== a.row ? 1 : a.column,
   };
   const finish = { line: last.cell.line, column: whole ? 1 : b.column };
-  if (!whole && last.row !== b.row) {
+  if (caret) finish.line = caret.cell.line;
+  else if (!whole && last.row !== b.row) {
     if (last.cell.ending) {
       finish.line++;
       finish.column = 1;
@@ -156,29 +226,28 @@ export function selectionContext(rows: Rows, page: Page, selection: Selection) {
 
 // Only copy needs the intervening pages. Comments use the source line numbers.
 export async function selectedRange(rows: Rows, selection: Selection) {
-  const { first: a, last: b, end } = selectionBounds(selection);
+  const { first: a, last: b } = selectionBounds(selection);
   const side = selection.pendingSide
     ? await selection.pendingSide
     : selection.anchor.side;
   const whole = selection.whole;
-  const [first, last] = await Promise.all([
-    sourceEdge(rows, side, a.row, end, 1),
-    sourceEdge(rows, side, a.row, end, -1),
-  ]);
-  if (!first || !last) return;
+  let edges = selectedEdges(rows, side, selection);
+  while (edges instanceof Promise) {
+    await edges;
+    edges = selectedEdges(rows, side, selection);
+  }
+  if (!edges) return;
+  const { first, last, caret } = edges;
   // At the start of a hunk, the preceding source line can be hidden.
   // Its final scalar boundary represents the complete line ending.
   let final = last.cell;
-  if (end !== b.row && rows.input.changes_only) {
-    await rows.ensure(b.row, b.row + 1);
-    const next = rows.data.get(b.row)?.[side];
-    if (next && next.line > final.line + 1) {
-      const source = continuous(rows, side, next.line - 1);
-      const previous = (await source.ready).rows[0]?.[side];
-      if (previous?.line !== next.line - 1)
-        throw Error("Cannot locate the end of the selection.");
-      final = previous;
-    }
+  if (caret && caret.cell.line > final.line + 1) {
+    const line = caret.cell.line - 1;
+    const source = continuous(rows, side, line);
+    const previous = (await source.ready).rows[0]?.[side];
+    if (previous?.line !== line)
+      throw Error("Cannot locate the end of the selection.");
+    final = previous;
   }
   const lines: Interval = [first.cell.line, final.line];
   const columns: Interval | undefined = whole
@@ -203,10 +272,18 @@ export async function selectedText(
 ): Promise<string> {
   const range = await selectedRange(rows, selection);
   if (!range) return "";
+  return rangeText(rows, range, openRuns(rows, range.side));
+}
+
+export async function rangeText(
+  rows: Rows,
+  range: NonNullable<Awaited<ReturnType<typeof selectedRange>>>,
+  shown = false,
+) {
   const { side, lines, columns } = range;
   let { start, end } = range;
   // Recover context hidden between hunks in the continuous layout.
-  if (rows.input.changes_only && lines[0] < lines[1]) {
+  if (!shown && hasGaps(rows, side) && lines[0] < lines[1]) {
     rows = continuous(rows, side, lines[0]);
     start = (await rows.ready).offset;
     const final = await rows.locate(side, lines[1]);

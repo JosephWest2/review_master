@@ -5,12 +5,14 @@ mod exports;
 mod go;
 mod java;
 mod modules;
+mod reexports;
 mod scopes;
 mod typescript;
 use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
+pub(super) use reexports::PythonExports;
 pub(super) use scopes::Scopes;
 use std::cmp::Reverse;
 
@@ -28,9 +30,10 @@ pub(super) fn family(g: Grammar) -> Grammar {
         _ => g,
     }
 }
-/// Go's blank identifier `_` declares nothing, so it has no definition and no uses.
+/// These names have no definition or uses.
 fn blank(f: &File, n: &Occurrence) -> bool {
-    f.symbols.grammar == Grammar::Go && &*n.name == "_"
+    f.cppm && f.symbols.cpp.directive_bytes.contains(&n.byte)
+        || f.symbols.grammar == Grammar::Go && &*n.name == "_"
 }
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
@@ -61,6 +64,7 @@ impl File {
                 .as_ref()
                 .and_then(|doc| doc.lines.as_deref()),
             container: d.owner.as_deref(),
+            skipped: false,
             changed: self.changed,
         }
     }
@@ -79,6 +83,7 @@ impl File {
             documentation: None,
             documentation_lines: None,
             container: None,
+            skipped: false,
             changed: self.changed,
         }
     }
@@ -86,7 +91,12 @@ impl File {
         &'a self,
         name: &str,
     ) -> impl Iterator<Item = &'a Definition> + use<'a> {
-        self.symbols.definitions.get(name).into_iter().flatten()
+        self.symbols
+            .definitions
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter(|d| !(self.cppm && self.symbols.directive(d)))
     }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
         if d.kind != Kind::Variable {
@@ -368,11 +378,19 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
-        expand: Expansion<'a, '_>,
+        mut expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         use Grammar::*;
         if blank(f, n) {
             return Answer::None;
+        }
+        // In Java a member type in scope comes before imports and the package.
+        if f.symbols.grammar == Java
+            && n.role == Role::Type
+            && n.receiver.is_none()
+            && let Some(hits) = self.java_member_type(f, n, &mut expand)
+        {
+            return answer(hits, Badge::Scoped);
         }
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -397,6 +415,9 @@ impl Index {
                 None => None,
             }
             .unwrap_or(Answer::None);
+        }
+        if f.cppm && f.symbols.cpp.directives.contains(name) {
+            return self.ranked(f, n, known, expand, None);
         }
         let mut hint = None;
         if n.role == Role::Key
@@ -649,8 +670,7 @@ impl Index {
         // module its path spells up to the name, or the name it takes.
         if g == Python
             && n.kind == OccurrenceKind::Other
-            && let Some(path) = (f.symbols.imports.iter())
-                .find(|i| i.path.contains(&n.byte) || i.imported.contains(&n.byte))
+            && let Some(path) = reexports::python_import_at(f, n)
         {
             let module = if path.imported.contains(&n.byte) {
                 self.python_imported(f, n, path)
@@ -746,7 +766,9 @@ impl Index {
                         .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
                 // Range variables become visible after their declaration clause.
                 || g == CSharp && byte < d.scope.start && f.symbols.csharp.excluded_by_join(byte, n.byte)
-                || !class.allows(d.class, &d.scope, byte)
+                // A class binding the same name sends lookups in its body past
+                // function scopes, but a declaration's own name is not a lookup.
+                || !own && !class.allows(d.class, &d.scope, byte)
                 || !accepts_definition(f, n, d)
             {
                 continue;
@@ -841,11 +863,15 @@ impl Index {
         }
         let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript
-            && scoped.len() == 1
-            && let Some(i) = f.require_binding(scoped[0].1, name, n)
-            && !i.module.starts_with('.')
+            && let [(_, d)] = scoped[..]
+            && let Some(i) = f.require_binding(d, name, n)
         {
-            return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+            if !i.module.starts_with('.') {
+                return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+            }
+            if let Some(result) = self.required(f, i, i.required_name()) {
+                return Some(result);
+            }
         }
         let conditional = scoped
             .iter()
@@ -935,6 +961,12 @@ impl Index {
                     return Some(answer(members, Badge::Scoped));
                 }
             }
+        }
+        if g == Python
+            && n.kind != OccurrenceKind::Definition
+            && let Some(star) = self.python_star_answer(f, n, &scoped)
+        {
+            return Some(star);
         }
         if !scoped.is_empty()
             && (!shared
@@ -1190,7 +1222,9 @@ impl Index {
                     reference: Some(key),
                 };
             }
-            return if !self.incomplete
+            // A star import can supply the name instead.
+            return if !(self.incomplete
+                || g == Grammar::Python && self.python_star_may_supply(f, n))
                 && let Some(key) = builtin(f, n)
             {
                 Answer::Outside {
@@ -1204,7 +1238,7 @@ impl Index {
             };
         }
         let page = match expand {
-            Expansion::Names => return Answer::NameOnly,
+            Expansion::Names | Expansion::Batch(_) => return Answer::NameOnly,
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
@@ -1380,11 +1414,14 @@ impl Index {
                 if local.is_none()
                     && !namespace
                     && target.as_ref().and_then(|t| t.kind).is_some_and(|kind| {
-                        // A TypeScript enum member is both a value and a type.
-                        !(accepts_use(f.symbols.grammar, site, kind)
-                            || kind == Kind::Constant
-                                && site.role == Role::Type
-                                && family(f.symbols.grammar) == Grammar::Typescript)
+                        // An assignment can declare a Python type alias. Resolving
+                        // its import must keep uses in annotations. A TypeScript
+                        // enum member is both a value and a type.
+                        !matches!(
+                            (family(f.symbols.grammar), site.role, kind),
+                            (Grammar::Python, Role::Type, Kind::Variable)
+                                | (Grammar::Typescript, Role::Type, Kind::Constant)
+                        ) && !accepts_use(f.symbols.grammar, site, kind)
                     })
                 {
                     continue;
@@ -1423,6 +1460,7 @@ impl Index {
                     documentation: None,
                     documentation_lines: None,
                     container: None,
+                    skipped: false,
                     changed,
                 });
             }
@@ -1435,20 +1473,25 @@ impl Index {
     }
 
     /// The uses of the declaration `t`, named `name`, through a renamed import
-    /// in the files whose `changed` matches. A use counts only where go to
-    /// definition jumps to `t`, so a shadowing or unrelated name stays out.
+    /// in the files whose `changed` matches. Include unresolved CommonJS
+    /// members under an exported key in the syntactic list. A Python import
+    /// can list the declaration alongside a competing submodule.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
-        // A JavaScript default import names the default export, whatever its
-        // local name, when its module exports this declaration as `default`.
+        // An exported object key is also a spelling of its declaration.
+        // Like the declaration name, keep syntactic member uses where the
+        // receiver is unknown, but exclude jumps to a different declaration.
+        let mut keys = HashSet::new();
+        for (id, f) in self.files.iter().enumerate() {
+            for key in f.symbols.commonjs.keys().filter(|k| k.as_ref() != name) {
+                if let Some(target) = self.commonjs_target(id, key, exports::JS_DEPTH)
+                    && target.path == t.path
+                    && target.span == t.span
+                {
+                    keys.insert(&**key);
+                }
+            }
+        }
         let js = family(from.symbols.grammar) == Grammar::Typescript;
-        let default = |f: &File, i: &Import| {
-            js && i.name == "default"
-                && (self.js_imported(f, &i.module, "default").decls.iter())
-                    .filter_map(|&d| self.js_declaration(d))
-                    .any(|(file, d)| {
-                        file.path == t.path && file.symbols.names[d.pos as usize].span == t.span
-                    })
-        };
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1458,24 +1501,42 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
-                    || default(f, i)
+                    || i.commonjs
+                    || i.name == "default" && family(f.symbols.grammar) == Grammar::Typescript
+                    || keys.contains(&*i.name)
                 {
                     bound.push((&*i.alias, id as u32));
                 }
             }
         }
         bound.sort_unstable();
-        bound.dedup();
-        let mut spellings = bound.iter().map(|&(alias, _)| alias).collect::<Vec<_>>();
+        let mut spellings = keys.iter().copied().collect::<Vec<_>>();
+        spellings.extend(bound.iter().map(|&(alias, _)| alias));
+        spellings.sort_unstable();
         spellings.dedup();
         let mut sites = Vec::new();
         for alias in spellings {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
-                if bound.binary_search(&(alias, id)).is_ok()
-                    && matches!(self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names),
-                        Answer::Jump { target, .. } if target.path == t.path && target.span == t.span)
-                {
+                // Only JavaScript follows an alias past the file that binds it.
+                if !js && bound.binary_search(&(alias, id)).is_err() {
+                    continue;
+                }
+                let site = &f.symbols.names[pos as usize];
+                let member = keys.contains(alias)
+                    && f.symbols
+                        .imports
+                        .iter()
+                        .any(|i| Some(i.alias.as_str()) == site.receiver.as_deref());
+                let same = |u: &Location| u.path == t.path && u.span == t.span;
+                if match self.resolve(f, site, Expansion::Names) {
+                    Answer::Jump { target, .. } => same(&target),
+                    Answer::Matches { targets, .. } if f.symbols.grammar == Grammar::Python => {
+                        // A name another import takes is not a use of this alias.
+                        reexports::python_import_at(f, site).is_none() && targets.iter().any(same)
+                    }
+                    _ => member,
+                } {
                     sites.push((id, pos));
                 }
             }

@@ -69,11 +69,165 @@ impl ExportMap {
 // The extensions a module path can leave out, in the files the index reads.
 const JS_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
 // A chain of modules longer than this gives a list.
-const JS_DEPTH: usize = 32;
+pub(super) const JS_DEPTH: usize = 32;
 // Names an `export *` may collect into one map before it gives lists.
 const JS_STAR_NAMES: usize = 20_000;
 
+impl Import {
+    pub(super) fn required_name(&self) -> &str {
+        if self.name.is_empty() {
+            "module.exports"
+        } else {
+            &self.name
+        }
+    }
+}
+
 impl Index {
+    fn require_path(&self, f: &File, module: &str) -> Option<usize> {
+        if !matches!(module, "." | "..") && !module.starts_with("./") && !module.starts_with("../")
+        {
+            return None;
+        }
+        let mut path = relative(directory(&f.path), module)?;
+        // Node tries files first. JSON, native code and a package manifest
+        // can all preempt index.js, but we don't read their exports or main.
+        if !matches!(module.rsplit('/').next(), Some("" | "." | "..")) {
+            let stem = path.len();
+            for ext in ["", ".js", ".json", ".node"] {
+                path.truncate(stem);
+                path.push_str(ext);
+                if self.require_blockers.contains(&path) {
+                    return None;
+                }
+                if let Some(&id) = self.paths.get(&path) {
+                    return Some(id);
+                }
+            }
+            path.truncate(stem);
+        }
+        if !path.is_empty() {
+            path.push('/');
+        }
+        if self
+            .require_blockers
+            .contains(&format!("{path}package.json"))
+        {
+            return None;
+        }
+        path.push_str("index.js");
+        self.paths.get(&path).copied()
+    }
+
+    fn forwarded_module(&self, mut id: usize) -> Option<usize> {
+        for _ in 0..JS_DEPTH {
+            let f = &self.files[id];
+            if f.symbols.unsafe_loader {
+                return None;
+            }
+            let Some(CommonJs::Forward(module)) = f.symbols.commonjs.get("*") else {
+                return Some(id);
+            };
+            id = self.require_path(f, module)?;
+        }
+        None
+    }
+
+    // Follow one key, never expand a forwarding module into a copy of its
+    // dependency's exports. A cycle or a long chain leaves ordinary lookup intact.
+    pub(super) fn commonjs_target<'a>(
+        &'a self,
+        id: usize,
+        name: &str,
+        depth: usize,
+    ) -> Option<Location<'a>> {
+        if depth == 0 {
+            return None;
+        }
+        let id = if self.files[id].symbols.commonjs.contains_key("*") {
+            let mut cache = self.forwarded.lock().unwrap();
+            (*cache.entry(id).or_insert_with(|| self.forwarded_module(id)))?
+        } else {
+            id
+        };
+        let f = &self.files[id];
+        let s = &f.symbols;
+        if s.unsafe_loader {
+            return None;
+        }
+        let entry = s.commonjs.get(name)?;
+        let byte = |d: &Definition| s.names[d.pos as usize].byte;
+        let target = match entry {
+            CommonJs::Property(at) => f
+                .named(name)
+                .find(|d| byte(d) == *at)
+                .map(|d| f.location(d)),
+            CommonJs::Anonymous => Some(f.start()),
+            CommonJs::Forward(_) => None,
+            CommonJs::Local(local) => {
+                let mut declared = f.named(local).filter(|d| !d.local && !d.js_member);
+                let d = declared.next()?;
+                if declared.next().is_some() {
+                    return None;
+                }
+                if let Some(i) = s.imports.iter().find(|i| i.byte == byte(d)) {
+                    self.commonjs_target(
+                        self.require_path(f, &i.module)?,
+                        i.required_name(),
+                        depth - 1,
+                    )
+                } else {
+                    Some(f.location(d))
+                }
+            }
+        }?;
+        // A forwarding key can lead to the one write that defines it.
+        // Compare with the final declaration, not the intermediate binding.
+        if let Some(write) = self.member_writes.get(name) {
+            let (file, at) = (*write)?;
+            if self.files[file].path != target.path
+                || self
+                    .at(target.path, target.span.line, target.span.columns[0])?
+                    .1
+                    .byte
+                    != at
+            {
+                return None;
+            }
+        }
+        Some(target)
+    }
+
+    pub(super) fn required<'a>(&'a self, f: &File, i: &Import, name: &str) -> Option<Answer<'a>> {
+        if i.local || f.symbols.unsafe_loader {
+            return None;
+        }
+        let id = if i.commonjs {
+            self.require_path(f, &i.module)?
+        } else {
+            if !i.module.starts_with('.') {
+                return None;
+            }
+            let [id] = self.js_modules(f, &i.module)[..] else {
+                return None;
+            };
+            id
+        };
+        let target = self.commonjs_target(id, name, JS_DEPTH)?;
+        Some(if self.incomplete {
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: vec![target],
+                truncated: false,
+            }
+        } else {
+            Answer::Jump {
+                badge: Badge::Resolved,
+                target,
+            }
+        })
+    }
+
     /// The files that relative module path `module` names from `f`: the path
     /// itself, with an extension, or its `index` file. `./x.js` also names
     /// `x.ts`, which compiles to it.

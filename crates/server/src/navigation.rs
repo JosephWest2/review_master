@@ -1,5 +1,6 @@
 //! Batch loader for a review side or a standalone snapshot. Never materialize a checkout.
 mod rust_sources;
+pub(crate) use rust_sources::{link_texts, through_links};
 use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::{
     Grammar, Limit,
@@ -989,7 +990,18 @@ impl Blobs {
         cancel: impl Fn() -> bool + Sync,
     ) -> anyhow::Result<Stats> {
         self.parsed.retain(|_, s| s.strong_count() > 0);
-        index.write().unwrap().incomplete = true;
+        {
+            let mut index = index.write().unwrap();
+            index.incomplete = true;
+            for (path, entry) in snapshot.files() {
+                if !matches!(entry.mode, 0o100644 | 0o100755)
+                    || !Grammar::detect(path, "").is_some_and(Grammar::navigable)
+                    || path.ends_with(".node")
+                {
+                    index.add_require_blocker(path);
+                }
+            }
+        }
         if snapshot
             .files()
             .get("go.mod")
@@ -1220,6 +1232,63 @@ mod tests {
         let index = index.into_inner().unwrap();
         assert!(!index.incomplete);
         index
+    }
+
+    #[test]
+    fn commonjs_respects_files_before_indexes_and_unread_candidates() {
+        for (candidate, value, expected) in [
+            ("unused", "", "x/index.js"),
+            ("x.js", "module.exports = {a() {}}", "x.js"),
+            ("x/package.json", r#"{"main":"other.js"}"#, "app.js"),
+            ("x.json", "{}", "app.js"),
+            ("x.node", "module.exports = {a() {}}", "app.js"),
+            ("x.js", "link", "app.js"),
+            ("x.js", &" ".repeat(1_200_000), "list"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("x")).unwrap();
+            for (path, source) in [
+                (
+                    "app.js",
+                    "const {a} = require('./x');\na()\nconst m = require('./x');\nm.a()\nconst {a: b} = require('./via');\nb()",
+                ),
+                ("x/index.js", "module.exports = {a() {}}"),
+                ("x/other.js", "module.exports = {a() {}}"),
+                ("via.js", "module.exports = require('./x')"),
+                (candidate, value),
+            ] {
+                if source == "link" {
+                    std::os::unix::fs::symlink("x/other.js", root.path().join(path)).unwrap();
+                } else {
+                    fs::write(root.path().join(path), source).unwrap();
+                }
+            }
+            let objects = tempfile::tempdir().unwrap();
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs()
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            for (line, col) in [(2, 1), (4, 3), (6, 1)] {
+                let result = index.lookup("app.js", line, col);
+                let ok = match &result {
+                    Answer::Matches {
+                        badge: Badge::BestMatches,
+                        ..
+                    } => expected == "list" || expected == "app.js" && line == 4,
+                    Answer::Jump { target, .. } => target.path == expected,
+                    Answer::None => expected == "app.js" && line == 4,
+                    _ => false,
+                };
+                assert!(ok, "{candidate} line {line}: {result:?}");
+            }
+        }
     }
 
     // A Kotlin file the index skips for its size could declare any package,

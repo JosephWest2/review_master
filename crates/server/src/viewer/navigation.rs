@@ -22,11 +22,12 @@ struct Side {
 
 #[derive(Default)]
 struct Attached {
-    head: Option<scip::Database>,
-    base: Option<scip::Database>,
+    head: Vec<scip::Database>,
+    base: Vec<scip::Database>,
 }
 
 pub(super) struct Subject {
+    viewer: Weak<Viewer>,
     scope: String,
     directory: std::path::PathBuf,
     attached: Mutex<Option<Arc<Attached>>>,
@@ -68,6 +69,7 @@ impl Background {
         rev: &Revision,
         base: bool,
         directory: std::path::PathBuf,
+        viewer: Weak<Viewer>,
     ) -> Result<Arc<Subject>> {
         let mut jobs = self.jobs.lock().unwrap();
         let payload = serde_json::json!({"head":{"manifest":rev.payload["head"]["manifest"]},"base":rev.payload["base"]["manifest"].as_str().map(|m|serde_json::json!({"manifest":m}))});
@@ -79,6 +81,7 @@ impl Background {
             jobs.remove(i).unwrap().0
         } else {
             Arc::new(Subject {
+                viewer,
                 scope,
                 directory,
                 attached: Default::default(),
@@ -173,6 +176,7 @@ enum Action {
     Definition,
     References,
     Links,
+    Attachments,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,14 +204,33 @@ impl Subject {
                 let Ok((head, base)) = self.reader.saved(&self.revision) else {
                     return Arc::default();
                 };
+                let indexes = |snapshot, other| {
+                    let all = scip::Database::all(&self.directory, &self.scope, snapshot, other);
+                    scip::navigation(all, &self.reader, snapshot)
+                };
                 Arc::new(Attached {
-                    head: scip::Database::open(&self.directory, &self.scope, &head, base.as_ref()),
-                    base: base.as_ref().and_then(|b| {
-                        scip::Database::open(&self.directory, &self.scope, b, Some(&head))
-                    }),
+                    head: indexes(&head, base.as_ref()),
+                    base: base
+                        .as_ref()
+                        .map_or_else(Vec::new, |b| indexes(b, Some(&head))),
                 })
             })
             .clone()
+    }
+
+    fn current<'a>(&self, all: &'a [scip::Database]) -> Vec<&'a scip::Database> {
+        let mut seen = crate::indexing::Seen::new();
+        all.iter()
+            .filter(|db| {
+                let stale = db.changed(&self.scope, &mut seen).is_some();
+                if db.stale.swap(stale, Ordering::Relaxed) != stale
+                    && let Some(viewer) = self.viewer.upgrade()
+                {
+                    viewer.index_changed(&self.scope);
+                }
+                !stale
+            })
+            .collect()
     }
 
     fn build(&self, cache: &mut Blobs, side: &Side, base: bool) -> anyhow::Result<()> {
@@ -235,24 +258,31 @@ impl Subject {
 
     pub(super) fn request(&self, req: Request) -> Result<Vec<u8>> {
         let attached = self.attached();
+        if matches!(req.action, Action::Attachments) {
+            return json(serde_json::json!({
+                "head": identity(&self.current(&attached.head)),
+                "base": identity(&self.current(&attached.base)),
+            }));
+        }
         let (side, db) = if req.side == Which::Base {
             if self.revision.payload["base"].is_null() {
                 return Err(invalid("No base snapshot"));
             }
-            (&self.base, attached.base.as_ref())
+            (&self.base, &attached.base)
         } else {
-            (&self.head, attached.head.as_ref())
+            (&self.head, &attached.head)
         };
+        let db = self.current(db);
         if matches!(req.action, Action::Links) {
-            return links(side, db, &req.path, req.offset);
+            return links(side, &db, &req.path, req.offset);
         }
-        let attachment = db.map(|db| &db.id);
+        let attachment = identity(&db);
         let (Some(line @ 1..), Some(column @ 1..)) = (req.line, req.column) else {
             return Err(invalid("Expected a positive line and column"));
         };
         let pending = !side.done.load(Ordering::Acquire);
         let uses = matches!(req.action, Action::References);
-        let semantic = db.and_then(|db| db.file(&req.path, Some(line)).ok());
+        let semantic = scip::File::at(&db, &req.path, Some(line));
         let index = side.index.read().unwrap();
         let parser_response = |columns, answer| {
             json(serde_json::json!({
@@ -263,24 +293,23 @@ impl Subject {
                 "answer": answer,
             }))
         };
-        if let Some((span, mut answer)) = semantic
+        if let Some((span, mut answer, exact, incomplete)) = semantic
             .as_ref()
-            .and_then(|file| file.lookup(line, column, uses, req.offset))
+            .and_then(|file| file.page(line, column, uses, req.offset))
         {
             // The export's uses are exact in the files it holds. Uses in the
             // others, such as skipped files, follow from the parser.
             let mut unchecked = false;
-            if let (Some(db), Some(file)) = (db, &semantic)
-                && let Answer::Matches {
-                    badge: Badge::ScipUses,
-                    targets,
-                    truncated,
-                } = &mut answer
+            if let Answer::Matches {
+                badge: Badge::ScipUses,
+                targets,
+                truncated,
+            } = &mut answer
                 && !*truncated
             {
-                let others = |path: &str| !db.covers(path);
+                let others = |path: &str| scip::owner(&db, path).is_none();
                 if targets.is_empty() && req.offset > 0 {
-                    let offset = req.offset.saturating_sub(file.use_count(line, column));
+                    let offset = req.offset.saturating_sub(exact);
                     let rest = index.references_in(&req.path, line, column, offset, others);
                     return parser_response(Some(span.columns), rest);
                 }
@@ -308,7 +337,7 @@ impl Subject {
             return json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
-                "incomplete": pending || unchecked,
+                "incomplete": pending || unchecked || incomplete,
                 "columns": span.columns,
                 "answer": answer,
             }));
@@ -326,12 +355,12 @@ impl Subject {
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {
         let mut bytes = b"{\"head\":".to_vec();
         let attached = self.attached();
-        bytes.extend(links(&self.head, attached.head.as_ref(), head, 0)?);
+        bytes.extend(links(&self.head, &self.current(&attached.head), head, 0)?);
         bytes.extend(b",\"base\":");
         if self.revision.payload["base"].is_null() {
             bytes.extend(b"null")
         } else {
-            bytes.extend(links(&self.base, attached.base.as_ref(), base, 0)?)
+            bytes.extend(links(&self.base, &self.current(&attached.base), base, 0)?)
         }
         bytes.extend(b"}\n");
         Ok(bytes)
@@ -419,11 +448,18 @@ fn merged<'a>(
 // The choices a hover card lists before its count.
 const PREVIEW: usize = 5;
 
-fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) -> Result<Vec<u8>> {
+fn identity(dbs: &[&scip::Database]) -> Option<String> {
+    (!dbs.is_empty()).then(|| {
+        dbs.iter()
+            .map(|db| db.id.as_str())
+            .collect::<Vec<_>>()
+            .join(":")
+    })
+}
+
+fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Result<Vec<u8>> {
     let pending = !side.done.load(Ordering::Acquire);
-    let semantic = db
-        .and_then(|db| db.file(path, None).ok())
-        .filter(|f| f.links().next().is_some());
+    let semantic = scip::File::at(db, path, None).filter(|f| f.links().next().is_some());
     let index = side.index.read().unwrap();
     let mut bytes = b"{\"links\":[".to_vec();
     let mut next = None;
@@ -474,16 +510,19 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
             }
             // Send what the hover card shows. Pinning a longer list asks for
             // the whole of it, so every reader is not sent every choice.
-            let mut new =
-                serde_json::to_value(new).map_err(|_| invalid("Cannot encode candidates"))?;
-            if let Some(targets) = new.get_mut("targets").and_then(|t| t.as_array_mut())
-                && targets.len() > PREVIEW
-            {
-                let total = targets.len();
-                targets.truncate(PREVIEW);
-                new["total"] = total.into();
-                new["preview"] = true.into();
-            }
+            let new = match new {
+                Answer::Matches {
+                    badge,
+                    targets,
+                    truncated,
+                } if targets.len() > PREVIEW => {
+                    serde_json::json!({
+                        "kind": "matches", "badge": badge, "truncated": truncated,
+                        "targets": &targets[..PREVIEW], "total": targets.len(), "preview": true,
+                    })
+                }
+                _ => serde_json::to_value(new).map_err(|_| invalid("Cannot encode candidates"))?,
+            };
             serde_json::to_writer(&mut choices, &new)
                 .map_err(|_| invalid("Cannot encode candidates"))?;
         }
@@ -517,7 +556,7 @@ fn links(side: &Side, db: Option<&scip::Database>, path: &str, offset: usize) ->
         format!(
             "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
             semantic.is_some(),
-            serde_json::json!(db.map(|db| &db.id)),
+            serde_json::json!(identity(db)),
             pending || index.incomplete,
             serde_json::json!(next)
         )

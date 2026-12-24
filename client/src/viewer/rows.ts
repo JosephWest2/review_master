@@ -19,12 +19,27 @@ export interface Row {
   head: Cell | null;
   base: Cell | null;
   head_anchor?: number;
+  run?: number;
+  removed_before?: number;
+  removed_after?: number;
   changed: boolean;
 }
 export interface Marks {
   changes: Interval[];
   head: Interval[];
   base: Interval[];
+  // The widest line of each side in columns, for each tab width from 1.
+  columns: Record<Side, number[]>;
+  // The longest sign that counts removed lines, in characters.
+  sign: number;
+}
+// A run of removed lines in New only, named by the new line before it.
+// Its lines are, or would be, the rows from `row` on.
+export interface Run {
+  after: number;
+  row: number;
+  count: number;
+  open: boolean;
 }
 interface Meta {
   language: string | null;
@@ -46,17 +61,18 @@ export interface Page extends FileInfo {
   total: number;
   rows: Row[];
   marks?: Marks;
+  removed?: Interval[];
   head: Meta;
   base: Meta;
   notices: string[];
 }
 export interface Layout {
-  layout: "unified" | "split";
+  layout: "unified" | "split" | "new";
   changes_only: boolean;
 }
 export type Query = Comparison &
   Layout &
-  Pick<Target, "path" | "lines" | "base_lines">;
+  Pick<Target, "path" | "lines" | "base_lines"> & { expanded?: number[] };
 export function query(
   snapshot: Comparison,
   target: Target,
@@ -117,6 +133,62 @@ export class Rows {
       return value;
     });
   }
+  // The runs a click on this row opens or folds. Those around the last new
+  // line share one count when folded, so they also fold together.
+  runs(row: number): Run[] {
+    const runs = this.counted(row);
+    const { removed = [], total = 0, head } = this.page ?? {};
+    const last = head?.lines ?? 0;
+    const around = [last - 1, last];
+    if (
+      !runs.some((r) => around.includes(r.after)) ||
+      !around.every((n) => this.input.expanded?.includes(n))
+    )
+      return runs;
+    const [before, after] = removed.slice(-2).map(([a, b]) => b - a + 1);
+    const end = total - after;
+    return [
+      { after: last - 1, row: end - 1 - before, count: before, open: true },
+      { after: last, row: end, count: after, open: true },
+    ];
+  }
+  // The runs counted on a row, or the open run it is part of.
+  private counted(row: number): Run[] {
+    const data = this.data.get(row);
+    if (!data) return [];
+    const { head, base, run, removed_before, removed_after } = data;
+    if (run !== undefined && base) {
+      const { line } = base;
+      const [first, last] = this.page?.removed?.find(
+        ([a, b]) => a <= line && line <= b,
+      ) ?? [line, line];
+      const count = last - first + 1;
+      return [{ after: run, row: row - line + first, count, open: true }];
+    }
+    const runs: Run[] = [];
+    if (head && removed_before)
+      runs.push({
+        after: head.line - 1,
+        row,
+        count: removed_before,
+        open: false,
+      });
+    if (head && removed_after) {
+      const open = !!this.input.expanded?.includes(head.line);
+      runs.push({ after: head.line, row: row + 1, count: removed_after, open });
+    }
+    return runs;
+  }
+  // The first lines of a folded run, without opening it.
+  async preview({ after, row, count }: Run, limit: number) {
+    const page = await request<Page>("file_rows", {
+      ...this.input,
+      expanded: [...(this.input.expanded ?? []), after],
+      offset: row,
+      limit: Math.min(count, limit),
+    });
+    return page.rows;
+  }
   async ensure(first: number, end: number) {
     const { total } = await this.ready;
     for (let i = Math.max(0, first); i < Math.min(total, end); ) {
@@ -146,6 +218,8 @@ export class Rows {
     return row;
   }
   async locate(side: Side, line: number) {
+    const { layout, expanded } = this.input;
+    if (layout === "new" && side === "base" && !expanded) return;
     const local = this.loaded(side, line);
     if (local !== undefined) return local;
     const page = await request<Page>("file_rows", {

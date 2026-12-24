@@ -30,6 +30,23 @@ fn flag(name: &'static str) -> Arg {
     Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
 
+/// The schema's own descriptions, so that help and MCP name the same fields.
+fn items_help(schema: &Value) -> String {
+    let mut help =
+        "Items in reading order: a JSON array, file path or - for stdin. Fields of an item:"
+            .to_owned();
+    for (name, field) in schema["items"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = field["description"].as_str() {
+            help += &format!("\n  {name}: {text}");
+        }
+    }
+    help
+}
+
 fn operation(
     op: &Operation,
     name: &'static str,
@@ -58,6 +75,12 @@ fn operation(
             }));
             continue;
         }
+        if matches!(op.action, Action::InstallIndexer | Action::RemoveIndexer)
+            && field == "language"
+        {
+            cmd = cmd.arg(Arg::new(field).help("Language, such as rust"));
+            continue;
+        }
         let long = match field {
             "session" if op.action == Action::Wait => "watch-session".into(),
             "session" => "session-label".into(),
@@ -82,6 +105,12 @@ fn operation(
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
         }
+        if field == "wait" {
+            arg = arg
+                .value_name("SECONDS")
+                .num_args(0..=1)
+                .default_missing_value("true");
+        }
         if field == "until" {
             arg = arg.value_name("actionable|push|response|any");
         }
@@ -95,7 +124,19 @@ fn operation(
             arg = arg.value_name("blocking|non_blocking");
         }
         if field == "items" {
-            arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
+            arg = arg.help(items_help(&schema["properties"][field]));
+        }
+        if field == "repo" && op.checks_repo() {
+            arg = arg.help("Repository path. With a review or thread, the one it belongs to");
+        }
+        if op.action == Action::Amend
+            && matches!(
+                field,
+                "head" | "base" | "compare" | "agent" | "session" | "follows" | "options"
+            )
+        {
+            // They come with a submission file, which the description explains.
+            arg = arg.hide(true);
         }
         if field == "anchor" {
             arg = arg.help("JSON object with path and optional side, lines and columns, or path and the selection from rvw context");
@@ -218,6 +259,7 @@ fn cli() -> Command {
             Command::new("open")
                 .about("Open the queue or a review in the running window or browser")
                 .arg(flag("browser").help("Always pair and open the browser"))
+                .arg(flag("without-stylesheet").help("Leave out your own CSS in this window"))
                 .arg(Arg::new("review")),
         );
     let mut list = Command::new("reading-list")
@@ -225,7 +267,8 @@ fn cli() -> Command {
         .about("Manage the repository reading list");
     let mut index = Command::new("index")
         .subcommand_required(true)
-        .about("Attach or remove prebuilt SCIP navigation data");
+        .about("Build, attach or remove precise navigation indexes")
+        .after_help(settings.instructions());
     let mut config = Command::new("config")
         .subcommand_required(true)
         .about("Find and change settings");
@@ -271,7 +314,15 @@ fn read(path: &str) -> Result<Vec<u8>> {
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
-        let data = read(path)?;
+        let data = read(path).map_err(|error| {
+            if path.trim_start().starts_with(['{', '[']) {
+                anyhow::anyhow!(
+                    "--input takes a file name, or - to read standard input, not the JSON itself"
+                )
+            } else {
+                error.context(format!("Cannot read --input {path}"))
+            }
+        })?;
         if op.requires_unique_fields() {
             RequestJson::unique(&data)?
         } else {
@@ -303,11 +354,14 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
         ) || matches!(op.action, Action::AttachIndex | Action::DetachIndex)
             || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
-            || (op.action == Action::Amend
-                && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
+            || op.action == Action::Amend
+            || (name == "repo" && op.checks_repo())
         {
+            // Two spellings of one path agree.
+            let path = |value: &Value| fs::canonicalize(value.as_str()?).ok();
             ensure!(
-                fields.get(name).is_none_or(|prior| prior == &value),
+                fields.get(name).is_none_or(|prior| prior == &value
+                    || name == "repo" && path(prior).is_some() && path(prior) == path(&value)),
                 "Conflicting {name} values for {}",
                 op.command
             );
@@ -351,6 +405,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     json!(revision)
                 }
                 "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
+                "wait" => serde_json::from_str(s)
+                    .ok()
+                    .filter(|v: &Value| v == true || v.is_u64())
+                    .context("Expected whole seconds after --wait")?,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -503,6 +561,7 @@ async fn run() -> Result<ExitCode> {
                 "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
             }),
             None,
+            Some("1"),
         )
         .await?;
         let id = value["exploration_id"].as_str().context(
@@ -511,7 +570,68 @@ async fn run() -> Result<ExitCode> {
                 .unwrap_or("Cannot open this path")
                 .to_owned(),
         )?;
-        install::open(&format!("explore={id}"), matches.get_flag("browser")).await?;
+        // Agents have overlooked the person's instructions above other text, so
+        // they end the output. The browser starts after that, because its opener
+        // can fail or wait for the browser to close.
+        let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
+        match &page {
+            Ok(Some(path)) => println!(
+                "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
+                path.display()
+            ),
+            Ok(None) => println!("Opened in the Review Master window."),
+            Err(_) => {}
+        }
+        for entry in value["navigation"].as_array().into_iter().flatten() {
+            let language = entry["language"].as_str().unwrap_or_default();
+            // These can quote a file name. On one line, that cannot pass for
+            // text of ours or the person's.
+            let one_line = |text: &str| {
+                text.replace(
+                    |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                    " ",
+                )
+            };
+            let [project, reason] =
+                ["project", "reason"].map(|key| entry[key].as_str().map(one_line));
+            let place = match project.as_deref() {
+                None | Some(".") => String::new(),
+                Some(project) => format!(" in {project}"),
+            };
+            println!(
+                "{language} navigation{place}: {}",
+                entry["guidance"]
+                    .as_str()
+                    .or(reason.as_deref())
+                    .unwrap_or("Precise index attached.")
+            );
+            if let Some(tree) = entry["tree"].as_str() {
+                println!("Tree {tree}");
+            }
+            if let Some(settings) = entry["settings"].as_object() {
+                println!("Built with {}", json!(settings));
+            }
+            if entry["guidance"].is_string()
+                && let Some(reason) = reason
+            {
+                println!("{reason}");
+            }
+            if let Some(missing) = entry["missing"].as_str() {
+                println!(
+                    "Missing {missing}. {}",
+                    entry["supply"].as_str().unwrap_or_default()
+                );
+            }
+            for warning in entry["warnings"].as_array().into_iter().flatten() {
+                println!("{}", one_line(warning.as_str().unwrap_or_default()));
+            }
+        }
+        if let Some(text) = value["standing_instructions"].as_str() {
+            println!("\n{text}");
+        }
+        if let Some(path) = page? {
+            install::browse(&path)?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     match matches.subcommand() {
@@ -571,7 +691,11 @@ async fn run() -> Result<ExitCode> {
                         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())),
                 "Expected a review id such as rv_1"
             );
-            install::open(review, m.get_flag("browser")).await?;
+            let mut target = review.to_owned();
+            if m.get_flag("without-stylesheet") {
+                target += rvw_server::WITHOUT_STYLESHEET;
+            }
+            install::open(&target, m.get_flag("browser")).await?;
         }
         Some((name, m)) => {
             let (name, m) = if matches!(
@@ -592,7 +716,7 @@ async fn run() -> Result<ExitCode> {
             let value = if op.settings() && session.is_none() && args.get("caller").is_none() {
                 client::command_line(op, args).await?
             } else {
-                client::call(op, args, session.as_deref()).await?
+                client::call(op, args, session.as_deref(), client::Interface::Cli).await?
             };
             println!("{value}");
             if value.get("error").is_some() {

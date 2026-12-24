@@ -1,14 +1,55 @@
+/* A person's settings, set on the root by look.ts: --interface-scale,
+   --interface-font, --code-scale, --code-font, --line-spacing, --tab-width and
+   the hidden parts of the code view in data-hide. A stylesheet of their own can
+   set the numbers to anything, so what is not a number counts as 1. */
+@property --interface-scale {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --code-scale {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --line-spacing {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
 :root {
-  font:
-    81.25% / 1.45 Inter,
-    "Segoe UI",
-    system-ui,
-    sans-serif;
+  --sans: var(--interface-font, Inter), "Segoe UI", system-ui, sans-serif;
+  font: calc(81.25% * var(--interface-scale, 1)) / 1.45 var(--sans);
+  /* What 1rem is at the default interface size, scaled for code. */
+  --code-unit: calc(1rem / var(--interface-scale, 1) * var(--code-scale, 1));
+  --code-size: calc(0.98 * var(--code-unit));
+  --code-line: calc(1.56 * var(--code-unit) * var(--line-spacing, 1));
+  /* Its breakpoints count in the interface's own size, which @media cannot. */
+  container: window / inline-size;
+  overflow: hidden;
   color: var(--ink);
   background: var(--paper);
   accent-color: var(--blue);
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
+  --bar-height: 3.1rem;
+  /* How long a colour takes, how long and how far a thing moves. */
+  --ease: 120ms;
+  --move: 0s;
+  --shift: 0px;
+  --curve: cubic-bezier(0.2, 0, 0, 1);
+}
+/* None, and until motion.ts sets a level. A person's stylesheet cannot change
+   these two back. */
+:root:not([data-motion="Full"], [data-motion="Reduced"]) {
+  /* biome-ignore-start lint/complexity/noImportantStyles: see above. */
+  --ease: 0s !important;
+  --move: 0s !important;
+  /* biome-ignore-end lint/complexity/noImportantStyles: see above. */
+}
+:root[data-motion="Full"] {
+  --move: 180ms;
+  --shift: 0.45rem;
 }
 * {
   box-sizing: border-box;
@@ -22,6 +63,13 @@ p {
 }
 body {
   overflow: hidden;
+}
+/* Chrome gives elements added later the breakpoints of the first root size,
+   unless something already depends on that size when it changes. */
+@container window (width > 1rem) {
+  body {
+    --measured: 1;
+  }
 }
 h1,
 h2 {
@@ -39,8 +87,104 @@ select {
   color: inherit;
   min-width: 0;
 }
+/* Everything that takes a click. A control with a look of its own sets the
+   fill it rests on and the fills under the pointer and while it is pressed,
+   not a background, and has the rest from here. */
+:where(button, select, summary, [type="checkbox"], [type="color"], .pressable) {
+  --rest: transparent;
+  --over: var(--hover-here);
+  --down: var(--press-here);
+  background-color: var(--rest);
+  cursor: pointer;
+}
+:is(
+  button,
+  select,
+  summary,
+  [type="checkbox"],
+  [type="color"],
+  .pressable
+):hover:not(:disabled) {
+  background-color: var(--over);
+  &:active {
+    background-color: var(--down);
+  }
+}
+:where(button, select, summary, .pressable):where(:hover:not(:disabled)) {
+  color: var(--strong);
+}
+:is(
+  .btn,
+  select,
+  input,
+  .marker,
+  .current,
+  .chosen,
+  [aria-pressed="true"],
+  [aria-expanded="true"]
+) {
+  --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
+  --down: color-mix(in srgb, var(--ink) 24%, var(--rest));
+}
+/* The hover colour is made for the panel. It hardly shows on a raised card. */
+:root {
+  --hover-here: var(--hover);
+  --press-here: var(--highlight);
+}
+:where(
+  dialog,
+  .summary,
+  .picker,
+  .blurb,
+  .feedbackMenu,
+  .navigationResults,
+  .locations,
+  .messages,
+  .banner,
+  .note,
+  .waiting,
+  .entry:hover
+) {
+  --hover-here: var(--highlight);
+  --press-here: color-mix(in srgb, var(--ink) 18%, var(--highlight));
+}
+.current {
+  --hover-here: color-mix(in srgb, var(--ink) 12%, var(--highlight));
+  --press-here: color-mix(in srgb, var(--ink) 24%, var(--highlight));
+}
+:is(.current, .chosen, [aria-pressed="true"]),
+:is(
+  .btn,
+  .filter,
+  .summaryToggle,
+  .feedbackButton,
+  .indexSource
+)[aria-expanded="true"] {
+  --rest: var(--highlight);
+}
+/* Colours ease, and nothing here lays the page out. */
+:where(
+  button,
+  select,
+  input,
+  textarea,
+  summary,
+  a,
+  .md-link,
+  .pressable,
+  .entry
+) {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  transition:
+    background-color var(--ease),
+    border-color var(--ease),
+    outline-color var(--ease),
+    box-shadow var(--ease),
+    color var(--ease),
+    opacity var(--ease);
+}
 button {
-  background: transparent;
   border: 0;
   padding: 0.22rem 0.38rem;
   display: inline-flex;
@@ -48,42 +192,86 @@ button {
   justify-content: center;
   gap: 0.35rem;
   border-radius: 0.35rem;
-  cursor: pointer;
   white-space: nowrap;
 }
-button:where(:hover:not(:disabled)),
-button[aria-pressed="true"],
+/* A row in a list lets go at once, so that a pointer crossing the list leaves
+   no trail of fading rows, and the selected row keeps up with the keyboard. */
+:where(.tree, .items, .results, .feedbackRows, .finder, .choices)
+  :where(button:not(:hover)),
+:where(.marker) {
+  transition: none;
+}
+[aria-pressed="true"],
 .btn[aria-expanded="true"] {
-  background: var(--hover);
   color: var(--strong);
 }
-button:disabled {
+:is(button, select, input):disabled {
   opacity: 0.6;
   cursor: default;
 }
 :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 select,
-input:not([type="checkbox"]),
+input,
 textarea {
-  background: var(--paper);
+  --rest: var(--paper);
+  background-color: var(--rest);
   border: 1px solid var(--edge);
   border-radius: 0.4rem;
   padding: 0.38rem 0.65rem;
 }
+:where(select, input, textarea):hover:not(:disabled) {
+  border-color: var(--muted);
+}
 select {
-  cursor: pointer;
   max-width: 13rem;
 }
+select:open {
+  --rest: var(--highlight);
+}
 input[type="checkbox"] {
+  appearance: none;
   margin: 0;
+  padding: 0;
   flex: none;
   width: 1.03rem;
   height: 1.03rem;
+  border-radius: 0.22rem;
+}
+/* The mark grows into the box. */
+input[type="checkbox"]::before {
+  content: "✓";
+  display: block;
+  color: var(--green);
+  font-size: 0.85rem;
+  line-height: 1rem;
+  text-align: center;
+  opacity: 0;
+  scale: 0.4;
+  transition:
+    opacity var(--ease),
+    scale var(--move) var(--curve);
+}
+input[type="checkbox"]:is(:checked, :indeterminate)::before {
+  opacity: 1;
+  scale: 1;
+}
+input[type="checkbox"]:indeterminate::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.12rem;
+  margin: 0.38rem auto;
+  background: var(--green);
+}
+:where(label:has(> [type="checkbox"]:not(:disabled))) {
   cursor: pointer;
-  accent-color: var(--green);
+}
+summary {
+  width: fit-content;
+  padding-inline: 0.35rem;
+  border-radius: 0.35rem;
 }
 input[aria-invalid="true"] {
   border-color: var(--red);
@@ -152,7 +340,7 @@ kbd {
   border: 1px solid var(--line);
 }
 .btn {
-  background: var(--raised);
+  --rest: var(--raised);
   border: 1px solid var(--edge);
   font-size: 0.96rem;
   font-weight: 600;
@@ -161,13 +349,40 @@ kbd {
   border-radius: 0.45rem;
   flex: none;
 }
-.btn.primary {
-  background: #2c6943;
-  border-color: #43845a;
-  color: #f3fff6;
+/* Controls in a bar fill its height and meet their neighbours, so the hover
+   colour covers everything that reacts to the pointer. */
+.bar {
+  display: flex;
+  --bar-inset: 0.85rem;
+  --bar-text: 1rem;
+  --bar-row: var(--bar-height);
+  align-items: center;
+  gap: 0;
+  padding: 0;
 }
-.btn.primary:hover {
-  background: #347b4f;
+.bar :is(button, select) {
+  align-self: stretch;
+  flex: none;
+  height: auto;
+  min-height: var(--bar-row);
+  padding: 0 var(--bar-inset);
+  border-width: 0;
+  border-radius: 0;
+  font-size: var(--bar-text);
+  gap: 0.45rem;
+}
+.top svg,
+.toolbar svg,
+.windowButtons svg {
+  width: 1.4rem;
+  height: 1.4rem;
+}
+.btn.primary {
+  --rest: var(--primary);
+  --over: rgb(from var(--primary) calc(r + 8) calc(g + 18) calc(b + 12));
+  --down: rgb(from var(--primary) calc(r - 8) calc(g - 8) calc(b - 8));
+  border-color: rgb(from var(--primary) calc(r + 23) calc(g + 27) calc(b + 23));
+  color: var(--primary-ink);
 }
 .link,
 .brand,
@@ -180,8 +395,10 @@ kbd {
   color: var(--amber);
 }
 .current,
-.current:hover:not(:disabled) {
-  background: var(--highlight);
+.chosen {
+  background-color: var(--highlight);
+}
+.current {
   box-shadow: inset 2px 0 var(--blue);
   color: var(--strong);
 }
@@ -192,58 +409,62 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: 3.7rem minmax(0, 1fr) 2rem;
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) 2rem;
 }
-header,
-footer,
 aside {
   background: var(--panel);
 }
+footer {
+  background: var(--status);
+}
 header {
+  background: var(--bar);
   gap: 1rem;
   padding: 0 1rem;
 }
 .top {
+  /* The header sets the height. Leave room for a scrollbar inside it. */
+  --bar-row: 0;
   overflow: auto;
 }
-.top .link {
-  flex: none;
-}
-.panelButton {
-  padding: 0.12rem;
-  flex: none;
+.top > :is(.badge, .response, .hold) {
+  margin-inline: var(--bar-inset);
 }
 .settingsButton {
   color: var(--muted);
-  flex: none;
-  width: 2.35rem;
-  height: 2.35rem;
 }
 .settingsButton.warning {
   color: var(--amber);
-}
-.settingsButton:hover {
-  color: var(--strong);
 }
 .panelButton svg {
   width: 1.7rem;
   height: 1.7rem;
 }
 .panelButton[aria-pressed="true"] {
-  background: transparent;
+  --rest: transparent;
+  --over: var(--hover-here);
+}
+/* The part of the window that the panel takes fills up as it slides open. */
+.shade {
+  transform-origin: 12.5% 50%;
+  transition:
+    opacity var(--ease),
+    transform var(--move) var(--curve);
+}
+[aria-pressed="false"] .shade {
+  opacity: 0;
+  transform: scaleX(0);
 }
 .brand {
   font-weight: 750;
   font-size: 1rem;
 }
 .brand.btn {
-  height: 2.35rem;
-  padding: 0 0.65rem;
-  border-color: var(--edge);
+  --rest: transparent;
+  --over: var(--hover-here);
 }
-.brand.btn:is(:hover, :focus-visible) {
-  background: var(--hover);
-  color: var(--strong);
+.brand.btn:focus-visible {
+  --rest: var(--hover-here);
 }
 .arrivals {
   min-width: 1.25rem;
@@ -265,18 +486,12 @@ header {
   border-radius: 0.3rem;
 }
 .summaryToggle {
-  flex: none;
-  padding: 0 0.5rem;
-  height: 2.48rem;
   font-weight: 500;
-  font-size: 0.96rem;
-  gap: 0.45rem;
 }
 .summaryToggle svg {
   color: var(--muted);
 }
-.summaryToggle[aria-expanded="true"] {
-  background: var(--highlight);
+.summaryToggle[aria-expanded="true"]:where(:not(:hover)) {
   color: var(--blue);
 }
 .summaryToggle:where(:hover, [aria-expanded="true"]) svg {
@@ -291,7 +506,7 @@ header {
 /* Reserve enough for a short answer. A longer one shares the row with the title. */
 .top .response {
   min-width: 7rem;
-  max-width: min(50%, 24rem);
+  max-width: min(50%, 28rem);
 }
 /* Fixed status labels can be wider than the short-answer allowance. */
 .top .statusOnly {
@@ -323,8 +538,13 @@ header {
   min-width: 8rem;
   flex: 0 1 auto;
 }
-.answer {
+.bar .answer {
+  /* A single short answer still fills the group's minimum width. */
+  flex: 1 0 auto;
   max-width: 24rem;
+}
+.answer + .answer {
+  box-shadow: inset 1px 0 var(--edge);
 }
 .compact {
   display: none;
@@ -334,9 +554,38 @@ header {
   gap: 0;
   position: relative;
   min-height: 0;
+  --panel-size: min(var(--panel-width), 65vw);
+}
+/* The page is laid out once. Only the panel moves, over the code. */
+.slides :is(aside, .scrim) {
+  transition:
+    translate var(--move) var(--curve),
+    opacity var(--move),
+    display var(--move) allow-discrete;
+  &[hidden] {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 2;
+    translate: -100%;
+  }
+  @starting-style {
+    translate: -100%;
+  }
+}
+.slides .scrim {
+  &[hidden] {
+    inset: 0;
+    z-index: 1;
+    opacity: 0;
+    translate: none;
+  }
+  @starting-style {
+    opacity: 0;
+    translate: none;
+  }
 }
 aside {
-  width: 22rem;
+  width: var(--panel-size);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -350,19 +599,31 @@ main {
   flex-direction: column;
 }
 .reading {
-  max-height: 49%;
-  flex: none;
+  height: var(--list-height);
+  max-height: var(--list-max, 49%);
+  flex: 0 1 auto;
+  min-height: 6rem;
   padding-bottom: 0.5rem;
   background: color-mix(in srgb, var(--paper) 55%, var(--panel));
 }
+.reading:has(.items[hidden]) {
+  height: auto;
+  min-height: auto;
+}
+:where(.reading:has(.items[hidden])) + .listEdge {
+  display: none;
+}
 .files {
-  flex: 1;
+  min-height: auto;
+  flex: 1 0 7rem;
 }
 .cap {
-  padding: 0.6rem 0.75rem 0.45rem 1rem;
-  min-height: 2.7rem;
+  --bar-row: 2.7rem;
+  --bar-inset: 0.5rem;
+  --bar-text: inherit;
+  padding-left: 1rem;
+  min-height: var(--bar-row);
   justify-content: space-between;
-  gap: 0.2rem;
   color: var(--muted);
   font-size: 0.83rem;
 }
@@ -373,15 +634,31 @@ main {
   text-transform: uppercase;
   font-size: 0.8rem;
 }
-.cap button {
-  padding: 0.17rem;
+/* The heading fills its bar up to the buttons at the right end. */
+.cap:where(:has(> .heading)) {
+  padding: 0;
 }
-.cap > :first-child {
-  padding-left: 0;
+.cap > .heading {
+  flex: 1;
+  justify-content: start;
+  /* Line the arrow up with the arrow on the tree's first row. */
+  padding: 0 0.45rem 0 0.8rem;
+}
+.cap > .heading ~ :last-child {
+  /* End where the counts in the tree end. */
+  padding-right: 1rem;
+}
+.heading > svg {
+  width: 0.8rem;
+  height: 0.8rem;
 }
 .progress {
-  margin-left: auto;
-  margin-right: 0.15rem;
+  /* In a narrow panel, wrap before the heading is cut. */
+  flex: 1 1 min-content;
+  white-space: normal;
+  text-align: right;
+  letter-spacing: normal;
+  text-transform: none;
 }
 .items,
 .tree {
@@ -400,58 +677,82 @@ main {
   min-width: max-content;
 }
 .item {
-  gap: 0.6rem;
-  padding: 0 0.83rem 0 1rem;
+  align-items: stretch;
+  gap: 0;
   font-size: 0.96rem;
 }
+.item > button {
+  border-radius: 0;
+}
+.item > :last-child {
+  padding-right: 0.83rem;
+}
+.item > label {
+  padding: 0 0.3rem 0 var(--indent, 1rem);
+}
 .item.grouped {
-  padding-left: 1.85rem;
+  --indent: 1.85rem;
 }
 .itemLink,
 .file {
-  padding: 0.23rem 0;
+  padding: 0.23rem 0.3rem;
   flex: 1;
   justify-content: start;
   text-align: left;
 }
 .file > .cut,
-.itemLink > .cut:first-child,
-.path {
+.itemLink > .cut:first-child {
   margin-right: auto;
 }
 .itemLink small {
   font-size: 0.84rem;
 }
-.items input {
-  appearance: none;
-  border: 1px solid var(--edge);
-  border-radius: 0.22rem;
-  background: var(--paper);
-}
-.items input:checked::before {
-  content: "✓";
-  display: block;
-  color: var(--green);
-  font-size: 0.85rem;
-  line-height: 1rem;
-  text-align: center;
-}
-.item.read {
+.item.read,
+.rangeRow.read {
   color: var(--muted);
+}
+.fold {
+  padding: 0 0.4rem;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+.fold svg {
+  width: 0.8rem;
+  height: 0.8rem;
+}
+/* A range's box stands under its file's name. Label and button share the row. */
+.rangeRow {
+  display: flex;
+  min-height: 1.6rem;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+.items label {
+  display: flex;
+  align-items: center;
+}
+.rangeRow label {
+  padding: 0 0.6rem 0 2.63rem;
+}
+:where(.grouped) > .rangeRow label {
+  padding-left: 3.48rem;
+}
+:where(.rangeRow:hover) {
+  background: var(--hover);
+}
+.rangeRow button {
+  flex: 1;
+  justify-content: space-between;
+  padding: 0 1rem 0 0.2rem;
+  border-radius: 0;
 }
 .policy {
   padding: 0.35rem 1rem;
-  background: var(--caution);
+  --rest: var(--caution);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--caution));
   justify-content: space-between;
   border-radius: 0;
   font-size: 0.9rem;
-}
-.cap .filter {
-  border: 1px solid var(--line);
-  min-height: 2.5rem;
-  min-width: 7rem;
-  font-size: 0.95rem;
-  padding: 0.35rem 0.75rem;
 }
 .filter b,
 .count {
@@ -493,6 +794,7 @@ main {
   font-size: inherit;
 }
 .tree {
+  contain: size;
   line-height: 1.6rem;
   flex: 1;
   overflow-anchor: none;
@@ -561,31 +863,81 @@ main {
   flex: 1;
   min-width: 0;
 }
-.toolbar {
+.readerHead {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
   flex: none;
-  min-height: 2.95rem;
   background: color-mix(in srgb, var(--paper) 65%, var(--panel));
-  padding: 0.32rem 1rem;
+}
+.toolbar {
+  flex: 1 1 34rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: var(--bar-height);
+  align-content: start;
   font-size: 0.93rem;
   color: var(--muted);
   overflow: auto;
   white-space: nowrap;
 }
-.toolbar select {
-  padding: 0.2rem 0.45rem;
-  max-width: 12rem;
-  background: var(--panel);
-  font-weight: 550;
-}
-.toolbar select:where(:not(.none)),
-.path {
+.toolbar h1 {
   color: var(--ink);
+  max-width: min(18rem, 40%);
+  padding-inline: var(--bar-inset);
 }
-.path {
-  padding: 0;
-  min-width: 5rem;
+/* The picker for each side, with "vs" between them. */
+.toolbar .selector:has(+ .selector) {
+  margin-right: 0.5rem;
+}
+.toolbar .selector + .selector {
+  margin-left: 0.5rem;
+}
+.bar :is(.segment, .answers, .hold, .pathSlot) {
+  align-self: stretch;
+}
+.bar .answers {
+  gap: 0;
+}
+.pathSlot {
+  flex: 1 1 8rem;
+  /* The file name always fits. The bar wraps before it would be cut. */
+  min-width: min-content;
+  display: flex;
+  justify-content: center;
+}
+.pathSlot > .path {
+  /* Only the folders give up room, starting from the far end. */
+  display: grid;
+  grid-template-columns: max-content auto;
+  gap: 0;
+  flex: 0 1 auto;
+}
+.path:has(.folders) {
+  grid-template-columns: minmax(1.2em, auto) max-content auto;
+}
+.path .folders {
+  direction: rtl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
   font-weight: 500;
-  text-align: left;
+}
+.path .name {
+  color: var(--strong);
+}
+.path .folders + .name {
+  margin-left: 0.3em;
+}
+.path svg {
+  width: 1.2rem;
+  height: 1.2rem;
+  margin-left: 0.55rem;
+  color: var(--muted);
+}
+.path:hover :is(.folders, svg) {
+  color: var(--ink);
 }
 .segment {
   border: 1px solid var(--line);
@@ -594,11 +946,17 @@ main {
   gap: 0;
   flex: none;
 }
+.segment button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--blue);
+}
 .segment button {
   padding: 0.22rem 0.7rem;
   border-radius: 0;
 }
-.note,
+.bar .segment {
+  border-width: 0 0 0 1px;
+  border-radius: 0;
+}
 .banner {
   flex: none;
   background: var(--raised);
@@ -609,11 +967,22 @@ main {
   max-height: 32%;
 }
 .note {
+  flex: 1 1 26rem;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 46rem;
+  max-height: min(24vh, 11rem);
+  overflow: auto;
   align-items: start;
-  min-height: 2.3rem;
+  padding: 0.65rem 1rem;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 1.07rem;
+  line-height: 1.6;
 }
 .note.expandable {
-  cursor: pointer;
+  --rest: var(--raised);
+  --over: color-mix(in srgb, var(--ink) 6%, var(--raised));
 }
 .note:not(.expanded) {
   overflow: clip;
@@ -629,61 +998,158 @@ main {
   position: sticky;
   top: 0;
 }
-.note.expanded button svg {
-  transform: rotate(180deg);
+/* An arrow turns with what it opens. */
+[data-icon="arrow"],
+.note [data-icon] {
+  transition: rotate var(--move) var(--curve);
+}
+[aria-expanded="true"] > [data-icon="arrow"] {
+  rotate: 90deg;
+}
+.expanded [data-icon] {
+  rotate: 180deg;
 }
 .empty {
   margin: 2rem;
   color: var(--muted);
 }
+.removedAll {
+  margin-left: 0.7rem;
+}
+.divider {
+  margin: 0;
+  border: 0;
+  position: absolute;
+  z-index: 2;
+  inset: 0 -4px 0 auto;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  pointer-events: auto;
+  background:
+    linear-gradient(var(--edge), var(--edge)) center / 1px 100% no-repeat;
+}
+/* Reserve the handle between the left source and the right gutter. */
+:where(.splitTrack) .divider {
+  inset: 0 auto 0 100%;
+  width: var(--split-handle);
+  background-position: left;
+}
+.panelEdge {
+  width: 6px;
+  left: calc(var(--panel-size) - 3px);
+}
+.listEdge {
+  position: relative;
+  inset: auto;
+  flex: 0 0 8px;
+  width: auto;
+  margin-block: -4px;
+  cursor: row-resize;
+  background-size: 100% 1px;
+}
+.divider:where(:active) {
+  will-change: transform;
+}
+.divider:where(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(var(--blue), var(--blue));
+  background-size: 3px 100%;
+}
+.listEdge:where(:hover, :focus-visible, :active) {
+  background-size: 100% 3px;
+}
+/* Compute the gutter once in the line-number font. Use the same pixel
+   limit for the guide and both cells, leaving 5rem of text after padding. */
+@property --split-min {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
 .canvas {
-  display: flex;
+  background: var(--code-paper);
+  font: calc(0.86 * var(--code-unit)) var(--mono);
+  --split-handle: 8px;
+  --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
+  --split-min: calc(
+    var(--first-gutter) +
+    2 *
+    var(--code-unit) +
+    1.2rem +
+    5rem +
+    var(--split-handle)
+  );
+  --left-size: clamp(
+    min(50%, var(--split-min)),
+    var(--split-width),
+    calc(100% - var(--split-min))
+  );
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
   /* Keep gutter and overview markers beneath the floating location list. */
   isolation: isolate;
 }
+.splitTrack {
+  display: none;
+  pointer-events: none;
+  position: relative;
+  width: var(--left-size);
+}
+:where(.code.split) + .splitTrack {
+  display: block;
+}
+.splitTrack,
 .code {
-  overflow: auto;
+  grid-area: 1 / 1;
+}
+.code {
+  /* The marks strip and the bars below are the scroll bars. */
+  overflow: hidden auto;
   scrollbar-width: none;
   position: relative;
-  flex: 1;
   min-width: 0;
   overflow-anchor: none;
-  font: 0.98rem / 1.56rem var(--mono);
-  tab-size: 4;
+  font: var(--code-size) / var(--code-line) var(--mono);
+  tab-size: var(--tab-width, 4);
   user-select: none;
 }
-/* The marks strip is the vertical scrollbar. Keep the native horizontal
-   control in unwrapped files where the engine supports separate axes. */
-@supports selector(::-webkit-scrollbar) {
-  .code {
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-  }
-  .code::-webkit-scrollbar {
-    width: 0;
-    height: 9px;
-  }
-  .code::-webkit-scrollbar-thumb {
-    background: var(--thumb);
-    border-radius: 5px;
-  }
+.panBars {
+  grid-area: 2 / 1;
+  display: flex;
+  background: var(--panel);
+}
+.panBar {
+  flex: 1;
+  position: relative;
+  touch-action: none;
+}
+.panBars.overflowing .panBar {
+  height: 12px;
+}
+.code.split ~ .panBars .panBar:first-child {
+  flex: none;
+  width: var(--left-size);
+  margin-right: var(--split-handle);
+}
+.panThumb {
+  position: absolute;
+  inset-block: 2px;
+  border-radius: 4px;
+  background: var(--thumb);
+}
+.panThumb:hover,
+.panThumb:active {
+  background: color-mix(in srgb, var(--ink) 55%, var(--panel));
 }
 .code:focus-visible {
   /* The active line and its gutter already show the keyboard target. */
   outline: none;
 }
-.block {
-  position: relative;
-}
 .row {
-  position: absolute;
-  left: 0;
-  right: 0;
   display: flex;
-  width: max-content;
-  min-width: 100%;
   min-height: 1lh;
 }
 .cell {
@@ -693,25 +1159,75 @@ main {
   min-width: 0;
 }
 .number {
-  font-size: 0.86rem;
-  line-height: 1.56rem;
+  font-size: calc(0.86 * var(--code-unit));
+  line-height: var(--code-line);
   flex: none;
   width: calc((var(--digits) + 1.5) * 1ch);
   text-align: right;
   padding-right: 0.45rem;
-  color: var(--muted);
+  color: var(--gutter-ink);
 }
+/* Rows can share a pixel, where this would cover the tint of the row above.
+   So it is painted only when it differs from the code background. */
+:where(:root[data-gutter]) .number {
+  background: var(--gutter);
+}
+/* The longest count of removed lines sets the width for the whole file, so
+   the code starts at the same place in every row. The count is smaller than
+   the code, and the last 8px are for the edge of the current range. */
 .sign {
   flex: none;
-  width: 2rem;
+  width: max(2 * var(--code-unit), var(--sign, 0) * 0.85ch + 8px);
   text-align: center;
-  color: var(--subtle);
+  color: var(--sign-ink);
 }
-:root[data-diff-signs="off"] .sign {
-  color: transparent;
+.split .sign {
+  max-width: 18%;
 }
-.cell.range .sign {
-  box-shadow: inset -2px 0 var(--amber);
+.sign:has(.removed) {
+  cursor: pointer;
+}
+.sign:has(.removed):hover {
+  background: color-mix(in srgb, var(--deleted) 25%, transparent);
+}
+.sign .removed {
+  white-space: nowrap;
+  color: var(--deleted);
+  font-size: calc(0.8 * var(--code-unit));
+  line-height: var(--code-line);
+}
+.removed.before::before,
+.removed.after::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--deleted) padding-box;
+  border: 0 solid transparent;
+}
+/* The rule takes the pointer in the space between two lines of text. The
+   last row has nothing below it, where more height would add scrolling. */
+.removed.before::before {
+  top: -3px;
+  border-block-width: 3px 2px;
+}
+.removed.after::after {
+  bottom: 0;
+  border-top-width: 4px;
+}
+.sign:hover .removed::before {
+  height: 4px;
+  border-block-width: 2px 1px;
+}
+.sign:hover .removed::after {
+  height: 4px;
+  border-top-width: 2px;
+}
+:where(.cell.range) .number:first-child {
+  box-shadow: inset 4px 0 var(--range);
+}
+.currentRange .sign:has(.removed) {
+  padding-right: 8px;
 }
 .cell.currentRange .sign {
   box-shadow: inset -5px 0 var(--blue);
@@ -721,113 +1237,150 @@ main {
   display: block;
   flex: 1;
   min-width: 0;
+  overflow: clip;
   padding: 0 0.6rem;
   white-space: pre;
   cursor: text;
 }
-.wrap .row,
-.split .row {
-  width: 100%;
+.code:not(.wrap) .ink {
+  display: block;
+  width: max-content;
 }
 .wrap .source {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .split .cell {
-  width: 50%;
+  width: calc(100% - var(--left-size) - var(--split-handle));
   flex: none;
   overflow: hidden;
 }
 .split .cell:first-child {
-  border-right: 1px solid var(--edge);
+  margin-right: var(--split-handle);
+  width: var(--left-size);
 }
-.split:not(.wrap) .source {
-  overflow-x: auto;
-  scrollbar-width: none;
+/* At extreme zoom even two minimum columns may not fit. */
+.split .number {
+  max-width: 38%;
+  overflow: hidden;
 }
 .row.active[data-active="head"] [data-side="head"] .source,
 .row.active[data-active="base"] [data-side="base"] .source,
 .code:not(.split) .row.active .source {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--blue) 15%, transparent),
-    transparent 80%
-  );
+  background: linear-gradient(90deg, var(--current-line), transparent 80%);
 }
 .row.active[data-active="head"] [data-side="head"] .sign,
 .row.active[data-active="base"] [data-side="base"] .sign,
 .code:not(.split) .row.active .sign {
-  border-left: 2px solid var(--blue);
+  border-left: 2px solid var(--current-mark);
 }
 .head {
-  --change: var(--added, var(--green));
+  --change: var(--added);
+  --line-tint: var(--added-tint, 10%);
+  --word-highlight: var(--added-highlight);
+  --strength: var(--added-strength, 20%);
+  --underline: var(--added-underline);
 }
 .base {
-  --change: var(--deleted, var(--red));
+  --change: var(--deleted);
+  --line-tint: var(--deleted-tint, 10%);
+  --word-highlight: var(--deleted-highlight);
+  --strength: var(--deleted-strength, 20%);
+  --underline: var(--deleted-underline);
 }
 :is(.head, .base) {
-  background: color-mix(in srgb, var(--change) 10%, var(--paper));
+  background: color-mix(
+    in srgb,
+    var(--change) var(--line-tint),
+    var(--code-paper)
+  );
 }
 :is(.head, .base) .number {
-  background: color-mix(in srgb, var(--change) 21%, var(--paper));
+  background: color-mix(in srgb, var(--change) 21%, var(--gutter));
   color: var(--change);
 }
 ::highlight(selection) {
   background: var(--selection);
-  color: var(--strong);
+  color: var(--selection-ink);
 }
 .t-operator {
-  --syntax: var(--operator);
-  color: var(--syntax);
+  color: var(--operator);
 }
 .t-keyword,
 .t-conditional,
 .t-repeat {
-  --syntax: var(--keyword);
-  color: var(--syntax);
+  color: var(--keyword);
 }
 .t-type,
-.t-namespace,
+.t-namespace {
+  color: var(--type);
+}
 .t-constructor {
-  --syntax: var(--type);
-  color: var(--syntax);
+  color: var(--constructor);
 }
 .t-property {
-  --syntax: var(--property);
-  color: var(--syntax);
+  color: var(--property);
 }
 .t-function,
 .t-method {
-  --syntax: var(--function);
-  color: var(--syntax);
+  color: var(--function);
 }
 .t-string,
 .t-character {
-  --syntax: var(--string);
-  color: var(--syntax);
+  color: var(--string);
 }
 .t-comment {
-  --syntax: var(--comment);
-  color: var(--syntax);
+  color: var(--comment);
   font-style: italic;
 }
 .t-number,
-.t-constant,
-.t-boolean,
 .t-float {
-  --syntax: var(--number);
-  color: var(--syntax);
+  color: var(--number);
+}
+.t-constant,
+.t-boolean {
+  color: var(--constant);
+}
+/* These keep the colour of the text around them until a person sets one. */
+.t-variable {
+  color: var(--variable);
+}
+.t-punctuation {
+  color: var(--punctuation);
+}
+.t-tag {
+  color: var(--tag);
+}
+.t-attribute {
+  color: var(--attribute);
+}
+.t-escape {
+  color: var(--escape);
+}
+.t-text {
+  color: var(--heading);
+}
+:where(html:not([data-added-syntax])) .head .word,
+:where(html:not([data-deleted-syntax])) .base .word {
+  color: color-mix(in srgb, var(--change) 65%, var(--strong));
 }
 :is(.head, .base) .word {
-  color: color-mix(in srgb, var(--change) 65%, var(--strong));
-  background: color-mix(in srgb, var(--change) 20%, var(--paper));
-  box-shadow: inset 0 -1px var(--change);
+  background: color-mix(
+    in srgb,
+    var(--word-highlight) var(--strength),
+    var(--code-paper)
+  );
+  box-shadow: inset 0 -1px var(--underline);
+}
+[data-added-off] .head .word,
+[data-deleted-off] .base .word {
+  background: transparent;
 }
 .marks {
+  grid-area: 1 / 2 / -1;
   position: relative;
-  flex: none;
-  width: 1.35rem;
-  background: var(--panel);
+  width: max(30px, 2.25rem);
+  background: var(--strip);
   cursor: pointer;
   overflow: hidden;
   touch-action: none;
@@ -847,20 +1400,59 @@ main {
 :where(.marks.dragging) * {
   cursor: grabbing;
 }
+.autoscroll {
+  position: fixed;
+  inset: auto;
+  translate: -50% -50%;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+  background: radial-gradient(var(--ink) 2px, var(--panel) 3px);
+  pointer-events: none;
+}
+.autoscroll::before,
+.autoscroll::after {
+  position: absolute;
+  inset: 0;
+  display: none;
+  place-content: center;
+  color: var(--ink);
+  font: 8px / 1 var(--mono);
+}
+.autoscroll.down::before {
+  content: "▲\a\a▼";
+  white-space: pre;
+  display: grid;
+}
+.autoscroll.across::after {
+  content: "◀  ▶";
+  white-space: pre;
+  display: grid;
+}
+.autoscrolling * {
+  /* biome-ignore lint/complexity/noImportantStyles: every cursor gives way. */
+  cursor: all-scroll !important;
+}
 .marks.dragging .viewport {
   background: color-mix(in srgb, var(--ink) 40%, transparent);
 }
 footer {
   color: var(--muted);
-  padding: 0 0.85rem;
   font-size: 0.85rem;
   overflow: hidden;
 }
-footer :where(button) {
-  flex: none;
+footer.bar {
+  --bar-row: 2rem;
+  --bar-inset: 0.7rem;
+  --bar-text: inherit;
 }
 footer span {
   margin-left: auto;
+  padding-inline: var(--bar-inset);
 }
 .summary,
 dialog,
@@ -871,6 +1463,72 @@ dialog,
   border-radius: 0.8rem;
   color: var(--ink);
 }
+/* Things that open come in from close by, and fade where they were. Cards and
+   lists at a name only fade in, because the pointer is already on its way. */
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 var(--from, var(--shift));
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes surface {
+  from {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+}
+@keyframes leave {
+  to {
+    opacity: 0;
+    translate: 0 var(--from, var(--shift));
+  }
+}
+:where(
+  .summary,
+  .picker,
+  .feedbackMenu,
+  .blurb,
+  .peek,
+  .followMessage,
+  .messages > div,
+  dialog[open] > :not(.windowButtons),
+  .filters,
+  .items,
+  .tree,
+  .itemRanges,
+  .unfolded
+) {
+  animation: arrive var(--ease) var(--curve);
+}
+:where(.picker, .filters, .items, .tree, .itemRanges, .unfolded) {
+  --from: calc(-1 * var(--shift));
+}
+:where(.signature, .removedCard, .markPreview, .arriving, .launcher),
+dialog::backdrop {
+  animation: appear var(--ease);
+}
+/* The window buttons are inside an open dialog and must not move with it. */
+:where(dialog[open]) {
+  animation: surface var(--ease);
+}
+.leaving {
+  animation: leave var(--ease) var(--curve) forwards;
+}
+:where(dialog.leaving) {
+  display: block;
+}
+dialog.leaving {
+  z-index: 9;
+  box-shadow:
+    0 16px 58px #0009,
+    0 0 0 100vmax var(--scrim);
+}
 .summary {
   position: absolute;
   right: 0.85rem;
@@ -880,10 +1538,13 @@ dialog,
   z-index: 3;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
-dialog .cap,
-.summary .cap {
-  padding: 0.7rem 1.3rem;
+:is(dialog, .summary) .cap {
+  --bar-row: 3rem;
+  --bar-inset: 1.1rem;
+  flex: none;
+  padding-left: 1.3rem;
   border-bottom: 1px solid var(--line);
 }
 .contents {
@@ -892,6 +1553,33 @@ dialog .cap,
   line-height: 1.6;
   overflow: auto;
   overflow-wrap: anywhere;
+}
+.summary.indexes {
+  width: min(32rem, 96%);
+  top: auto;
+  bottom: 0.6rem;
+}
+.indexes .contents {
+  padding: 1rem 1.3rem;
+  font-size: 1rem;
+}
+.indexes .flex {
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.indexes p,
+.indexes section {
+  margin-block: 0.55rem;
+}
+.indexes section {
+  border-top: 1px solid var(--line);
+  padding-top: 0.55rem;
+}
+.indexes .project {
+  overflow-wrap: anywhere;
+}
+.indexes [role="status"] {
+  color: var(--blue);
 }
 .contents h2 {
   font-size: 1.28rem;
@@ -983,7 +1671,6 @@ pre {
   float: right;
 }
 .md-diagram summary {
-  cursor: pointer;
   font-size: 0.9em;
   color: var(--muted);
   margin-top: 0.35rem;
@@ -1021,56 +1708,11 @@ dialog {
   padding: 0;
   max-height: 90vh;
 }
-.reviewSettings[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-}
-.appearance .flex {
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-.appearance .flex h2 {
-  margin: 0;
-}
-.appearance .btn {
-  font-size: 0.92rem;
-}
-.appearanceFields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr));
-  gap: 0.85rem 1rem;
-  margin: 1rem 0;
-}
-.appearanceFields label {
-  display: grid;
-  min-width: 0;
-  gap: 0.35rem;
-}
-.appearanceFields select {
-  width: 100%;
-  max-width: none;
-}
-.appearancePreview {
-  background: var(--paper);
-  color: var(--ink);
-  padding: 0.9rem 1.1rem;
-  border-radius: 0.45rem;
-  margin: 0;
-  font-size: 0.98rem;
-  line-height: 1.56rem;
-}
-.appearance .appearanceToggle {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 0 0 0.9rem;
-  cursor: pointer;
-}
 .reviewPolicy {
   margin-top: 1.6rem;
 }
 dialog::backdrop {
-  background: #0007;
+  background: var(--scrim);
 }
 form {
   display: grid;
@@ -1122,8 +1764,7 @@ textarea {
 }
 .launcher header {
   grid-column: 1 / -1;
-  background: inherit;
-  padding: 0 2rem;
+  padding: 0 0 0 2rem;
 }
 .launcher input {
   flex: 1;
@@ -1155,16 +1796,19 @@ textarea {
 }
 .entry {
   display: flex;
-  align-items: center;
   border-radius: 0.65rem;
-  padding: 0.35rem 0.5rem;
+  overflow: hidden;
+}
+.entry button {
+  border-radius: 0;
+  padding-inline: 0.7rem;
 }
 .entry button:where(:first-child) {
   flex: 1;
   text-align: left;
   justify-content: flex-start;
   gap: 1.2rem;
-  padding: 0.45rem 0.55rem;
+  padding: 0.8rem 1.05rem;
 }
 .entry :where(button:first-child) > span:where(:first-child) {
   margin-right: auto;
@@ -1183,26 +1827,33 @@ textarea {
 .entry details {
   flex-basis: 100%;
   min-width: 0;
-  padding: 0 0.55rem 0.45rem;
+  padding: 0 0.7rem 0.45rem;
 }
 .entry summary {
-  width: fit-content;
   color: var(--blue);
-  cursor: pointer;
 }
 .entry details p {
   margin-top: 0.35rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.entry:hover {
+.entry:hover:not(.current) {
   background: var(--raised);
 }
-.reviewFlag {
-  color: var(--amber);
+.entry:not(:hover, :focus-within) .reviewFlag[aria-pressed="false"] {
+  color: var(--muted);
 }
-.entry button.reviewFlag svg {
+.reviewFlag [data-icon] {
+  transform-origin: 20% 90%;
+  transition:
+    rotate var(--move) var(--curve),
+    fill var(--ease);
+  fill: transparent;
+}
+.reviewFlag[aria-pressed="true"] [data-icon] {
+  color: var(--red);
   fill: currentColor;
+  rotate: -9deg;
 }
 .resolve {
   color: var(--muted);
@@ -1219,45 +1870,68 @@ textarea {
   display: block;
   text-align: left;
   width: 100%;
-  background: var(--raised);
+  --rest: var(--raised);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--raised));
   border: 1px solid var(--line);
   padding: 1rem;
   margin-top: 0.8rem;
   border-radius: 0.65rem;
 }
+.launcher header button {
+  align-self: stretch;
+  padding-inline: 1.3rem;
+  border-radius: 0;
+}
 .repos > button[aria-pressed="true"] {
+  --rest: var(--highlight);
   border-color: var(--blue);
 }
+/* It scrolls, so it cuts off shadows at its edges. The padding is the room
+   that the notices' shadows need. */
 .messages {
   position: absolute;
-  right: 1rem;
-  bottom: 2.8rem;
-  max-height: 32%;
-  max-width: min(36rem, 95vw);
+  right: 0;
+  bottom: 2rem;
+  padding: 1.2rem 1rem 0.8rem 1.2rem;
+  max-height: calc(32% + 2rem);
+  max-width: min(38.2rem, 100vw);
   overflow: auto;
   z-index: 8;
+  pointer-events: none;
 }
 .messages > div {
-  padding: 0.65rem 1rem;
+  --bar-row: 2.7rem;
+  overflow: hidden;
+  box-shadow: 0 3px 12px #0005;
   margin-top: 0.45rem;
   overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+/* A toast that goes away by itself leaves the code under it usable. */
+.messages > .brief {
+  pointer-events: none;
 }
 /* A second reader can receive an appearance update while following a
    result. Keep Undo and Close on opposite edges of the reading surface. */
 .app:has(.locations:not(.above)) .messages:has(.appearanceNotice) {
-  top: calc(var(--header-height, 3.7rem) + 0.7rem);
+  top: calc(var(--header-height, var(--bar-height)) + 0.7rem);
   bottom: auto;
 }
 .messages > div > span {
   flex: 1;
+  padding: 0.65rem 1rem;
 }
-@media (max-width: 48rem) {
+@container window (max-width: 59.08rem) {
   .top:has(> .link, > .hold) .summaryToggle span {
     display: none;
   }
 }
-@media (max-width: 34rem) {
-  /* Keep the answer above Undo when both would crowd out the title. */
+@container window (max-width: 41.85rem) {
+  /* Leaves the search field its room. */
+  .launcher header button {
+    padding-inline: 0.5rem;
+  }
+  /* Keep the answer above Undo on narrow screens. */
   .top .hold {
     flex-direction: column;
     align-items: flex-end;
@@ -1270,19 +1944,9 @@ textarea {
     display: none;
   }
 }
-@media (max-width: 74rem) {
-  .toolbar {
-    gap: 0.4rem;
-    flex-wrap: wrap;
-  }
-  .toolbar select {
-    max-width: 9rem;
-  }
+@container window (max-width: 91.08rem) {
   .answers {
     max-width: 49%;
-  }
-  .top {
-    gap: 0.5rem;
   }
 
   .entry button:first-child {
@@ -1290,46 +1954,42 @@ textarea {
     gap: 0.4rem;
   }
 }
-@media (max-width: 57rem) {
+@container window (max-width: 70.16rem) {
   .answers {
     display: none;
   }
   .compact {
-    display: block;
+    display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(3.7rem, auto) minmax(0, 1fr) 2rem;
+    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) 2rem;
   }
-  .top h1 {
-    flex: 1 0 5rem;
-  }
-  .top .spacer {
-    display: none;
-  }
-  .top {
-    padding: 0 0.5rem;
+  .bar {
+    --bar-inset: 0.6rem;
   }
   /* The desktop header stays in one draggable row beside the native controls. */
   :root:not(.window-controls) .top {
     flex-wrap: wrap;
-    padding-block: 0.35rem;
+    --bar-row: var(--bar-height);
   }
   :root:not(.window-controls) .top .hold {
     min-width: 0;
   }
-  .top .btn {
-    padding: 0 0.6rem;
+  :root:not(.window-controls) .top .response {
+    max-width: calc(100% - 2 * var(--bar-inset));
+    line-height: var(--bar-height);
   }
-  .toolbar {
-    padding: 0.3rem 0.6rem;
-  }
-  .scrim,
-  .scrim:hover {
+  .scrim {
     display: block;
     position: absolute;
     inset: 0;
     z-index: 1;
-    background: #05080e80;
+    --rest: #05080e80;
+    --over: var(--rest);
+    --down: var(--rest);
+  }
+  .workspace {
+    --panel-size: min(var(--panel-width), 94vw);
   }
   aside {
     position: absolute;
@@ -1345,39 +2005,45 @@ textarea {
     align-content: start;
   }
   .launcher header {
-    padding: 1rem;
+    padding-left: 1rem;
+  }
+  .launcher header input {
+    margin-block: 1rem;
   }
   .queue,
   .repos {
     padding: 1rem;
     overflow: visible;
   }
-  footer > button:nth-child(n + 4) {
+  footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
   }
-  .marks {
-    width: 1.1rem;
-  }
-  .path {
-    max-width: 100%;
+  /* A name wider than the window wraps instead of being cut. */
+  .path .name {
+    max-width: calc(100vw - 7rem);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
   }
 }
-@media (max-width: 27rem) {
+@container window (max-width: 33.24rem) {
+  footer.bar {
+    --bar-inset: 0.4rem;
+  }
   .top:has(.hold) .brand svg {
     display: none;
   }
-  .top {
-    gap: 0.25rem;
-    padding: 0 0.25rem;
-  }
-  .top .btn {
-    padding: 0 0.35rem;
+  .bar {
+    --bar-inset: 0.38rem;
   }
 }
 
 .note.expandable:not(.expanded) .markdown {
   max-height: var(--note-line, 1lh);
   overflow: clip;
+}
+.note .md-source {
+  white-space: pre-wrap;
 }
 .note.measuring button {
   position: absolute;

@@ -14,12 +14,32 @@ by `new Searcher()` does not. `N.x` and `Color.Red` jump to the namespace or enu
 local hides the namespace or enum, the reader offers ordinary member candidates when available.
 Where used includes both occurrences of `Red` in `let c: Color.Red = Color.Red`. Named,
 default and namespace imports from relative paths jump, through export lists and chains of
-re-exports. A package import can reach a direct export of a local `declare module "pkg"`.
-For a package the reader cannot locate, `ns.T` in a type uses ordinary lookup for `T`. `tsconfig` path aliases give a list, the name only or nothing, and several CommonJS export
-forms give a list or nothing.
+re-exports. A package import can reach a direct export of a local `declare module "pkg"`. Any
+other gives an outside answer, or a list when the repository declares the name. For a package
+the reader cannot locate, `ns.T` in a type uses ordinary lookup for `T`. `tsconfig` path aliases
+give a list, the name only or nothing.
 
-Wrong today: Where used misses the uses through a renamed re-export or a destructured `require`
-alias.
+A relative `require` uses `..`, `.`, `../` or `./`. The reader checks the exact file, then
+`.js`, `.json` and `.node` before a directory's `index.js`. A directory with a `package.json`
+stops this search because the reader does not read the manifest. A skipped source file makes
+cross-file answers best matches.
+
+The reader follows one top-level `module.exports =` of an object with plain, distinct keys,
+a name, a function, a class or a literal relative `require`. A property assignment may add a
+key once, at top level, on `exports` or `module.exports`. Only the latter can add to a replacement.
+A forwarded module must stand alone. Spreads, computed keys, deletes, aliases of the export
+object and other uses of it stop this lookup, except for a conventional `__esModule` marker.
+
+The new jump needs a unique top-level binding and no other indexed write to the same key,
+even on a different receiver. Escaped identifiers, the wrapper’s `arguments`, or a changed
+loader also stop it. In these cases ordinary lookup still applies. It can jump to an existing
+`exports.a =` assignment even if a later write changed its value.
+
+For `module.exports = {b: c}`, Where used on `c` includes calls through `m.b()` and renamed
+bindings. The list is syntactic. It includes unresolved members of imported modules spelled
+`b`, including calls through object spreads, and leaves out jumps to another declaration.
+
+Wrong today: Where used misses the uses through a renamed re-export.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports](#imports-and-exports), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -64,7 +84,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Members written through `Object.assign` and similar | `Object.assign(api, { read })`, `defineProperty`, `Reflect.set`, `call`, `apply`, `bind` | A list with the replacement for the affected names. | Works | `js.mem.computed-call-writes` |
 | Members written through an alias of a helper | `lib.js`: `exports.run = …`; `a.js`: `const assign = Object.assign; assign(lib, {run(){}}); lib.run()`, or `Object.assign.bind(null, lib)` | A list with the export and the replacement, for a `const`, `let` or `var` alias declared earlier in the same statement list or an enclosing one, not under `export`. A bound helper's list holds the replacement when the keys are passed at the call; keys bound in the initializer (`Object.assign.bind(null, lib, { run })`) give a list of the export alone. An inner name that shadows the alias, or a reassigned alias, gives a list where the jump was right. | Works | `js.mem.untracked-writes` |
 | Where used, through an import alias | `import {a as b}` | A use of `b` is listed among the uses of `a` wherever go to definition on it jumps to `a`. Where used on `b` adds every use spelled `a`. | Works | `js.ref.import-alias-uses-missed` |
-| Where used, through a renamed re-export or a destructured `require` | `export {a as b}`, `export {a as b} from`, `export {default as b} from`, `const {a: b} = require(…)` | The uses of `b` are missing from the uses of `a`, and nothing marks the list as incomplete. So are aliases of an overloaded or merged declaration, which get a list. | Wrong, to fix | `js.ref.alias-uses-without-jump` [#433](https://github.com/JosephWest2/review_master/issues/433) [#436](https://github.com/JosephWest2/review_master/issues/436) |
+| Where used, through a renamed re-export | `export {a as b}`, `export {a as b} from`, `export {default as b} from` | The uses of `b` are missing from the uses of `a`, and nothing marks the list as incomplete. So are aliases of an overloaded or merged declaration, which get a list. | Wrong, to fix | `js.ref.alias-uses-without-jump` [#433](https://github.com/JosephWest2/review_master/issues/433) [#436](https://github.com/JosephWest2/review_master/issues/436) |
 
 ## Imports and exports
 
@@ -84,8 +104,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 | Comments and mixed forms in an import | `import { a, // note`, `import x, * as ns from`, `import x = require()` | The affected names get a list or the name only. † | Gap, to fix | `js.imp.textual-clause-parsing` [#325](https://github.com/JosephWest2/review_master/issues/325) |
 | `require` bound to a name | `const api = require('./dep'); api.read()` | Jump to `exports.read`. An outside answer for a package. | Works | `js.imp.commonjs-require-binding` |
 | A `require` binding that changes | `let api = require('./dep'); api = o; api.read();` | A list. | List | `js.imp.require-binding-validity` |
-| Destructured `require` | `const {read} = require('./dep'); read()` | Jump to the local line, not to the export. † | Gap, to fix | `js.imp.commonjs-destructured-require` [#314](https://github.com/JosephWest2/review_master/issues/314) |
-| CommonJS export forms | `module.exports = {a}`, `defineProperty(exports, 'a', …)`, `module.exports = fn` | Not read as exports: a list or nothing. `exports.a =` and `module.exports.a =` work. † | Gap, to fix | `js.imp.commonjs-export-shapes` [#314](https://github.com/JosephWest2/review_master/issues/314) |
+| Destructured `require` | `const {read, write: save} = require('./dep'); read()` | Jump to what `dep` exports, as for an ES import. The local line for a package, `let` or `var`, a shadowed or reassigned loader, a `require` inside a function or block, and a default value. | Works | `js.imp.commonjs-destructured-require` |
+| CommonJS export forms | `module.exports = {a, b: c, m() {}}`, `= require('./x')`, `= fn`, `= class {}` | Jump through the forms above. Otherwise keep the ordinary local binding, member jump or list. | Works | `js.imp.commonjs-export-shapes` |
+| A CommonJS export of another name | `exports.a = b`, `exports.a = require('./x').b`, `defineProperty(exports, 'a', …)` | Jump to the `exports.a =` line, not to `b`. `defineProperty` is not read: the local line. † | Gap, to fix | `js.imp.commonjs-export-values` [#596](https://github.com/JosephWest2/review_master/issues/596) |
 
 ## Reference cards
 

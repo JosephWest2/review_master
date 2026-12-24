@@ -5,6 +5,7 @@ mod diff;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children};
+pub use repository::{IndexStamps, ShallowRepository};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
 pub use code::{Code, SymbolResolver};
@@ -244,7 +245,8 @@ impl SnapshotStore for DirectoryStore {
     }
 }
 
-fn diagnostic(message: &str) -> String {
+/// Repository text for a message, on one line and without format controls.
+pub fn diagnostic(message: &str) -> String {
     message
         .chars()
         .take(4096)

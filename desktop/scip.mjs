@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
-import { moveToName, point } from "./navigation.mjs";
+import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
+import { liveBody } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -118,7 +123,7 @@ async function changeDuringLookup(page, attach) {
           async (res) =>
             res.url().endsWith("/owner/navigation") &&
             res.request().postDataJSON().side === "head" &&
-            (await res.json()).links?.some((l) => l.answer.target?.path === next),
+            (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
         );
         attach("HEAD", next);
         await updated;
@@ -270,7 +275,7 @@ async function partialUses(page, path, run) {
   for (const file of ["lib.ts", "main.ts"])
     assert.doesNotMatch(await rows(file).first().textContent(), /Possible uses/);
   for (const row of await rows("uses.ts").allTextContents()) assert.match(row, /Possible uses/);
-  assert.equal(await panel.locator(".provenance").count(), 0);
+  assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
   run("detach", "HEAD");
   await panel.waitFor({ state: "hidden" });
   await point(page, "math.compute", "compute");
@@ -343,7 +348,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.equal(result.tool, "example");
   };
   const card = page.locator(".signature");
-  const attached = page.locator("footer").filter({ hasText: /\bSCIP\b/ });
+  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
   const press = (key) => page.keyboard.press(key);
   const requests = [];
   const watch = (req) => {
@@ -384,8 +389,10 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.doesNotMatch(await page.locator(".peek").textContent(), /\bSCIP\b/);
     await press("Escape");
     await page.locator(".peek").waitFor({ state: "hidden" });
+    const beforeHover = requests.length;
     await point(page, "remote()", "remote");
     await card.filter({ hasText: "Sends work to another process." }).waitFor();
+    assert.equal(requests.length, beforeHover, "cached hover made a navigation request");
     assert.equal(await card.locator(".provenance").textContent(), "External");
     assert.doesNotMatch(await card.textContent(), /\bSCIP\b/);
     const unrelated = await point(page, "obj.only", "only");
@@ -396,12 +403,15 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     const panel = page.locator(".usagePanel").filter({ hasText: /Where used.*find/ });
     const results = panel.locator(".results");
     await results.locator("button").first().waitFor();
-    await page.mouse.move(...unrelated);
-    await page.evaluate(
-      () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
-    );
-    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 1);
-    assert.equal(await panel.locator(".provenance").count(), 0);
+    // The other side can answer for the same spelling while head stays pinned.
+    await point(page, "obj.find", "find", "base");
+    await card.filter({ hasText: "extra.ts · 1" }).waitFor();
+    assert.equal(await page.locator(".locations:visible, .signature:visible").count(), 2);
+    await point(page, "obj.find", "find");
+    await card.waitFor({ state: "hidden" });
+    // The declaration stays above its uses, in the same pop-up.
+    assert.match(await panel.locator(".usageDeclaration").textContent(), /find\(\): Item/);
+    assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
     await attached.waitFor();
     const uses = await results.locator("button").allTextContents();
@@ -428,11 +438,31 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.getByRole("button", { name: "Close locations" }).click();
+    // Index answers open in the same pop-up as the parser's.
     await point(page, "obj.find", "find");
+    await card.filter({ hasText: "more.ts · 1" }).waitFor();
+    await press("w");
+    await results.locator("button").nth(1).waitFor();
+    await atTheName(page, panel);
+    await rowKeys(
+      page,
+      results.locator("button").first(),
+      /more\.ts/,
+      page.locator('.code[aria-label="more.ts"] .row.active'),
+    );
+    await page.goBack();
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    if (await panel.isVisible())
+      await page.getByRole("button", { name: "Close locations" }).click();
+    await point(page, "obj.find", "find");
+    const beforeJump = requests.length;
     await press("g");
     await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
     assert.match(await page.locator(".banner").textContent(), /^Definition · head · line 1\b/);
-    assert.ok(!requests.includes("definition"), requests.join(","));
+    assert.ok(
+      requests.slice(beforeJump).includes("definition"),
+      "SCIP jumps recheck the attachment",
+    );
     await page.goBack();
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await point(page, "obj.find", "find");
@@ -450,10 +480,455 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await attached.waitFor();
     await attachmentChanges(page, review, path, run);
     await earlyGo(page, attach);
+    await staleActions(page, review, run, attach);
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");
     run("detach", "earlier");
     rmSync(path, { force: true });
+  }
+}
+
+// Model an input change with a detached fixture and hold the event so the
+// command starts with the same cached links as a continuously focused window.
+async function staleActions(page, review, run, attach) {
+  const hold = await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.fetch = (url, init) =>
+      url === "/owner/events" ? new Promise(() => {}) : fetch(url, init);
+  });
+  try {
+    for (const action of ["g", "w", "row", "peek"]) {
+      attach("HEAD", "more.ts");
+      if (page.url() === review.items[0].url) await page.reload();
+      else await page.goto(review.items[0].url);
+      await point(page, "obj.find", "find");
+      const card = page.locator(".signature");
+      await card.filter({ hasText: "more.ts · 1" }).waitFor();
+      const row = page.locator(".usagePanel button[data-index]").first();
+      const open = page.getByRole("button", { name: "Open definition", exact: true });
+      if (action === "row") {
+        await page.keyboard.press("w");
+        await row.waitFor();
+      }
+      if (action === "peek") {
+        await page.keyboard.press("v");
+        await open.waitFor();
+      }
+      run("detach", "HEAD");
+      const refreshed = page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/owner/navigation") &&
+          res.request().postDataJSON().action === "links" &&
+          res.request().postDataJSON().side === "head",
+      );
+      if (action === "row") await row.click();
+      else if (action === "peek") await open.click();
+      else await page.keyboard.press(action);
+      if (action === "w" || action === "row")
+        await page.locator(".usagePanel .provenance").getByText("Possible uses").waitFor();
+      else await page.locator(".definitionPanel button.candidateRow").nth(1).waitFor();
+      assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+      assert.equal((await (await refreshed).json()).attachment, null);
+      await page.keyboard.press("Escape");
+      await page.mouse.move(0, 0);
+    }
+  } finally {
+    await hold.dispose();
+    await page.reload();
+  }
+}
+
+// The real installer checks and unpacks both archive formats. Neither
+// stand-in runs a toolchain or fetches any project dependencies.
+async function indexReleases({ repo, put, cli }, downloads) {
+  const archives = {};
+  const server = createServer(async (req, res) => {
+    res.end((await downloads.shift()) ?? archives[req.url]);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  function pin(name, body, platforms) {
+    archives[`/${name}`] = body;
+    const digest = createHash("sha256").update(body).digest("hex");
+    return {
+      version: "1.2.3",
+      url: `http://127.0.0.1:${server.address().port}/${name}`,
+      sha256: Object.fromEntries(platforms.map((p) => [p, digest])),
+    };
+  }
+  const tar = (path, contents) => {
+    mkdirSync(join(repo, path, ".."), { recursive: true });
+    put(path, contents);
+    return execFileSync("tar", ["-czf", "-", path], { cwd: repo });
+  };
+  const rust = pin(
+    "rust",
+    gzipSync(`#!/bin/sh
+case $(cat mode) in
+  wait) echo 'rust-analyzer: reading crates' >&2; exec sleep 30 ;;
+  fail) echo 'no default is configured' >&2; exit 1 ;;
+esac
+cp rust.scip "$4"
+`),
+    [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+    ],
+  );
+  const python = {
+    ...pin("python", tar("package/index.js", ""), ["any"]),
+    packages: {},
+    node: pin("node", tar("bin/node", '#!/bin/sh\ncp python.scip "$4"\n'), [
+      "linux-x64",
+      "linux-arm64",
+      "darwin-x64",
+      "darwin-arm64",
+    ]),
+  };
+  try {
+    cli(
+      "config",
+      "set",
+      `index.rust=${JSON.stringify(rust)}`,
+      `index.python=${JSON.stringify(python)}`,
+    );
+    return server;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+}
+
+export async function repositoryIndexes(page, fixture) {
+  const { repo, put, commit, agent, cli } = fixture;
+  const failed = Promise.withResolvers();
+  const download = Promise.withResolvers();
+  const removal = Promise.withResolvers();
+  const server = await indexReleases(fixture, [failed.promise, download.promise]);
+  const index = (...args) => JSON.parse(cli("index", ...args, "--repo", repo));
+  const list = () => index("list").builds;
+  const panel = page.getByRole("region", { name: "Repository indexes" });
+  const rust = panel.getByRole("region", { name: "Rust" });
+  const python = panel.getByRole("region", { name: "Python" });
+  const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+  const source = (name) => button(page.locator("footer"), name);
+  const press = (key) => page.keyboard.press(key);
+  const show = (scope, text) => scope.getByText(text).first().waitFor();
+  // The shared fixture's policy and index pin notices can cover panel buttons.
+  const dismiss = page
+    .locator(".messages > div")
+    .filter({ hasText: /Policy warning|index\.rust/ })
+    .getByRole("button", { name: "Dismiss" })
+    .first();
+  try {
+    put(".gitignore", "Cargo.lock\nmode\n*.scip\n");
+    put("Cargo.toml", "[package]\nname='fruit'\nversion='1.0.0'\n");
+    put("pyproject.toml", "");
+    put("Cargo.lock", "before");
+    put("mode", "wait");
+    put("order.py", "def add(): pass\n");
+    mkdirSync(join(repo, "lib"));
+    put("lib/setup.py", "");
+    put("lib/util.py", "def add(): pass\n");
+    put("lib/python.scip", Buffer.from(file("util.py", occurrence(0, 4, 7, "local 1", true))));
+    put("order.rs", "fn add() {}\nfn total() { add() }\n");
+    put("other.rs", `//${"x".repeat(2 ** 21)}`);
+    const base = commit();
+    put(
+      "order.rs",
+      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall() }\n",
+    );
+    put("other.rs", "fn pick() {}\n");
+    put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
+    put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
+    commit();
+    const def = occurrence(0, 3, 6, "local 1", true);
+    const tall = "test cargo fruit 1.0 tall().";
+    const big = "test cargo fruit 1.0 big().";
+    const pick = "test cargo fruit 1.0 pick().";
+    put(
+      "rust.scip",
+      Buffer.from([
+        ...file(
+          "order.rs",
+          def,
+          occurrence(1, 13, 16, "local 1"),
+          occurrence(2, 21, 24, big),
+          occurrence(2, 28, 32, pick),
+          occurrence(2, 36, 40, tall),
+        ),
+        ...file("generated.rs", occurrence(0, 3, 6, big, true), occurrence(0, 15, 19, pick, true)),
+        ...file("other.rs", occurrence(0, 3, 7, pick, true)),
+        ...file("tall.rs", occurrence(0, 3, 7, tall, true)),
+      ]),
+    );
+    put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
+    const review = agent("submit", {
+      repo,
+      base,
+      head: "WORKTREE",
+      title: "Order totals",
+      mode: "non_blocking",
+      items: [{ path: "order.rs" }, { path: "order.py" }],
+    });
+    await page.goto(review.items[0].url);
+    await source("Parser").waitFor();
+    assert.equal(await panel.count(), 0);
+    await press("?");
+    await show(page.locator("dialog"), "Repository indexes");
+    assert.equal(
+      await page
+        .locator("dialog .option")
+        .filter({ hasText: "Repository indexes" })
+        .locator("kbd")
+        .textContent(),
+      "Shift-i",
+    );
+    await press("Escape");
+    // A failed read can be retried without reopening the reader.
+    await page.route(
+      "**/owner/list_indexers",
+      (route) => route.fulfill({ status: 503, json: { error: { message: "Try again" } } }),
+      { times: 1 },
+    );
+    await press("Shift+i");
+    await show(panel, "Try again");
+    assert.equal(await panel.locator("button:focus").count(), 1);
+    await page.addLocatorHandler(dismiss, (button) => button.click(), { noWaitAfter: true });
+    await button(panel, "Retry").click();
+    await show(rust, "rust-analyzer 1.2.3 · Not installed");
+    assert.equal(await panel.locator('[role="alert"]').count(), 0);
+    await show(panel, "precise definitions");
+    assert.equal(await button(panel, "head").getAttribute("aria-pressed"), "true");
+    await button(panel, "head").click();
+    await show(rust, "No index");
+    assert.equal(await panel.getByText(/run project code.*minutes/).count(), 1);
+    await press("Shift+i");
+    await panel.waitFor({ state: "hidden" });
+    await source("Parser").click();
+    const install = () => button(rust, "Install").click();
+    const reopen = async () => {
+      await press("Escape");
+      await panel.waitFor({ state: "hidden" });
+      await press("Shift+i");
+      await show(rust, "rust-analyzer");
+    };
+    // Keep the download pending until the new panel has read the old state.
+    await install();
+    await show(panel, "Installing…");
+    await reopen();
+    failed.resolve("corrupt archive");
+    await show(panel, "pinned checksum");
+    await reopen();
+    assert.equal(await panel.getByRole("alert").count(), 0);
+    await install();
+    await show(panel, "Installing…");
+    await reopen();
+    await reopen();
+    await show(panel, "Installing…");
+    assert.ok(await button(rust, "Install").isDisabled());
+    assert.ok(await button(panel, "Build all projects").isDisabled());
+    assert.ok(await button(python, "Build").isDisabled());
+    assert.ok(await button(python, "Install").isDisabled());
+    download.resolve();
+    await show(rust, "1.2.3 · Installed");
+    assert.equal(index("list").indexers.find((i) => i.language === "rust").installed, true);
+    index("build", "--language", "rust");
+    await show(rust, "rust-analyzer: reading crates");
+    assert.ok(await button(rust, "Remove indexer").isDisabled());
+    assert.ok(await button(python, "Build").isDisabled());
+    assert.ok(await button(python, "Install").isDisabled());
+    await press("j");
+    await page.locator('.code[aria-label="order.py"] .source').first().waitFor();
+    await press("k");
+    await page.locator('.code[aria-label="order.rs"] .source').first().waitFor();
+    await button(panel, "Cancel build").click();
+    await show(rust, "cancelled");
+    assert.equal(list()[0].state, "cancelled");
+    put("mode", "fail");
+    await button(rust, "Build").click();
+    await show(rust, "Missing a default Rust toolchain");
+    assert.equal(list().length, 1);
+    await show(rust, list()[0].error);
+    put("mode", "ok");
+    await button(rust, "Build").click();
+    await show(rust, "Attached · current");
+    await source("SCIP").waitFor();
+    assert.equal(list().length, 1);
+    await show(rust, "generated.rs:");
+    assert.match(await rust.textContent(), /Files skipped · 1.*git.diff_bytes/);
+    await press("Escape");
+    await point(page, "fn total", "add");
+    await press("v");
+    await show(page.locator(".peek"), "head · line 1");
+    await press("Escape");
+    await point(page, "fn main", "tall");
+    await press("v");
+    await show(page.locator(".peek"), "head · too large to display");
+    await press("Escape");
+    await point(page, "fn main", "big");
+    await show(page.locator(".signature"), "too large to index");
+    await press("v");
+    await show(page.locator(".peek"), "too large to index");
+    await press("Escape");
+    await point(page, "fn main", "pick");
+    await press("g");
+    await page
+      .locator(".definitionPanel button.candidateRow")
+      .filter({ hasText: "generated.rs" })
+      .hover();
+    await press("v");
+    await show(page.locator(".peek"), "too large to index");
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await page
+      .locator(".definitionPanel button.candidateRow")
+      .filter({ hasText: "other.rs" })
+      .hover();
+    await press("v");
+    await show(page.locator(".peek"), "head · too large to display");
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await press("Escape");
+    await source("SCIP").click();
+    const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    put("Cargo.lock", "after");
+    // Let the parser finish before restoring the lockfile. A pending poll or
+    // a CLI list of stale indexes would refresh links independently of focus.
+    const stale = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith("/owner/navigation")) return false;
+      const input = response.request().postDataJSON();
+      if (input.action !== "links" || input.side !== "head") return false;
+      // A refresh replaces the lookup before it.
+      const batch = await liveBody(response);
+      return batch && !batch.pending && !batch.attachment && batch.next === null;
+    });
+    await focus();
+    await show(rust, "Attached · out of date");
+    await stale;
+    await paint(page);
+    await source("Parser").waitFor();
+    const requests = [];
+    const record = (req) => {
+      if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
+    };
+    page.on("request", record);
+    const checked = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/navigation") &&
+        res.request().postDataJSON().action === "attachments",
+    );
+    await focus();
+    await (await checked).finished();
+    await paint(page);
+    page.off("request", record);
+    assert.deepEqual(requests, ["attachments"]);
+    put("Cargo.lock", "before");
+    await focus();
+    await show(rust, "Attached · current");
+    await source("SCIP").waitFor();
+    // Exercise base first so the assertion cannot match a previous reuse.
+    const reused = "Reused the current working-tree index";
+    await button(panel, "base").click();
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    const baseBuild = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/build_index") && res.request().postDataJSON().side === "base",
+    );
+    await button(rust, "Build").click();
+    const response = await baseBuild;
+    assert.ok(response.ok());
+    await response.finished();
+    await show(rust, reused);
+    await show(rust, "No index");
+    await button(panel, "head").click();
+    await show(rust, "Attached · current");
+    await show(rust, reused);
+    put("Cargo.lock", "after");
+    await focus();
+    await show(rust, "Attached · out of date");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await show(rust, list()[0].error);
+    await button(rust, "Rebuild").click();
+    await show(rust, "Attached · current");
+    await source("SCIP").waitFor();
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await button(rust, "Rebuild").click();
+    await show(rust, reused);
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await source("Parser").waitFor();
+    put("mode", "wait");
+    await button(panel, "Build all projects").click();
+    await show(python, "queued");
+    await show(rust, "reading crates");
+    await button(panel, "Cancel build").click();
+    await show(python, "cancelled");
+    put("mode", "ok");
+    await button(panel, "Build all projects").click();
+    await show(python, "Attached · current");
+    await show(python, "No active Python virtual environment");
+    await show(rust, "Attached · current");
+    // A project below the root keeps an index beside the root's.
+    const lib = python.getByRole("region", { name: "lib" });
+    await show(lib, "Attached · current");
+    assert.equal(list().length, 3);
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await button(panel, "Build all projects").click();
+    await show(python, reused);
+    await show(rust, "Attached · current");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await show(lib, reused);
+    await button(lib, "Detach").click();
+    await show(lib, "No index");
+    assert.ok(await button(python, "Rebuild").isEnabled());
+    await show(python, "Attached · current");
+
+    await page.route(
+      "**/owner/remove_indexer",
+      async (route) => {
+        await removal.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await button(rust, "Remove indexer").click();
+    await show(panel, "Working…");
+    await reopen();
+    await show(rust, "1.2.3 · Installed");
+    await show(panel, "Working…");
+    assert.ok(await button(rust, "Detach").isDisabled());
+    removal.resolve();
+    await show(rust, "Not installed");
+    await show(rust, "Attached · current");
+    // The same language on two snapshots. Only the selected side changes.
+    put("base.scip", Buffer.from(file("order.rs", def)));
+    index("attach", base, join(repo, "base.scip"), "--language", "rust");
+    await button(panel, "base").click();
+    await show(python, "No index");
+    await show(panel, base.slice(0, 9));
+    await show(rust, "Attached · current");
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await button(panel, "head").click();
+    await show(rust, "Attached · current");
+    put("order.rs", "// checkout moved\n");
+    await button(rust, "Detach").click();
+    await show(rust, "No index");
+    await show(python, "Attached · current");
+    await source("Parser").waitFor();
+    await press("Escape");
+  } finally {
+    failed.resolve();
+    download.resolve();
+    removal.resolve();
+    server.close();
+    await page.removeLocatorHandler(dismiss);
+    cli("config", "unset", "index.rust");
+    cli("config", "unset", "index.python");
   }
 }

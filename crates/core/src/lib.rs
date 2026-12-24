@@ -8,6 +8,8 @@ pub use browsers::*;
 mod effects;
 mod kind;
 mod legacy;
+mod listeners;
+pub use listeners::*;
 mod lists;
 mod model;
 mod owner;
@@ -123,6 +125,8 @@ pub enum Conflict {
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
     Answered,
+    #[error("Another reply already answered this push")]
+    PushAnswered,
     #[error("Thread is not open")]
     ThreadNotOpen,
     #[error("Thread has no claim to release")]
@@ -193,7 +197,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
         .map_err(|_| Error::Panic)?
 }
 
-const SCHEMA: i64 = 5;
+const SCHEMA: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn open_database(path: &Path) -> Result<Connection> {
@@ -345,6 +349,30 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
     )?;
+    if found < 6 {
+        // A launcher flag belongs to the review even before its first response.
+        tx.execute_batch(
+            "ALTER TABLE review_flags RENAME TO response_flags;
+             CREATE TABLE review_flags(
+               review INTEGER PRIMARY KEY REFERENCES reviews ON DELETE CASCADE, revision INTEGER,
+               FOREIGN KEY(review,revision) REFERENCES responses ON DELETE CASCADE);
+             INSERT INTO review_flags SELECT review,revision FROM response_flags;
+             DROP TABLE response_flags;
+             PRAGMA user_version=6;",
+        )?;
+    }
+    if found < 7 {
+        // Full check-offs stay where they are. These hold partly read items.
+        tx.execute_batch(
+            "ALTER TABLE reading_lists ADD COLUMN partial TEXT NOT NULL DEFAULT '{}';
+             CREATE TABLE IF NOT EXISTS partial_checks(
+               review INTEGER NOT NULL, revision INTEGER NOT NULL, item TEXT NOT NULL,
+               ranges TEXT NOT NULL,
+               PRIMARY KEY(review,revision,item),
+               FOREIGN KEY(review,revision) REFERENCES revisions ON DELETE CASCADE);
+             PRAGMA user_version=7;",
+        )?;
+    }
     // The first pairing survives revocation and expiry. Backfill its public
     // identifier for stores paired before pairing events included a nonce.
     tx.execute(
@@ -397,9 +425,11 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
 pub struct Store {
     jobs: Arc<mpsc::Sender<Job>>,
     changed: watch::Receiver<u64>,
+    listeners: Arc<Listeners>,
 }
 
 struct Db {
+    started: u64,
     effects: effects::Queue,
     sql: Connection,
     kinds: Vec<Arc<dyn Kind>>,
@@ -421,6 +451,9 @@ fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value
     )?;
     let rows = query.query_map(params![after, notices], |row| {
         let mut data: Value = row.get(3)?;
+        if notices {
+            data.as_object_mut().unwrap().remove("toml");
+        }
         legacy::settings(&mut data);
         data["id"] = json!(row.get::<_, Id>(0)?);
         data["by"] = json!(row.get::<_, String>(1)?);
@@ -481,7 +514,9 @@ impl Store {
                 let init = || -> Result<(Db, T)> {
                     let sql = connect(&path)?;
                     let (settings, restored) = restore(read_settings(&sql, 0, false)?);
+                    let started = *notify.borrow();
                     let db = Db {
+                        started,
                         effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
                         sql,
                         kinds,
@@ -508,7 +543,12 @@ impl Store {
                 db.serve(rx);
             })?;
         let restored = start.await.map_err(|_| Error::Stopped)??;
-        Ok((Self { jobs, changed }, restored))
+        let store = Self {
+            jobs,
+            changed,
+            listeners: Default::default(),
+        };
+        Ok((store, restored))
     }
 
     async fn dispatch<T: Send + 'static>(
@@ -628,7 +668,10 @@ impl Store {
         let mut changed = self.changed.clone();
         loop {
             changed.borrow_and_update();
-            let events = self.settings_batches().await?;
+            let mut events = self.settings_batches().await?;
+            for event in &mut events {
+                event.as_object_mut().unwrap().remove("toml");
+            }
             if !events.iter().any(|event| event["pending"] == true) {
                 return Ok(events);
             }
@@ -723,6 +766,9 @@ impl AgentSession {
             return Err(Error::Invalid("A session is required".into()));
         }
         Ok(Self(name))
+    }
+    pub fn name(&self) -> &str {
+        &self.0
     }
     pub fn into_name(self) -> String {
         self.0

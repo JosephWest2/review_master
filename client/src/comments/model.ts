@@ -3,6 +3,7 @@ import { selectedRange, type Viewer } from "../viewer/target";
 
 export type Anchor = {
   path: string;
+  exploration_id?: string;
   side: Side;
   lines?: Interval;
   columns?: Interval;
@@ -34,18 +35,24 @@ export interface Thread {
   intent?: string; // Legacy display only.
 }
 
+export function answer(t: Thread) {
+  return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
+}
+
+export function moved(t: Thread) {
+  return !t.outdated && describe(t.anchor.data) !== describe(t.original.data);
+}
+
 // Peek uses a browser selection over syntax spans, separate from the viewer.
 // Read both ends in source columns, excluding the line numbers.
-export function peekAnchor(): Anchor {
-  const selection = document.getSelection();
-  if (!selection || selection.isCollapsed) return null;
+export function peekAnchor(range?: Range): Anchor {
+  if (!range) return null;
   const peek = document.querySelector<HTMLElement>(".peek");
-  const range = selection.getRangeAt(0);
   if (!peek || !range.intersectsNode(peek)) return null;
   const { path, side } = peek.dataset;
   function edge(node: Node, offset: number) {
     const element = node instanceof Element ? node : node.parentElement;
-    const code = element?.closest(".excerpt code");
+    const code = element?.closest(".excerpt > [data-line] > code");
     if (!code || !peek?.contains(code)) return;
     const prefix = document.createRange();
     prefix.setStart(code, 0);
@@ -106,10 +113,11 @@ export function post(
   anchor: Anchor,
   body: string,
   push: boolean,
+  previous: boolean,
 ) {
   return request<{ thread_id: string }>("comment", {
     ...destination,
-    anchor,
+    anchor: push && previous ? { ...anchor, previous } : anchor,
     body,
     push,
   });

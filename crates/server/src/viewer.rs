@@ -4,6 +4,7 @@ mod actions;
 mod editor;
 mod exploration;
 mod markdown;
+pub(crate) use markdown::note_events;
 mod navigation;
 use axum::{
     body::Body,
@@ -32,11 +33,22 @@ pub(super) struct Viewer {
     actions: actions::Windows,
     searches: Arc<tokio::sync::Semaphore>,
     capacity: Arc<tokio::sync::Semaphore>,
+    /// Text needs no snapshot, so it never holds up a file.
+    text: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
-    importing: Arc<tokio::sync::Semaphore>,
+    pub(crate) importing: Arc<tokio::sync::Semaphore>,
     indexes: tokio::sync::watch::Sender<(u64, String)>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
+}
+
+impl Viewer {
+    pub(crate) fn index_changed(&self, scope: &str) {
+        self.indexes.send_modify(|(version, repo)| {
+            *version += 1;
+            *repo = scope.into();
+        });
+    }
 }
 
 impl Default for Viewer {
@@ -45,6 +57,7 @@ impl Default for Viewer {
             actions: Default::default(),
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
+            text: Arc::new(tokio::sync::Semaphore::new(1)),
             cache: Default::default(),
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -71,36 +84,170 @@ fn read_error(e: anyhow::Error) -> Error {
     }
 }
 
+enum IndexTarget {
+    Named(String),
+    Saved(Box<Revision>, Which),
+}
+
+impl IndexTarget {
+    fn read(self, reader: &Reader) -> Result<rvw_git::Snapshot> {
+        match self {
+            Self::Named(at) => reader.snapshot(&at).map_err(|error| {
+                if error.is::<rvw_git::ShallowRepository>() {
+                    invalid("This shallow repository has incomplete local history. Use WORKTREE for the matching working tree, or fetch the full history and retry the commit.")
+                } else {
+                    read_error(error)
+                }
+            }),
+            Self::Saved(revision, side) => {
+                let (head, base) = reader.saved(&revision).map_err(read_error)?;
+                match side {
+                    Which::Head => Ok(head),
+                    Which::Base => base.ok_or_else(|| invalid("No comparison base")),
+                }
+            }
+        }
+    }
+}
+
 impl Api {
+    pub(super) async fn window_indexes(
+        &self,
+        action: crate::operations::Action,
+        scope: String,
+        revision: Revision,
+        mut input: Value,
+    ) -> Result<Value> {
+        let side = decode(input["side"].take())?;
+        let target = IndexTarget::Saved(Box::new(revision), side);
+        if action == crate::operations::Action::DetachIndex {
+            let language = match input["language"].as_str() {
+                Some("prebuilt") => "prebuilt",
+                Some(name) => {
+                    crate::indexing::recipe(name)
+                        .ok_or_else(|| invalid("Unknown language"))?
+                        .language
+                }
+                None => return Err(invalid("Choose an index to detach")),
+            };
+            return self
+                .change_target(
+                    scope,
+                    target,
+                    None,
+                    (
+                        Some(language),
+                        Some(input["project"].as_str().unwrap_or(".").into()),
+                    ),
+                )
+                .await;
+        }
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&scope).map_err(read_error)?;
+            let snapshot = target.read(&reader)?;
+            let builds = api.builds.list(Some(&scope))?;
+            let indexes = api.snapshot_indexes(&scope, &snapshot);
+            Ok(serde_json::json!({
+                "indexers":api.indexers(), "indexes":indexes, "builds":builds,
+                "reused":api.builds.reused(&scope)?,
+                "commit":snapshot.commit(), "tree":snapshot.tree()
+            }))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
     pub(crate) async fn change_index(
         &self,
         scope: String,
         at: String,
         file: Option<std::path::PathBuf>,
+        only: (Option<&'static str>, Option<String>),
     ) -> Result<Value> {
-        let viewer = self.viewer.clone();
-        let permit = viewer
+        self.change_target(scope, IndexTarget::Named(at), file, only)
+            .await
+    }
+
+    async fn change_target(
+        &self,
+        scope: String,
+        at: IndexTarget,
+        file: Option<std::path::PathBuf>,
+        only: (Option<&'static str>, Option<String>),
+    ) -> Result<Value> {
+        let permit = self
+            .viewer
             .importing
             .clone()
             .try_acquire_owned()
             .map_err(|_| invalid("Another SCIP import is in progress"))?;
+        self.import(permit, scope, at, file, only, None).await
+    }
+
+    /// Attach a built index to the working tree as it is now, after any
+    /// import already running.
+    pub(crate) async fn attach_built(
+        &self,
+        scope: String,
+        file: std::path::PathBuf,
+        inputs: crate::scip::Inputs,
+    ) -> Result<Value> {
+        let permit = self.viewer.importing.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| Error::Panic)?;
+        self.import(
+            permit,
+            scope,
+            IndexTarget::Named("WORKTREE".into()),
+            Some(file),
+            (None, None),
+            Some(inputs),
+        )
+        .await
+    }
+
+    async fn import(
+        &self,
+        permit: tokio::sync::OwnedSemaphorePermit,
+        scope: String,
+        at: IndexTarget,
+        file: Option<std::path::PathBuf>,
+        (language, project): (Option<&'static str>, Option<String>),
+        inputs: Option<crate::scip::Inputs>,
+    ) -> Result<Value> {
+        let viewer = self.viewer.clone();
         let code = self.code.clone();
         let directory = self.directory.clone();
+        let settings = self.settings();
+        let builds = self.builds.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
-            let snapshot = reader.snapshot(&at).map_err(read_error)?;
-            let result =
-                crate::scip::change(&directory, &scope, &reader, &snapshot, file.as_deref())
-                    .map_err(|e| invalid(format!("{e:#}")));
+            let snapshot = at.read(&reader)?;
+            let result = crate::scip::change(
+                &directory,
+                &scope,
+                &reader,
+                &snapshot,
+                file.as_deref(),
+                inputs.as_ref(),
+                (language, project.as_deref()),
+                &settings,
+            )
+            .map_err(|e| invalid(format!("{e:#}")));
             if let Ok(value) = &result
                 && value["removed"] != false
             {
+                builds.clear_reuse(
+                    &scope,
+                    language.or_else(|| value["language"].as_str()),
+                    project.as_deref().or_else(|| value["project"].as_str()),
+                );
+                if file.is_none() {
+                    builds.detach(&scope, language, project.as_deref());
+                }
                 viewer.background.invalidate(&scope);
-                viewer.indexes.send_modify(|(version, repo)| {
-                    *version += 1;
-                    *repo = scope;
-                });
+                viewer.index_changed(&scope);
             }
             trim();
             result
@@ -110,18 +257,21 @@ impl Api {
     }
 
     pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
-        // Keep the permit in the blocking task even on disconnect.
-        let permit = self
-            .viewer
-            .capacity
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("viewer remains open");
         let fields = input
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
         let document = name == "markdown";
+        // Keep the permit in the blocking task even on disconnect.
+        let permit = if document && fields.contains_key("text") {
+            &self.viewer.text
+        } else {
+            &self.viewer.capacity
+        };
+        let permit = permit
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("viewer remains open");
         if document && let Some(text) = fields.remove("text") {
             if !fields.is_empty() {
                 return Err(invalid("Send Markdown text or a saved file"));
@@ -150,7 +300,7 @@ impl Api {
                 let _permit = permit;
                 let request: editor::Request = decode(input)?;
                 let path = viewer.cache.file_path(&reader, &revision, &request.path)?;
-                return editor::handle(&scope, &path, request.line, command).map(reply);
+                return editor::handle(&scope, &path, request.line, command);
             }
             if document {
                 let _permit = permit;
@@ -159,9 +309,10 @@ impl Api {
                     .document(&reader, &revision, decode(input)?)
                     .map(reply);
             }
+            let owner = Arc::downgrade(&viewer);
             let job = viewer
                 .background
-                .schedule(scope, &reader, &revision, !tree, directory)?;
+                .schedule(scope, &reader, &revision, !tree, directory, owner)?;
             if lookup {
                 let _permit = permit;
                 job.request(decode(input)?).map(reply)
@@ -188,14 +339,7 @@ impl Api {
                     .await
                     .map_err(std::io::Error::other)?
                 });
-                Ok((
-                    [
-                        ("content-type", "application/x-ndjson"),
-                        ("cache-control", "no-store"),
-                    ],
-                    Body::from_stream(first.chain(tail)),
-                )
-                    .into_response())
+                Ok(records(first.chain(tail)))
             }
         })
         .await
@@ -210,6 +354,19 @@ fn reply(bytes: Vec<u8>) -> Response {
             ("cache-control", "no-store"),
         ],
         bytes,
+    )
+        .into_response()
+}
+
+fn records(
+    lines: impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static,
+) -> Response {
+    (
+        [
+            ("content-type", "application/x-ndjson"),
+            ("cache-control", "no-store"),
+        ],
+        Body::from_stream(lines),
     )
         .into_response()
 }

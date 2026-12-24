@@ -2,9 +2,14 @@
 //! file. The reader opens the resulting lookup tables for the exact saved tree.
 mod display;
 mod import;
+mod inputs;
+mod packages;
+pub(crate) use inputs::{Built, Inputs, repositories};
+pub(crate) use packages::navigation;
 #[cfg(test)]
 mod tests;
 mod wire;
+use crate::indexing::{Configs, inside, parent};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OpenFlags, params};
 use rvw_git::{Reader, Snapshot};
@@ -22,7 +27,7 @@ const LIMIT: usize = 64;
 // A clean WORKTREE and the commit it was captured from share an index.
 // Any change to the saved tree (including imports outside the file) breaks
 // the match. The same commit in a separate repository stays independent.
-fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
+pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
     let mut key = blake3::Hasher::new();
     key.update(scope.as_bytes())
         .update(&[0])
@@ -39,17 +44,110 @@ fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
         .join(format!("v1-{}.sqlite", key.finalize().to_hex()))
 }
 
+fn producer(tool: &str) -> &'static str {
+    crate::indexing::RECIPES
+        .iter()
+        .find(|r| r.indexer == tool)
+        .map_or("prebuilt", |r| r.language)
+}
+
+pub(crate) const LIMITS: [(&str, usize, usize, &str); 4] = [
+    (
+        "index.max_bytes",
+        256 << 20,
+        384 << 20,
+        "Maximum bytes in one SCIP file.",
+    ),
+    (
+        "index.max_documents",
+        100_000,
+        125_000,
+        "Maximum documents in one SCIP index.",
+    ),
+    (
+        "index.max_symbols",
+        500_000,
+        750_000,
+        "Maximum symbol records and distinct identities in one SCIP index.",
+    ),
+    (
+        "index.max_occurrences",
+        3_000_000,
+        4_000_000,
+        "Maximum occurrences in one SCIP index.",
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct Limit {
+    key: &'static str,
+    value: usize,
+    ceiling: usize,
+}
+
+impl Limit {
+    fn check(self, count: u64) -> Result<()> {
+        if count > self.value as u64 {
+            let Self {
+                key,
+                value,
+                ceiling,
+            } = self;
+            let advice = if count <= ceiling as u64 {
+                format!("Raise {key} up to {ceiling} or index a narrower scope.")
+            } else {
+                format!("The maximum is {ceiling}. Index a narrower scope.")
+            };
+            anyhow::bail!("SCIP reached {count}, exceeding {key}={value}. {advice}");
+        }
+        Ok(())
+    }
+}
+
+// SQLite's page limit is connection-local. Keep the same connection through
+// publication and verification. Reserve room for other work on this volume.
+fn output<T>(
+    conn: &mut Connection,
+    free: u64,
+    write: impl FnOnce(&mut Connection) -> Result<T>,
+) -> Result<T> {
+    let page: u64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+    let pages = free.saturating_sub(128 << 20).min(768 << 20) / page;
+    ensure!(
+        pages > 0,
+        "SCIP found {free} free bytes. Free more than 128 MiB for the index."
+    );
+    conn.pragma_update(None, "max_page_count", pages)?;
+    write(conn).map_err(|e| {
+        let code = e
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code());
+        if code == Some(rusqlite::ErrorCode::DiskFull) {
+            return e.context(format!(
+                "SCIP needs more than the available space or its {pages} pages of {page} bytes. \
+                 Free space or index a narrower scope."
+            ));
+        }
+        e
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn change(
     root: &Path,
     scope: &str,
     reader: &Reader,
     snapshot: &Snapshot,
     file: Option<&Path>,
+    inputs: Option<&Inputs>,
+    (language, project): (Option<&str>, Option<&str>),
+    settings: &crate::settings::Snapshot,
 ) -> Result<Value> {
     ensure!(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
         "SCIP needs a complete saved Git tree"
     );
+    let existing = Database::all(root, scope, snapshot, None);
     let target = path(root, scope, snapshot);
     let mut result =
         json!({"commit":snapshot.commit().unwrap_or("WORKTREE"),"tree":snapshot.tree()});
@@ -57,38 +155,112 @@ pub(crate) fn change(
         let dir = target.parent().unwrap();
         fs::create_dir_all(dir)?;
         let tmp = tempfile::NamedTempFile::new_in(dir)?;
-        let stats = import::compile(input, reader, snapshot, tmp.path())?;
+        if let Some(inputs) = inputs {
+            inputs.check_saved(snapshot)?;
+        }
+        let space = rustix::fs::fstatvfs(tmp.as_file())?;
+        let free = space.f_bavail.saturating_mul(space.f_frsize);
+        let target = output(&mut Connection::open(tmp.path())?, free, |conn| {
+            let limits = LIMITS.map(|(key, _, ceiling, _)| Limit {
+                key,
+                value: settings.number(key),
+                ceiling,
+            });
+            let project = inputs.map_or(".", |i| i.built.project.as_str());
+            let stats = import::compile(input, project, reader, snapshot, conn, limits)?;
+            let language = inputs
+                .map(|i| i.built.language.as_str())
+                .or(language)
+                .unwrap_or_else(|| producer(&stats.tool));
+            result["language"] = json!(language);
+            result["project"] = json!(project);
+            // Keep replacing an older, unsuffixed publication in its original slot.
+            let target = existing
+                .iter()
+                .find(|db| db.language == language && db.project() == project)
+                .map(|db| db.path.clone())
+                .unwrap_or_else(|| {
+                    if project != "." {
+                        let name = blake3::hash(project.as_bytes());
+                        target
+                            .with_extension("projects")
+                            .join(format!("{language}-{name}.sqlite"))
+                    } else if target.exists() {
+                        target.with_extension(format!("{language}.sqlite"))
+                    } else {
+                        target
+                    }
+                });
+            result["documents"] = json!(stats.documents);
+            result["occurrences"] = json!(stats.occurrences);
+            result["tool"] = json!(stats.tool);
+            // Each is "path: reason". Ten show the pattern; the count is exact.
+            result["skipped"] = json!(stats.skipped.len());
+            result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+            // Save the report with the index. Publishing both takes one rename.
+            conn.execute(
+                "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
+                params![scope, result.to_string()],
+            )?;
+            if let Some(inputs) = inputs {
+                let now = reader.snapshot("WORKTREE")?;
+                inputs::same_checkout(snapshot, &now)?;
+                inputs.verify(Path::new(scope), reader, snapshot, &stats.paths, conn)?;
+            }
+            Ok(target)
+        })?;
         tmp.as_file().sync_all()?;
-        tmp.persist(target)?;
-        result["documents"] = json!(stats.documents);
-        result["occurrences"] = json!(stats.occurrences);
-        result["tool"] = json!(stats.tool);
-        // Each is "path: reason". Ten show the pattern; the count is exact.
-        result["skipped"] = json!(stats.skipped.len());
-        result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+        fs::create_dir_all(target.parent().unwrap())?;
+        if let Some(inputs) = inputs {
+            inputs.transfer.attach(tmp, &target)?;
+        } else {
+            tmp.persist(target)?;
+        }
     } else {
-        result["removed"] = json!(match fs::remove_file(target) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.into()),
-        });
+        let mut removed = false;
+        for db in existing {
+            if language.is_none_or(|l| l == db.language)
+                && project.is_none_or(|p| p == db.project())
+            {
+                fs::remove_file(db.path)?;
+                removed = true;
+            }
+        }
+        result["removed"] = json!(removed);
     }
     Ok(result)
+}
+
+fn project_files(directory: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+    let mut files: Vec<_> = entries.map(|e| e.path()).collect();
+    files.sort();
+    files
 }
 
 pub(crate) struct Database {
     // The identity travels with the immutable file, so an idle cache eviction
     // or a daemon restart cannot invalidate a continuation on its own.
     pub(crate) id: String,
+    pub(crate) stale: std::sync::atomic::AtomicBool,
+    path: PathBuf,
+    pub(crate) language: String,
+    extra: Option<HashMap<String, String>>,
+    pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
-    paths: Vec<(String, bool)>,
+    /// The path, whether it changed, whether it was too large to index and
+    /// whether it is left to the parser because of its configuration.
+    paths: Vec<(String, bool, bool, bool)>,
+    /// It does not say which configurations it used, and that matters here.
+    outdated: bool,
 }
 
 // An open file can be read repeatedly as the parser catches up or a
 // continuation arrives. Keep just its decoded records, never a whole index.
 struct ReaderState {
     conn: Connection,
-    check_target: String,
+    descriptions: String,
+    ambiguous: std::collections::HashSet<usize>,
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -102,7 +274,12 @@ struct Symbol {
     help: String,
     origin: String,
     owner: Option<String>,
+    fallback: Option<Box<Fallback>>,
     definitions: Vec<Definition>,
+}
+struct Fallback {
+    name: String,
+    path: String,
 }
 struct Definition {
     file: usize,
@@ -112,6 +289,7 @@ struct Definition {
 
 pub(crate) struct File<'a> {
     db: &'a Database,
+    indexes: &'a [&'a Database],
     data: Arc<Contents>,
 }
 struct Contents {
@@ -127,17 +305,103 @@ fn span(row: &rusqlite::Row<'_>) -> rusqlite::Result<Span> {
 }
 
 impl Database {
-    pub(crate) fn open(
+    #[cfg(test)]
+    fn open(
         root: &Path,
         scope: &str,
         snapshot: &Snapshot,
         other: Option<&Snapshot>,
     ) -> Option<Self> {
+        Self::all(root, scope, snapshot, other).into_iter().next()
+    }
+
+    pub(crate) fn all(
+        root: &Path,
+        scope: &str,
+        snapshot: &Snapshot,
+        other: Option<&Snapshot>,
+    ) -> Vec<Self> {
+        let base = path(root, scope, snapshot);
+        let mut all: Vec<_> = std::iter::once(base.clone())
+            .chain(
+                crate::indexing::RECIPES
+                    .iter()
+                    .map(|r| r.language)
+                    .chain(["prebuilt"])
+                    .map(|l| base.with_extension(format!("{l}.sqlite"))),
+            )
+            .chain(project_files(&base.with_extension("projects")))
+            .filter_map(|p| Self::read(p, snapshot, other))
+            .collect();
+        let typescript = |db: &Self| {
+            db.built
+                .as_ref()
+                .is_some_and(|b| b.language == "typescript")
+        };
+        if all.iter().any(typescript) {
+            let configs = Configs::new(snapshot);
+            all.iter_mut()
+                .for_each(|db| db.yield_files(scope, &configs));
+        }
+        all
+    }
+
+    /// Leave files to the parser, or to another index, when this one was
+    /// built without the configuration closest to them. Other options can
+    /// resolve their names to other files.
+    fn yield_files(&mut self, scope: &str, configs: &Configs) {
+        let mine = configs.nearest(self.project());
+        let Some(built) = self.built.as_ref().filter(|b| b.language == "typescript") else {
+            return;
+        };
+        let used = &built.resolution;
+        let scope = Path::new(scope);
+        let other = |directory: &str| {
+            let closest = configs.nearest(directory);
+            closest != mine
+                && closest.is_some_and(|c| {
+                    let configured = used.configured.as_ref();
+                    !configured.is_some_and(|dirs| dirs.contains(&scope.join(c)))
+                })
+        };
+        let mut last: Option<(String, bool)> = None;
+        for (path, _, _, yielded) in &mut self.paths {
+            let directory = parent(path).unwrap_or(".");
+            if last.as_ref().is_none_or(|(d, _)| d != directory) {
+                last = Some((directory.into(), other(directory)));
+            }
+            if last.as_ref().is_some_and(|(_, other)| *other) {
+                *yielded = true;
+                self.outdated |= used.configured.is_none();
+            } else if !used.elsewhere.is_empty() && used.elsewhere.contains(&scope.join(&*path)) {
+                *yielded = true;
+            }
+        }
+    }
+
+    /// The directory it was built in, "." for the root and prebuilt files.
+    pub(crate) fn project(&self) -> &str {
+        self.built
+            .as_ref()
+            .map(|b| b.project.as_str())
+            .filter(|p| !p.is_empty())
+            .unwrap_or(".")
+    }
+
+    /// How many files at or below this directory it answers for.
+    pub(crate) fn holds(&self, directory: &str) -> usize {
+        let paths = self.paths.iter();
+        paths
+            .filter(|(p, _, skipped, yielded)| !skipped && !yielded && inside(p, directory))
+            .count()
+    }
+
+    fn read(path: PathBuf, snapshot: &Snapshot, other: Option<&Snapshot>) -> Option<Self> {
         if snapshot.tree().is_empty() || snapshot.omitted_count() != 0 {
             return None;
         }
         let conn = Connection::open_with_flags(
-            path(root, scope, snapshot),
+            &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
@@ -153,13 +417,15 @@ impl Database {
             "legacy".to_owned()
         };
         let paths = conn
-            .prepare("SELECT path FROM files ORDER BY id")
+            .prepare("SELECT * FROM files ORDER BY id")
             .ok()?
             .query_map([], |row| {
-                let name: String = row.get(0)?;
+                let name: String = row.get("path")?;
                 let changed =
                     other.is_some_and(|b| b.files().get(&name) != snapshot.files().get(&name));
-                Ok((name, changed))
+                // Older attachments have no skipped column.
+                let skipped = row.get("skipped").unwrap_or(false);
+                Ok((name, changed, skipped, false))
             })
             .ok()?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -171,25 +437,48 @@ impl Database {
         } else {
             "''"
         };
-        // NULL marks a dependency. A file descriptor can be followed by
-        // namespace descriptors. Compare whole path components.
-        let check_target = format!(
-            "SELECT 1 FROM symbols WHERE id=?1 AND (name='' OR name=?2)
-             AND (owner IS NULL OR owner=?3)
-             AND ({source}='' OR instr({source},?4 || '/')=1)
-             AND NOT EXISTS (SELECT 1 FROM sites
-                WHERE file=(SELECT id FROM files WHERE path=?4)
-                AND line=?5 AND last>=?6 AND col<=?7 AND def=1)"
-        );
-        Some(Self {
+        let descriptions =
+            format!("SELECT signature,help,origin,owner,name,{source} FROM symbols WHERE id=?1");
+        let extra = if conn.table_exists(None, "inputs").ok()? {
+            let hashes: String = conn
+                .query_row("SELECT hashes FROM inputs", [], |row| row.get(0))
+                .ok()?;
+            Some(serde_json::from_str(&hashes).ok()?)
+        } else {
+            None
+        };
+        let built = conn
+            .query_row("SELECT build FROM inputs", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let mut db = Self {
+            path,
+            language: String::new(),
+            stale: false.into(),
+            built,
+            extra,
             id,
             reader: Mutex::new(ReaderState {
                 conn,
-                check_target,
+                descriptions,
+                ambiguous: Default::default(),
                 last: None,
             }),
             paths,
-        })
+            outdated: false,
+        };
+        db.language = if let Some(b) = &db.built {
+            b.language.clone()
+        } else {
+            let report = db.report().unwrap_or_default();
+            report["language"]
+                .as_str()
+                .unwrap_or_else(|| producer(report["tool"].as_str().unwrap_or_default()))
+                .into()
+        };
+        Some(db)
     }
 
     // Read the source positions in file order. Fetch documentation and the
@@ -198,8 +487,8 @@ impl Database {
     /// only come from the parser.
     pub(crate) fn covers(&self, path: &str) -> bool {
         self.paths
-            .binary_search_by(|(p, _)| p.as_str().cmp(path))
-            .is_ok()
+            .binary_search_by(|(p, ..)| p.as_str().cmp(path))
+            .is_ok_and(|i| !self.paths[i].2 && !self.paths[i].3)
     }
 
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
@@ -209,6 +498,7 @@ impl Database {
         {
             return Ok(File {
                 db: self,
+                indexes: &[],
                 data: data.clone(),
             });
         }
@@ -216,7 +506,11 @@ impl Database {
         if line.is_none() && data.bytes() <= 8 << 20 {
             reader.last = Some((path.to_owned(), data.clone()));
         }
-        Ok(File { db: self, data })
+        Ok(File {
+            db: self,
+            data,
+            indexes: &[],
+        })
     }
 }
 
@@ -237,6 +531,9 @@ impl Contents {
                     s.signature.capacity()
                         + s.help.capacity()
                         + s.origin.capacity()
+                        + s.fallback.as_ref().map_or(0, |f| {
+                            size_of::<Fallback>() + f.name.capacity() + f.path.capacity()
+                        })
                         + s.owner.as_ref().map_or(0, String::capacity)
                         + s.definitions.capacity() * size_of::<Definition>()
                         + s.definitions
@@ -259,8 +556,7 @@ impl ReaderState {
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
-        let mut descriptions =
-            conn.prepare_cached("SELECT signature,help,origin,owner FROM symbols WHERE id=?1")?;
+        let mut descriptions = conn.prepare_cached(&self.descriptions)?;
         let mut definitions = conn.prepare_cached(
             "SELECT line,col,last,file FROM sites WHERE sym=?1 AND def=1
              ORDER BY file,line,col LIMIT 65",
@@ -289,11 +585,11 @@ impl ReaderState {
                 continue;
             }
             overlap = (line, end);
+            // Leave the entire occurrence to the parser, including hover and uses.
+            if self.ambiguous.contains(&site.sym) {
+                continue;
+            }
             if let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(site.sym) {
-                let (signature, help, origin, owner) = descriptions
-                    .query_row([site.sym], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?;
                 let mut definitions: Vec<_> = definitions
                     .query_map([site.sym], |row| {
                         Ok(Definition {
@@ -305,8 +601,12 @@ impl ReaderState {
                     .collect::<rusqlite::Result<_>>()?;
                 // A symbol-wide signature cannot distinguish overloads. For
                 // a list, show the individual lines from the saved files.
-                if definitions.len() > 1 {
-                    for d in definitions.iter_mut().take(LIMIT) {
+                let multiple = definitions.len() > 1;
+                for d in definitions.iter_mut().take(LIMIT) {
+                    if d.span.line == 0 {
+                        d.span.line = 1;
+                        d.declaration = Some("Defined in this file · too large to index".into());
+                    } else if multiple {
                         d.declaration = Some(
                             declaration
                                 .query_row(params![d.file, d.span.line], |row| {
@@ -316,13 +616,28 @@ impl ReaderState {
                         );
                     }
                 }
-                e.insert(Symbol {
-                    signature,
-                    help,
-                    origin,
-                    owner,
-                    definitions,
-                });
+                e.insert(descriptions.query_row([site.sym], |row| {
+                    // Only a missing declaration can use a parser target.
+                    // NULL marks a dependency, even when the name matches.
+                    let fallback = if definitions.is_empty()
+                        && let Some(path) = row.get(5)?
+                    {
+                        Some(Box::new(Fallback {
+                            name: row.get(4)?,
+                            path,
+                        }))
+                    } else {
+                        None
+                    };
+                    Ok(Symbol {
+                        signature: row.get(0)?,
+                        help: row.get(1)?,
+                        origin: row.get(2)?,
+                        owner: row.get(3)?,
+                        fallback,
+                        definitions,
+                    })
+                })?);
             }
             sites.push(site);
         }
@@ -330,9 +645,9 @@ impl ReaderState {
     }
 }
 
-impl File<'_> {
+impl Database {
     fn location(&self, (id, span): (usize, Span)) -> Location<'_> {
-        let (path, changed) = &self.db.paths[id];
+        let (path, changed, skipped, _) = &self.paths[id];
         Location {
             path,
             span,
@@ -342,10 +657,40 @@ impl File<'_> {
             documentation: None,
             documentation_lines: None,
             container: None,
+            skipped: *skipped,
             changed: *changed,
         }
     }
+}
 
+/// The index that answers for a file: of those that hold it, the one built
+/// closest around it. The parser answers where two are equally close.
+pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Database> {
+    let depth = |db: &Database| match db.project() {
+        "." => 1,
+        p if inside(path, p) => 1 + p.len(),
+        _ => 0,
+    };
+    let owners = || indexes.iter().copied().filter(|db| db.covers(path));
+    let closest = owners().map(depth).max()?;
+    let mut owners = owners().filter(|db| depth(db) == closest);
+    let first = owners.next()?;
+    owners.next().is_none().then_some(first)
+}
+
+// The partial index for missing definitions covers line=0. Binding a
+// bare parameter makes SQLite replan on every run to check whether it
+// could use that index. The cast keeps the positive line lookup stable.
+const CHECK_TARGET: &str = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sites
+    WHERE file=(SELECT id FROM files WHERE path=?1)
+    AND line=CAST(?2 AS INTEGER) AND last>=?3 AND col<=?4 AND def=1)";
+
+impl<'db> File<'db> {
+    pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
+        let mut file = owner(indexes, path)?.file(path, line).ok()?;
+        file.indexes = indexes;
+        Some(file)
+    }
     fn definition<'a>(&'a self, site: &'a Site) -> Option<Answer<'a>> {
         let info = &self.data.symbols[&site.sym];
         let help = site.note.as_deref().unwrap_or(&info.help);
@@ -361,10 +706,10 @@ impl File<'_> {
             [place] => Some(Answer::Jump {
                 badge: Badge::Scip,
                 target: Location {
-                    signature,
+                    signature: place.declaration.as_deref().or(signature),
                     documentation,
                     container: info.owner.as_deref(),
-                    ..self.location((place.file, place.span))
+                    ..self.db.location((place.file, place.span))
                 },
             }),
             choices => Some(Answer::Matches {
@@ -374,7 +719,7 @@ impl File<'_> {
                     .take(LIMIT)
                     .map(|p| Location {
                         signature: p.declaration.as_deref(),
-                        ..self.location((p.file, p.span))
+                        ..self.db.location((p.file, p.span))
                     })
                     .collect(),
                 truncated: choices.len() > LIMIT,
@@ -408,16 +753,39 @@ impl File<'_> {
         let Some(site) = self.site(span.line, span.columns[0]) else {
             return false;
         };
-        let name = index.target_name(target).map(import::spelling);
-        let reader = self.db.reader.lock().unwrap();
-        reader
+        // Reject namesakes from the symbol we already loaded. A single
+        // dependency use can have dozens of parser candidates.
+        let symbol = &self.data.symbols[&site.sym];
+        let Some(fallback) = &symbol.fallback else {
+            return false;
+        };
+        // TypeScript names files from the project it was run in.
+        let path = match self.db.project() {
+            "." => Some(target.path),
+            project => target
+                .path
+                .strip_prefix(project)
+                .and_then(|p| p.strip_prefix('/')),
+        };
+        // A file descriptor can be followed by namespace descriptors.
+        if symbol.owner.is_some() && symbol.owner.as_deref() != target.container
+            || !fallback.path.is_empty()
+                && !path
+                    .and_then(|p| fallback.path.strip_prefix(p))
+                    .is_some_and(|tail| tail.starts_with('/'))
+            || !fallback.name.is_empty()
+                && index.target_name(target).map(import::spelling) != Some(fallback.name.as_str())
+        {
+            return false;
+        }
+        self.db
+            .reader
+            .lock()
+            .unwrap()
             .conn
-            .prepare_cached(&reader.check_target)
+            .prepare_cached(CHECK_TARGET)
             .and_then(|mut query| {
                 query.exists(params![
-                    site.sym,
-                    name,
-                    target.container,
                     target.path,
                     target.span.line,
                     target.span.columns[0],
@@ -427,55 +795,100 @@ impl File<'_> {
             .unwrap_or(false)
     }
 
-    /// The length of the use list `lookup` pages through.
-    pub(crate) fn use_count(&self, line: u32, column: u32) -> usize {
-        let Some(site) = self.site(line, column) else {
-            return 0;
-        };
-        let reader = self.db.reader.lock().unwrap();
-        reader
+    // Numeric IDs are private to one export. Only a full global SCIP symbol
+    // can link uses in another. Old exports and local symbols stand alone.
+    fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
+        let key: Option<String> = self
+            .db
+            .reader
+            .lock()
+            .ok()?
             .conn
-            .query_row(
-                "SELECT count(*) FROM sites JOIN excerpts USING(file,line) WHERE sym=?1",
-                [site.sym],
-                |row| row.get(0),
-            )
-            .unwrap_or(0)
+            .query_row("SELECT symbol FROM globals WHERE id=?", [site.sym], |r| {
+                r.get(0)
+            })
+            .ok()
+            .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
+        let mut targets = vec![];
+        let mut count = 0;
+        let mut incomplete = false;
+        for db in std::iter::once(self.db).chain(
+            self.indexes
+                .iter()
+                .copied()
+                .filter(|db| !std::ptr::eq(*db, self.db)),
+        ) {
+            let reader = db.reader.lock().ok()?;
+            let id = if std::ptr::eq(db, self.db) {
+                site.sym
+            } else {
+                let Some(id) = key.as_ref().and_then(|k| {
+                    reader
+                        .conn
+                        .query_row("SELECT id FROM globals WHERE symbol=?", [k], |r| r.get(0))
+                        .ok()
+                }) else {
+                    continue;
+                };
+                id
+            };
+            let missing = "SELECT 1 FROM sites WHERE sym=? AND line=0";
+            let mut check = reader.conn.prepare_cached(missing).ok()?;
+            incomplete |= check.exists([id]).ok()?;
+            let mut query=reader.conn.prepare_cached(
+                "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
+                WHERE sym=?1 ORDER BY def DESC,file,line,col").ok()?;
+            let mut rows = query.query([id]).ok()?;
+            while targets.len() <= LIMIT
+                && let Some(row) = rows.next().ok()?
+            {
+                let file: usize = row.get(3).ok()?;
+                let path = &db.paths[file].0;
+                if !self.indexes.is_empty()
+                    && !owner(self.indexes, path).is_some_and(|o| std::ptr::eq(o, db))
+                {
+                    continue;
+                }
+                count += 1;
+                if count > offset {
+                    targets.push(Location {
+                        kind: row.get::<_, bool>(4).ok()?.then_some(Kind::Declaration),
+                        excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
+                        ..db.location((file, span(row).ok()?))
+                    });
+                }
+            }
+        }
+        Some((targets, count, incomplete))
     }
 
-    pub(crate) fn lookup(
+    #[cfg(test)]
+    fn lookup(
         &self,
         line: u32,
         column: u32,
         uses: bool,
         offset: usize,
     ) -> Option<(Span, Answer<'_>)> {
+        self.page(line, column, uses, offset)
+            .map(|(span, answer, _, _)| (span, answer))
+    }
+
+    pub(crate) fn page(
+        &self,
+        line: u32,
+        column: u32,
+        uses: bool,
+        offset: usize,
+    ) -> Option<(Span, Answer<'_>, usize, bool)> {
         let site = self.site(line, column)?;
         if !uses {
-            return Some((site.span, self.definition(site)?));
+            return Some((site.span, self.definition(site)?, 0, false));
         }
         // An unverified local id without a definition or documentation
         // does not own the name in the hover stream or the uses list.
         self.definition(site)?;
-        let reader = self.db.reader.lock().unwrap();
-        let mut query = reader
-            .conn
-            .prepare_cached(
-                "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
-             WHERE sym=?1 ORDER BY def DESC,file,line,col LIMIT 65 OFFSET ?2",
-            )
-            .ok()?;
-        let mut targets = query
-            .query_map(params![site.sym, offset], |row| {
-                Ok(Location {
-                    kind: row.get::<_, bool>(4)?.then_some(Kind::Declaration),
-                    excerpt: Some(row.get::<_, String>(5)?.into_boxed_str()),
-                    ..self.location((row.get(3)?, span(row)?))
-                })
-            })
-            .ok()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .ok()?;
+        let (mut targets, exact, incomplete) = self.uses(site, offset)?;
         let truncated = targets.len() > LIMIT;
         targets.truncate(LIMIT);
         Some((
@@ -485,6 +898,8 @@ impl File<'_> {
                 targets,
                 truncated,
             },
+            exact,
+            incomplete,
         ))
     }
 }

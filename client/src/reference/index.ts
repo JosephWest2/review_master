@@ -1,3 +1,6 @@
+import { createEffect, createRoot } from "solid-js";
+import { closes, is, keepOpen, keys, shown } from "../commands";
+import { fadeOut } from "../motion";
 import { element } from "../viewer/paint";
 import { signatureCode } from "../viewer/signature";
 import catalog from "./catalog.txt?raw";
@@ -88,6 +91,8 @@ export async function openReference(
   if (signal.aborted) return;
   const modal = document.createElement("dialog");
   modal.className = peek ? "reference quick" : "reference";
+  // Clicking the text keeps the keys in the dialog.
+  modal.tabIndex = -1;
   modal.setAttribute("aria-label", `CPython reference · ${source.symbol}`);
   const add = (to: HTMLElement, kind: string, css: string, t = "") => {
     const item = element(kind, css, t);
@@ -174,14 +179,27 @@ export async function openReference(
       pre.focus({ preventScroll: true });
     });
   }
-  const leave = () => modal.close();
+  const leave = () => {
+    fadeOut(modal);
+    modal.close();
+    modal.remove();
+  };
   button("Back", leave);
   const foot = add(modal, "footer", "refFoot");
   add(foot, "span", "", "Offline reference · Read-only");
-  add(foot, "span", "", "Esc or Alt+← to return");
+  const help = add(foot, "span", "");
+  createRoot((dispose) => {
+    signal.addEventListener("abort", dispose, { once: true });
+    modal.addEventListener("close", dispose, { once: true });
+    createEffect(() => {
+      const ways = [...keys("close"), ...keys("back")].map(shown);
+      help.textContent = ways.length ? `${ways.join(" or ")} to return` : "";
+    });
+  });
   modal.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Escape" || (e.key === "ArrowLeft" && e.altKey)) {
+    keepOpen(e);
+    if (closes(e) || is(e, "back")) {
       e.preventDefault();
       leave();
     }
@@ -197,7 +215,6 @@ export async function openReference(
       () => {
         resize.disconnect();
         signal.removeEventListener("abort", leave);
-        modal.remove();
         resolve();
       },
       { once: true },

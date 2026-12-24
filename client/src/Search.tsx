@@ -13,14 +13,23 @@ import {
 } from "solid-js";
 import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
-import type { Command } from "./commands";
+import { starting } from "./behaviour";
+import { type Command, choice, closes, is } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
-import type { LocationList, Locations } from "./locations";
+import type { followCode } from "./Follow";
+import {
+  type Lists,
+  type LocationList,
+  type Locations,
+  sameSource,
+} from "./locations";
+import { interfaceScale, rowsInView } from "./look";
 import { Markdown } from "./Markdown";
+import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
-import { nameClicks, wordAt } from "./viewer/mouse";
-import { ordered, type Viewer } from "./viewer/target";
+import { codeRange, wordAt } from "./viewer/selection";
+import { ordered, type Source, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
 interface PanelProps {
@@ -104,7 +113,7 @@ function LocationControls(props: Pick<PanelProps, "locations" | "close">) {
         aria-label="Next location"
         onClick={() => l.step(1)}
       >
-        ↓ <kbd>F8</kbd>
+        ↓ <Keys id="next_location" first />
       </button>
       <button type="button" aria-label="Close locations" onClick={props.close}>
         ×
@@ -113,15 +122,39 @@ function LocationControls(props: Pick<PanelProps, "locations" | "close">) {
   );
 }
 
-function NavigationPanel(props: PanelProps) {
-  const l = props.locations;
+// A hover card for a resolved name is its declaration. Choices are not.
+function declarationOf(card?: HTMLElement) {
+  if (card?.dataset.declaration === undefined) return;
+  const copy = document.createElement("div");
+  copy.className = "symbolCard";
+  copy.append(...card.childNodes);
+  return copy;
+}
+
+function NavigationPanel(
+  props: PanelProps & Pick<ReturnType<typeof followCode>, "anchor">,
+) {
+  const { locations: l, viewer } = props;
   // A preview lives outside the virtualized source. Hand the same node
-  // to the result list so it survives jumping to another file.
-  let preview = l.takePreview();
-  const panel = preview?.element ?? document.createElement("div");
+  // to the result list so it survives jumping to another file, and keep
+  // its declaration above the uses of that name.
+  const taken = l.takePreview();
+  let pinned = taken?.box;
+  const preview = taken?.element;
+  const panel = preview ?? document.createElement("div");
+  l.panel = panel;
+  const [declaration, setDeclaration] = createSignal(declarationOf(preview));
   panel.replaceChildren();
   panel.removeAttribute("style");
   panel.className = "locations navigationResults";
+  if (!preview) {
+    // Once. The list moves between parents, and would fade in at each of them.
+    panel.classList.add("arriving");
+    panel.addEventListener("animationend", () =>
+      panel.classList.remove("arriving"),
+    );
+  }
+  panel.dataset.area = "pop-up";
   panel.role = "region";
   panel.setAttribute("aria-label", "Location list");
   const uses = () => l.list()?.usage !== undefined;
@@ -163,41 +196,54 @@ function NavigationPanel(props: PanelProps) {
         </>
       }
     >
+      <Show when={declaration()}>
+        {(card) => <div class="usageDeclaration">{card()}</div>}
+      </Show>
       <LocationHeader {...controls} />
       <UsageResults locations={l} />
     </Show>,
   );
   const origin = createMemo(() => l.list()?.origin);
+  const anchor = createMemo(() => props.anchor(l.list()));
+  let first = true;
   let last: LocationList["source"];
   createEffect(
-    on(origin, () => {
+    on([origin, anchor], ([, here]) => {
       const source = l.list()?.source;
-      const same =
-        source &&
-        last &&
-        source.side === last.side &&
-        source.path === last.path &&
-        source.line === last.line &&
-        source.columns[0] === last.columns[0];
-      const pin =
-        preview ??
-        (same
-          ? {
-              box: panel.getBoundingClientRect(),
-              beside: panel.classList.contains("anchored"),
-            }
-          : undefined);
-      preview = undefined;
+      // Another list for the same name opens where this one is.
+      const same = sameSource(source, last);
+      if (same && panel.dataset.arrow === "left")
+        pinned ??= panel.getBoundingClientRect();
       last = source;
-      const position = placeNavigation(panel, props.viewer, source, pin);
+      // A list for another name brings that name's card, if any.
+      if (!first) {
+        const card = l.takePreview()?.element;
+        if (card || !same) setDeclaration(declarationOf(card));
+        if (card !== panel) card?.remove();
+      }
+      first = false;
+      const position = placeNavigation(
+        panel,
+        viewer,
+        source,
+        !!here,
+        l.pinned,
+        pinned,
+      );
+      pinned = undefined;
       if (!position) return;
       createEffect(
-        on([props.viewer, l.landed], () => position.jump(), { defer: true }),
+        on([props.viewer, l.landed], ([v, id], previous) => {
+          if (previous) position.moved(v !== previous[0], id !== previous[1]);
+        }),
       );
+      createEffect(on(l.list, () => position.open(), { defer: true }));
       onCleanup(position.destroy);
     }),
   );
-  return panel;
+  // The list moves between the code and the area over it.
+  onCleanup(() => panel.remove());
+  return null;
 }
 
 function LocationPanel(props: PanelProps) {
@@ -231,7 +277,9 @@ function LocationPanel(props: PanelProps) {
       queueMicrotask(() => place(opening));
     }),
   );
+  const size = () => 28 * interfaceScale();
   const [offset, setOffset] = createSignal(0);
+  const scroll = rowsInView(() => scroller, size, setOffset);
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
   const visible = createMemo(() => rows().slice(first(), first() + 48));
@@ -241,23 +289,28 @@ function LocationPanel(props: PanelProps) {
       scroller.scrollTop = 0;
       return;
     }
-    const top = index * 28;
+    const top = index * size();
     const height = scroller.clientHeight;
-    if (top < scroller.scrollTop || top + 28 > scroller.scrollTop + height)
-      scroller.scrollTop = top - (height - 28) / 2;
+    if (top < scroller.scrollTop || top + size() > scroller.scrollTop + height)
+      scroller.scrollTop = top - (height - size()) / 2;
     // With a tall header and only one row of space, the outer panel can
     // also scroll. Keep the choice visible without scrolling the reader.
     if (panel.scrollHeight > panel.clientHeight) {
       const box = panel.getBoundingClientRect();
       const y = scroller.getBoundingClientRect().top + top - scroller.scrollTop;
-      if (y + 28 > box.bottom)
-        panel.scrollTop += Math.ceil(y + 28 - box.bottom);
+      if (y + size() > box.bottom)
+        panel.scrollTop += Math.ceil(y + size() - box.bottom);
       else if (y < box.top) panel.scrollTop -= Math.ceil(box.top - y);
     }
   }
-  createEffect(() => reveal(l.index()));
+  createEffect(on(l.index, reveal));
   return (
-    <section ref={panel} class="locations" aria-label="Location list">
+    <section
+      ref={panel}
+      class="locations"
+      data-area="pop-up"
+      aria-label="Location list"
+    >
       <LocationHeader locations={l} close={props.close} />
       <Show
         when={
@@ -273,12 +326,8 @@ function LocationPanel(props: PanelProps) {
           </div>
         )}
       </Show>
-      <div
-        class="results"
-        ref={scroller}
-        onScroll={() => setOffset(Math.floor(scroller.scrollTop / 28))}
-      >
-        <div style={{ height: `${rows().length * 28}px` }}>
+      <div class="results" ref={scroller} onScroll={scroll}>
+        <div style={{ height: `${rows().length * size()}px` }}>
           <For each={visible()}>
             {(hit, i) => {
               const index = () => first() + i();
@@ -300,7 +349,7 @@ function LocationPanel(props: PanelProps) {
                     chosen: index() === l.index(),
                     agentPlace: !!hit.status,
                   }}
-                  style={{ top: `${index() * 28}px` }}
+                  style={{ top: `${index() * size()}px` }}
                   onClick={() => l.select(index())}
                 >
                   <span class="cut">
@@ -349,7 +398,9 @@ export function searchTools(
   path: () => string | undefined,
   viewer: () => Viewer | undefined,
   compared: () => boolean,
-  locations: Locations,
+  newOnly: () => boolean,
+  locations: Lists,
+  { anchor }: Pick<ReturnType<typeof followCode>, "anchor">,
   source: () => void,
   fail: (e: unknown) => void,
 ) {
@@ -357,14 +408,26 @@ export function searchTools(
   const [refresh, setRefresh] = createSignal(0);
   const [text, setText] = createSignal("");
   const [directory, setDirectory] = createSignal("");
-  const [changed, setChanged] = createSignal(false);
-  const [sensitive, setSensitive] = createSignal(false);
-  const [word, setWord] = createSignal(false);
+  const [changed, setChanged] = starting("search.changed_only");
+  const [sensitive, setSensitive] = starting("search.match_case");
+  const [word, setWord] = starting("search.whole_word");
   // The query is a name `f` picked up, not text typed or selected.
   const [named, setNamed] = createSignal(false);
-  const [regex, setRegex] = createSignal(false);
-  const [hits, setHits] = createSignal<Hit[]>([]);
-  const [index, setIndex] = createSignal(-1);
+  const [regex, setRegex] = starting("search.regex");
+  const [found, setFound] = createSignal<Hit[]>([]);
+  // New only finds old text just in the removed lines that are open.
+  const hits = createMemo(() => {
+    if (!compared() || !newOnly()) return found();
+    const removed = viewer()?.rows.page?.removed ?? [];
+    return found().filter(
+      ({ side, line }) =>
+        side === "head" ||
+        removed.some(([first, last]) => first <= line && line <= last),
+    );
+  });
+  // Opening or folding lines keeps the current match.
+  const [match, setMatch] = createSignal<Hit>();
+  const index = createMemo(() => hits().indexOf(match() as Hit));
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
   let version = 0;
@@ -380,11 +443,17 @@ export function searchTools(
   onCleanup(() => removeEventListener("pointermove", track));
   // Peek shows a plain excerpt. Read the name under the pointer there, and
   // its place when Peek shows the open file.
-  function peekWord() {
-    const caret =
-      pointer &&
-      document.querySelector(".peek .excerpt code:hover") &&
-      document.caretPositionFromPoint(...pointer);
+  function peekWord(target = viewer()?.commandTarget()) {
+    if (target?.row || target?.selection?.clicked) return;
+    const picked =
+      target?.peek?.startContainer.parentElement?.closest(
+        ".peek .excerpt > [data-line] > code",
+      ) && target.peek;
+    const caret = picked
+      ? { offsetNode: picked.startContainer, offset: picked.startOffset }
+      : pointer &&
+        document.querySelector(".peek .excerpt > [data-line] > code:hover") &&
+        document.caretPositionFromPoint(...pointer);
     const code = caret?.offsetNode.parentElement?.closest("code");
     if (!caret || !code) return;
     const range = document.createRange();
@@ -403,35 +472,55 @@ export function searchTools(
     // the base of a renamed file is its old path. Search reports an
     // unchanged line once, on the head side.
     const side = peek?.dataset.side;
+    const pathName = peek?.dataset.path;
+    if (!pathName || (side !== "base" && side !== "head") || !line || !pointer)
+      return;
+    const end = column + [...found.word].length;
+    const rangeOfName = codeRange(code, code.textContent ?? "", column, end);
+    if (!picked) {
+      const ink = rangeOfName.getBoundingClientRect();
+      if (pointer[0] < ink.left || pointer[0] > ink.right) return;
+    }
+    const source: Source = {
+      path: pathName,
+      side,
+      line,
+      columns: [column, end - 1],
+      excerpt: true,
+    };
     const open =
       side === "base" ? (viewer()?.rows.page?.previous ?? path()) : path();
     const at =
-      !open || peek?.dataset.path !== open || !side || !line
+      pathName !== open
         ? undefined
         : head
           ? { side: "head", line: head, column }
           : { side, line, column };
-    return { word: found.word, at };
+    const selected =
+      picked && !target?.clicked && code.contains(picked.endContainer)
+        ? picked.toString()
+        : undefined;
+    return { word: found.word, selected, at, source, rangeOfName };
   }
-  const clicks = new AbortController();
-  onCleanup(() => clicks.abort());
-  nameClicks(document.body, clicks.signal, (e, action) => {
+  function selectName(e: MouseEvent) {
     if (
-      e.button !== 1 ||
-      action !== "search" ||
+      e.detail !== 1 ||
+      e.shiftKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
       !(e.target instanceof Element) ||
-      !e.target.closest(".peek .excerpt code") ||
-      !getSelection()?.isCollapsed
+      !e.target.closest(".peek .excerpt > [data-line] > code")
     )
       return;
-    track(e);
-    const hit = peekWord();
-    if (hit)
-      return (up) => {
-        track(up);
-        if (peekWord()?.word === hit.word) findName();
-      };
-  });
+    const text = getSelection();
+    if (!text?.isCollapsed) return;
+    pointer = [e.clientX, e.clientY];
+    const hit = peekWord({});
+    if (hit) viewer()?.selectPeek(hit.rangeOfName);
+  }
+  document.addEventListener("click", selectName);
+  onCleanup(() => document.removeEventListener("click", selectName));
   function pick() {
     const at = current;
     current = undefined;
@@ -443,16 +532,19 @@ export function searchTools(
         hit.start < at.column &&
         at.column <= hit.end,
     );
-    if (i >= 0) setIndex(i);
+    if (i >= 0) setMatch(hits()[i]);
   }
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
-    const peeked = peekWord();
-    let name = peeked?.word;
+    const aim = viewer()?.commandTarget();
+    const peeked = peekWord(aim);
+    const pin = aim?.clicked ? undefined : locations.command()?.list();
+    let name =
+      peeked?.selected ?? peeked?.word ?? pin?.usage ?? pin?.definition;
     let at: typeof current = peeked?.at;
-    let picked = !!name;
-    const target = peeked ? undefined : viewer()?.target();
+    let picked = !!name && !peeked?.selected;
+    const target = name ? undefined : viewer()?.target();
     if (target) {
       const { cell, selection } = target;
       // Search reports an unchanged line once, on the head side.
@@ -522,11 +614,15 @@ export function searchTools(
     setMode();
     viewer()?.focus();
   }
+  function dismissPin(pin: Locations) {
+    locations.close(pin);
+    viewer()?.focus();
+  }
   function dismiss() {
     const floating = locations.list()?.origin;
+    if (floating) return dismissPin(locations.active());
     locations.show();
-    if (floating) viewer()?.focus();
-    else if (mode() === "all") close();
+    if (mode() === "all") close();
   }
   function stepLocation(delta: number) {
     if (results && results === locations.list() && !results.locations.length)
@@ -543,14 +639,15 @@ export function searchTools(
       n = hits().length;
     if (!v || !n) return;
     const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
-    setIndex(i);
     const hit = hits()[i];
+    setMatch(hit);
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
     if (locations.jumped() !== before) return;
     if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
+    locations.seek();
     v.jump(row, hit.side, hit.start + 1, hit.end);
     if (keep) field?.focus();
   }
@@ -562,8 +659,8 @@ export function searchTools(
     const kind = mode(),
       value = text();
     version++;
-    setHits([]);
-    setIndex(-1);
+    setFound([]);
+    setMatch();
     setStatus("");
     pendingStep = 0;
     results = undefined;
@@ -631,7 +728,7 @@ export function searchTools(
           });
           if (id !== version) return;
           if (local) {
-            setHits(found);
+            setFound(found);
             pick();
           } else
             update({
@@ -662,13 +759,36 @@ export function searchTools(
     });
   });
   function key(e: KeyboardEvent) {
-    if (e.key === "F8" && locations.list()) {
+    const up = is(e, "pointed_up");
+    if (
+      (up || is(e, "pointed_down")) &&
+      locations.command() &&
+      !document.activeElement?.matches("input,select,textarea")
+    ) {
       e.preventDefault();
-      stepLocation(e.shiftKey ? -1 : 1);
+      locations.step(up ? -1 : 1);
+      return true;
+    }
+    if (closes(e) && e.target !== field) {
+      const pin =
+        locations.pointed() ??
+        [...locations.pins()]
+          .reverse()
+          .find((p) => p.list()?.source?.excerpt && anchor(p.list()));
+      if (pin) {
+        e.preventDefault();
+        dismissPin(pin);
+        return true;
+      }
+    }
+    const location = choice(e, "next_location", "previous_location");
+    if (location && locations.list()) {
+      e.preventDefault();
+      stepLocation(location === "next_location" ? 1 : -1);
       return true;
     }
     if (
-      e.key === "Escape" &&
+      closes(e) &&
       mode() &&
       (!locations.list()?.origin || e.target === field)
     ) {
@@ -676,63 +796,69 @@ export function searchTools(
       close();
       return true;
     }
+    const match = choice(e, "next_match", "previous_match");
     if (
-      e.key === "Enter" &&
+      match &&
       mode() &&
       (e.target === field ||
         (mode() === "file" &&
           e.target instanceof HTMLElement &&
-          e.target.closest(".code")))
+          e.target.matches(".code")))
     ) {
       e.preventDefault();
-      step(e.shiftKey ? -1 : 1).catch(fail);
+      step(match === "next_match" ? 1 : -1).catch(fail);
       return true;
     }
     return false;
   }
   const commands = (): Command[] => [
     {
+      id: "close",
       name: "Close locations",
-      key: "Escape",
       enabled: !!locations.list()?.origin,
       run: dismiss,
     },
     {
-      name: "Search in the file",
-      key: "Ctrl-f",
+      id: "find",
       enabled: !!path(),
       run: () => start("file"),
     },
     {
-      name: "Find the name in the file",
-      key: "f",
+      id: "find_name",
       enabled: !!path(),
       run: findName,
     },
     {
-      name: "Search in all files",
-      key: "Ctrl-Shift-f",
+      id: "find_all",
       run: () => start("all"),
     },
     {
-      name: "Next location",
-      key: "F8",
+      id: "next_location",
       enabled: !!locations.list(),
       run: () => locations.step(1),
     },
     {
-      name: "Previous location",
-      key: "Shift-F8",
+      id: "previous_location",
       enabled: !!locations.list(),
       run: () => locations.step(-1),
     },
     {
-      name: "Recall last location list",
+      id: "recall_list",
       enabled: !!locations.earlier().length,
       run: () => {
         close();
         locations.show(locations.earlier()[0]);
       },
+    },
+    {
+      id: "next_match",
+      enabled: !!mode(),
+      run: () => step(1).catch(fail),
+    },
+    {
+      id: "previous_match",
+      enabled: !!mode(),
+      run: () => step(-1).catch(fail),
     },
   ];
   // The bar takes its height from the top of the code. Scroll by the same
@@ -746,18 +872,18 @@ export function searchTools(
     const height = bar.offsetHeight;
     const end = block.offsetTop + block.offsetHeight;
     const room = code.scrollTop + height + code.clientHeight - end;
-    code.style.paddingBottom = `${Math.max(0, room)}px`;
+    block.style.paddingBottom = `${Math.max(0, room)}px`;
     code.scrollTop += height;
     onCleanup(() =>
       queueMicrotask(() => {
-        code.style.paddingBottom = "";
+        block.style.paddingBottom = "";
         code.scrollTop -= height;
       }),
     );
   }
   const Bar = () => (
     <Show when={mode()}>
-      <div class="findBar" ref={(bar) => onMount(() => steady(bar))}>
+      <div class="findBar bar" ref={(bar) => onMount(() => steady(bar))}>
         <button
           type="button"
           aria-pressed={mode() === "file"}
@@ -863,24 +989,29 @@ export function searchTools(
     </Show>
   );
   const Panel = () => (
-    <Show when={locations.list()}>
-      <Show
-        when={!!locations.list()?.origin}
-        fallback={
-          <LocationPanel
-            locations={locations}
-            viewer={viewer}
-            close={dismiss}
-          />
-        }
-      >
-        <NavigationPanel
-          locations={locations}
-          viewer={viewer}
-          close={dismiss}
-        />
+    <>
+      <Show when={locations.list() && !locations.list()?.origin}>
+        <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
       </Show>
-    </Show>
+      <For each={locations.pins()}>
+        {(pin) => (
+          <NavigationPanel
+            locations={pin}
+            anchor={anchor}
+            viewer={viewer}
+            close={() => dismissPin(pin)}
+          />
+        )}
+      </For>
+    </>
   );
-  return { commands, findName, start, Bar, Panel, key, stop: () => setMode() };
+  return {
+    commands,
+    peekWord,
+    start,
+    Bar,
+    Panel,
+    key,
+    stop: () => setMode(),
+  };
 }

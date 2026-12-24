@@ -1388,7 +1388,22 @@ impl<'t, 's> Site<'_, 't, 's> {
         } else {
             owner.map(|s| intern(pool, s))
         };
+        let mut java_access = JavaAccess::Package;
+        if g == Grammar::Java && kind == Type {
+            if matches!(outer, [.., e] if e.node.kind() == "interface_body") {
+                java_access = JavaAccess::PublicOrProtected;
+            } else if let Some(m) = p.child(0).filter(|m| m.kind() == "modifiers") {
+                for modifier in m.children(&mut m.walk()) {
+                    match modifier.kind() {
+                        "private" => java_access = JavaAccess::Private,
+                        "public" | "protected" => java_access = JavaAccess::PublicOrProtected,
+                        _ => {}
+                    }
+                }
+            }
+        }
         Some(Definition {
+            java_access,
             kind,
             pos: 0,
             scope,
@@ -1396,6 +1411,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             suite_end,
             exception_alias,
             closure: g == Grammar::Python,
+            conditional: g == Grammar::Python && outer.iter().any(|e| e.node.kind() == "block"),
             uncertain_from,
             class,
             owner,

@@ -1,5 +1,5 @@
 .marker.annotation {
-  --amber: var(--annotation);
+  --note: var(--annotation);
 }
 .code .marker.annotation {
   border-radius: 50%;
@@ -10,12 +10,9 @@
 .code :where(.marker) + .marker.annotation {
   left: 1.35rem;
 }
-.threadMarks .marker:not(.annotation) {
-  width: calc(60% - 3px);
-}
 .threadMarks .marker.annotation {
-  width: 40%;
-  left: 60%;
+  left: auto;
+  right: 0;
 }
 .annotationBox .contents section {
   padding: 1rem;
@@ -39,6 +36,11 @@
 }
 .narration {
   flex: none;
+}
+.agentBanner.bar {
+  --bar-row: 2.4rem;
+  gap: 1rem;
+  padding: 0 0 0 1rem;
 }
 .agentBanner span,
 .narration b {

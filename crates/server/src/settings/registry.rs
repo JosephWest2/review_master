@@ -4,15 +4,31 @@ use rvw_git::{Budgets, Code};
 use serde::Serialize;
 use std::sync::LazyLock;
 
+#[derive(Clone, Copy)]
+pub(super) enum ObjectRule {
+    Rubric,
+    OptionSet,
+    InlineDefaults,
+    Release,
+}
+
 #[derive(Serialize, Clone)]
 pub struct Declaration {
     pub key: String,
     #[serde(rename = "type")]
     pub(super) kind: &'static str,
+    #[serde(skip)]
+    pub(super) object_rule: Option<ObjectRule>,
+    pub separate_reset: Option<&'static str>,
+    pub label: String,
+    pub group: String,
+    pub section: String,
+    pub control: Option<&'static str>,
+    pub unit: &'static str,
     pub default: Value,
     pub(super) accepted: Value,
     pub description: String,
-    pub aliases: &'static str,
+    pub aliases: String,
     pub scope: &'static str,
     pub repository_file: bool,
     pub secret: bool,
@@ -22,22 +38,165 @@ pub const PATHS: &str = "review.blocking_paths";
 pub const BRANCH: &str = "repository.default_branch";
 pub const SET: &str = "options.sets.";
 pub const SECRET: &str = "assistant.api_key";
+pub const EDITOR: &str = "editor.command";
+// Its text is a file of its own beside config.toml.
+pub const STYLESHEET: &str = "viewer.stylesheet";
+pub const STYLESHEET_BYTES: usize = 256 << 10;
 pub const ADDRESS: &str = "assistant.address";
+// What the person tells every agent. It is passed on as their own words, so no
+// repository may set it.
+pub const STANDING: &str = "guidance.custom_instructions";
+const STANDING_CHARS: usize = 1000;
 pub const GUIDELINES: &str = "guidance.guidelines";
 pub const RUBRIC: &str = "review.rubric";
 // Settings an earlier build declared. Its `rvw config set` wrote them to the user
 // file, so a saved one is skipped with a warning. A key never declared is refused.
-pub const RETIRED: &[&str] = &["viewer.fold_unchanged", "viewer.split.sync_scroll"];
+pub const RETIRED: &[&str] = &[
+    "viewer.diff_signs",
+    "viewer.fold_unchanged",
+    "viewer.split.sync_scroll",
+];
 const BOTH: &str = "global or repository";
 
+enum Placement<'a> {
+    Auto,
+    SeparateReset(&'static str),
+    Hidden(&'a str),
+    Named(&'a str),
+    // A slash after the group starts a section: "Appearance / Added text".
+    In(&'a str, &'a str),
+}
+
+// The group of a setting that names none. A new prefix gets its own.
+fn place(prefix: &str) -> String {
+    match prefix {
+        "editor" | "viewer" => "Reading".into(),
+        "notify" | "repository" => "Review".into(),
+        "options" => "Review / Answers".into(),
+        "browser" => "Server / Browser sessions".into(),
+        "guidance" => "Agent guidance".into(),
+        "index" => "Indexes".into(),
+        _ => title(prefix),
+    }
+}
+
+fn set_label(name: &str) -> String {
+    format!("Option set: {}", title(name))
+}
+
+fn title(name: &str) -> String {
+    let mut label = name.replace(['_', '.'], " ");
+    if let Some(first) = label.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    label
+}
+
+// One line for each colour of a scheme: name, custom property, label, description
+// and search words. themes.css holds what each property starts from.
+type SchemeColor = [&'static str; 5];
+#[rustfmt::skip]
+const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
+    ("Colors / Code", &[
+        ["code_background", "code-paper", "Code background", "Behind the code and mixed into the tint of changed lines.", "paper white black dark light"],
+        ["current_line", "current-line", "Current line", "Fill of the line the keyboard is on. It fades out to the right.", "active cursor row highlight"],
+        ["current_line_mark", "current-mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
+        ["diff_sign", "sign-ink", "+ and − signs", "Signs beside added and deleted lines.", "plus minus"],
+        ["line_number", "gutter-ink", "Line numbers", "Numbers beside unchanged lines. Changed lines use their own color.", "gutter"],
+        ["line_number_background", "gutter", "Line number background", "Behind the line numbers and mixed into their tint on changed lines.", "gutter margin"],
+        ["link", "jump", "Name under the pointer", "Underline of a name that can be followed.", "definition jump hover"],
+        ["listed_range", "range", "Listed lines", "Bar beside the lines the reading list points at.", "review range amber"],
+        ["match", "match", "Search matches", "Fill behind each match.", "find highlight"],
+        ["match_current", "match-current", "Current match", "Fill behind the match Find is on, and matches in the overview.", "find highlight"],
+        ["match_current_text", "match-current-ink", "Current match text", "Text of the match Find is on.", "find"],
+        ["match_text", "match-ink", "Search match text", "Text of each match.", "find"],
+        ["overview", "strip", "Overview", "Strip beside the code that shows changes, comments and matches.", "minimap ruler scroll bar"],
+        ["selection", "selection", "Selection", "Fill behind selected code.", "select highlight"],
+        ["selection_text", "selection-ink", "Selected text", "Text of selected code.", "select"],
+        ["usage", "use", "Names in lists of uses", "Fill behind the name in each row.", "references find highlight"],
+    ]),
+    ("Colors / Code: syntax", &[
+        ["attribute", "attribute", "Attributes", "Attributes of tags and items. Follows the text.", "html annotation decorator"],
+        ["comment", "comment", "Comments", "Comments in code.", "documentation"],
+        ["constant", "constant", "Constants", "Constants, true, false and null. Follows Numbers.", "boolean"],
+        ["constructor", "constructor", "Constructors", "Names that build a value. Follows Types.", "class new"],
+        ["escape", "escape", "Escapes", "Escapes such as \\n inside strings. Follows the text.", "backslash"],
+        ["function", "function", "Functions", "Names of functions and methods.", "method call"],
+        ["heading", "heading", "Headings", "Headings and other marked text in Markdown. Follows the text.", "title"],
+        ["keyword", "keyword", "Keywords", "Words such as if, return and const.", "reserved"],
+        ["number", "number", "Numbers", "Numbers in code.", "literal"],
+        ["operator", "operator", "Operators", "Signs such as =, + and =>.", "arrow"],
+        ["property", "property", "Properties", "Fields and keys.", "member field key json"],
+        ["punctuation", "punctuation", "Punctuation", "Brackets, commas and semicolons. Follows the text.", "bracket delimiter"],
+        ["string", "string", "Strings", "Text in quotes.", "quote literal character"],
+        ["tag", "tag", "Tags", "Names of HTML, XML and JSX elements. Follows the text.", "element"],
+        ["type", "type", "Types", "Types, classes and namespaces.", "class struct interface namespace"],
+        ["variable", "variable", "Variables", "Variables and parameters. Follows the text.", "parameter identifier local"],
+    ]),
+    ("Colors / Window", &[
+        ["backdrop", "scrim", "Backdrop", "Shade over the window behind a dialog.", "overlay dim"],
+        ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set.", "white black dark light page"],
+        ["hover", "hover", "Hover", "Fill under the pointer.", "pointer button"],
+        ["panel", "panel", "Panels", "Side panels, headings inside them and scroll bar tracks.", "sidebar file tree"],
+        ["popup", "raised", "Pop-ups and buttons", "Fill of dialogs, menus, cards and buttons.", "dialog menu tooltip card"],
+        ["scroll_bar", "thumb", "Scroll bars", "Handle of each scroll bar.", "scrollbar thumb"],
+        ["selected", "highlight", "Selected item", "Fill behind the selected item, open menus and buttons that are on.", "current active pressed"],
+        ["status_bar", "status", "Status bar", "Bar along the bottom of the window.", "footer bottom"],
+        ["top_bar", "bar", "Top bar", "Bar along the top, including the desktop window's buttons.", "header title toolbar"],
+    ]),
+    ("Colors / Window: accents and marks", &[
+        ["accent", "blue", "Accent", "Links, icons that are on and the mark beside the selected item. Keyboard focus and the current line follow it.", "blue link highlight"],
+        ["agent_note", "annotation", "Agent notes", "Marks and titles of notes agents leave on code.", "annotation purple"],
+        ["comment_mark", "note", "Comment marks", "Marks and titles of comments on code.", "thread bubble amber"],
+        ["error", "red", "Error", "Refused input, errors and the review flag. Deleted lines follow it unless they have their own color.", "red invalid danger"],
+        ["focus", "focus", "Keyboard focus", "Outline around the focused control.", "ring outline"],
+        ["primary_button", "primary", "Main button", "Fill of the button that sends or saves.", "green submit send"],
+        ["primary_button_text", "primary-ink", "Main button text", "Text on the button that sends or saves.", "green submit send"],
+        ["success", "green", "Success", "Ticks and answered comments. Added lines follow it unless they have their own color.", "green done read tick"],
+        ["warning", "amber", "Warning", "Warnings and badges. Comment marks, listed lines and search matches follow it.", "amber yellow orange"],
+        ["warning_background", "caution", "Warning background", "Fill behind badges and warnings.", "amber badge"],
+    ]),
+    ("Colors / Window: text and borders", &[
+        ["border", "edge", "Borders", "Edges of panels, buttons, text fields and pop-ups.", "line outline divider"],
+        ["border_faint", "line", "Faint borders", "Rules between rows and headings.", "line separator divider"],
+        ["text", "ink", "Text", "Main text, including code without a syntax color.", "foreground ink font"],
+        ["text_muted", "muted", "Muted text", "Details, hints and icons that are off.", "foreground gray grey"],
+        ["text_strong", "strong", "Strong text", "Headings and text on selected items.", "foreground bright white"],
+        ["text_subtle", "subtle", "Secondary text", "Text between main and muted.", "foreground gray grey"],
+    ]),
+];
+
+// One line for each part of the code view that can be hidden: name, label,
+// description and search words. parts.css hides it under [data-hide~=name].
+#[rustfmt::skip]
+const CODE_PARTS: &[[&str; 4]] = &[
+    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus diff signs"],
+    ["current_line", "Current line fill", "Fill of the line the keyboard is on.", "active cursor row highlight"],
+    ["current_line_mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
+    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus diff signs"],
+    ["italic_comments", "Italic comments", "Slant comments in code.", "italics slanted font style"],
+    ["line_number_tint", "Tint behind changed line numbers", "Fill behind the numbers of added and deleted lines.", "gutter margin background"],
+    ["line_numbers", "Line numbers", "Numbers beside the code. Lines can be selected and commented on without them.", "gutter margin"],
+    ["listed_lines", "Listed lines", "Bar beside the lines the reading list points at.", "review range amber"],
+    ["name_underline", "Underline names under the pointer", "Underline of a name that can be followed.", "link definition jump hover"],
+    ["overview_changes", "Changes in the overview", "Marks for changed lines in the strip beside the code.", "minimap ruler scroll bar"],
+    ["overview_listed_lines", "Listed lines in the overview", "Marks for the reading list's lines in the strip beside the code.", "minimap ruler scroll bar range"],
+];
+
 pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {
+    use Placement::*;
+    const TEXT: (&str, Option<ObjectRule>) = ("string", None);
+    const LIST: (&str, Option<ObjectRule>) = ("array", None);
+    const NUMBER: (&str, Option<ObjectRule>) = ("integer", None);
+    const SWITCH: (&str, Option<ObjectRule>) = ("boolean", None);
     let mut map = BTreeMap::new();
     let mut add = |key: &str,
-                   kind,
+                   placement: Placement,
+                   (kind, object_rule),
                    default: Value,
                    accepted: Value,
                    description: &str,
-                   aliases,
+                   aliases: &str,
                    scope,
                    repository_file,
                    restart| {
@@ -46,13 +205,57 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         } else {
             ""
         };
+        let (prefix, name) = key.split_once('.').unwrap_or(("server", key));
+        let (place, label) = match placement {
+            In(place, label) => (place.into(), label.into()),
+            Hidden(place) => (place.into(), title(name)),
+            Named(label) => (place(prefix), label.into()),
+            Auto | SeparateReset(_) => (place(prefix), title(name)),
+        };
+        let (group, section) = place.split_once(" / ").unwrap_or((&place, ""));
+        let control = match kind {
+            _ if matches!(placement, Hidden(_)) => None,
+            "string" if accepted["color"].is_string() => Some("color"),
+            "string" if accepted["font"].is_string() => Some("font"),
+            "string" if accepted.is_array() => Some("choice"),
+            "string" if prefix == "guidance" => Some("prose"),
+            "string" if key == STYLESHEET => Some("css"),
+            "string" => Some("text"),
+            "boolean" => Some("switch"),
+            "integer" => Some("number"),
+            "array" if prefix == "shortcuts" => Some("shortcut"),
+            "array" => Some("list"),
+            "object" => Some("json"),
+            _ => unreachable!(),
+        };
+        let unit = match key.rsplit(['.', '_']).next().unwrap() {
+            "ms" => "ms",
+            "seconds" => "s",
+            "minutes" => "min",
+            "days" => "days",
+            "mb" => "MB",
+            "bytes" => "bytes",
+            "words" => "words",
+            "similarity" | "scale" | "spacing" => "%",
+            _ => "",
+        };
         let entry = Declaration {
+            object_rule,
+            separate_reset: match placement {
+                SeparateReset(note) => Some(note),
+                _ => None,
+            },
+            label,
+            group: group.into(),
+            section: section.into(),
+            control,
+            unit,
             key: key.into(),
             kind,
             default,
             accepted,
-            description: format!("{description} (Proposed.){suffix}"),
-            aliases,
+            description: format!("{description}{suffix}"),
+            aliases: aliases.into(),
             scope,
             repository_file,
             secret: key == SECRET,
@@ -62,28 +265,77 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     };
     macro_rules! number {
         ($key:expr,$value:expr,$min:expr,$max:expr,$description:expr,$restart:expr) => {
-            add($key,"integer",json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
+            number!($key,$value,$min,$max,$description,$restart,Auto)
+        };
+        ($key:expr,$value:expr,$min:expr,$max:expr,$description:expr,$restart:expr,$placement:expr) => {
+            add($key,$placement,NUMBER,json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
         };
     }
+    number!(
+        "viewer.panel_width",
+        0,
+        0,
+        2000,
+        "Side panel width in pixels (minimum 200), or 0 for the default width.",
+        false,
+        Hidden("Appearance")
+    );
+    number!(
+        "viewer.list_height",
+        0,
+        0,
+        85,
+        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents.",
+        false,
+        Hidden("Appearance")
+    );
+    number!(
+        "viewer.split_width",
+        50,
+        20,
+        80,
+        "Percentage of split view width for the left side.",
+        false,
+        Hidden("Appearance")
+    );
     add(
-        "editor.command",
-        "array",
+        EDITOR,
+        Named("Editor command"),
+        LIST,
         json!([]),
-        json!("Executable and arguments as strings, or [] for the system opener"),
-        "Open the working-tree file. Arguments may contain {line} and {path}. Without {path}, the path is appended.",
-        "editor",
+        json!("an executable and its arguments, or nothing for the system opener"),
+        "What Open in editor starts: a program, then each argument. Arguments may contain {line} and {path}. Without {path}, the path is appended. Run a terminal editor through your terminal.",
+        "editor default app program ide",
         "global",
         false,
         false,
     );
     let s = Settings::default();
     number!(
+        "viewer.pin_limit",
+        3,
+        1,
+        3,
+        "How many definition and usage lists to keep open at once.",
+        false,
+        Named("Lists kept open")
+    );
+    number!(
+        "viewer.usage_rows",
+        8,
+        2,
+        30,
+        "How many uses to show before scrolling, where space permits.",
+        false
+    );
+    number!(
         "viewer.signature_delay_ms",
         0,
         0,
         10000,
         "Delay before showing the definition signature and documentation under the pointer, in milliseconds.",
-        false
+        false,
+        Named("Signature delay")
     );
     number!(
         "review.undo_ms",
@@ -91,7 +343,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         3600000,
         "Undo window for a response in milliseconds.",
-        false
+        false,
+        Named("Undo window")
     );
     number!(
         "review.claim_ms",
@@ -99,7 +352,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         86400000,
         "How long a thread claim lasts without activity, in milliseconds.",
-        false
+        false,
+        Named("Claim length")
     );
     number!(
         "effect_timeout_ms",
@@ -107,7 +361,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         60000,
         "Milliseconds to wait for a pin or cleanup callback.",
-        false
+        false,
+        Named("Callback timeout")
     );
     number!(
         "server.wait_ms",
@@ -115,7 +370,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         60000,
         "Maximum held feedback wait in milliseconds.",
-        false
+        false,
+        Named("Feedback wait")
     );
     number!(
         "server.retry_ms",
@@ -123,7 +379,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         100,
         3000,
         "Back-off in milliseconds when all held waits are busy.",
-        false
+        false,
+        Named("Retry delay")
     );
     number!(
         "server.private_read_ms",
@@ -131,7 +388,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         100,
         2000,
         "Milliseconds to receive private HTTP headers or a request body.",
-        false
+        false,
+        Named("Request read timeout")
     );
     number!(
         "server.port",
@@ -155,7 +413,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         4096,
         "Held private wait slots, subject to the open file limit.",
-        true
+        true,
+        Named("Held waits")
     );
     number!(
         "server.short_commands",
@@ -171,7 +430,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         365,
         "Idle days before a browser session expires.",
-        false
+        false,
+        Named("Idle session lifetime")
     );
     number!(
         "browser.ticket_seconds",
@@ -179,7 +439,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         300,
         "Lifetime of a new pairing ticket in seconds.",
-        false
+        false,
+        Named("Pairing ticket lifetime")
     );
     let b = Budgets::default();
     number!(
@@ -196,7 +457,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         365,
         "Days to retain unused worktree verification caches.",
-        false
+        false,
+        Named("Cache lifetime")
     );
     number!(
         "git.file_bytes",
@@ -204,7 +466,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.file_bytes,
         "Bytes to freeze for one tracked working file.",
-        false
+        false,
+        Named("Working file size")
     );
     number!(
         "git.timeout_ms",
@@ -212,7 +475,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         100,
         60000,
         "Time budget for each Git operation in milliseconds.",
-        false
+        false,
+        Named("Operation timeout")
     );
     number!(
         "git.bytes",
@@ -220,7 +484,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1048576,
         b.bytes,
         "Total byte budget per repository read.",
-        false
+        false,
+        Named("Repository read size")
     );
     number!(
         "git.files",
@@ -228,7 +493,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.files,
         "Maximum entries in a snapshot.",
-        false
+        false,
+        Named("Files in a snapshot")
     );
     number!(
         "git.diff_bytes",
@@ -236,7 +502,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.diff_bytes,
         "Maximum bytes per file for a text diff.",
-        false
+        false,
+        Named("Diff file size")
     );
     number!(
         "git.untracked",
@@ -244,7 +511,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.untracked,
         "Maximum extra untracked files to freeze.",
-        false
+        false,
+        Named("Untracked files")
     );
     number!(
         "git.extra_bytes",
@@ -252,7 +520,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         b.extra_bytes,
         "Maximum bytes per extra untracked file.",
-        false
+        false,
+        Named("Untracked file size")
     );
     number!(
         "git.stats_files",
@@ -260,7 +529,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.stats_files,
         "Maximum changed files for line statistics.",
-        false
+        false,
+        Named("Files with line counts")
     );
     number!(
         "git.batch_bytes",
@@ -268,7 +538,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.batch_bytes,
         "Byte budget for line counts or rename matching.",
-        false
+        false,
+        Named("Batch size")
     );
     number!(
         "git.rename_pairs",
@@ -276,7 +547,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         b.rename_pairs,
         "Maximum candidate pairs for similarity matching.",
-        false
+        false,
+        Named("Rename candidates")
     );
     number!(
         "git.similarity",
@@ -284,15 +556,17 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         1,
         100,
         "Minimum similarity percentage for a rename.",
-        false
+        false,
+        Named("Rename similarity")
     );
-    for (key, default, description, scope, repo) in [
+    for (key, default, description, scope, repo, placement) in [
         (
             "review.hold_comments",
             s.hold_comments,
             "Hold comments until the reader responds.",
             "global",
             false,
+            Auto,
         ),
         (
             "review.auto_resolve",
@@ -300,13 +574,15 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Resolve addressed threads automatically.",
             "global",
             false,
+            Named("Resolve addressed threads"),
         ),
         (
-            "viewer.diff_signs",
-            true,
-            "Show + and − beside added and deleted lines in comparisons.",
+            "viewer.wrap_lines",
+            false,
+            "Wrap long lines when a window opens. The y key switches it for that browser.",
             "global",
             false,
+            In("Appearance / Code view", "Wrap long lines"),
         ),
         (
             "viewer.code_ligatures",
@@ -314,13 +590,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Use programming ligatures and arrows when the code font supports them.",
             "global",
             false,
-        ),
-        (
-            "notify.non_blocking",
-            true,
-            "Notify me about non-blocking reviews.",
-            BOTH,
-            false,
+            In("Appearance", "Ligatures and arrows"),
         ),
         (
             "review.require_blocking",
@@ -328,6 +598,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Require a blocking review for every submission.",
             BOTH,
             true,
+            Named("Require blocking reviews"),
         ),
         (
             "review.require_read",
@@ -335,11 +606,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Require reading all listed items before answering.",
             BOTH,
             true,
+            Named("Require reading"),
         ),
     ] {
         add(
             key,
-            "boolean",
+            placement,
+            SWITCH,
             json!(default),
             json!([true, false]),
             description,
@@ -349,51 +622,338 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
-    add(
-        "viewer.code_font",
-        "string",
-        json!("Commit Mono"),
-        json!([
-            "Commit Mono",
-            "JetBrains Mono",
-            "Fira Code",
-            "Source Code Pro",
-            "IBM Plex Mono",
-            "System monospace"
-        ]),
-        "Font for source code, shortcuts and code examples in all windows.",
-        "monospace typeface font family appearance",
-        "global",
-        false,
-        false,
-    );
-    for (key, default, description) in [
+    // What a window does until someone chooses otherwise in it. The client's
+    // behaviour.ts reads all but the ones that can differ by repository.
+    let switch = || json!([true, false]);
+    let range = |low: u32, high: u32| json!({"minimum":low,"maximum":high});
+    const OPENING: &str = "Reading / Opening a review";
+    const POINTING: &str = "Reading / Names and lists";
+    const NOTICES: &str = "Review / Notices";
+    #[rustfmt::skip]
+    let behaviour = [
+        ("viewer.side_panel", OPENING, "Show the side panel", json!(true), switch(),
+            "Applies until you open or close the panel in a window. A narrow window always starts without it.",
+            "sidebar left files reading list"),
+        ("viewer.reading_list", OPENING, "Unfold the reading list", json!(true), switch(),
+            "Applies until you fold or unfold the list in a window.", "collapse expand items"),
+        ("viewer.hide_read", OPENING, "Hide read items", json!(false), switch(),
+            "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
+            "checked done unread filter"),
+        ("viewer.expand_notes", OPENING, "Unfold notes", json!(true), switch(),
+            "Show the whole note above the code. Applies to the next item or file you open.", "collapse agent note"),
+        ("viewer.open_summary", OPENING, "Open the summary", json!(false), switch(),
+            "Applies to the next review you open.", "description agent overview"),
+        ("review.after_check", OPENING, "After checking off", json!("next_with_x"),
+            json!(["next_with_x", "always_next", "stay"]),
+            "Whether to go to the next unread item. Choose next_with_x to go on with the x key and its button only, or always_next to go on from the box of the open item too, once all its ranges are checked.",
+            "advance tick read done"),
+        ("review.after_answer", OPENING, "After an answer", json!("launcher"),
+            json!(["launcher", "next_review", "stay"]),
+            "Where to go once an answer is delivered. Choose next_review for the newest waiting review, blocking ones first, or the launcher if none waits.",
+            "respond response queue"),
+        ("viewer.hover_cards", POINTING, "Cards under the pointer", json!(true), switch(),
+            "Show the signature and documentation when the pointer rests on a name. Names can be followed either way.",
+            "hover tooltip popup docs"),
+        ("viewer.peek_lines", POINTING, "Lines in Peek", json!(18), range(3, 200),
+            "Lines to load from the definition. The panel scrolls when they do not fit.", "definition preview excerpt"),
+        ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
+            "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
+        ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),
+            "Milliseconds between looks for changes in the working tree on screen.", "poll reload interval live"),
+        ("explorer.open", "Explorer", "Unfold the files", json!(true), switch(),
+            "Applies until you fold or unfold them in a window.", "tree collapse expand"),
+        ("explorer.changed_only", "Explorer", "Changed files only", json!(false), switch(),
+            "List only changed files in a comparison. Applies until you change that filter in a window.", "tree filter diff"),
+        ("explorer.join_folders", "Explorer", "Join single folders", json!(true), switch(),
+            "Show a folder that holds nothing but another folder on one row with it.", "tree compact flatten nested"),
+        ("search.match_case", "Search", "Match case", json!(false), switch(),
+            "Applies until you use the button, or search for a name with f, in a window.", "find sensitive capital"),
+        ("search.whole_word", "Search", "Whole word", json!(false), switch(),
+            "Applies until you use the button, or search for a name with f, in a window.", "find"),
+        ("search.regex", "Search", "Regular expression", json!(false), switch(),
+            "Applies until you use the button, or search for a name with f, in a window.", "find pattern"),
+        ("search.changed_only", "Search", "Changed files only", json!(false), switch(),
+            "Search only changed files when searching all files of a comparison. Applies until you change it in a window.",
+            "find diff filter"),
+        ("launcher.sort", "Launcher", "Order", json!("newest"), json!(["newest", "oldest", "title"]),
+            "Order of reviews. Applies each time the launcher opens.", "sort queue"),
+        ("launcher.mode", "Launcher", "Reviews shown", json!("any"), json!(["any", "blocking", "non_blocking"]),
+            "Applies each time the launcher opens.", "filter queue"),
+        ("launcher.flagged_only", "Launcher", "Flagged reviews only", json!(false), switch(),
+            "Applies each time the launcher opens.", "filter queue"),
+        ("launcher.show_resolved", "Launcher", "Unfold resolved reviews", json!(false), switch(),
+            "Applies each time the launcher opens.", "history answered closed queue"),
+        ("notify.brief_ms", NOTICES, "Short messages", json!(3000), range(500, 60_000),
+            "How long a message such as Copied stays, in milliseconds.", "toast duration notice"),
+        ("notify.blocking", NOTICES, "Blocking reviews", json!(true), switch(),
+            "Show a notice when a blocking review or a new revision of one arrives.", "alert waiting agent"),
+        ("notify.non_blocking", NOTICES, "Non-blocking reviews", json!(false), switch(),
+            "Show a notice when a non-blocking review or a new revision of one arrives.", "alert"),
+        ("notify.desktop_alerts", NOTICES, "Desktop alerts", json!(true), switch(),
+            "Show these reviews as desktop notifications too, in a browser where you allow them for this page. The desktop window has none.",
+            "alert system notification"),
+        ("viewer.markdown", OPENING, "Markdown files", json!("automatic"),
+            json!(["automatic", "rendered", "source"]),
+            "How they open, from the next review or repository on. Automatic shows the source in a comparison, except for added files, and the rendered page otherwise. Links to lines always open the source.",
+            "document preview md"),
+    ];
+    for (key, place, label, default, accepted, description, aliases) in behaviour {
+        let kind = match default {
+            Value::Bool(_) => SWITCH,
+            Value::Number(_) => NUMBER,
+            _ => TEXT,
+        };
+        // A repository may say how its own files open, as for the layout.
+        let repository = key == "viewer.markdown";
+        let scope = if repository || matches!(place, NOTICES) && key != "notify.brief_ms" {
+            BOTH
+        } else {
+            "global"
+        };
+        add(
+            key,
+            In(place, label),
+            kind,
+            default,
+            accepted,
+            description,
+            aliases,
+            scope,
+            repository,
+            false,
+        );
+    }
+    for (key, label, default, choices, description, words) in [
         (
-            "viewer.added_color",
-            "Green",
-            "Color for added lines and words in comparisons.",
+            "viewer.code_font",
+            "Code font",
+            "Commit Mono",
+            vec![
+                "Commit Mono",
+                "JetBrains Mono",
+                "Fira Code",
+                "Source Code Pro",
+                "IBM Plex Mono",
+                "System monospace",
+            ],
+            "Font for source code, shortcuts and code examples in all windows.",
+            "monospace typeface",
         ),
         (
-            "viewer.deleted_color",
-            "Red",
-            "Color for deleted lines and words in comparisons.",
+            "viewer.interface_font",
+            "Interface font",
+            "Inter",
+            vec!["Inter", "System"],
+            "Font for everything except code.",
+            "typeface ui",
         ),
     ] {
         add(
             key,
-            "string",
+            In("Appearance", label),
+            TEXT,
             json!(default),
-            json!(["Green", "Red", "Blue", "Amber"]),
-            description,
-            "diff colours highlights appearance",
+            json!({"font": "the name of an installed font", "choices": choices}),
+            &format!("{description} A font that is not installed falls back to a system one."),
+            &format!("{words} font family appearance"),
             "global",
             false,
             false,
         );
     }
     add(
+        STYLESHEET,
+        In("Appearance / Your own CSS", "Stylesheet"),
+        TEXT,
+        json!(""),
+        json!("CSS, up to 256 KiB"),
+        "Applied after everything else in all windows. It is the file style.css beside config.toml. The user guide lists the names that stay the same between versions.",
+        "css style theme customize user stylesheet appearance",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "viewer.stylesheet_enabled",
+        In("Appearance / Your own CSS", "Use the stylesheet"),
+        SWITCH,
+        json!(true),
+        json!("true or false"),
+        "Turn this off to see the app without your CSS. The text is kept.",
+        "css style disable appearance",
+        "global",
+        false,
+        false,
+    );
+    for (key, label, default, [minimum, maximum], description, words, scope) in [
+        (
+            "viewer.interface_scale",
+            "Interface size",
+            100,
+            [75, 150],
+            "Size of text and controls around the code. Zooming the window scales the code as well.",
+            "ui scale zoom text font size",
+            "global",
+        ),
+        (
+            "viewer.code_scale",
+            "Code size",
+            100,
+            [50, 300],
+            "Size of source code in the reader, its cards and Peek. It does not follow the interface size.",
+            "scale zoom text font size",
+            "global",
+        ),
+        (
+            "viewer.line_spacing",
+            "Line spacing",
+            100,
+            [75, 200],
+            "Height of each line of code, relative to its size.",
+            "line height leading density",
+            "global",
+        ),
+        (
+            "viewer.tab_width",
+            "Tab width",
+            4,
+            [1, 16],
+            "Columns between tab stops in code.",
+            "tabs indentation size",
+            BOTH,
+        ),
+    ] {
+        add(
+            key,
+            In("Appearance", label),
+            NUMBER,
+            json!(default),
+            json!({"minimum": minimum, "maximum": maximum}),
+            description,
+            &format!("{words} appearance"),
+            scope,
+            scope == BOTH,
+            false,
+        );
+    }
+    for [name, label, description, words] in CODE_PARTS {
+        add(
+            &format!("viewer.show.{name}"),
+            In("Appearance / Code view", label),
+            SWITCH,
+            json!(true),
+            json!([true, false]),
+            description,
+            &format!("show hide {words} appearance"),
+            "global",
+            false,
+            false,
+        );
+    }
+    for (side, default) in [("added", "Green"), ("deleted", "Red")] {
+        let strengths = || json!(["Off", "Faint", "Normal"]);
+        let line = format!("viewer.{side}_color");
+        for (suffix, label, value, accepted, description) in [
+            (
+                "color",
+                "lines",
+                json!(default),
+                colors(side, None, false),
+                "Line color",
+            ),
+            (
+                "line_tint",
+                "line tint",
+                json!("Normal"),
+                strengths(),
+                "Line tint",
+            ),
+            (
+                "highlight",
+                "word highlight",
+                json!("Normal"),
+                strengths(),
+                "Word highlight strength",
+            ),
+            (
+                "highlight_color",
+                "word highlight color",
+                json!("Line"),
+                colors(&format!("{side}-highlight"), Some(&line), false),
+                "Word highlight color",
+            ),
+            (
+                "underline",
+                "underline",
+                json!("Line"),
+                colors(&format!("{side}-underline"), Some(&line), true),
+                "Word underline",
+            ),
+            (
+                "keep_syntax",
+                "",
+                json!(false),
+                json!([true, false]),
+                "Keep syntax colors on changed words",
+            ),
+        ] {
+            add(
+                &format!("viewer.{side}_{suffix}"),
+                In(
+                    &format!("Colors / Code: {side} text"),
+                    &if suffix == "keep_syntax" {
+                        format!("Keep syntax colors on {side} words")
+                    } else {
+                        format!("{} {label}", title(side))
+                    },
+                ),
+                if value.is_boolean() { SWITCH } else { TEXT },
+                value,
+                accepted,
+                &format!("{description} for {side} text in comparisons."),
+                "diff colours highlights appearance",
+                "global",
+                false,
+                false,
+            );
+        }
+    }
+    for (group, rows) in SCHEME_COLORS {
+        for [name, property, label, description, words] in *rows {
+            add(
+                &format!("viewer.colors.{name}"),
+                In(group, label),
+                TEXT,
+                json!("Scheme"),
+                scheme_color(property),
+                description,
+                &format!("appearance colour theme {words}"),
+                "global",
+                false,
+                false,
+            );
+        }
+    }
+    for (section, rows) in &*shortcuts::TABLE {
+        for (id, (label, places, keys, words)) in rows {
+            add(
+                &format!("{}{id}", shortcuts::PREFIX),
+                In(&format!("Shortcuts / {section}"), label),
+                LIST,
+                json!(keys),
+                json!(shortcuts::ACCEPTED),
+                &shortcuts::description(places),
+                &format!("keyboard keys hotkey binding {words}"),
+                "global",
+                false,
+                false,
+            );
+        }
+    }
+    add(
         "viewer.color_scheme",
-        "string",
+        In("Appearance", "Color scheme"),
+        TEXT,
         json!("One Dark"),
         json!([
             "One Dark",
@@ -403,34 +963,42 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "GitHub Light",
             "Solarized Light"
         ]),
-        "Color scheme for the reader and syntax highlighting in all windows.",
+        "Color scheme for the reader and syntax highlighting in all windows. Colors changes single colors of it.",
         "theme colours palette appearance light dark",
         "global",
         false,
         false,
     );
-    for (key, action) in [
-        ("viewer.left_click", "definition"),
-        ("viewer.middle_click", "search"),
-        ("viewer.right_click", "references"),
-    ] {
-        add(
-            key,
-            "string",
-            json!(action),
-            json!(["definition", "references", "search", "none"]),
-            "Action when clicking a name in code.",
-            "mouse button go to definition where used find references search",
-            "global",
-            false,
-            false,
-        );
-    }
+    add(
+        "viewer.motion",
+        In("Appearance", "Motion"),
+        TEXT,
+        json!("System"),
+        json!(["System", "Full", "Reduced", "None"]),
+        "How much moves in all windows. Reduced keeps fades and leaves out movement. System follows the operating system's setting for reduced motion.",
+        "animation transition fade slide effects accessibility",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "viewer.reference_format",
+        Auto,
+        TEXT,
+        json!("location"),
+        json!(["location", "with_text"]),
+        "Copy the path, line numbers and commit with the l key. Choose with_text to include the source lines.",
+        "clipboard",
+        "global",
+        false,
+        false,
+    );
     add(
         "viewer.default_layout",
-        "string",
+        Auto,
+        TEXT,
         json!("unified"),
-        json!(["unified", "changes_only", "split"]),
+        json!(["unified", "changes_only", "split", "new"]),
         "How a changed file opens.",
         "side by side diff view",
         BOTH,
@@ -439,7 +1007,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.default_mode",
-        "string",
+        Auto,
+        TEXT,
         json!("blocking"),
         json!(["blocking", "non_blocking"]),
         "Mode when the submission leaves it open.",
@@ -450,7 +1019,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.blocking_paths",
-        "array",
+        Auto,
+        LIST,
         json!([]),
         json!(
             "up to 1024 relative paths of 1–4096 bytes without control characters or dot segments"
@@ -463,10 +1033,11 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "review.suggested_note_words",
-        "integer",
-        json!(60),
+        Named("Suggested note length"),
+        NUMBER,
+        json!(150),
         json!({"minimum":1,"maximum":10000}),
-        "Suggested note length in words.",
+        "Typical length, in words, of a note on a place that needs explaining. Agents write less for a simple place and more for a hard one.",
         "",
         BOTH,
         true,
@@ -474,9 +1045,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "repository.default_branch",
-        "string",
+        Auto,
+        TEXT,
         json!(""),
-        json!("local branch name or empty for origin/HEAD, main, master"),
+        json!(
+            "a local branch name of letters, digits and - _ . / without two dots in a row, or nothing for origin/HEAD, main or master"
+        ),
         "Branch to read project settings from.",
         "",
         BOTH,
@@ -485,7 +1059,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         RUBRIC,
-        "object",
+        Auto,
+        ("object", Some(ObjectRule::Rubric)),
         operations::rubric(),
         json!("an object of named guidance texts"),
         "Advice for authors of reading lists.",
@@ -496,7 +1071,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         GUIDELINES,
-        "string",
+        Auto,
+        TEXT,
         json!(operations::GUIDANCE),
         json!("text"),
         "How to run the review loop.",
@@ -506,11 +1082,38 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
     );
     add(
+        STANDING,
+        Named("Your standing instructions"),
+        TEXT,
+        json!(""),
+        json!("text of up to 1,000 characters"),
+        "What you want every agent to do when it works through Review Master. Agents get it as your instruction when they connect, open a project or submit a review. For example: \"Always use a SCIP indexer. Install it as needed.\"",
+        "custom prompt context rules always index",
+        "global",
+        false,
+        false,
+    );
+    add(
         "guidance.instructions",
-        "string",
-        json!(operations::GUIDANCE),
+        Auto,
+        TEXT,
+        json!(format!("{} {}", operations::SESSION, operations::INDEXING)),
         json!("text"),
         "MCP server instructions and CLI help.",
+        "",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "guidance.navigation",
+        Auto,
+        TEXT,
+        json!(
+            "Navigation is approximate until an index is attached. When the person asks for an index or for exact definitions and uses, in their request or in their standing instructions, run rvw index build (build_index). It fetches the indexer, builds the index and attaches it. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
+        ),
+        json!("text"),
+        "Guidance when a project opens without a precise index.",
         "",
         "global",
         false,
@@ -519,7 +1122,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for op in operations::OPERATIONS {
         add(
             &format!("guidance.tools.{}", op.name),
-            "string",
+            In("Agent guidance / Tool descriptions", op.name),
+            TEXT,
             json!(op.description),
             json!("text"),
             "Description in command help and tool discovery.",
@@ -534,14 +1138,15 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("pin_abandoned", "This revision could not be retained."),
         (
             "unlisted_changes",
-            "Some changes are outside the reading list.",
+            "Some changed lines are in no item. That is fine for imports, formatting and other lines the reader can skip. It only matters if something worth reading was left out.",
         ),
         ("range_outside_change", "This range is outside the change."),
         ("paths_omitted", "Some paths could not be captured."),
     ] {
         add(
             &format!("guidance.warnings.{code}"),
-            "string",
+            In("Agent guidance / Warnings", &title(code)),
+            TEXT,
             json!(text),
             json!("text"),
             match code {
@@ -559,14 +1164,48 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
+    for (name, text, help) in [
+        (
+            "waiting",
+            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives.",
+            "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait} becomes the call for the agent's interface. Leave empty to hide it.",
+        ),
+        (
+            "discussions",
+            "Open discussions: {count}.",
+            "Added after the text about waiting when the review has open discussions. Leave empty to hide it.",
+        ),
+    ] {
+        add(
+            &format!("guidance.next.{name}"),
+            In("Agent guidance / What is next", &title(name)),
+            TEXT,
+            json!(text),
+            json!("text"),
+            help,
+            "",
+            "global",
+            false,
+            false,
+        );
+    }
     let defaults = Code::default_options();
-    for (key, name) in [
-        ("options.default.blocking", defaults.blocking),
-        ("options.default.non_blocking", defaults.non_blocking),
+    for (key, label, name) in [
+        (
+            "options.default.blocking",
+            "Answers for blocking reviews",
+            defaults.blocking,
+        ),
+        (
+            "options.default.non_blocking",
+            "Answers for non-blocking reviews",
+            defaults.non_blocking,
+        ),
     ] {
         add(
             key,
-            "string",
+            Named(label),
+            TEXT,
             json!(name),
             json!("name of an available option set"),
             "Answers offered when none are specified.",
@@ -579,7 +1218,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, choices) in defaults.sets {
         add(
             &format!("{SET}{name}"),
-            "object",
+            Named(&set_label(&name)),
+            ("object", Some(ObjectRule::OptionSet)),
             json!({"options":choices}),
             json!("options array of labelled choices with unique ids, optional description"),
             "Named review answers. Add another with options.sets.<name>.",
@@ -589,19 +1229,27 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
-    for (key, description) in [
+    const CONNECTION: Placement<'static> =
+        SeparateReset("Keeps the assistant connection and provider key.");
+    for (key, description, placement) in [
         (
             "assistant.provider",
             "Assistant provider. Empty keeps the assistant off.",
+            CONNECTION,
         ),
-        (ADDRESS, "Provider address a new key belongs to."),
-        ("assistant.model", "Model for the assistant."),
-        ("assistant.fast_model", "Model for short requests."),
-        ("assistant.effort", "Reasoning effort."),
+        (
+            ADDRESS,
+            "Provider address. Changing or resetting this address removes the provider key, even if you undo.",
+            CONNECTION,
+        ),
+        ("assistant.model", "Model for the assistant.", Auto),
+        ("assistant.fast_model", "Model for short requests.", Auto),
+        ("assistant.effort", "Reasoning effort.", Auto),
     ] {
         add(
             key,
-            "string",
+            placement,
+            TEXT,
             json!(""),
             json!("text"),
             description,
@@ -613,7 +1261,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     }
     add(
         SECRET,
-        "string",
+        Hidden("Assistant"),
+        TEXT,
         Value::Null,
         json!("nonempty key with assistant.address set"),
         "Write-only provider key in the system keyring.",
@@ -624,7 +1273,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "assistant.inline",
-        "string",
+        Auto,
+        TEXT,
         json!("panel"),
         json!(["panel", "own"]),
         "Use the panel or separate defaults for inline questions.",
@@ -635,10 +1285,82 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "assistant.inline_defaults",
-        "object",
+        Auto,
+        ("object", Some(ObjectRule::InlineDefaults)),
         json!({}),
         json!("optional model, effort and selector choices"),
         "Separate inline model and effort settings.",
+        "",
+        "global",
+        false,
+        false,
+    );
+    for recipe in crate::indexing::RECIPES {
+        add(
+            &recipe.setting(),
+            In(
+                "Indexes / Indexer releases",
+                &format!("{} release", recipe.indexer),
+            ),
+            ("object", Some(ObjectRule::Release)),
+            recipe.release(),
+            if matches!(recipe.format, crate::indexing::Format::Node(_)) {
+                json!(
+                    "version, url and sha256.any for the script and each entry in packages, plus node with version, url and sha256 by platform"
+                )
+            } else {
+                json!(
+                    "version, a url with {version} and {platform}, and a sha256 for each platform"
+                )
+            },
+            &format!(
+                "The {} release that index builds fetch, where from, and its checksums.",
+                recipe.indexer
+            ),
+            "indexer download source mirror checksum version",
+            "global",
+            false,
+            false,
+        );
+    }
+    for (key, default, ceiling, description) in crate::scip::LIMITS {
+        number!(key, default, 1, ceiling, description, false);
+    }
+    number!(
+        "index.max_projects",
+        8,
+        1,
+        64,
+        "Projects one index build request may build, largest first. Building again continues with the rest.",
+        false,
+        Named("Projects per build")
+    );
+    number!(
+        "index.memory_mb",
+        8192,
+        256,
+        1048576,
+        "Memory an index build may use, in megabytes, before it is stopped.",
+        false,
+        Named("Build memory")
+    );
+    number!(
+        "index.timeout_minutes",
+        60,
+        1,
+        1440,
+        "Minutes an index build may run before it is stopped.",
+        false,
+        Named("Build timeout")
+    );
+    #[cfg(test)]
+    add(
+        "future.shortcuts",
+        Auto,
+        ("object", None),
+        json!({}),
+        json!("object"),
+        "Shortcut bindings.",
         "",
         "global",
         false,
@@ -660,13 +1382,92 @@ pub fn declaration(key: &str) -> Result<Declaration> {
     {
         let mut d = REGISTRY["options.sets.seen"].clone();
         d.key = key.into();
+        d.label = set_label(name);
         d.default = Value::Null;
         return Ok(d);
     }
     Err(invalid("Unknown setting. See config schema."))
 }
 
+const COLOR: &str = "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)";
+
+// The palette names are scheme colours themselves, so offering them here
+// would let two settings follow each other.
+fn scheme_color(property: &str) -> Value {
+    json!({
+        "choices": ["Scheme"],
+        "color": COLOR,
+        "property": property,
+        "palette": [],
+        "follows": null,
+        "transparent": null,
+    })
+}
+
+// Palette names refer to scheme properties. A linked colour inherits
+// its line's colour when unset, and may offer a transparent override.
+fn colors(property: &str, line: Option<&str>, off: bool) -> Value {
+    let palette = ["Green", "Red", "Blue", "Amber"];
+    let mut choices = palette.to_vec();
+    if line.is_some() {
+        choices.push("Line");
+    }
+    if off {
+        choices.push("Off");
+    }
+    json!({
+        "choices": choices,
+        "color": COLOR,
+        "property": property,
+        "palette": palette,
+        "follows": line,
+        "transparent": off.then_some("Off"),
+    })
+}
+
 impl Declaration {
+    // Keep the spelling in the settings file and editor. Every reader paints
+    // the same parsed value, even when its CSS parser has different rules.
+    pub(super) fn color_hex(&self, value: &Value) -> Option<String> {
+        self.accepted.get("color")?;
+        if self.accepted["choices"].as_array()?.contains(value) {
+            return None;
+        }
+        let rgba = color::parse_color(value.as_str()?)
+            .ok()?
+            .to_alpha_color::<color::Srgb>()
+            .to_rgba8();
+        let [r, g, b, a] = rgba.to_u8_array();
+        Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+    }
+
+    fn accepts(&self) -> String {
+        let list = |values: &Value| {
+            let words = values.as_array().unwrap().iter();
+            words
+                .map(|v| v.as_str().map_or(v.to_string(), str::to_owned))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match &self.accepted {
+            Value::String(text) => text.clone(),
+            Value::Array(_) => list(&self.accepted),
+            font if font["font"].is_string() => format!(
+                "{} or {}",
+                list(&font["choices"]),
+                font["font"].as_str().unwrap()
+            ),
+            range if range["color"].is_null() => {
+                format!("{}–{}", range["minimum"], range["maximum"])
+            }
+            color => format!(
+                "{} or a {}",
+                list(&color["choices"]),
+                color["color"].as_str().unwrap()
+            ),
+        }
+    }
+
     pub fn check(&self, v: &Value) -> Result<()> {
         let ok = match self.kind {
             "integer" => v.as_u64().is_some_and(|n| {
@@ -674,8 +1475,17 @@ impl Declaration {
                     && n <= self.accepted["maximum"].as_u64().unwrap()
             }),
             "boolean" => v.is_boolean(),
+            _ if self.accepted["color"].is_string() => {
+                self.accepted["choices"].as_array().unwrap().contains(v)
+                    || self.color_hex(v).is_some()
+            }
+            _ if self.accepted["font"].is_string() => v.as_str().is_some_and(|s| {
+                !s.trim().is_empty() && s.len() <= 200 && !s.chars().any(char::is_control)
+            }),
             "string" => v.as_str().is_some_and(|s| match self.key.as_str() {
                 SECRET => !s.trim().is_empty(),
+                STYLESHEET => s.len() <= STYLESHEET_BYTES,
+                STANDING => s.chars().count() <= STANDING_CHARS,
                 "repository.default_branch" => {
                     !s.contains("..")
                         && s.bytes()
@@ -683,13 +1493,13 @@ impl Declaration {
                 }
                 _ => true,
             }),
-            "array" if self.key == "editor.command" => v.as_array().is_some_and(|args| {
+            "array" if self.key == EDITOR => v.as_array().is_some_and(|args| {
                 args.iter().enumerate().all(|(i, arg)| {
                     arg.as_str()
                         .is_some_and(|s| !s.contains('\0') && (i != 0 || !s.trim().is_empty()))
                 })
             }),
-            "array" => v.as_array().is_some_and(|a| {
+            "array" if self.key == PATHS => v.as_array().is_some_and(|a| {
                 a.len() <= 1024
                     && a.iter().all(|p| {
                         p.as_str().is_some_and(|p| {
@@ -701,16 +1511,21 @@ impl Declaration {
                         })
                     })
             }),
-            "object" => v.as_object().is_some_and(|o| match self.key.as_str() {
-                RUBRIC => o.values().all(Value::is_string),
-                "assistant.inline_defaults" => o.iter().all(|(k, v)| match k.as_str() {
+            "array" => v
+                .as_array()
+                .is_some_and(|items| items.iter().all(Value::is_string)),
+            "object" => v.as_object().is_some_and(|o| match self.object_rule {
+                None => true,
+                Some(ObjectRule::Rubric) => o.values().all(Value::is_string),
+                Some(ObjectRule::Release) => crate::indexing::valid_release(&self.key[6..], v),
+                Some(ObjectRule::InlineDefaults) => o.iter().all(|(k, v)| match k.as_str() {
                     "model" | "effort" => v.is_string(),
                     "selectors" => v
                         .as_object()
                         .is_some_and(|s| s.values().all(Value::is_string)),
                     _ => false,
                 }),
-                _ => {
+                Some(ObjectRule::OptionSet) => {
                     o.keys()
                         .all(|k| matches!(k.as_str(), "options" | "description"))
                         && o.get("description").is_none_or(Value::is_string)
@@ -734,7 +1549,7 @@ impl Declaration {
         if ok && self.accepted.as_array().is_none_or(|a| a.contains(v)) {
             Ok(())
         } else {
-            Err(invalid(format!("{} accepts {}", self.key, self.accepted)))
+            Err(invalid(format!("{} accepts {}", self.key, self.accepts())))
         }
     }
 }

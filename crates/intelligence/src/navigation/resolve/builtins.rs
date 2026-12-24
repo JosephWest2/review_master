@@ -163,6 +163,7 @@ impl Index {
             || n.kind != OccurrenceKind::Reference
             || self.local_statistics
             || f.symbols.uncertain_bindings
+            || !f.symbols.python_stars.is_empty()
             || n.byte < i.byte
         {
             return None;

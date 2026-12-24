@@ -221,30 +221,111 @@ impl Operation<'_> {
         };
         Ok((count().unwrap_or(partial), notice))
     }
+    fn head(&mut self, name: &str) -> Result<(Snapshot, Option<String>)> {
+        if name == "WORKTREE" {
+            return Ok((self.worktree()?, None));
+        }
+        let (id, reference) = self.resolve(name)?;
+        Ok((self.commit(&id)?, reference))
+    }
+
+    /// The commit `name` stands for, its ref, and the code compared with `head`.
+    fn base(
+        &mut self,
+        head: &Snapshot,
+        name: &str,
+        compare: &Compare,
+    ) -> Result<(String, Option<String>, Snapshot)> {
+        let (requested, reference) = self.resolve(name)?;
+        let effective = if *compare == Compare::Direct {
+            requested.clone()
+        } else {
+            let tip = head
+                .commit()
+                .or(head.checkout())
+                .context("missing local commit HEAD")?;
+            self.merge_base(&requested, tip)?
+        };
+        Ok((requested, reference, self.commit(&effective)?))
+    }
+
+    /// Resolve the head and base together, as a submission of them would now,
+    /// and compare that pair with the one the revision holds.
+    fn describes(&mut self, revision: &Revision, payload: Value) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Named {
+            head: Option<String>,
+            // An explicit null says there is no comparison.
+            #[serde(default, deserialize_with = "present")]
+            base: Option<Value>,
+            compare: Option<Compare>,
+        }
+        fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+            Value::deserialize(d).map(Some)
+        }
+        let same = |a: &Snapshot, b: &Snapshot| {
+            a.files == b.files
+                && a.fingerprints == b.fingerprints
+                && a.omitted_count == b.omitted_count
+        };
+        let number = revision.number;
+        let advice = "which an amendment keeps. Leave it out, or send other code with submit_revision (rvw revise).";
+        let named: Named = serde_json::from_value(payload)?;
+        let (mut head, base) = self.snapshots(revision)?;
+        if let Some(name) = &named.head {
+            let now = self.head(name)?.0;
+            ensure!(
+                same(&now, &head),
+                "head {name} is not the code in revision {number}, {advice}"
+            );
+            // Its history can differ, and with it the merge base.
+            head = now;
+        }
+        let Some(base) = base else {
+            // Without a base, a submission's compare has no effect either.
+            ensure!(
+                named.base.is_none_or(|base| base.is_null()),
+                "base differs from the comparison in revision {number}, {advice}"
+            );
+            return Ok(());
+        };
+        let saved = &revision.payload["base"];
+        let kept: Compare = serde_json::from_value(saved["compare"].clone()).unwrap_or_default();
+        ensure!(
+            named
+                .compare
+                .as_ref()
+                .is_none_or(|compare| *compare == kept),
+            "compare differs from the comparison in revision {number}, {advice}"
+        );
+        // What is left out follows the revision, except that a named base
+        // without compare means what it does in a submission.
+        let (name, compare) = match &named.base {
+            Some(name) => (name, named.compare.unwrap_or_default()),
+            None if named.head.is_some() => (&saved["requested_commit"], kept),
+            None => return Ok(()),
+        };
+        let now = match name.as_str() {
+            Some(name) => Some(self.base(&head, name, &compare)?.2),
+            None => None,
+        };
+        ensure!(
+            now.is_some_and(|now| same(&now, &base)),
+            "base {name} does not give the comparison in revision {number}, {advice}"
+        );
+        Ok(())
+    }
+
     fn prepare(&mut self, payload: Value, policy: Option<&Policy>) -> Result<Prepared> {
         let req: Request = serde_json::from_value(payload)?;
-        let (head, head_ref) = if req.head == "WORKTREE" {
-            (self.worktree()?, None)
-        } else {
-            let (id, reference) = self.resolve(&req.head)?;
-            (self.commit(&id)?, reference)
-        };
+        let (head, head_ref) = self.head(&req.head)?;
         let mut require_blocking = policy.is_some_and(|p| p.blocks(&head, None));
         let mut base = Value::Null;
         let mut stats = Value::Null;
         let mut policy_notice = Value::Null;
         if let Some(name) = req.base {
-            let (requested, reference) = self.resolve(&name)?;
-            let effective = if req.compare == Compare::Direct {
-                requested.clone()
-            } else {
-                let tip = head
-                    .commit()
-                    .or(head.checkout())
-                    .context("missing local commit HEAD")?;
-                self.merge_base(&requested, tip)?
-            };
-            let before = self.commit(&effective)?;
+            let (requested, reference, before) = self.base(&head, &name, &req.compare)?;
             (stats, policy_notice) = self.comparison_summary(&head, &before)?;
             require_blocking = policy.is_some_and(|p| p.blocks(&head, Some(&before)));
             base = self.save(&before, &name, reference)?;
@@ -324,6 +405,11 @@ impl Kind for Code {
         }
         self.reader(request.scope)
             .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
+            .map_err(invalid)
+    }
+    fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
+        self.reader(scope)
+            .and_then(|reader| reader.operation().describes(revision, payload))
             .map_err(invalid)
     }
     fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {
@@ -479,8 +565,34 @@ impl Reader {
         let mut side = op.save(&snapshot, name, reference).map_err(invalid)?;
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
+            side["checkout"] = json!(snapshot.checkout());
         }
         Ok(side)
+    }
+
+    pub fn comparison_details(&self, payload: &Value) -> Value {
+        let mut op = self.operation();
+        let mut details = json!({});
+        if self.root.join(".git").exists() {
+            details["checkout"] = json!(op.text(&["rev-parse", "--verify", "HEAD"]).ok());
+        }
+        for side in ["head", "base"] {
+            let shot = &payload[side];
+            let id = shot["commit"].as_str().or(shot["checkout"].as_str());
+            let summary = id.and_then(|id| {
+                op.text(&[
+                    "show",
+                    "-s",
+                    "--format=%cs · %s",
+                    "--end-of-options",
+                    id,
+                    "--",
+                ])
+                .ok()
+            });
+            details[side] = json!({"id":id,"summary":summary,"requested":shot["requested"]});
+        }
+        details
     }
 
     pub fn refs(&self) -> core::Result<Vec<String>> {

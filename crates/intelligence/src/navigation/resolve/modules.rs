@@ -1,4 +1,5 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
+use super::reexports::{Export, python_import_at};
 use super::*;
 impl Index {
     pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
@@ -129,13 +130,8 @@ impl Index {
                 .is_some_and(|&id| {
                     let package = &self.files[id];
                     package.symbols.uncertain_bindings
-                        || package.symbols.imports.iter().any(|p| {
-                            python::binding(&p.alias) == i.name
-                                && !(p.name == i.name
-                                    && p.alias == i.name
-                                    && python_stems(directory(&package.path), &p.module)
-                                        .contains(&stem))
-                        })
+                        || !package.symbols.python_stars.is_empty()
+                        || python_import_rebinds(package, &stem, &i.name)
                 })
         });
         if rebinds {
@@ -236,6 +232,8 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        let on_path = g == Grammar::Python
+            && python_import_at(f, n).is_some_and(|i| i.path.contains(&n.byte));
         let mut statics = false;
         let mut crossed = false;
         // Other crates are reached only through an import that binds the
@@ -259,14 +257,25 @@ impl Index {
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 // `from pkg import sub` then `sub.run()`: a member of the module.
                 if !wild && let Some(module) = self.python_submodule(origin, i) {
-                    let found = module
+                    let mut found = module
                         .named(name)
                         .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
+                        .map(|d| (module, d))
                         .collect::<Vec<_>>();
-                    // The module may re-export the member (#322).
+                    // The module may re-export the member.
+                    if !found.is_empty() {
+                        modules.extend(self.python_collision(module, name));
+                    } else if let Export::Found(more, certain, files) =
+                        self.python_namespace(module, name)
+                    {
+                        modules.extend(files);
+                        found = more;
+                        found.retain(|(_, d)| accepts_use(g, n, d.kind));
+                        unresolved |= !certain;
+                    }
                     reexported |= found.is_empty();
                     // Two statements can import the same module.
-                    for d in found {
+                    for (module, d) in found {
                         if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
                             hits.push((module, d));
                         }
@@ -324,6 +333,9 @@ impl Index {
                 } else {
                     wanted
                 };
+                if let Some(answer) = self.required(origin, i, wanted) {
+                    return Some(answer);
+                }
                 let exported = if let Some(module) = self.js_ambient.get(i.module.as_str()) {
                     module.get(wanted)
                 } else {
@@ -377,6 +389,9 @@ impl Index {
                 } else if !module_matches(self, f, other, d, i, crates) {
                     continue;
                 }
+                if g == Grammar::Python {
+                    modules.extend(self.python_collision(other, wanted));
+                }
                 found = true;
                 statics |= g == Grammar::Java && i.name == "static";
                 // The module the path names can also bind the name through a
@@ -406,6 +421,34 @@ impl Index {
                 }
             }
             if !found && !wild {
+                // `from pkg import Model` where `pkg/__init__.py` imports it.
+                if g == Grammar::Python
+                    && !on_path
+                    // `import a.b as s` takes b from a's namespace. The
+                    // physical subpackage alone cannot answer for s.
+                    && !(receiver.is_some() && i.module.rsplit_once('.').is_some_and(|(parent, child)| {
+                        self.python_modules(directory(&origin.path), parent).iter().any(|m| {
+                            python_import_rebinds(m, directory(&m.path), child)
+                        })
+                    }))
+                    && let Export::Found(more, certain, files) =
+                        self.python_export(origin, &i.module, wanted)
+                {
+                    let mut more = more.into_iter().filter(|(_, d)| accepts_use(g, n, d.kind));
+                    if let Some(first) = more.next() {
+                        modules.extend(files);
+                        unresolved |= !certain;
+                        for hit in std::iter::once(first).chain(more) {
+                            if !hits.iter().any(|&(_, h)| std::ptr::eq(h, hit.1)) {
+                                hits.push(hit);
+                            }
+                        }
+                        if hits.len() > LIMIT {
+                            return Some(answer(hits, Badge::BestMatches));
+                        }
+                        continue;
+                    }
+                }
                 if receiver.is_none()
                     && let Some(module) = self.python_submodule(origin, i)
                 {
@@ -479,17 +522,7 @@ impl Index {
                     target: module.start(),
                 });
             }
-            let targets = hits
-                .into_iter()
-                .take(LIMIT)
-                .map(|(f, d)| f.location(d))
-                .chain(modules.into_iter().map(File::start))
-                .collect();
-            return Some(Answer::Matches {
-                badge: Badge::BestMatches,
-                targets,
-                truncated: false,
-            });
+            return Some(with_modules(hits, modules));
         }
         if hits.is_empty() {
             outside
@@ -507,6 +540,39 @@ impl Index {
                 },
             ))
         }
+    }
+}
+
+fn python_import_rebinds(package: &File, stem: &str, name: &str) -> bool {
+    package.symbols.imports.iter().any(|p| {
+        python::binding(&p.alias) == name
+            && !(p.name == name
+                && p.alias == name
+                && python_stems(directory(&package.path), &p.module)
+                    .iter()
+                    .any(|s| s == stem))
+    })
+}
+
+pub(super) fn with_modules<'a>(hits: Vec<Hit<'a>>, files: Vec<&'a File>) -> Answer<'a> {
+    let truncated = hits.len() > LIMIT;
+    let mut targets: Vec<_> = hits
+        .into_iter()
+        .take(LIMIT)
+        .map(|(f, d)| f.location(d))
+        .collect();
+    for file in files {
+        if !targets
+            .iter()
+            .any(|t| t.kind.is_none() && t.path == file.path)
+        {
+            targets.push(file.start());
+        }
+    }
+    Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        truncated,
     }
 }
 
@@ -675,7 +741,7 @@ fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
 
 /// The path stems, without an extension, that a Python module name can
 /// denote from a file in `dir`.
-fn python_stems(dir: &str, m: &str) -> Vec<String> {
+pub(super) fn python_stems(dir: &str, m: &str) -> Vec<String> {
     let dots = m.len() - m.trim_start_matches('.').len();
     let module = m[dots..].replace('.', "/");
     if dots > 0 {
