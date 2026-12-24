@@ -2199,6 +2199,16 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
     fake.api.indexing(BuildIndex, scope(), args).await?;
     let built = fake.settled().await["builds"][0].clone();
     assert_eq!(built["state"], "attached", "{built}");
+
+    // Nothing shows whether a source outside the repository stayed the same.
+    std::os::unix::fs::symlink(fake.data.path(), root.join("app/out"))?;
+    fs::write(fake.data.path().join("O.java"), add)?;
+    fake_index(&root, "app", &["core/src/main/java/A.java", "out/O.java"])?;
+    let args = json!({"environment":{"JAVA_HOME":home,"PATH":path}});
+    fake.api.indexing(BuildIndex, scope(), args).await?;
+    let failed = fake.settled().await["builds"][0].clone();
+    let error = failed["error"].as_str().unwrap_or_default();
+    assert!(error.contains("app/out/O.java stayed the same"), "{failed}");
     fake.api.shutdown().await;
     Ok(())
 }
