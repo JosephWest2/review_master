@@ -289,9 +289,19 @@ export function Summary(props: {
             </Show>
           </div>
         </Show>
+        <Show when={revision().why.trim()}>
+          <div class="reason">
+            <Markdown text={revision().why} />
+          </div>
+        </Show>
         <Markdown text={revision().summary} />
-        <Show when={revision().notes}>
+        <Show when={revision().notes_why.trim() || revision().notes}>
           <h3>Revision {revision().revision}</h3>
+          <Show when={revision().notes_why.trim()}>
+            <div class="reason">
+              <Markdown text={revision().notes_why} />
+            </div>
+          </Show>
           <Markdown text={revision().notes} />
         </Show>
         <h3>

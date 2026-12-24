@@ -236,6 +236,9 @@ pub struct Submission {
     pub agent: String,
     pub mode: Mode,
     pub title: String,
+    // Keep the input of older keyed calls identical on replay.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
     pub summary: String,
     #[serde(default, with = "optional_review")]
     pub follows: Option<Id>,
@@ -249,6 +252,9 @@ pub struct RevisionInput {
     #[serde(rename = "review_id", with = "review_id")]
     pub review: Id,
     pub payload: Value,
+    // Keep the input of older keyed calls identical on replay.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
     pub notes: String,
     pub items: Option<Vec<Item>>,
     pub options: Option<Options>,
@@ -265,6 +271,8 @@ pub struct Amendment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     pub summary: Option<String>,
     pub items: Option<Vec<Item>>,
 }
@@ -301,7 +309,13 @@ pub struct Revision {
     #[serde(rename = "revision")]
     pub number: u32,
     pub title: String,
+    /// Why the change under review is needed. Older revisions have no reasons.
+    #[serde(default)]
+    pub why: String,
     pub summary: String,
+    /// Why this revision was needed.
+    #[serde(default)]
+    pub notes_why: String,
     pub notes: String,
     pub payload: Value,
     #[serde(deserialize_with = "crate::legacy::rules")]

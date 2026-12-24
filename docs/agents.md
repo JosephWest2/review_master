@@ -14,7 +14,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | --- | --- | --- |
 | Read the rubric, policy and default answers | `get_guidelines` | `rvw guidelines` |
 | Ask for a reading of a snapshot or comparison | `submit_review` | `rvw submit` |
-| Change mode, title, summary or items of the pending revision | `amend_review` | `rvw amend` |
+| Change mode, title, reason, summary or items of the pending revision | `amend_review` | `rvw amend` |
 | Send fixes as a new revision | `submit_revision` | `rvw revise` |
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
@@ -103,12 +103,17 @@ always returns the current state. A failed call changes nothing it touched. A ca
 replaced in the meantime fails as a conflict and changes nothing.
 
 **Amending from a submission.** `amend_review` takes everything `submit_review` does, so one file
-serves both. An amendment changes the mode, title, summary and items. `repo`, `head`, `base`,
+serves both. An amendment changes the mode, title, `why`, summary and items, and only
+the ones it gives. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
 does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
 that has moved, leave it out to keep amending, or send the new code as a revision. `head` and
 `base` are resolved together, so the same head on another history can be refused for its merge
 base. On the command line, a flag and the file that give the same field have to agree.
+
+**The reason for a change.** `why` on a submission is stored beside its summary, and the reader sees
+it first. Later revisions keep both. `why` on a revision is the reason for that revision, shown before its
+notes and returned as `notes_why`.
 
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
@@ -146,6 +151,7 @@ interface, and the number of open discussions. Questions, requests and the answe
 only through that call. For an agent that was asked only to submit and stopped, they are saved with
 the review, and `get_review` shows them later.
 `get_review` gives `next` only to the session that submitted the review.
+`rvw submit`, `amend` and `revise` also print it on standard error, after the JSON.
 The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the

@@ -1592,6 +1592,9 @@ dialog.leaving {
   flex-wrap: wrap;
   margin-bottom: 1rem;
 }
+.reason {
+  margin-bottom: 0.8em;
+}
 .markdown {
   overflow-wrap: anywhere;
 }

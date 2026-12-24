@@ -161,3 +161,64 @@ fn json_in_place_of_a_file_name_is_explained() {
         "{message}"
     );
 }
+
+#[test]
+fn the_reason_is_kept_apart_from_the_text_it_comes_with() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    for mcp in [None, Some(Mcp::spawn(h.agent()))] {
+        let mut agent = Agent {
+            home: &h,
+            mcp,
+            pending: None,
+        };
+        // Four spaces make this a block of code. Without them it is HTML and shows nothing.
+        let code = "    <div>before</div>";
+        let file = json!({"repo":repo,"head":"HEAD","why":"Lost receipts","summary":code});
+        let id = agent.call("submit_review", file)["review_id"].clone();
+        let mut check = |change: Value, why: &str, summary: &str| {
+            let mut amend = json!({"review_id":id,"revision":1});
+            amend
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            agent.call("amend_review", amend);
+            let saved = agent.call("get_review", json!({"review_id":id}))["revision"].take();
+            assert_eq!([&saved["why"], &saved["summary"]], [why, summary]);
+        };
+        // The same reason sent again is not a second one, and needs no summary.
+        let titled = json!({"title":"Receipts","why":"Lost receipts"});
+        check(titled, "Lost receipts", code);
+        check(json!({"summary":"Saved"}), "Lost receipts", "Saved");
+        check(json!({"why":"Late receipts"}), "Late receipts", "Saved");
+
+        let fix = json!({"review_id":id,"head":"HEAD","why":"Still late","notes":code});
+        agent.call("submit_revision", fix);
+        let saved = agent.call("get_review", json!({"review_id":id}))["revision"].take();
+        assert_eq!(
+            ["why", "summary", "notes_why", "notes"].map(|field| saved[field].as_str().unwrap()),
+            ["Late receipts", "Saved", "Still late", code]
+        );
+    }
+}
+
+#[test]
+fn a_command_ends_with_the_call_that_waits() {
+    let h = Home::repo();
+    let run = |args: &[&str]| {
+        let out = h.agent().args(args).output().unwrap();
+        let said = String::from_utf8(out.stderr.clone()).unwrap();
+        (parse(&success(out)), said)
+    };
+    let (receipt, said) = run(&["submit", "--head", "HEAD", "--mode", "blocking"]);
+    assert_eq!(said.trim_end(), receipt["next"].as_str().unwrap());
+    let id = receipt["review_id"].as_str().unwrap();
+    for args in [
+        &["amend", id, "--revision", "1", "--title", "Changed"][..],
+        &["revise", id, "--head", "HEAD"],
+    ] {
+        assert_eq!(run(args).1, said);
+    }
+    let informed = ["submit", "--head", "HEAD", "--mode", "non_blocking"];
+    assert_eq!(run(&informed).1, "");
+}

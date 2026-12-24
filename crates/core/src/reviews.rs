@@ -137,6 +137,7 @@ impl Store {
                 number: 1,
                 repository_options: sets.repository_options(mode, input.options.as_ref()),
                 title: std::mem::take(&mut input.title),
+                why: std::mem::take(&mut input.why),
                 summary: std::mem::take(&mut input.summary),
                 options,
                 default_options,
@@ -277,6 +278,7 @@ impl Store {
                 } else {
                     base.revision.repository_options
                 },
+                notes_why: input.why,
                 notes: input.notes,
                 payload: prepared.payload,
                 rules: prepared.rules,
@@ -285,6 +287,7 @@ impl Store {
                 options,
                 default_options,
                 title: base.revision.title.clone(),
+                why: base.revision.why.clone(),
                 summary: base.revision.summary.clone(),
                 ..Revision::default()
             };
@@ -370,6 +373,7 @@ impl Store {
             revision,
             mode: Some(mode),
             title: None,
+            why: None,
             summary: None,
             items: None,
         };
@@ -470,6 +474,10 @@ impl Store {
                 fields["title"] = json!(title);
                 revision.title = title;
             }
+            if let Some(why) = input.why.filter(|w| *w != revision.why) {
+                fields["why"] = json!(why);
+                revision.why = why;
+            }
             if let Some(summary) = input.summary.filter(|s| *s != revision.summary) {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
@@ -479,7 +487,9 @@ impl Store {
                 .as_ref()
                 .map(|(_, changes)| changes.warnings.clone());
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
-            let description = fields.get("title").is_some() || fields.get("summary").is_some();
+            let description = ["title", "why", "summary"]
+                .iter()
+                .any(|name| fields.get(name).is_some());
             let changed_revision = description || prepared.is_some();
             let new_mode = mode.filter(|m| *m != review.mode);
             if !changed_revision && new_mode.is_none() {
@@ -1296,7 +1306,7 @@ impl RevisionPlan {
             id,
             &call.actor(),
             "revision.added",
-            json!({"revision":number,"notes":revision.notes,"carried":carried,
+            json!({"revision":number,"why":revision.notes_why,"notes":revision.notes,"carried":carried,
                 "moved":section_moves(&self.base.revision.items, &revision.items)}),
         )?;
         db.move_threads(&review, number, call.agent_name(), &addresses, mapped)?;

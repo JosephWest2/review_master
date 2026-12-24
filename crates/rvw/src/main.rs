@@ -722,6 +722,12 @@ async fn run() -> Result<ExitCode> {
             if value.get("error").is_some() {
                 return Ok(ExitCode::from(2));
             }
+            // Agents overlook it inside the JSON, and read the end.
+            if matches!(op.action, Action::Submit | Action::Amend | Action::Revise)
+                && let Some(next) = value["next"].as_str()
+            {
+                eprintln!("{next}");
+            }
             if value["allowed"] == false {
                 return Ok(ExitCode::FAILURE);
             }
