@@ -1117,6 +1117,48 @@ make();
     Ok(())
 }
 
+// vite's playground/ssr-wasm imports its helpers through an alias. Its index
+// names them from the package around both, which holds no exported document.
+#[tokio::test]
+async fn a_declaration_in_another_project_of_the_repository_is_not_external() -> Result<()> {
+    let package = |name| format!(r#"{{"name":"{name}","version":"1.0.0"}}"#);
+    let main = "\
+import { findAssetFile } from '~utils';
+findAssetFile();
+findAssetFile();
+";
+    let f = Fixture::new(&[
+        ("playground/package.json", &package("@vitejs/playground")),
+        (
+            "playground/lib/utils.ts",
+            "export function findAssetFile() {}\n",
+        ),
+        ("playground/wasm/package.json", &package("@vitejs/wasm")),
+        ("playground/wasm/main.ts", main),
+    ]);
+    // The second is another version, as installed from a registry.
+    let calls = [(1, "1.0.0"), (2, "2.0.0")].map(|(line, version)| {
+        let package = format!("scip-typescript npm @vitejs/playground {version}");
+        let id = format!("{package} lib/`utils.ts`/findAssetFile().");
+        record(&id, false, &[line, 0, 13])
+    });
+    let mut main = doc("playground/wasm/main.ts", calls.to_vec());
+    // The project's own package is in the export.
+    main.symbols.push(wire::Symbol {
+        symbol: "scip-typescript npm @vitejs/wasm 1.0.0 `main.ts`/".into(),
+        ..Default::default()
+    });
+    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+    nav.refreshed("head").await?;
+    let helper = nav.point("head", "definition", 2, 2).await?;
+    let target = &helper["answer"]["targets"][0];
+    assert_eq!(target["path"], "playground/lib/utils.ts", "{helper}");
+    let other = nav.point("head", "definition", 3, 2).await?;
+    assert_eq!(other["answer"]["kind"], "external", "{other}");
+    nav.api.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn parser_overloads_cannot_borrow_another_symbols_declaration() -> Result<()> {
     let f = Fixture::new(&[(

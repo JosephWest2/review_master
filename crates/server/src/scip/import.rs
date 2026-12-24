@@ -1,6 +1,6 @@
 //! Translate SCIP to private lookup tables once, against saved Git blobs.
 //! An export may come from a different checkout and often omits source text.
-use super::{Limit, display, wire};
+use super::{Limit, display, packages::Directories, wire};
 use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
@@ -522,6 +522,11 @@ pub(super) fn compile(
                 packages.entry(scheme).or_default().insert(package);
             }
         }
+        let directories = if import.typescript {
+            Some(Directories::new(reader, snapshot)?)
+        } else {
+            None
+        };
         let mut save = transaction.prepare("INSERT INTO globals VALUES(?,?)")?;
         for (key, &id) in &import.globals {
             save.execute(params![id, key])?;
@@ -534,6 +539,15 @@ pub(super) fn compile(
                 }
                 _ => symbol.display.file.is_empty(),
             };
+            // Another project of this repository can own the declaration.
+            let file = &mut symbol.display.file;
+            if let Some(path) = directories
+                .as_ref()
+                .and_then(|d| d.file(snapshot, key, file))
+            {
+                *file = format!("/{path}/");
+                symbol.external = false;
+            }
         }
         let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {

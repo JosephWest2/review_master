@@ -759,8 +759,14 @@ impl<'db> File<'db> {
         let Some(fallback) = &symbol.fallback else {
             return false;
         };
-        // TypeScript names files from the project it was run in.
+        // The import resolved a file with a slash in front from its package.
+        // TypeScript names others from the project it was run in.
+        let (file, resolved) = match fallback.path.strip_prefix('/') {
+            Some(file) => (file, true),
+            None => (fallback.path.as_str(), false),
+        };
         let path = match self.db.project() {
+            _ if resolved => Some(target.path),
             "." => Some(target.path),
             project => target
                 .path
@@ -769,9 +775,9 @@ impl<'db> File<'db> {
         };
         // A file descriptor can be followed by namespace descriptors.
         if symbol.owner.is_some() && symbol.owner.as_deref() != target.container
-            || !fallback.path.is_empty()
+            || !file.is_empty()
                 && !path
-                    .and_then(|p| fallback.path.strip_prefix(p))
+                    .and_then(|p| file.strip_prefix(p))
                     .is_some_and(|tail| tail.starts_with('/'))
             || !fallback.name.is_empty()
                 && index.target_name(target).map(import::spelling) != Some(fallback.name.as_str())
