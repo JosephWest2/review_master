@@ -496,6 +496,14 @@ async function installed(t, phase) {
   page = await launch(true, { XDG_CURRENT_DESKTOP: "GNOME" });
   const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
   const window = await app.browserWindow(page);
+  // Electron ignores a zoom until its main process has the first document, and
+  // Playwright can know of that document sooner. Nobody can press the keys that
+  // early: the window is hidden until the reader has loaded.
+  await window.evaluate(
+    ({ webContents }) =>
+      webContents.getURL() ||
+      new Promise((done) => webContents.once("did-navigate", () => done())),
+  );
   // No client has run in this window yet, and it zooms.
   assert.deepEqual(
     await window.evaluate((w) =>
