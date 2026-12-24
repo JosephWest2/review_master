@@ -4,7 +4,7 @@ use super::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use rvw_intelligence::Grammar;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 fn name(tag: TagEnd) -> Option<&'static str> {
     use TagEnd::*;
@@ -174,6 +174,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     fn events(source: &str) -> Vec<Value> {
         let mut doc: Value = serde_json::from_slice(&render(source).unwrap()).unwrap();

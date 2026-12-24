@@ -182,6 +182,7 @@ impl UnreadFile {
 }
 
 impl Index {
+    /// Records a file that was read before. This only merges its names.
     pub fn add_unread(&mut self, file: UnreadFile) {
         let family = resolve::family(file.grammar);
         if !file.partial {
