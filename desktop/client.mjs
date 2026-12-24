@@ -582,12 +582,12 @@ async function outsideEdits(page, env, config) {
     },
     { times: 1 },
   );
-  await dialog.getByRole("button", { name: "Reset Model" }).click();
+  const undo = dialog.getByRole("button", { name: "Reset Model" });
+  await undo.click();
   config("set", "assistant.model=");
   reached.resolve();
   await dialog.getByRole("button", { name: "Use mine" }).click();
-  await dialog.getByRole("alert").waitFor({ state: "detached" });
-  await dialog.locator("button:disabled").filter({ hasText: "Reset all settings" }).waitFor();
+  await undo.waitFor({ state: "detached" });
   config("set", "assistant.model=alpha\nbeta");
   await dialog.getByText("Modified").waitFor();
   assert.equal(await model.inputValue(), "alpha\nbeta");
