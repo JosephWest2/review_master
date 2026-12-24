@@ -1768,6 +1768,8 @@ async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() 
         let lock = fs::read(root.join("app/Cargo.lock")).ok();
         let packages = crate::indexing::cargo::packages(cargo).await;
         assert_eq!(packages.complete, known, "{app} {files:?}");
+        // A workspace is not a package, and has no code to compare.
+        assert!(!packages.directories.contains(&root));
         assert_eq!(fs::read(root.join("app/Cargo.lock")).ok(), lock);
         let main = doc("app/src/main.rs", vec![record("local 1", true, &[0, 0, 4])]);
         let file = f.write_index(&[main], None, &[])?;
