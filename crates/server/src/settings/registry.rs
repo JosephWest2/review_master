@@ -1386,7 +1386,9 @@ pub fn declaration(key: &str) -> Result<Declaration> {
         d.default = Value::Null;
         return Ok(d);
     }
-    Err(invalid("Unknown setting. See config schema."))
+    Err(invalid(
+        "Unknown setting. Look for it with find_settings (rvw config search).",
+    ))
 }
 
 const COLOR: &str = "CSS color such as #329acb, coral, rgb(10 80 90) or hsl(120 50% 50%)";

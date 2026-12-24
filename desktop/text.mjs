@@ -108,7 +108,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     }, changes);
     await frames();
   }
-  const parts = JSON.parse(cli("config", "list", "--json"))
+  const parts = JSON.parse(cli("config", "search", "viewer.show.", "--json"))
     .settings.map(({ key }) => key.replace("viewer.", ""))
     .filter((key) => key.startsWith("show."));
   assert.ok(parts.length > 9);
