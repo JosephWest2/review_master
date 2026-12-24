@@ -6,18 +6,21 @@
 @import "@fontsource/source-code-pro/latin-400.css";
 @import "@fontsource/ibm-plex-mono/latin-400.css";
 
-/* One Dark is also the first paint before the saved settings arrive. */
+/* One Dark is also the first paint before the saved settings arrive.
+   --stock-added, -deleted and -current fill those lines. Every syntax colour of
+   the scheme is readable on them. style.css uses them only while the other
+   --stock-* colours are not replaced with a person's own. */
 :root {
   color-scheme: dark;
-  --paper: #282c34;
+  --stock-paper: #282c34;
   --panel: #21252b;
   --raised: #2c313a;
   --ink: #abb2bf;
   --strong: #e6e9ef;
   --muted: #9ba3b2;
-  --blue: #70baff;
-  --green: #8ad18d;
-  --red: #ff8996;
+  --stock-blue: #70baff;
+  --stock-green: #8ad18d;
+  --stock-red: #ff8996;
   --amber: #e5c07b;
   --keyword: #c678dd;
   --operator: #56b6c2;
@@ -28,19 +31,22 @@
   --comment: #8e97aa;
   --number: #d19a66;
   --selection: #3e536f;
+  --stock-added: #172c22;
+  --stock-deleted: #3b1e28;
+  --stock-current: #0a2a5899;
 }
 
 :root[data-theme="GitHub Dark"] {
   color-scheme: dark;
-  --paper: #0d1117;
+  --stock-paper: #0d1117;
   --panel: #010409;
   --raised: #161b22;
   --ink: #e6edf3;
   --strong: #f0f6fc;
   --muted: #929bad;
-  --blue: #58a6ff;
-  --green: #56d364;
-  --red: #ff7b72;
+  --stock-blue: #58a6ff;
+  --stock-green: #56d364;
+  --stock-red: #ff7b72;
   --amber: #e3b341;
   --keyword: #ff7b72;
   --operator: #79c0ff;
@@ -51,19 +57,22 @@
   --comment: #8b949e;
   --number: #79c0ff;
   --selection: #264f78;
+  --stock-added: #0f2a1c;
+  --stock-deleted: #34171c;
+  --stock-current: #0b2f5e99;
 }
 
 :root[data-theme="Dracula"] {
   color-scheme: dark;
-  --paper: #282a36;
+  --stock-paper: #282a36;
   --panel: #21222c;
   --raised: #343746;
   --ink: #f8f8f2;
   --strong: #ffffff;
   --muted: #abb4da;
-  --blue: #8be9fd;
-  --green: #50fa7b;
-  --red: #ff7979;
+  --stock-blue: #8be9fd;
+  --stock-green: #50fa7b;
+  --stock-red: #ff7979;
   --amber: #ffb86c;
   --keyword: #ff79c6;
   --operator: #ff79c6;
@@ -74,19 +83,22 @@
   --comment: #909ccc;
   --number: #bd93f9;
   --selection: #4a4d67;
+  --stock-added: #1a3a2b;
+  --stock-deleted: #452231;
+  --stock-current: #0d3358a0;
 }
 
 :root[data-theme="Nord"] {
   color-scheme: dark;
-  --paper: #2e3440;
+  --stock-paper: #2e3440;
   --panel: #262c36;
   --raised: #3b4252;
   --ink: #d8dee9;
   --strong: #eceff4;
   --muted: #a9b6cb;
-  --blue: #88c0d0;
-  --green: #a3be8c;
-  --red: #e38994;
+  --stock-blue: #88c0d0;
+  --stock-green: #a3be8c;
+  --stock-red: #e38994;
   --amber: #ebcb8b;
   --keyword: #81a1c1;
   --operator: #8fbcbb;
@@ -97,19 +109,22 @@
   --comment: #97a6be;
   --number: #b48ead;
   --selection: #465772;
+  --stock-added: #1b3729;
+  --stock-deleted: #46262f;
+  --stock-current: #0c2f58a0;
 }
 
 :root[data-theme="GitHub Light"] {
   color-scheme: light;
-  --paper: #ffffff;
+  --stock-paper: #ffffff;
   --panel: #f6f8fa;
   --raised: #ffffff;
   --ink: #1f2328;
   --strong: #101318;
   --muted: #59636e;
-  --blue: #0969da;
-  --green: #116329;
-  --red: #cf222e;
+  --stock-blue: #0969da;
+  --stock-green: #116329;
+  --stock-red: #cf222e;
   --amber: #855300;
   --keyword: #cf222e;
   --operator: #0550ae;
@@ -120,32 +135,42 @@
   --comment: #59636e;
   --number: #0550ae;
   --selection: #bbdcff;
+  --stock-added: #dafbe1;
+  --stock-deleted: #ffebe9;
+  --stock-current: #ddf0ffa0;
 }
 
 :root[data-theme="Solarized Light"] {
   color-scheme: light;
-  --paper: #fdf6e3;
+  --stock-paper: #fdf6e3;
   --panel: #eee8d5;
   --raised: #fffbef;
   --ink: #586e75;
   --strong: #073642;
   --muted: #526970;
-  --blue: #126ba7;
-  --green: #526f00;
-  --red: #bd3e2d;
+  --stock-blue: #126ba7;
+  --stock-green: #526f00;
+  --stock-red: #bd3e2d;
   --amber: #905b00;
-  --keyword: #687c00;
+  --keyword: #617400;
   --operator: #087b74;
-  --type: #a16600;
+  --type: #985f00;
   --function: #186fae;
   --property: #a62e72;
   --string: #087b74;
-  --comment: #657b83;
+  --comment: #58727c;
   --number: #b34b2d;
   --selection: #d1e5df;
+  --stock-added: #e9f9d0;
+  --stock-deleted: #fff0e6;
+  --stock-current: #e3f6ffb0;
 }
 
 :root {
+  --paper: var(--stock-paper);
+  --blue: var(--stock-blue);
+  --green: var(--stock-green);
+  --red: var(--stock-red);
   --mono:
     var(--code-font, "Commit Mono"), ui-monospace, "SF Mono", Menlo, Consolas,
     monospace;

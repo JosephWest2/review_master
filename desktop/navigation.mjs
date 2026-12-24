@@ -1540,10 +1540,12 @@ function wordContrast() {
     });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
+  const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
   const root = document.documentElement;
   const original = root.getAttribute("data-theme");
   const readings = [];
+  const syntax = [];
   try {
     for (const theme of [
       "One Dark",
@@ -1554,7 +1556,24 @@ function wordContrast() {
       "Solarized Light",
     ]) {
       root.dataset.theme = theme;
+      const colors = getComputedStyle(root);
+      const { backgroundColor: paper } = getComputedStyle(document.querySelector(".canvas"));
       for (const side of ["head", "base"]) {
+        const cell = document.querySelector(`.${side}:has(.word)`);
+        const line = getComputedStyle(cell).backgroundColor;
+        // What the current line starts from, over the paper and over a change.
+        const current = getComputedStyle(cell.querySelector(".source")).getPropertyValue(
+          "--current-fill",
+        );
+        for (const name of [
+          ...["ink", "keyword", "operator", "type", "function"],
+          ...["property", "string", "comment", "number"],
+        ])
+          for (const layers of [[line], [line, current], [paper, current]]) {
+            const ink = luminance(colors.getPropertyValue(`--${name}`));
+            const contrast = ratio(ink, layers.map(luminance).at(-1));
+            syntax.push({ theme, side, name, layers, contrast });
+          }
         const token = document.querySelector(`.${side} .t-property.word`);
         const word = getComputedStyle(token).backgroundColor;
         // The changed property should read as added or removed even without Find.
@@ -1569,8 +1588,7 @@ function wordContrast() {
           luminance(word);
           const background = luminance(style.backgroundColor);
           const ink = luminance(style.color);
-          const contrast = (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
-          readings.push({ theme, side, highlight, contrast, background });
+          readings.push({ theme, side, highlight, contrast: ratio(ink, background), background });
         }
       }
     }
@@ -1578,7 +1596,15 @@ function wordContrast() {
     if (original === null) root.removeAttribute("data-theme");
     else root.dataset.theme = original;
   }
-  return readings;
+  // A person's own colour is mixed in as it is.
+  root.style.setProperty("--added", "#aabbcc");
+  const cell = document.querySelector(".head:has(.word)");
+  const own = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "color-mix(in srgb, #aabbcc 10%, var(--code-paper))";
+  const mixed = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "";
+  root.style.removeProperty("--added");
+  return { readings, syntax, own, mixed };
 }
 
 function wholeUses(panel) {
@@ -2341,8 +2367,10 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.waitForFunction(() => CSS.highlights.get("found")?.size >= 2);
     await price.press("Enter");
     await page.waitForFunction(() => CSS.highlights.get("current-match")?.size === 1);
-    const colors = await page.evaluate(wordContrast);
-    for (const sample of colors) assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
+    const { readings: colors, syntax, own, mixed } = await page.evaluate(wordContrast);
+    assert.equal(own, mixed);
+    for (const sample of [...syntax, ...colors])
+      assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
     // Each side retains separate changed-word, Find and current-match backgrounds.
     for (let i = 0; i < colors.length; i += 3) {
       assert.equal(new Set(colors.slice(i, i + 3).map((c) => c.background)).size, 3);

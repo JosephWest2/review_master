@@ -1310,8 +1310,13 @@ main {
 }
 .row.active[data-active="head"] [data-side="head"] .source,
 .row.active[data-active="base"] [data-side="base"] .source,
-.code:not(.split) .row.active .source {
-  background: linear-gradient(90deg, var(--current-line), transparent 80%);
+.code:not(.split) .row.active .source,
+.previewCurrent > :last-child {
+  background: linear-gradient(
+    90deg,
+    var(--current-fill, var(--current-line)),
+    transparent 80%
+  );
 }
 .row.active[data-active="head"] [data-side="head"] .sign,
 .row.active[data-active="base"] [data-side="base"] .sign,
@@ -1320,28 +1325,69 @@ main {
 }
 .head {
   --change: var(--added);
-  --line-tint: var(--added-tint, 10%);
+  --line-tint: var(--added-tint, 100%);
   --word-highlight: var(--added-highlight);
   --strength: var(--added-strength, 20%);
   --underline: var(--added-underline);
 }
 .base {
   --change: var(--deleted);
-  --line-tint: var(--deleted-tint, 10%);
+  --line-tint: var(--deleted-tint, 100%);
   --word-highlight: var(--deleted-highlight);
   --strength: var(--deleted-strength, 20%);
   --underline: var(--deleted-underline);
 }
 :is(.head, .base) {
+  --fill: color-mix(in srgb, var(--change) 10%, var(--code-paper));
+}
+/* The scheme's own fills are for its own colours. A colour that a person chose
+   is mixed into the code background as it is. */
+@container style(--code-paper: var(--stock-paper)) {
+  @container style(--added: var(--stock-green)) {
+    .head {
+      --fill: var(--stock-added);
+    }
+  }
+  @container style(--added: var(--stock-red)) {
+    .head {
+      --fill: var(--stock-deleted);
+    }
+  }
+  @container style(--deleted: var(--stock-red)) {
+    .base {
+      --fill: var(--stock-deleted);
+    }
+  }
+  @container style(--deleted: var(--stock-green)) {
+    .base {
+      --fill: var(--stock-added);
+    }
+  }
+  @container style(--fill: var(--stock-added)) or style(
+    --fill: var(--stock-deleted)
+  ) {
+    .number {
+      --number-ink: color-mix(in srgb, var(--change) 65%, var(--strong));
+    }
+  }
+  @container style(
+    --current-line: color-mix(in srgb, var(--stock-blue) 15%, transparent)
+  ) {
+    :is(.source, .previewCurrent > :last-child) {
+      --current-fill: var(--stock-current);
+    }
+  }
+}
+:is(.head, .base) {
   background: color-mix(
     in srgb,
-    var(--change) var(--line-tint),
+    var(--fill) var(--line-tint),
     var(--code-paper)
   );
 }
 :is(.head, .base) .number {
   background: color-mix(in srgb, var(--change) 21%, var(--gutter));
-  color: var(--change);
+  color: var(--number-ink, var(--change));
 }
 ::highlight(selection) {
   background: var(--selection);
