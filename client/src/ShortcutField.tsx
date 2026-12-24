@@ -7,12 +7,10 @@ import {
   pressed,
   record,
   shown,
+  silent,
+  typed,
 } from "./commands";
 import { type Base, line, type Setting } from "./Settings";
-
-// Keys that type nothing by themselves.
-const silent =
-  /^(Alt|AltGraph|CapsLock|Control|Dead|Fn|FnLock|Meta|NumLock|Process|Shift|Unidentified)$/;
 
 // The keys of one command. A click on the row or a key records another in its
 // place, and what is pressed is saved at once.
@@ -113,9 +111,15 @@ export function ShortcutField(props: {
   }
   function settle(other: Shortcut, key: string) {
     const swap = spare();
+    // A change being saved can already have freed the key. The other command
+    // still gets the old one.
     props.give(other, (keys) =>
-      keys.flatMap((k) => (k !== key ? k : swap ? [swap] : [])),
+      (keys.includes(key) ? keys : [...keys, key]).flatMap((k) =>
+        k !== key ? k : swap ? [swap] : [],
+      ),
     );
+    // It is given away once, also before that is saved.
+    setBefore((keys) => keys?.filter((k) => k !== swap));
     focus(0);
   }
   onMount(() =>
@@ -232,6 +236,14 @@ export function ShortcutField(props: {
                 </Show>
               )}
             </For>
+            <Show
+              when={
+                typed(props.id, key) &&
+                !(props.setting.default as string[]).includes(key)
+              }
+            >
+              <small>In a text field, {shown(key)} goes to the text.</small>
+            </Show>
             <Show when={browserKeeps(key)}>
               <small>
                 The browser keeps {shown(key)} for itself. It works in the

@@ -574,6 +574,8 @@ async function outsideEdits(page, env, config) {
   }
   await dialog.getByText("Modified").waitFor({ state: "detached" });
   await dialog.getByRole("button", { name: /Close/ }).click();
+  // It fades for a moment, and the next phase opens Settings again.
+  await dialog.waitFor({ state: "detached" });
 }
 
 async function diffAppearance(page) {
