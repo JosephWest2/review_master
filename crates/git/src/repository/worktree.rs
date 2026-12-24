@@ -703,8 +703,17 @@ impl Operation<'_> {
 }
 
 /// Compared only across a build, in the starting snapshot's path order.
-#[derive(PartialEq, Eq)]
 pub struct IndexStamps(Vec<Option<verify::Stamp>>);
+
+impl IndexStamps {
+    /// A file that was touched between two calls with this snapshot.
+    pub fn difference<'a>(&self, other: &Self, saved: &'a Snapshot) -> Option<&'a str> {
+        let mut pairs = saved.files().keys().zip(self.0.iter().zip(&other.0));
+        pairs
+            .find(|(_, (a, b))| a != b)
+            .map(|(name, _)| name.as_str())
+    }
+}
 
 impl Reader {
     /// A checkout and return can restore every byte that the indexer read.
@@ -715,7 +724,9 @@ impl Reader {
         for path in saved.files().keys() {
             path_ok(path)?;
             // Sparse checkout entries and submodules need no file on disk.
-            stamps.push(locate(&dir, path)?.map(|(_, _, stat)| verify::Stamp::from(&stat)));
+            let found =
+                locate(&dir, path).with_context(|| format!("Cannot read {}", diagnostic(path)))?;
+            stamps.push(found.map(|(_, _, stat)| verify::Stamp::from(&stat)));
         }
         Ok(IndexStamps(stamps))
     }

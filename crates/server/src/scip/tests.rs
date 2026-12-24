@@ -1289,7 +1289,8 @@ fn built_index_requires_the_original_sources_and_manifests() {
         fs::write(&path_on_disk, body).unwrap();
         let after = f.reader.snapshot("WORKTREE").unwrap();
         let error = attach(&after, &inputs).unwrap_err().to_string();
-        assert!(error.contains("Build again"), "{name}: {error}");
+        let named = format!("Files changed while the index was building. {name} changed.");
+        assert!(error.contains(&named), "{name}: {error}");
         assert!(!path(f.dir.path(), scope, &after).exists());
         fs::write(&path_on_disk, before).unwrap();
     }
@@ -1405,7 +1406,7 @@ fn changing_the_checkout_rejects_even_an_identical_tree() {
             .check_saved(&after)
             .unwrap_err()
             .to_string()
-            .contains("Build again")
+            .contains("Another commit was checked out")
     );
 }
 
@@ -1496,7 +1497,11 @@ fn restored_during_indexing(ignored: bool) {
         fs::write(source, right).unwrap();
         assert!(!db.reusable(scope, &f.snapshot));
     } else {
-        assert!(result.unwrap_err().to_string().contains("Build again"));
+        let error = result.unwrap_err().to_string();
+        assert!(
+            error.contains("exports.rs was touched or replaced"),
+            "{error}"
+        );
         assert!(open().is_none());
     }
 }
@@ -1537,8 +1542,91 @@ fn changed_ignored_inputs_invalidate_script_and_go_exports() {
             &Default::default(),
         )
         .unwrap_err();
-        assert!(error.to_string().contains("Build again"), "{error}");
+        assert!(error.to_string().contains(input), "{error}");
     }
+}
+
+// TypeScript lists a file by the first path it finds, which can lead through
+// a link to a directory. vite has such a link among its tracked files.
+#[test]
+fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
+    let f = Fixture::new(&[
+        ("main.ts", "pick();"),
+        ("packages/lib/a.ts", "a"),
+        ("generated/b.ts", "b"),
+        (".gitignore", "generated\nredirect\n"),
+    ]);
+    let root = f.dir.path().join("source");
+    fs::create_dir_all(f.dir.path().join("outside/packages/lib"))?;
+    fs::write(f.dir.path().join("outside/packages/lib/a.ts"), "other")?;
+    fs::create_dir(f.dir.path().join("outside/child"))?;
+    // On disk this makes linked/hop lead to outside/packages.
+    std::os::unix::fs::symlink("../outside/child", root.join("redirect"))?;
+    fs::write(f.dir.path().join("outside/c.ts"), "c")?;
+    fs::create_dir(root.join("linked"))?;
+    for (link, target) in [
+        ("lib", "../packages/lib"),
+        ("made", "../generated"),
+        ("outside", "../../outside"),
+        ("hop", "../redirect/../packages"),
+    ] {
+        std::os::unix::fs::symlink(target, root.join("linked").join(link))?;
+    }
+    let saved = f.reader.snapshot("WORKTREE")?;
+    let scope = root.to_str().unwrap();
+    let attach = |path: &str, during: &dyn Fn()| {
+        let main = doc("main.ts", vec![record("local 1", true, &[0, 0, 4])]);
+        let file = f.write_index(&[main, doc(path, vec![])], None, &[])?;
+        let mut inputs = Inputs::capture(&root, saved.clone(), Default::default(), "typescript")?;
+        inputs.built.resolution.environment = "recorded".into();
+        during();
+        let now = f.reader.snapshot("WORKTREE")?;
+        let inputs = Some(&inputs);
+        let to = (f.dir.path(), scope, &f.reader, &now);
+        let settings = Default::default();
+        change(
+            to.0,
+            to.1,
+            to.2,
+            to.3,
+            Some(&file),
+            inputs,
+            (None, None),
+            &settings,
+        )
+    };
+    for (path, real) in [
+        ("linked/lib/a.ts", "packages/lib/a.ts"),
+        ("linked/made/b.ts", "generated/b.ts"),
+    ] {
+        let result = attach(path, &|| {})?;
+        let skipped = result["skipped_files"][0].as_str().unwrap();
+        assert!(skipped.starts_with(path), "{result}");
+        let before = fs::read(root.join(real))?;
+        let edit = || fs::write(root.join(real), "edited").unwrap();
+        let error = attach(path, &edit).unwrap_err().to_string();
+        assert!(error.contains(&format!("{real} changed")), "{error}");
+        fs::write(root.join(real), before)?;
+    }
+    // The indexes above are still there. The one through generated/ ends
+    // with the file it was computed from.
+    let db = Database::open(f.dir.path(), scope, &saved, None).unwrap();
+    fs::write(root.join("generated/b.ts"), "later")?;
+    let reason = db.changed(scope, &mut Default::default()).unwrap();
+    assert!(reason.contains("generated/b.ts"), "{reason}");
+    // Nothing recorded can show whether these stayed the same.
+    for path in ["linked/outside/c.ts", "linked/hop/lib/a.ts", "missing.ts"] {
+        let error = attach(path, &|| {}).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("Cannot check that {path}")),
+            "{error}"
+        );
+        assert!(!error.contains("Files changed"), "{error}");
+    }
+    let add = || fs::write(root.join("generated/new\n.ts"), "new").unwrap();
+    let error = attach("generated/new\n.ts", &add).unwrap_err().to_string();
+    assert!(error.contains("generated/new .ts was added"), "{error}");
+    Ok(())
 }
 
 fn typescript_inputs(f: &Fixture, root: &Path, project: &str, report: &Path) -> Result<Inputs> {
