@@ -745,6 +745,8 @@ pub struct Index {
     rust_crates: HashMap<String, cargo::Package>,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
+    // The names of the TypeScript enums that have members.
+    ts_enums: HashSet<Name>,
     // Direct exports of TypeScript ambient modules by package name.
     js_ambient: HashMap<Name, resolve::ExportMap>,
     // What each JavaScript or TypeScript module exports, built on first use.
@@ -1011,6 +1013,9 @@ impl Index {
                     let place = (id as u32, j as u32);
                     scopes.entry(Self::cs_key(scope)).or_default().push(place);
                 }
+            }
+            for d in defs.iter().filter(|d| resolve::ts_enum_member(d)) {
+                self.ts_enums.extend(d.owner.clone());
             }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {

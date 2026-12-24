@@ -3,7 +3,7 @@
 use super::*;
 
 /// A member of a TypeScript enum.
-pub(super) fn enum_member(d: &Definition) -> bool {
+pub(in crate::navigation) fn enum_member(d: &Definition) -> bool {
     d.js_member && d.kind == Kind::Constant
 }
 

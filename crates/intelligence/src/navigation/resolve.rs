@@ -15,6 +15,7 @@ pub(super) use exports::ExportMap;
 pub(super) use reexports::PythonExports;
 pub(super) use scopes::Scopes;
 use std::cmp::Reverse;
+pub(super) use typescript::enum_member as ts_enum_member;
 
 const LIMIT: usize = 64;
 type Hit<'a> = (&'a File, &'a Definition);
@@ -1210,6 +1211,7 @@ impl Index {
         let shadow = n
             .receiver
             .as_deref()
+            .filter(|root| self.ts_enums.contains(*root))
             .and_then(|root| {
                 f.named(root)
                     .filter(|d| d.visible_at(n))
