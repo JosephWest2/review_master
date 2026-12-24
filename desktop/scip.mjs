@@ -101,22 +101,26 @@ async function delayReply(page, action, match, start, during) {
   }
 }
 
-// Tell a key that never arrived from one with no name to act on, such as after
-// the desktop's own pointer crossed the window.
+// Tell a key that never arrived from one with no name to act on. The desktop's
+// own pointer can cross the window at any moment, and then the key rightly does
+// nothing. The steps point at one place, so a second place is that pointer.
 async function explained(page, key, steps) {
   await page.evaluate(() => {
     const seen = [];
+    const places = new Set();
     const stop = new AbortController();
     window.explain = () => {
       stop.abort();
-      return seen.slice(-20);
+      return { events: seen.slice(-20), taken: places.size > 1 };
     };
-    const note = (e) =>
+    const note = (e) => {
+      if (e instanceof PointerEvent) places.add(`${e.clientX} ${e.clientY}`);
       seen.push(
         [e.type, e.key, e.clientX, e.clientY, e.target.className]
           .filter((part) => part !== undefined)
           .join(" "),
       );
+    };
     for (const type of ["pointermove", "pointerout", "keydown", "blur", "resize"])
       addEventListener(type, note, { capture: true, signal: stop.signal });
   });
@@ -124,7 +128,7 @@ async function explained(page, key, steps) {
     await steps();
   } catch (cause) {
     const read = page.evaluate(() => ({
-      events: window.explain(),
+      ...window.explain(),
       name: CSS.highlights.get("follow")?.values().next().value?.toString(),
       focus: [document.hasFocus(), document.activeElement?.className],
       open: Array.from(
@@ -133,7 +137,8 @@ async function explained(page, key, steps) {
       ),
     }));
     const state = await read.catch(String);
-    throw Error(`${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`, { cause });
+    const message = `${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`;
+    throw Object.assign(Error(message, { cause }), { taken: state.taken });
   }
   await page.evaluate(() => window.explain());
 }
@@ -145,7 +150,7 @@ async function changeDuringLookup(page, attach) {
     ["w", "more.ts", "extra.ts"],
     ["v", "extra.ts", "more.ts"],
   ]) {
-    await explained(page, key, async () => {
+    const round = async () => {
       await point(page, "obj.find", "find");
       await page
         .locator(".signature")
@@ -172,7 +177,17 @@ async function changeDuringLookup(page, attach) {
         await page.locator(".usageFile").filter({ hasText: next }).waitFor();
         await page.keyboard.press("Escape");
       } else assert.equal(await page.locator(".peek").count(), 0);
-    });
+    };
+    for (let left = 2; ; left--) {
+      try {
+        await explained(page, key, round);
+        break;
+      } catch (error) {
+        if (!error.taken || !left) throw error;
+        await page.keyboard.press("Escape");
+        attach("HEAD", current);
+      }
+    }
   }
 }
 
