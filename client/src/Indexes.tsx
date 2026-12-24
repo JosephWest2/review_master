@@ -126,7 +126,10 @@ export function Indexes(props: {
     for (const entry of [...indexes, ...builds])
       if (entry.language === language)
         for (const warning of entry.warnings ?? [])
-          found.set(warning, (found.get(warning) ?? new Set()).add(entry.project));
+          found.set(
+            warning,
+            (found.get(warning) ?? new Set()).add(entry.project),
+          );
     return [...found].filter(([, projects]) => projects.size > 1);
   };
 
