@@ -1113,6 +1113,18 @@ fn linked_worktrees_and_bare_repositories_read_the_same_commit() {
     ]);
     let bare = r._tmp.path().join("bare");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    // Its configuration can name a tree that holds something else.
+    git(&bare, &["config", "core.bare", "false"]);
+    git(&bare, &["config", "core.worktree", r.scope()]);
+    let reader = r.code().reader(bare.to_str().unwrap()).unwrap();
+    let error = reader.snapshot("WORKTREE").unwrap_err().to_string();
+    assert!(error.contains("no working tree"), "{error}");
+    git(&bare, &["config", "--unset", "core.worktree"]);
+    git(&bare, &["config", "core.bare", "true"]);
+    // Its objects may be on another drive.
+    let objects = r._tmp.path().join("objects");
+    fs::rename(bare.join("objects"), &objects).unwrap();
+    std::os::unix::fs::symlink(&objects, bare.join("objects")).unwrap();
     for root in [&linked, &bare] {
         let scope = root.to_str().unwrap();
         let code = r.code();
@@ -1501,6 +1513,71 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         let reason = rvw_git::refusal(&error).unwrap().to_string();
         assert!(reason.contains("does not lead back"), "{reason}");
     };
+    // The index and .gitmodules together say what an unfilled submodule is.
+    let modules = |names: &[&str]| {
+        fs::write(other.join(".gitmodules"), "").unwrap();
+        for name in names {
+            let key = format!("submodule.{name}.path");
+            git(&other, &["config", "-f", ".gitmodules", &key, name]);
+        }
+        git(&other, &["add", ".gitmodules"]);
+    };
+    let link = |name: &str| {
+        let entry = format!("160000,{inner},{name}");
+        git(&other, &["update-index", "--add", "--cacheinfo", &entry]);
+    };
+    // Rewrites a name's entry as both sides of a conflict.
+    let conflict = |name: &str| {
+        let entry = git(&other, &["ls-files", "--stage", "--", name]);
+        let (id, _) = entry.split_once(" 0\t").unwrap();
+        fs::write(
+            tmp.join("stages"),
+            format!(
+                "0 {} 0\t{name}\n{id} 2\t{name}\n{id} 3\t{name}\n",
+                "0".repeat(inner.len())
+            ),
+        )
+        .unwrap();
+        let status = Command::new("git")
+            .current_dir(&other)
+            .args(["update-index", "--index-info"])
+            .stdin(fs::File::open(tmp.join("stages")).unwrap())
+            .status();
+        assert!(status.unwrap().success());
+    };
+    let unfilled = |name: &str| {
+        let directory = other.join(name);
+        fs::create_dir_all(&directory).unwrap();
+        open(&other)
+            .unwrap()
+            .in_empty_submodule(&directory)
+            .unwrap()
+    };
+    fs::write(other.join("file"), "").unwrap();
+    git(&other, &["add", "file"]);
+    fs::remove_file(other.join("file")).unwrap();
+    for name in ["new", ":(top)odd", "embedded"] {
+        link(name);
+    }
+    modules(&["new", ":(top)odd"]);
+    conflict("new");
+    for (name, expected) in [
+        ("new/below", true),
+        ("newer", false),
+        (":(top)odd", true),
+        // Nothing can fill it, and its files belong to the outer repository.
+        ("embedded/below", false),
+        ("file/below", false),
+    ] {
+        assert_eq!(unfilled(name), expected, "{name}");
+    }
+    // A conflict in .gitmodules may hide any of them.
+    conflict(".gitmodules");
+    for (name, expected) in [("new", true), ("embedded", true), ("file", false)] {
+        assert_eq!(unfilled(name), expected, "{name} in a conflict");
+    }
+    git(&other, &["reset", "-q"]);
+
     // A copy's .git file leads to the original's repository.
     for (from, copy) in [("outer/deps/sub", "outer/deps/copy"), ("linked", "copied")] {
         let copy = tmp.join(copy);
@@ -1521,16 +1598,12 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
 fn a_directory_without_a_valid_repository_is_plain() {
     use rvw_git::{Repository, repository_at};
     type Setup = fn(&Path);
-    let cases: [(&str, Setup); 4] = [
+    let cases: [(&str, Setup); 3] = [
         ("empty directory", |dot| fs::create_dir(dot).unwrap()),
-        ("no objects", |dot| {
-            fs::create_dir_all(dot.join("refs")).unwrap();
-            fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        ("neither HEAD nor objects", |dot| {
+            fs::create_dir_all(dot.join("refs")).unwrap()
         }),
         ("empty file", |dot| fs::write(dot, "").unwrap()),
-        ("link to nothing", |dot| {
-            std::os::unix::fs::symlink("nowhere", dot).unwrap()
-        }),
     ];
     for (name, setup) in cases {
         let r = Repo::plain();
@@ -1544,15 +1617,99 @@ fn a_directory_without_a_valid_repository_is_plain() {
     }
 
     // These held somebody's work, so they are never passed over.
-    let r = Repo::plain();
-    fs::write(r.path.join(".git"), "gitdir: /nowhere\n").unwrap();
-    assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
-    let error = r.code().reader(r.scope()).err().unwrap();
-    assert!(rvw_git::refusal(&error).is_some(), "{error:#}");
+    // Nor may one lead to another repository, here the sibling "other".
+    use std::os::unix::fs::symlink;
+    type Damage = fn(&Path, &Path);
+    let cases: [(&str, Damage); 12] = [
+        ("does not lead to a repository", |dot, _| {
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(dot, "gitdir: /nowhere\n").unwrap();
+        }),
+        ("is damaged", |dot, _| {
+            fs::remove_file(dot.join("HEAD")).unwrap()
+        }),
+        ("is damaged", |dot, _| {
+            fs::remove_dir_all(dot.join("objects")).unwrap()
+        }),
+        ("is damaged", |dot, _| {
+            fs::remove_dir_all(dot.join("objects")).unwrap();
+            symlink("/nowhere", dot.join("objects")).unwrap();
+            fs::remove_file(dot.join("HEAD")).unwrap();
+        }),
+        ("is a symbolic link", |dot, _| {
+            fs::remove_dir_all(dot).unwrap();
+            symlink("/nowhere", dot).unwrap();
+        }),
+        ("is a symbolic link", |dot, other| {
+            fs::remove_dir_all(dot).unwrap();
+            symlink(other, dot).unwrap();
+        }),
+        ("from another directory", |dot, other| {
+            fs::remove_dir_all(dot.join("objects")).unwrap();
+            symlink(other.join("objects"), dot.join("objects")).unwrap();
+        }),
+        ("from another directory", |dot, other| {
+            fs::write(dot.join("commondir"), other.to_str().unwrap()).unwrap()
+        }),
+        // Bare directories with another repository's data.
+        ("from another directory", |dot, other| {
+            let root = dot.parent().unwrap();
+            for name in ["HEAD", "objects", "refs"] {
+                fs::rename(dot.join(name), root.join(name)).unwrap();
+            }
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(root.join("commondir"), other.to_str().unwrap()).unwrap();
+        }),
+        ("from another directory", |dot, other| {
+            let root = dot.parent().unwrap();
+            fs::rename(dot.join("HEAD"), root.join("HEAD")).unwrap();
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(root.join("commondir"), other.to_str().unwrap()).unwrap();
+        }),
+        ("leads to a bare repository", |dot, other| {
+            fs::remove_dir_all(dot).unwrap();
+            git(other, &["config", "core.bare", "true"]);
+            fs::write(dot, format!("gitdir: {}\n", other.display())).unwrap();
+        }),
+        // It leads back, but the other repository does not register it.
+        ("does not lead back", |dot, other| {
+            let planted = dot.with_file_name("planted");
+            fs::create_dir(&planted).unwrap();
+            fs::rename(dot.join("HEAD"), planted.join("HEAD")).unwrap();
+            fs::write(planted.join("gitdir"), dot.to_str().unwrap()).unwrap();
+            fs::write(planted.join("commondir"), other.to_str().unwrap()).unwrap();
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(dot, format!("gitdir: {}\n", planted.display())).unwrap();
+        }),
+    ];
+    for (n, (reason, damage)) in cases.into_iter().enumerate() {
+        let r = Repo::new();
+        let root = r.path.canonicalize().unwrap();
+        let other = root.with_file_name("other");
+        git(&root, &["init", "-q", other.to_str().unwrap()]);
+        damage(&root.join(".git"), &other.join(".git"));
+        assert!(repository_at(&root).unwrap().is_some(), "case {n}");
+        let error = r.code().reader(r.scope()).err();
+        let error = error.unwrap_or_else(|| panic!("case {n} opened"));
+        let text = rvw_git::refusal(&error).map(ToString::to_string);
+        assert!(
+            text.is_some_and(|t| t.contains(reason)),
+            "case {n}: {error:#}"
+        );
+    }
+
     let r = Repo::new();
     r.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
     r.git(&["switch", "-q", "--detach"]);
     assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
+
+    // Git's reason is passed on without text from a file the setting names.
+    let included = r._tmp.path().join("included");
+    fs::write(&included, "[core]\nbare = SECRET\n").unwrap();
+    r.git(&["config", "include.path", included.to_str().unwrap()]);
+    let error = r.reader.is_worktree_root().unwrap_err();
+    let text = rvw_git::refusal(&error).unwrap().to_string();
+    assert!(text.contains("Git configuration is not valid"), "{text}");
 }
 
 #[test]
