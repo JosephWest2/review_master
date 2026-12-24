@@ -194,26 +194,46 @@ export function rowsInView(
   show: (first: number) => void,
   chosen = () => -1,
   reveal = () => {},
+  // How many rows a heading covers at the top.
+  covered = () => 0,
 ) {
   let at = 0;
-  let follow = false;
+  // How much of the chosen row was in view, up to 1.
+  let seen = 0;
+  function visible(el: HTMLElement) {
+    const row = chosen();
+    if (row < 0) return 0;
+    const top = el.scrollTop / height();
+    const end = top + el.clientHeight / height();
+    return Math.min(row + 1, end) - Math.max(row, top + covered());
+  }
   function scroll() {
     const el = list();
     // Without a box it has no scroll position to read.
     if (!el?.clientHeight) return;
     at = el.scrollTop / height();
-    // Half of the row counts as in view.
-    const middle = chosen() + 0.5;
-    follow = middle >= at && middle <= at + el.clientHeight / height();
+    seen = visible(el);
     show(Math.floor(at));
   }
-  function place() {
+  // The list has its new size.
+  function settle() {
     const el = list();
-    if (!el) return;
+    if (!el?.clientHeight) return;
+    // A row that was cut off may stay so while half of it shows. The 0.95 is
+    // for a position that was rounded to whole pixels.
+    if (seen >= 0.5 && visible(el) < (seen > 0.95 ? 0.95 : 0.5)) reveal();
+    scroll();
+  }
+  function place(row = at) {
+    at = row;
+    const el = list();
+    if (!el?.isConnected) return;
     if (!el.clientHeight) return shown.observe(el);
     el.scrollTop = at * height();
-    if (follow && chosen() >= 0) reveal();
-    scroll();
+    show(Math.floor(at));
+    // What holds the list can take its own new size in a microtask that is
+    // queued after this. Until then the chosen row can seem out of view.
+    queueMicrotask(() => queueMicrotask(settle));
   }
   // A hidden list goes back to its place when it is shown.
   const shown = new ResizeObserver(() => {
@@ -222,12 +242,12 @@ export function rowsInView(
     place();
   });
   onCleanup(() => shown.disconnect());
-  createEffect(on(height, place, { defer: true }));
+  createEffect(on(height, () => place(), { defer: true }));
   // Each list brings a row into view when it is chosen.
   createEffect(
     on(chosen, (row, before) => {
-      if (row !== before) follow = true;
+      if (row !== before) seen = Number(row >= 0);
     }),
   );
-  return scroll;
+  return { scroll, place, settle };
 }

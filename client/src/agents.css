@@ -7,12 +7,19 @@
 .code .marker.annotation::after {
   display: none;
 }
-.code :where(.marker) + .marker.annotation {
-  left: 1.35rem;
-}
 .threadMarks .marker.annotation {
   left: auto;
   right: 0;
+}
+/* A comment and a note on one line share the room before its number. */
+.code .marker:has(+ .annotation),
+.code .marker + .marker.annotation {
+  width: var(--pair);
+  min-width: 0;
+  --pair: min(1.06rem, (var(--mark-room) - 0.06rem) / 2);
+}
+.code .marker + .marker.annotation {
+  left: calc(0.14rem + var(--mark-room) - var(--pair));
 }
 .annotationBox .contents section {
   padding: 1rem;
