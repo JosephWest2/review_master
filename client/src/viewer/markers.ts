@@ -129,7 +129,7 @@ export function markerLayer(
         at < 0 ? button(top !== undefined) : (old[at] as HTMLButtonElement);
       if (at >= 0) from = at + 1;
       drawn.set(mark, own);
-      mark.className = `marker ${first.kind}${group.some((m) => m.unread) ? " unread" : ""}`;
+      mark.className = `marker ${first.kind}${group.some((m) => m.unread) ? " unread" : ""}${group.length > 9 ? " many" : ""}`;
       mark.ariaLabel = group.map((m) => m.title).join("\n");
       if (top !== undefined) mark.style.top = `${top}px`;
       else mark.textContent = group.length > 1 ? String(group.length) : "";

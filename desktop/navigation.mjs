@@ -2051,6 +2051,17 @@ export async function visibleDestinations(page, review, phase, window) {
     // Keep the compact panel still while revealing the exact occurrence.
     await open(520, 385, false);
     await painted();
+    // Without room for the heading and a use, the first use is what shows.
+    const first = await results.evaluate(async (list) => {
+      list.style.maxHeight = "40px";
+      for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+      const view = list.getBoundingClientRect();
+      const row = list.querySelector("button").getBoundingClientRect();
+      list.style.maxHeight = "";
+      return view.height < 41 && row.top >= view.top - 1 && row.bottom <= view.bottom + 1;
+    });
+    assert.ok(first, "the first use is cut off");
+    await painted();
     for (let i = 0; i < 16; i++) await press("F8");
     await visible(17);
     await placed("locations.ts", "tally(2)");

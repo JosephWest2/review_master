@@ -242,6 +242,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   }
   for (const name of ["Next item", "Check off"]) await live(() => button(`Reset ${name}`).click());
   assert.deepEqual(read("next_item"), ["j"]);
+  // A key given away and then taken back by a reset is a clash to settle again.
+  await button("Change j for Next item").click();
+  await live(() => press("x"));
+  await live(() => clash.getByRole("button", { name: "Swap" }).click());
+  await live(() => button("Reset Next item").click());
+  await clash.filter({ hasText: "j is also Check off. Swapping gives it x" }).waitFor();
+  await live(() => clash.getByRole("button", { name: "Swap" }).click());
+  assert.deepEqual([read("next_item"), read("check_off")], [["j"], ["x"]]);
   // Type the keys. One that does not exist says so.
   await button("Change j for Next item").click();
   await button("Type it").click();
@@ -275,18 +283,22 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await live(() => typed.press("Enter"));
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
   assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
-  // After a refused swap the old key is still there to give.
+  // After a refused swap the old key is still there to give, from here alone.
   const settle = (key, name) => clash.filter({ hasText: `${key} is also` }).getByText(name);
-  await page.route(
-    write,
-    (route) => route.fulfill({ status: 500, json: { error: { message: "Refused" } } }),
-    { times: 1 },
-  );
+  const refuse = () =>
+    page.route(
+      write,
+      (route) => route.fulfill({ status: 500, json: { error: { message: "Refused" } } }),
+      { times: 1 },
+    );
+  await refuse();
   await settle("k", "Swap").click();
-  await row("Previous item").getByText("Refused").waitFor();
+  const previous = row("Previous item");
+  await previous.getByText("Refused").waitFor();
+  assert.equal(await previous.getByRole("button", { name: "Retry" }).count(), 0);
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
   // It is given away once, also before that is saved. The next change to the same
-  // command goes on from it.
+  // command goes on from it, and keeps what another writer adds meanwhile.
   const sent = Promise.withResolvers();
   const answer = Promise.withResolvers();
   await page.route(
@@ -301,14 +313,33 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   );
   await settle("F7", "Swap").click();
   await sent.promise;
+  await elsewhere({ previous_item: ["k", "j", "F8"] });
   await settle("k", "Remove it there").click();
   await settle("x", "Remove it there").click();
   answer.resolve();
   await row("Check off").getByRole("button", { name: "Reset Check off" }).waitFor();
+  const discard = previous.getByRole("button", { name: "Use current" });
+  await discard.waitFor();
+  assert.deepEqual(read("previous_item"), ["k", "j", "F8"]);
+  await discard.click();
+  await live(() => settle("k", "Remove it there").click());
   assert.equal(await clash.count(), 0);
-  assert.deepEqual([read("previous_item"), read("check_off")], [["j"], []]);
-  for (const name of ["Previous item", "Check off"])
+  assert.deepEqual([read("previous_item"), read("check_off")], [["j", "F8"], []]);
+  for (const name of ["Previous item", "Check off", "Next item"])
     await live(() => button(`Reset ${name}`).click());
+  // A swap does not drop what the other command has not saved.
+  await refuse();
+  await button("Change k for Previous item").click();
+  await press("F9");
+  await previous.getByRole("button", { name: "Retry" }).waitFor();
+  await button("Change j for Next item").click();
+  await live(() => press("k"));
+  await clash.getByText("It has a change that was not saved.").waitFor();
+  assert.equal(await clash.getByRole("button", { name: /Swap|Remove/ }).count(), 0);
+  await live(() => previous.getByRole("button", { name: "Retry" }).click());
+  await gone(clash);
+  assert.deepEqual([read("next_item"), read("previous_item")], [["k"], ["F9"]]);
+  await live(() => button("Reset Previous item").click());
   // A change from elsewhere while a key is recorded or typed is not lost.
   for (const typing of [false, true]) {
     await elsewhere({ next_item: ["j", "F4"] });

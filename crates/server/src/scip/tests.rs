@@ -203,7 +203,11 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
 fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     // scip-python declares PEP 695 classes at the wrong place. One such
     // line in django must not refuse the other 7,000 files.
-    let f = Fixture::new(&[("a.py", "class A[T]: pass\n"), ("b.py", "b = 1\nb\n")]);
+    let f = Fixture::new(&[
+        ("a.py", "class A[T]: pass\n"),
+        ("aa.py", ""),
+        ("b.py", "b = 1\nb\n"),
+    ]);
     let bad = doc(
         "a.py",
         vec![record("scip-python python x 1 a/A#", true, &[0, 8, 9])],
@@ -223,10 +227,14 @@ fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     );
     // scip-dotnet also exports generated sources from the ignored obj/.
     let generated = doc("obj/Usings.g.cs", vec![record("local 0", true, &[0, 0, 1])]);
-    let result = f.attach(&[bad_symbol.clone(), good, generated]).unwrap();
+    // A file without names is not left out in place of the refused one.
+    let empty = doc("aa.py", vec![]);
+    let result = f
+        .attach(&[bad_symbol.clone(), empty, good, generated])
+        .unwrap();
     assert_eq!(
         (result["documents"].as_u64(), result["occurrences"].as_u64()),
-        (Some(1), Some(2))
+        (Some(2), Some(2))
     );
     assert_eq!(result["skipped"], 2);
     let skipped = result["skipped_files"].to_string();
@@ -290,6 +298,271 @@ fn java_constructors_are_declared_on_the_class_name() {
         panic!()
     };
     assert_eq!((target.span.line, target.span.columns), (1, [7, 7]));
+}
+
+#[test]
+fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Result<()> {
+    // From fmt's base.h. scip-clang puts the specialization where the macro
+    // is used, and links the same word to the macro by its #define.
+    let macros = "#  define TYPE(T) template <> struct kind<T> {}\n";
+    let header =
+        "struct kind {};\nTYPE(int);\nkind k;\nstruct last {};\nlast l;\nmade m;\nTYPE(char);\n";
+    let (kind, last) = ("cxx . . $ kind#", "cxx . . $ last#");
+    let made = "cxx . . $ made#";
+    let place = "cxx . . $ `m.h:1:11`!";
+    let docs = |place: Option<&str>| {
+        let mut sites = vec![
+            // The indexer's order is not the source's.
+            record(kind, false, &[1, 0, 4]),
+            record(kind, true, &[1, 0, 4]),
+            record(kind, true, &[0, 7, 11]),
+            record(kind, true, &[1, 0, 4]),
+            // A template parameter of the macro, without a name of its own.
+            record("local 0", true, &[1, 0, 4]),
+            record(kind, false, &[2, 0, 4]),
+            record(last, true, &[3, 7, 11]),
+            record(last, false, &[4, 0, 4]),
+            record(made, true, &[1, 0, 4]),
+            record(made, false, &[5, 0, 4]),
+            record(kind, true, &[6, 0, 4]),
+        ];
+        for line in [1, 6] {
+            sites.extend(place.map(|p| record(p, false, &[line, 0, 4])));
+        }
+        [doc("a.h", sites)]
+    };
+    let f = Fixture::new(&[("a.h", header), ("m.h", macros)]);
+    assert_eq!(f.attach(&docs(Some(place)))?["skipped"], 0);
+    let db = f.open();
+    let file = db.file("a.h", None)?;
+    // The plain one alone would be a wrong jump for kind<int>.
+    let Some((_, Answer::Matches { targets, .. })) = file.lookup(3, 1, false, 0) else {
+        panic!()
+    };
+    let found: Vec<_> = targets.iter().map(|t| (t.span.line, t.signature)).collect();
+    assert_eq!(
+        found,
+        [
+            (1, Some("struct kind {};")),
+            (2, Some("TYPE(int);")),
+            (7, Some("TYPE(char);"))
+        ]
+    );
+    assert!(matches!(
+        file.lookup(5, 1, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.line == 4
+    ));
+
+    // Without a definition that has the name, the macro is no target.
+    assert!(matches!(
+        file.lookup(6, 1, false, 0),
+        Some((_, Answer::External { .. }))
+    ));
+    // The macro's own name is for the parser.
+    assert!(file.lookup(2, 1, false, 0).is_none());
+    assert!(file.lookup(7, 1, false, 0).is_none());
+
+    // Without that evidence, or from other source, the file is refused.
+    let moved = format!("\n{macros}");
+    let renamed = header.replace("TYPE", "KIND");
+    for (header, macros, place) in [
+        (header, macros, None),
+        (header, macros, Some("cxx . . $ `TYPE`!")),
+        (header, macros, Some("cxx . . $ `gone.h:1:11`!")),
+        (header, &moved, Some(place)),
+        (header, "#  ifdef  TYPE\n", Some(place)),
+        (&renamed, macros, Some(place)),
+    ] {
+        let f = Fixture::new(&[("a.h", header), ("m.h", macros)]);
+        let error = f.attach(&docs(place)).unwrap_err().to_string();
+        assert!(error.contains("SCIP definition differs"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn macro_definitions_are_choices_in_whichever_order_they_come() -> Result<()> {
+    // scip-clang gives no display names and does not sort its occurrences.
+    let header =
+        "#define TYPE(T) template <> struct kind<T> {}\nstruct kind {};\nTYPE(int);\nkind k;\n";
+    let f = Fixture::new(&[
+        ("a.h", header),
+        ("b.h", "TYPE(char); value;\n"),
+        ("c.h", "TYPE(bool);\n"),
+    ]);
+    let kind = "cxx . . $ kind#";
+    let plain = record(kind, true, &[1, 7, 11]);
+    let made = record(kind, true, &[2, 0, 4]);
+    for order in [[&plain, &made], [&made, &plain]] {
+        let mut sites = order.map(Bytes::clone).to_vec();
+        sites.extend([
+            record("cxx . . $ `a.h:1:9`!", false, &[2, 0, 4]),
+            record(kind, false, &[3, 0, 4]),
+            // Without a macro this is only synthetic. The file stays.
+            record("cxx . . $ `<file>/a.h`/", true, &[1, 0, 6]),
+        ]);
+        // As Abseil's log/internal/flags.h: choices for others, and no name
+        // that the index answers for.
+        let only = vec![
+            record(kind, true, &[0, 0, 4]),
+            record("cxx . . $ `a.h:1:9`!", false, &[0, 0, 4]),
+            record("local 0", true, &[0, 0, 4]),
+            record("local 0", false, &[0, 12, 17]),
+        ];
+        // Nothing here differs from a name. It was never refused.
+        let quiet = vec![
+            record("cxx . . $ made#", true, &[0, 0, 4]),
+            record("cxx . . $ `a.h:1:9`!", false, &[0, 0, 4]),
+        ];
+        let result = f.attach(&[doc("a.h", sites), doc("b.h", only), doc("c.h", quiet)])?;
+        let reason = "b.h: line 1: SCIP definition differs from the snapshot";
+        assert_eq!(result["skipped_files"], json!([reason]));
+        let db = f.open();
+        assert_eq!((db.holds("."), db.covers("b.h")), (2, false));
+        let file = db.file("a.h", None)?;
+        let Some((_, Answer::Matches { targets, .. })) = file.lookup(4, 1, false, 0) else {
+            panic!()
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.path, t.span.line))
+                .collect::<Vec<_>>(),
+            [("a.h", 2), ("a.h", 3), ("b.h", 1)]
+        );
+        assert!(file.lookup(2, 1, false, 0).is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_that_a_macro_declares_leaves_the_macros_word_to_the_parser() -> Result<()> {
+    // As scip-clang 0.4.3 exports it: a local has no name anywhere.
+    let source = "\
+#define VAR(e) int value = check(\"VAR\", e)
+#define USE (void)value
+#define SELF SELF
+void a() { VAR(1); USE; value; }
+void b() { int VAR = 1; VAR; }
+void c() { int SELF = 1; SELF; }
+";
+    let f = Fixture::new(&[("a.cc", source)]);
+    let macros = [1, 2, 3].map(|line| format!("cxx . . $ `a.cc:{line}:9`!"));
+    let [var, used, own] = macros.each_ref().map(String::as_str);
+    let sites = vec![
+        record("local 0", true, &[3, 11, 14]),
+        record("local 0", false, &[3, 11, 14]),
+        record(var, false, &[3, 11, 14]),
+        record("local 0", false, &[3, 19, 22]),
+        record(used, false, &[3, 19, 22]),
+        record("local 0", false, &[3, 24, 29]),
+        // Without parentheses this is no use of VAR.
+        record("local 1", true, &[4, 15, 18]),
+        record("local 1", false, &[4, 24, 27]),
+        // SELF expands to itself, so the local is called that.
+        record("local 2", true, &[5, 15, 19]),
+        record(own, false, &[5, 15, 19]),
+        record("local 2", false, &[5, 25, 29]),
+        record(own, false, &[5, 25, 29]),
+    ];
+    f.attach(&[doc("a.cc", sites)])?;
+    let db = f.open();
+    let file = db.file("a.cc", None)?;
+    for column in [12, 20, 25] {
+        assert!(file.lookup(4, column, false, 0).is_none(), "{column}");
+        assert!(file.lookup(4, column, true, 0).is_none(), "{column}");
+    }
+    for (line, column) in [(5, 25), (6, 26)] {
+        assert!(matches!(
+            file.lookup(line, column, false, 0),
+            Some((_, Answer::Jump { target, .. }))
+                if (target.span.line, target.span.columns[0]) == (line, 16)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
+    // scip-python declares PEP 695 classes at the type parameter.
+    let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
+    let f = Fixture::new(&[("a.py", source), ("c.py", "class A[T]: pass\n")]);
+    let (a, b) = ("scip-python python x 1 a/A#", "scip-python python x 1 a/B#");
+    let mut d = doc(
+        "a.py",
+        vec![
+            record(a, true, &[0, 8, 9]),
+            record(a, false, &[1, 0, 1]),
+            record(a, true, &[2, 6, 7]),
+            record(b, true, &[3, 6, 7]),
+            record(b, false, &[4, 0, 1]),
+        ],
+    );
+    for (symbol, name) in [(a, "A"), (b, "B")] {
+        d.symbols.push(wire::Symbol {
+            symbol: symbol.into(),
+            display_name: name.into(),
+            ..Default::default()
+        });
+    }
+    // Attached by hand, nothing says that it was built from this source.
+    let error = f.attach(std::slice::from_ref(&d)).unwrap_err().to_string();
+    assert!(error.contains("SCIP definition differs"), "{error}");
+
+    let other = doc("c.py", vec![record(a, true, &[0, 8, 9])]);
+    let index = f.write_index(&[d, other], Some("scip-python"), &[])?;
+    let root = f.dir.path().join("source");
+    let scope = root.to_str().unwrap();
+    let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
+    let result = change(
+        f.dir.path(),
+        scope,
+        &f.reader,
+        &f.snapshot,
+        Some(&index),
+        Some(&inputs),
+        (None, None),
+        &Default::default(),
+    )?;
+    // Nothing is left of the second file, so it does not count as held.
+    let reason = "c.py: line 1: SCIP definition differs from the snapshot";
+    assert_eq!(result["skipped_files"], json!([reason]));
+    let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
+    assert_eq!((db.holds("."), db.covers("c.py")), (1, false));
+    let file = db.file("a.py", None)?;
+    // The other class A must not look like the only one.
+    assert!(file.lookup(2, 1, false, 0).is_none());
+    assert!(matches!(
+        file.lookup(5, 1, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.line == 4
+    ));
+    Ok(())
+}
+
+#[test]
+fn java_enum_constants_are_shown_with_their_arguments() -> Result<()> {
+    let f = Fixture::new(&[("M.java", "enum M { MAY(5); M(int n) {} M m = MAY; }\n")]);
+    let may = "scip-java maven . . p/M#MAY.";
+    let mut d = doc(
+        "M.java",
+        vec![
+            record(may, true, &[0, 9, 12]),
+            record(may, false, &[0, 35, 38]),
+        ],
+    );
+    d.symbols.push(wire::Symbol {
+        symbol: may.into(),
+        display_name: "MAY(5)".into(),
+        ..Default::default()
+    });
+    assert_eq!(f.attach(&[d])?["skipped"], 0);
+    let db = f.open();
+    let file = db.file("M.java", None)?;
+    assert!(matches!(
+        file.lookup(1, 36, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 12]
+    ));
+    Ok(())
 }
 
 #[test]
@@ -3163,7 +3436,7 @@ fn import_limits_bound_pages_even_for_small_exports_with_large_excerpts() -> Res
     let file = f.write_index(&[d], None, &[])?;
     assert!(fs::metadata(&file)?.len() < 10_000);
     let e = output(&mut conn, reserve + page * 16, |db| {
-        import::compile(&file, ".", &f.reader, &f.snapshot, db, limits()).map(|_| ())
+        import::compile(&file, (".", false), &f.reader, &f.snapshot, db, limits()).map(|_| ())
     })
     .unwrap_err();
     assert!(e.to_string().contains("16 pages"), "{e:#}");

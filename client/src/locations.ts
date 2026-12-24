@@ -86,6 +86,8 @@ function single(
     list,
     update,
     index,
+    // Unlike `index`, says nothing when the list only gets more rows.
+    cursor,
     setCursor,
     step,
     select,
