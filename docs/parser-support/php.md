@@ -4,14 +4,14 @@ Classes, interfaces, traits, functions, methods, variables and parameters are re
 in the same namespace, or one a `use` names, jumps from any file. `$this->x`, `$this->m()`,
 `self::m()` and `self::$count` jump to a member of the enclosing class, and so does
 `static::$count` unless a subclass redeclares the property. A variable assigned more than once
-in a function gives a list of every assignment. Variables assigned by `[$a, $b] = …` or
-`list($a, $b) = …` get no answer.
+in a function gives a list of every assignment. Constants (`const`, `define`), class constants and
+enum cases jump from `self::` and from the class's name.
 
 Any other method call is a list (`$w->draw()`, `Widget::make()`). A parameter type
 (`Widget $p`, `?Widget $p`) puts that class's methods first. A variable set by `new Widget()`, a
 typed property (`$this->w->draw()`) and a static call (`Widget::make()`) do not.
 
-Constants, enum cases and catch variables are not recognised, and `composer.json` is not read.
+`composer.json` is not read.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespaces](#imports-and-namespaces), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -21,12 +21,12 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | --- | --- | --- | --- | --- |
 | Class, interface or trait | `namespace Reports; new Bill()` with `Bill` in another file | Yes. A class in the same namespace jumps from any directory. Several give a list. | Works | `php.imp.namespace-siblings` |
 | Function | `function helper() {}` then `helper();` | Yes. A call in the same file jumps to it. | Works | `all.def.lexical-scope-jump` |
-| Variable | `$local = 3; use($local);` | Yes, in the whole function. A variable assigned more than once gives a list of every assignment. `foreach` keys and values bind. † | List | `php.def.function-wide-variables` |
-| Array destructuring | `[$first, $second] = $items;`, `list($a, $b) = $items;` | No. `$first` and `$a` get nothing. | Gap, to fix | `php.def.array-destructuring` [#329](https://github.com/JosephWest2/review_master/issues/329) |
+| Variable | `$local = 3; use($local);` | Yes, in the whole function. A variable assigned more than once gives a list of every assignment, but inside its loop `foreach ($xs as $x)` is the only one. A loop value written `&$x` or `[$x]` is too, unless the function assigns `$x` elsewhere. In a closure that captures `$x` with `use ($x)` and also assigns it, a read lists what the capture names and the closure's assignments. † | List | `php.def.function-wide-variables` |
+| Array destructuring | `[$first, $second] = $items;`, `list($a, $b) = $items;`, `foreach ($rows as [$a, $b])` | Yes, as an assignment of each variable. | Works | `php.def.array-destructuring` |
 | Closure `use` and arrow-function parameters | `function ($v) use ($k) { return $v * $k; }`, `fn($w) => $w + $k` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
-| Catch variable | `catch (Exception $e) { log($e); }` | No. Nothing, or a list of other `$e`. † | Gap, to fix | `php.def.catch-variable` [#329](https://github.com/JosephWest2/review_master/issues/329) |
-| Constant and class constant | `class Tax { const RATE = 2; } … Tax::RATE` | No. Nothing or a list for `RATE`. `Tax` still jumps. † | Gap, to fix | `php.def.constants-not-indexed` [#329](https://github.com/JosephWest2/review_master/issues/329) |
-| Enum case | `enum Suit { case Hearts; }` then `Suit::Hearts` | No. `Hearts` gets nothing. `Suit` jumps. | Gap, to fix | `php.def.constants-not-indexed` [#329](https://github.com/JosephWest2/review_master/issues/329) |
+| Catch variable | `catch (Exception $e) { log($e); }` | Yes, inside its clause. A clause that assigns `$e` again gives a list. | Works | `php.def.catch-variable` |
+| Constant and class constant | `class Tax { const RATE = 2; } … Tax::RATE`, `const TOP = 1;`, `define('TOP', 1);` | Yes. `self::RATE` and `Tax::RATE` jump to the constant of that class. One it inherits, `static::` and `parent::` give a list. `Tax::class` gets nothing. A name with several `define`s, or a `define` and a `const`, is a list, except after the only `define` in the same file and in the same block. A `define` in an `if`, a function or after `or` can be a fallback for a constant PHP supplies, so it jumps only there too, and is a list elsewhere. Namespaces are not compared in that list. | Works | `php.def.constants-not-indexed` |
+| Enum case | `enum Suit { case Hearts; }` then `Suit::Hearts` | Yes, as a class constant. | Works | `php.def.constants-not-indexed` |
 
 ## Uses
 
@@ -53,7 +53,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and namespa
 | `extends`, `implements` and `instanceof` | `use Lib\Base; class Child extends Base {}` with `App\Base` beside it | Jump to the imported `Lib\Base`, as in a type position. | Works | `php.imp.use-in-extends-implements-instanceof` |
 | A trait `use` inside a class | `use Lib\Loggable; class Svc { use Loggable; }` with `App\Loggable` beside it | Jump to the imported `Lib\Loggable`. | Works | `php.imp.trait-use-in-class` |
 | `include` and `require` | `require_once 'helpers.php'; helper();` | Jump, for a quoted path relative to the file, also in parentheses or after `__DIR__ .`. Other paths are not read. | Works | `php.imp.literal-relative-include` |
-| `use function` and `use const` | `use function Pricing\total; total();` | `total()` jumps to `Pricing\total`, ahead of a same-namespace `total`. A built-in (`use function strlen;`) is outside. Until a function declared inside a `function_exists` guard is read ([#409](https://github.com/JosephWest2/review_master/issues/409)), a guarded namespaced function gets nothing, and a guarded global one (`use function tap;`) gets a list of methods of that name, or a wrong outside answer where there are none. `use const` waits on constants ([#329](https://github.com/JosephWest2/review_master/issues/329)). | Works | `php.imp.use-function-and-const` |
+| `use function` and `use const` | `use function Pricing\total; total();` | `total()` jumps to `Pricing\total`, ahead of a same-namespace `total`. A built-in (`use function strlen;`) is outside. Until a function declared inside a `function_exists` guard is read ([#409](https://github.com/JosephWest2/review_master/issues/409)), a guarded namespaced function gets nothing, and a guarded global one (`use function tap;`) gets a list of methods of that name, or a wrong outside answer where there are none. `use const` is not read: the constant is a list. | Works | `php.imp.use-function-and-const` |
 | Qualified names | `new \App\Models\User()`, `new Models\User()`, `use App\Models\User;` | Jump to `User` in that namespace, read through a `use` alias or the file's namespace when the name has no leading `\`. Several give a list, and one not in the repository the list of every `User`. The namespaces in the name (`App`, `Models`) get nothing, except a first one that is a `use` alias. | Works | `php.imp.qualified-names` |
 | Composer autoloading | `use Vendor\External;` | `composer.json` is not read. An outside answer for classes not in the repository; committed `vendor/` classes are found by namespace. | Not supported | `php.imp.composer-psr4` |
 

@@ -56,6 +56,8 @@ enum Role {
     // A key in the literal of a named Go type: that type's field if it has
     // one, otherwise read as any other name, as in a named map type's literal.
     Key,
+    // PHP's `$x`, never a constant (see `extract::php_variable`).
+    Variable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -403,6 +405,13 @@ pub struct Symbols {
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
+    // Each PHP `define('NAME', …)` name and where it is known to have run
+    // (see `extract::php_define_reach`).
+    php_defines: HashMap<u32, std::ops::Range<u32>>,
+    // The start of a PHP closure's scope and each name its `use ($x)` copies.
+    php_captures: HashSet<(u32, Name)>,
+    // The names that `use const` takes from a namespace.
+    php_const_imports: HashSet<Name>,
 }
 
 // What a C++ file that parsed cleanly says about the classes and namespaces
@@ -563,6 +572,8 @@ impl Symbols {
                 .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
+            + (self.php_defines.capacity() + self.php_captures.capacity()) * 32
+            + self.php_const_imports.capacity() * 24
             + self.java_excluded.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32

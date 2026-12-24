@@ -402,6 +402,22 @@ impl<'t, 's> Site<'_, 't, 's> {
                 {
                     true
                 }
+                // `[$a, 'k' => $b] = …` and `list($a, $b) = …` bind each
+                // element's value. A key before `=>` is read.
+                // `foreach ($xs as &$x)` and `[&$x] = …` bind `$x`.
+                "by_ref"
+                    if g == Grammar::Php
+                        && matches!(
+                            self.ancestors[i - 1].node.kind(),
+                            "foreach_statement" | "pair" | "list_literal"
+                        ) =>
+                {
+                    true
+                }
+                "list_literal" if g == Grammar::Php => {
+                    let element = self.ancestors.get(i + 1).map_or(self.node, |e| e.node);
+                    element.next_sibling().is_none_or(|s| s.kind() != "=>")
+                }
                 "pair_pattern" => field == "value",
                 "assignment_pattern" | "object_assignment_pattern" => field == "left",
                 "function_declarator" if field == "declarator" => {
@@ -632,6 +648,18 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             ("delete_statement", _) if g == Grammar::Python => Variable,
             ("assignment_expression", "left") if g == Grammar::Php => Variable,
+            ("catch_clause", "name") if g == Grammar::Php => Variable,
+            // The name in `define('NAME', …)` (see `php_defined_name`).
+            ("string" | "encapsed_string", _)
+                if g == Grammar::Php && self.node.kind() == "string_content" =>
+            {
+                Constant
+            }
+            ("enum_case", "name") if g == Grammar::Php => Constant,
+            // `const A = B;` declares only its first name.
+            ("const_element", "") if g == Grammar::Php && p.named_child(0) == Some(self.node) => {
+                Constant
+            }
             ("declaration", "declarator") => {
                 if callable {
                     Declaration
@@ -1178,7 +1206,16 @@ impl<'t, 's> Site<'_, 't, 's> {
             local = false
         }
         local |= java_component;
-        if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) {
+        let defined = g == Grammar::Php && self.node.kind() == "string_content";
+        if kind == Macro && matches!(g, Grammar::C | Grammar::Cpp) || defined {
+            local = false;
+            scope = 0..u32::MAX
+        }
+        if defined {
+            owner = None;
+        }
+        // A `const` outside a class is global, in a braced namespace too.
+        if g == Grammar::Php && k == "const_element" && owner.is_none() {
             local = false;
             scope = 0..u32::MAX
         }
@@ -1411,6 +1448,14 @@ impl<'t, 's> Site<'_, 't, 's> {
             })
         }) {
             hidden = range(name);
+        }
+        // `[$a] = f($a)` reads the earlier `$a`.
+        if g == Grammar::Php
+            && k == "assignment_expression"
+            && self.ancestors.get(i + 1).map(|e| e.node.kind()) == Some("list_literal")
+            && let Some(right) = p.child_by_field_name("right")
+        {
+            hidden = range(right);
         }
         let start = self.node.start_byte() - self.node.start_position().column;
         let line = self.source[start..].split('\n').next()?.trim();

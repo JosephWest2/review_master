@@ -64,6 +64,7 @@ impl Symbols {
     ) -> Result<HashSet<&'s str>, Limit> {
         let mut receivers = HashSet::new();
         let mut angled = Vec::new();
+        let mut php_const_imports = HashSet::new();
         let mut cursor = QueryCursor::new();
         let mut check = |_: &crate::tree_sitter::QueryCursorState| crate::progress(deadline);
         let mut statements = cursor.captures_with_options(
@@ -480,11 +481,9 @@ impl Symbols {
                     }
                 }
                 Php if k == "namespace_use_declaration" => {
-                    // `use const` is skipped: PHP constants are not declarations yet.
+                    // Of a `use const` only the name is kept, and only where
+                    // it is not a global constant's own.
                     let kind = |n: Node<'_>| n.child_by_field_name("type").map(|t| t.kind());
-                    if kind(node) == Some("const") {
-                        continue;
-                    }
                     let group = node.child_by_field_name("body");
                     let prefix = group.and_then(|_| {
                         node.named_children(&mut node.walk())
@@ -493,8 +492,7 @@ impl Symbols {
                     });
                     let mut walk = node.walk();
                     for clause in group.unwrap_or(node).named_children(&mut walk) {
-                        if clause.kind() != "namespace_use_clause" || kind(clause) == Some("const")
-                        {
+                        if clause.kind() != "namespace_use_clause" {
                             continue;
                         }
                         function.set(kind(node).or(kind(clause)) == Some("function"));
@@ -511,6 +509,12 @@ impl Symbols {
                         let alias = clause
                             .child_by_field_name("alias")
                             .map_or(name, |a| &src[a.byte_range()]);
+                        if kind(node).or(kind(clause)) == Some("const") {
+                            if !ns.is_empty() {
+                                php_const_imports.insert(alias.into());
+                            }
+                            continue;
+                        }
                         add(ns, name, alias)
                     }
                 }
@@ -543,6 +547,7 @@ impl Symbols {
         }
         drop(statements);
         self.cpp.angled = angled;
+        self.php_const_imports = php_const_imports;
         if Instant::now() >= deadline {
             return Err(Limit::Timeout);
         }

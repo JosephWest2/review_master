@@ -458,6 +458,9 @@ impl Grammar {
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
+            php_defines: HashMap::new(),
+            php_captures: HashSet::new(),
+            php_const_imports: HashSet::new(),
             declared_imports: Vec::new(),
             python_stars: Vec::new(),
             python_all: None,
@@ -508,6 +511,7 @@ impl Grammar {
         let mut namespaces = Namespaces::default();
         let mut external = false;
         let mut loop_writes = Vec::new();
+        let mut php_block_variables = Vec::new();
         let mut oversized_rust_names = Vec::new();
         let mut rust_modules = rust::Modules::default();
         let mut count = 0;
@@ -833,7 +837,8 @@ impl Grammar {
                     || is_name(kind)
                     || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
-                    || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
+                    || (self == Grammar::Rust && kind == "shorthand_field_identifier")
+                    || (self == Grammar::Php && php_defined_name(node, &stack, source)))
                 && node.end_byte() > node.start_byte();
             if symbol && node.end_byte() - node.start_byte() <= 512 {
                 let token = &source[node.byte_range()];
@@ -883,6 +888,18 @@ impl Grammar {
                         if let Some(receiver) = site.rust_receiver(&n, &out.names) {
                             methods.calls.insert(n.byte, receiver);
                         }
+                    }
+                    // A closure's `use ($x)` names the enclosing `$x`, even
+                    // where the closure assigns `$x`. With `use (&$x)` it
+                    // assigns that same `$x`.
+                    if self == Grammar::Php
+                        && let [.., closure, clause, variable] = &stack[..]
+                        && clause.node.kind() == "anonymous_function_use_clause"
+                        && variable.node.kind() == "variable_name"
+                        && let Some(scope) = closure.node.child_by_field_name("parameters")
+                    {
+                        n.body_start = closure.node.start_byte() as u32;
+                        (out.php_captures).insert((scope.start_byte() as u32, n.name.clone()));
                     }
                     site.reference_context(
                         &mut n,
@@ -945,6 +962,14 @@ impl Grammar {
                                     ..def.clone()
                                 });
                             }
+                        }
+                        if self == Grammar::Php && node.kind() == "string_content" {
+                            out.php_defines.insert(n.byte, php_define_reach(&stack));
+                        }
+                        if self == Grammar::Php
+                            && let Some(catch) = php_block_variable(&stack)
+                        {
+                            php_block_variables.push((n.name.clone(), def.pos, catch));
                         }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
@@ -1025,6 +1050,33 @@ impl Grammar {
                         && (!oversized_rust_names.is_empty() || !source.is_ascii())
                     {
                         methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
+                    }
+                    // `foreach ($xs as &$x)`, `foreach ($xs as [$a, $b])` and
+                    // `catch (E $e)` declare the variable for their block.
+                    // Where the function assigns it elsewhere too (for a catch
+                    // variable, inside its clause), the block is one more
+                    // assignment of the function's variable.
+                    for (name, pos, catch) in php_block_variables {
+                        if Instant::now() >= deadline {
+                            return Err(Limit::Timeout);
+                        }
+                        let byte = out.names[pos as usize].byte;
+                        let Some(defs) = out.definitions.get_mut(&name) else {
+                            continue;
+                        };
+                        let outer = (defs.iter())
+                            .filter(|d| d.pos != pos && d.scope.contains(&byte))
+                            .filter(|d| {
+                                let at = out.names[d.pos as usize].byte;
+                                catch.as_ref().is_none_or(|clause| clause.contains(&at))
+                            })
+                            .map(|d| d.scope.clone())
+                            .min_by_key(|s| s.end - s.start);
+                        if let Some(scope) = outer
+                            && let Some(d) = defs.iter_mut().find(|d| d.pos == pos)
+                        {
+                            d.scope = scope;
+                        }
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
@@ -2274,6 +2326,89 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The quoted name in PHP's `define('NAME', …)`, which declares a global
+/// constant wherever the call is.
+fn php_defined_name(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
+    let [.., call, _, argument, string] = stack else {
+        return false;
+    };
+    let text = |n: Node<'_>| &source[n.byte_range()];
+    node.kind() == "string_content"
+        && matches!(string.node.kind(), "string" | "encapsed_string")
+        && argument.node.kind() == "argument"
+        && call.node.kind() == "function_call_expression"
+        && (call.node.child_by_field_name("function")).is_some_and(|f| {
+            text(f)
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("define")
+        })
+        && text(node).starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && (text(node).chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && string.node.named_child_count() == 1
+        && argument.node.prev_named_sibling().is_none()
+}
+/// Where a `define` is known to have run, given the ancestors of its name: the
+/// block that holds the call as a statement of its own, or else no more than
+/// the expression or statement, as in `defined('X') or define('X', 1);` and
+/// `if (!defined('X')) define('X', 1);`. A statement of the file itself always
+/// runs, so for that it is every byte.
+fn php_define_reach(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
+    // Above the string, argument, arguments and call.
+    let mut outer = stack.iter().rev().skip(4).map(|e| e.node);
+    let Some(statement) = outer.next() else {
+        return 0..0;
+    };
+    let block = outer.next().filter(|b| {
+        matches!(
+            b.kind(),
+            "program"
+                | "compound_statement"
+                | "colon_block"
+                | "case_statement"
+                | "default_statement"
+        )
+    });
+    match block {
+        Some(b) if b.kind() == "program" => 0..u32::MAX,
+        // `namespace App { … }`
+        Some(_) if (outer.next()).is_some_and(|n| n.kind() == "namespace_definition") => {
+            0..u32::MAX
+        }
+        _ => range(block.unwrap_or(statement)),
+    }
+}
+/// Whether the name is a variable's or property's, `$x`. In a string, so is
+/// `x` in `"${x}"`, and `"$a[x]"` has a plain key: neither names a constant.
+fn php_variable(stack: &[Edge<'_>]) -> bool {
+    match stack {
+        [.., p] if p.node.kind() == "variable_name" => true,
+        [.., string, p] => {
+            matches!(
+                p.node.kind(),
+                "subscript_expression" | "dynamic_variable_name"
+            ) && matches!(
+                string.node.kind(),
+                "encapsed_string" | "heredoc_body" | "shell_command_expression"
+            ) && p.node.prev_sibling().is_none_or(|s| s.kind() != "{")
+        }
+        _ => false,
+    }
+}
+/// For a `foreach` value written `&$x` or inside `[$a, $b]` or `list($a, $b)`,
+/// `None`. For a catch variable, its clause.
+fn php_block_variable(stack: &[Edge<'_>]) -> Option<Option<std::ops::Range<u32>>> {
+    let mut nested = false;
+    for edge in stack.iter().rev() {
+        match edge.node.kind() {
+            "variable_name" | "pair" | "array_element_initializer" => {}
+            "by_ref" | "list_literal" => nested = true,
+            "foreach_statement" => return nested.then_some(None),
+            "catch_clause" => return Some(Some(range(edge.node))),
+            _ => return None,
+        }
+    }
+    None
+}
 /// The grammar can wrap the keyword in an ERROR or a declarator.
 /// Read the first token after export and attributes in the parsed statement.
 fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
@@ -3467,6 +3602,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                 field_text(p, key, self.source)
             };
             n.receiver = Some(intern(pool, qualifier.unwrap_or("")));
+            // The qualifier of PHP's `Tax::RATE` has no field label. The
+            // receiver keeps the `::` that marks a constant, unlike the
+            // receiver of `Tax::$count` or `Tax::make()`.
+            if self.grammar == Grammar::Php
+                && k == "class_constant_access_expression"
+                && let Some(scope) = p.named_child(0)
+                && scope.byte_range().len() <= 512
+            {
+                n.receiver = Some(format!("{}::", &self.source[scope.byte_range()]).into());
+            }
         }
         // `$count` in `Counter::$count` is a static property, not a variable.
         if self.grammar == Grammar::Php
@@ -3611,6 +3756,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             || n.receiver.is_some() && parent.field == "function"
         {
             Role::Call
+        } else if self.grammar == Grammar::Php && php_variable(self.ancestors) {
+            Role::Variable
         } else {
             Role::Read
         };
