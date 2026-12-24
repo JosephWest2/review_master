@@ -101,26 +101,22 @@ async function delayReply(page, action, match, start, during) {
   }
 }
 
-// Tell a key that never arrived from one with no name to act on. The desktop's
-// own pointer can cross the window at any moment, and then the key rightly does
-// nothing. The steps point at one place, so a second place is that pointer.
+// Tell a key that never arrived from one with no name to act on, such as after
+// the desktop's own pointer crossed the window.
 async function explained(page, key, steps) {
   await page.evaluate(() => {
     const seen = [];
-    const places = new Set();
     const stop = new AbortController();
     window.explain = () => {
       stop.abort();
-      return { events: seen.slice(-20), taken: places.size > 1 };
+      return seen.slice(-20);
     };
-    const note = (e) => {
-      if (e instanceof PointerEvent) places.add(`${e.clientX} ${e.clientY}`);
+    const note = (e) =>
       seen.push(
         [e.type, e.key, e.clientX, e.clientY, e.target.className]
           .filter((part) => part !== undefined)
           .join(" "),
       );
-    };
     for (const type of ["pointermove", "pointerout", "keydown", "blur", "resize"])
       addEventListener(type, note, { capture: true, signal: stop.signal });
   });
@@ -128,7 +124,7 @@ async function explained(page, key, steps) {
     await steps();
   } catch (cause) {
     const read = page.evaluate(() => ({
-      ...window.explain(),
+      events: window.explain(),
       name: CSS.highlights.get("follow")?.values().next().value?.toString(),
       focus: [document.hasFocus(), document.activeElement?.className],
       open: Array.from(
@@ -137,8 +133,7 @@ async function explained(page, key, steps) {
       ),
     }));
     const state = await read.catch(String);
-    const message = `${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`;
-    throw Object.assign(Error(message, { cause }), { taken: state.taken });
+    throw Error(`${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`, { cause });
   }
   await page.evaluate(() => window.explain());
 }
@@ -150,7 +145,7 @@ async function changeDuringLookup(page, attach) {
     ["w", "more.ts", "extra.ts"],
     ["v", "extra.ts", "more.ts"],
   ]) {
-    const round = async () => {
+    await explained(page, key, async () => {
       await point(page, "obj.find", "find");
       await page
         .locator(".signature")
@@ -177,17 +172,7 @@ async function changeDuringLookup(page, attach) {
         await page.locator(".usageFile").filter({ hasText: next }).waitFor();
         await page.keyboard.press("Escape");
       } else assert.equal(await page.locator(".peek").count(), 0);
-    };
-    for (let left = 2; ; left--) {
-      try {
-        await explained(page, key, round);
-        break;
-      } catch (error) {
-        if (!error.taken || !left) throw error;
-        await page.keyboard.press("Escape");
-        attach("HEAD", current);
-      }
-    }
+    });
   }
 }
 
@@ -408,6 +393,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
   const watch = (req) => {
     if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
   };
+  // A page that is already loaded can send a request past a route that was only
+  // just set, and Playwright then never reports it. With one set before the page
+  // loads, every later route holds from the start.
+  const early = (route) => route.continue();
+  await page.route("**/owner/navigation", early);
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -540,6 +530,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     run("detach", "HEAD");
     run("detach", "earlier");
     rmSync(path, { force: true });
+    await page.unroute("**/owner/navigation", early);
   }
 }
 
