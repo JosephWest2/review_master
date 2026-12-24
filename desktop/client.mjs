@@ -2260,22 +2260,20 @@ Count all three.`,
   let interrupted, resumed;
   const unreached = find(".messages > div").filter({ hasText: "Failed to fetch" });
   const told = Promise.withResolvers();
-  await page.route(
-    "**/owner/events",
-    async (route) => {
-      const body = route.request().postDataJSON();
-      if (interrupted === undefined) {
-        interrupted = body;
-        run(rvw, ["config", "set", "review.undo_ms=0"]);
-        await route.abort();
-      } else {
-        resumed = body;
-        await told.promise;
-        await route.continue();
-      }
-    },
-    { times: 2 },
-  );
+  // Not limited with `times`. Once a page has no route left, Playwright lets go of
+  // the requests it holds, and a route leaves the list as its last use starts.
+  await page.route("**/owner/events", async (route) => {
+    const body = route.request().postDataJSON();
+    if (interrupted === undefined) {
+      interrupted = body;
+      run(rvw, ["config", "set", "review.undo_ms=0"]);
+      await route.abort();
+    } else {
+      resumed ??= body;
+      await told.promise;
+      await route.continue();
+    }
+  });
   agent("amend", { review_id, revision: 1, summary: "Another pass" });
   await find(".messages").filter({ hasText: "Reconnecting" }).waitFor();
   // What failed meanwhile says so until the daemon answers again.
@@ -2284,6 +2282,7 @@ Count all three.`,
   await unreached.waitFor();
   told.resolve();
   await unreached.waitFor({ state: "detached" });
+  await page.unrouteAll({ behavior: "wait" });
   await find(".code").focus();
   const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });
   await setting.waitFor();
@@ -2732,7 +2731,8 @@ Count all three.`,
     await button("Keep left").waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
   } finally {
-    await page.unroute(reviewRoute, beforeSettings);
+    // The page can be reading the review again. Let that read be answered first.
+    await page.unrouteAll({ behavior: "wait" });
   }
   const crowded = agent("submit", {
     repo,
