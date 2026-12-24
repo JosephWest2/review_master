@@ -470,8 +470,58 @@ fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
     push["exploration_id"] = shot["exploration_id"].clone();
     push["anchor"]["lines"] = json!([1, 1]);
     h.owner_status("comment", push.clone(), 400);
+
+    // An ordinary comment stays on the review and says where it was written,
+    // also in a file the review lacks and on a base it does not have.
+    fs::write(repo.join("helper"), "one\ntwo\n").unwrap();
+    let at_base = h.owner(
+        "explore",
+        json!({"repo":repo,"at":"HEAD","compare":"WORKTREE"}),
+    );
     push["push"] = json!(false);
-    h.owner("comment", push); // Only ordinary comments can fall back to the file.
+    let first = push.clone();
+    push["exploration_id"] = at_base["exploration_id"].clone();
+    push["anchor"] = json!({"path":"helper","side":"base","lines":[2,2],"columns":[1,3]});
+    let second = push.clone();
+    push["anchor"] = json!({"path":"helper","side":"base"});
+    for comment in [first, second, push] {
+        h.owner("comment", comment);
+    }
+    h.rvw(&["revise", id, "--head", "HEAD"]);
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let threads = h.rvw(&["status", id])["threads"].clone();
+    assert_eq!(
+        agent.call("get_review", json!({"review_id":id}))["threads"],
+        threads
+    );
+    for (i, (path, side, lines, quote)) in [
+        (
+            "f",
+            "head",
+            json!([1, 1]),
+            json!("only in the working tree"),
+        ),
+        ("helper", "base", json!([2, 2]), json!("two")),
+        ("helper", "base", Value::Null, Value::Null),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let thread = &threads[i];
+        assert_eq!(thread["outdated"], false);
+        let original = &thread["original"];
+        assert!(original["data"].is_null());
+        assert_eq!(original["quote"], quote);
+        let source = &original["source"];
+        assert_eq!(source["path"], path);
+        assert_eq!(source["side"], side);
+        assert_eq!(source["lines"], lines);
+        assert!(source["commit"].is_null() && source["content_id"].is_string());
+    }
 
     let conflict = h
         .agent()
