@@ -1177,7 +1177,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ),
         (
             "short_notes",
-            "Most of the notes are very short. The reader decides from them, without having seen your task or discussion. Where you know why a change is needed or what could go wrong, adding it would help: `{amend}`. Leave out what you don't know, because an invented reason is worse than a missing one.",
+            "Most of the notes are very short. The reader decides from them, without having seen your task or discussion. Where you know why a change is needed or what could go wrong, adding it would help: `{amend}`, with the whole list of items. Leave out what you don't know, because an invented reason is worse than a missing one.",
             "Added once, to the reply to a submission, when most notes on a comparison of 50 or more changed lines are shorter than a quarter of the suggested note length. {amend} becomes the call for the agent's interface. Leave empty to hide it.",
         ),
     ] {

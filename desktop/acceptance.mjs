@@ -106,6 +106,12 @@ function submitMcp(server, env, submission) {
   return reply.result.structuredContent;
 }
 
+// What is next names the calls of one interface. The rest is the same on both.
+function facts({ next, ...reply }) {
+  assert.match(next, /answer is still awaited/);
+  return reply;
+}
+
 async function comment(page, line, body) {
   await page.locator(".code .source").filter({ hasText: line }).hover();
   await page.keyboard.press("c");
@@ -219,7 +225,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   assert.ok(
     receipt.warnings.some((w) => w.code === "unlisted_changes" && w.paths.includes("audit.ts")),
   );
-  assert.deepEqual(submitMcp(server, env, submission), receipt);
+  assert.deepEqual(facts(submitMcp(server, env, submission)), facts(receipt));
 
   // 4. Hand the actual item link to a second launch and read in the original window.
   const link = receipt.items.find((i) => i.id === "offset").url;
@@ -531,7 +537,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     fresh.items.map((item) => item.url),
     items.map((item) => `${fresh.url}/${item.id}`),
   );
-  assert.deepEqual(agent("submit", viaMcp), fresh);
+  assert.deepEqual(facts(agent("submit", viaMcp)), facts(fresh));
   const count = launcher.locator(".arrivals");
   await count.filter({ hasText: /^1$/ }).waitFor();
   // A revision of the review already counted must not add another arrival.
