@@ -329,7 +329,16 @@ impl Subject {
                     .is_some_and(|s| s.columns == span.columns)
             {
                 let mut local = index.lookup(&req.path, line, column);
-                if prefer_parser(&mut local, &answer, semantic.as_ref(), &index, span) {
+                if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
+                    if let Some(file) = &semantic
+                        && let Answer::Matches {
+                            badge: Badge::BestMatches,
+                            targets,
+                            ..
+                        } = &mut local
+                    {
+                        targets.sort_by_cached_key(|t| !file.favors(span, &index, t));
+                    }
                     return parser_response(Some(span.columns), local);
                 }
             }
@@ -372,7 +381,7 @@ impl Subject {
 // A partial export can omit a declaration. Even scoped and resolved
 // parser targets can be namesakes, so check each against this same index.
 fn prefer_parser(
-    local: &mut Answer<'_>,
+    local: &Answer<'_>,
     external: &Answer<'_>,
     file: Option<&scip::File<'_>>,
     index: &Index,
@@ -387,15 +396,11 @@ fn prefer_parser(
             ..
         } => targets.iter().all(missing),
         // A guess list stays when one guess could be the omitted declaration.
-        // Put that one first.
         Answer::Matches {
             badge: Badge::BestMatches,
             targets,
             ..
-        } => {
-            targets.sort_by_cached_key(|target| !missing(target));
-            targets.first().is_some_and(missing)
-        }
+        } => targets.iter().any(missing),
         Answer::Outside {
             reference: Some(_), ..
         } => matches!(
@@ -499,19 +504,24 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
                 if matches!(local.answer, Answer::NameOnly) {
                     local = id.preload(&mut lists);
                 }
-                let answer = match &mut local.answer {
-                    Answer::Candidates { id } => lists.answer_mut(*id),
-                    answer => answer,
+                let answer = match local.answer {
+                    Answer::Candidates { id } => &lists.answers()[id],
+                    ref answer => answer,
                 };
                 if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
+                    if let Some(file) = &semantic
+                        && let Answer::Candidates { id } = &mut local.answer
+                    {
+                        *id = lists.with_first(*id, |t| file.favors(link.span, &index, t));
+                    }
                     local
                 } else {
                     link
                 }
             }
         };
-        if let Some(new) = lists.answers().get(count) {
-            if count != 0 {
+        for new in &lists.answers()[count..] {
+            if !choices.is_empty() {
                 choices.push(b',');
             }
             // Send what the hover card shows. Pinning a longer list asks for

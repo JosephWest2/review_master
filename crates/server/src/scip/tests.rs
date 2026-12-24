@@ -1401,6 +1401,8 @@ findAssetFile();
 findAssetFile();
 installed();
 linked();
+function one(svc) { svc.run(); }
+function two(svc) { svc.run(); }
 ";
     let helper = "export function findAssetFile() {}\n";
     let f = Fixture::new(&[
@@ -1409,6 +1411,8 @@ linked();
         ("playground/lib/utils.ts", helper),
         ("playground/wasm/package.json", &package("@vitejs/wasm")),
         ("playground/wasm/main.ts", main),
+        ("playground/lib/a.ts", "export class A { run() {} }\n"),
+        ("playground/lib/b.ts", "export class B { run() {} }\n"),
         // The parser takes this for the closest one.
         ("playground/wasm/other.ts", helper),
         ("copied/package.json", &package("copied")),
@@ -1451,6 +1455,10 @@ linked();
     });
     // A build names files from the project.
     let mut main = doc("main.ts", calls.to_vec());
+    for (line, name) in [(5, "`a.ts`/A"), (6, "`b.ts`/B")] {
+        let id = format!("scip-typescript npm @vitejs/playground 1.0.0 lib/{name}#run().");
+        main.occurrences.push(record(&id, false, &[line, 24, 27]));
+    }
     // The project's own package is in the export.
     main.symbols.push(wire::Symbol {
         symbol: "scip-typescript npm @vitejs/wasm 1.0.0 `main.ts`/".into(),
@@ -1477,10 +1485,68 @@ linked();
     assert_eq!(targets[1]["path"], "playground/wasm/other.ts", "{helper}");
     let id = link(&page, 2, 1)["answer"]["id"].as_u64().unwrap();
     assert_eq!(page["candidates"][id as usize], helper["answer"]);
+    // The parser has one list for both. Each name starts with its own.
+    for (line, first) in [(6, "playground/lib/a.ts"), (7, "playground/lib/b.ts")] {
+        let point = nav.point("head", "definition", line, 25).await?;
+        assert_eq!(point["answer"]["targets"][0]["path"], first, "{point}");
+        let id = link(&page, line, 25)["answer"]["id"].as_u64().unwrap();
+        assert_eq!(page["candidates"][id as usize], point["answer"]);
+    }
     // The import reads the installed copy, not the saved file.
     for (line, kind) in [(3, "external"), (4, "external"), (5, "matches")] {
         let point = nav.point("head", "definition", line, 2).await?;
         assert_eq!(point["answer"]["kind"], kind, "{point}");
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+// Three names in clap and ripgrep. A module starts its list with the line that
+// declares it. For the others the index has no reason to change the order.
+#[tokio::test]
+async fn a_list_keeps_its_order_unless_the_index_knows_better() -> Result<()> {
+    let f = Fixture::new(&[
+        (
+            "a/main.rs",
+            "use crate::escape::go;\nfn main() { common::basic(); }\n#[arg]\nstruct A;\nuse crate::kind::go;\n",
+        ),
+        ("a/lib.rs", "mod escape;\nmod arg;\n"),
+        (
+            "a/escape.rs",
+            "pub fn escape() {}\npub fn arg() {}\npub fn kind() {}\n",
+        ),
+        ("b/lib.rs", "mod kind;\n"),
+        ("a/common.rs", "pub fn basic() {}\n"),
+        ("b/common.rs", "pub fn basic() {}\n"),
+    ]);
+    let symbol = |name: &str| format!("rust-analyzer cargo a 1 {name}");
+    let used = [
+        ("lib/escape/", [0, 11, 17]),
+        // rust-analyzer gives the helper another symbol where it is declared,
+        // and the index has nothing about the crate beside this one.
+        ("test/main/common/basic().", [1, 20, 25]),
+        ("proc-macro/arg:", [2, 2, 5]),
+        ("lib/kind/", [4, 11, 15]),
+    ];
+    let used = used.map(|(name, at)| record(&symbol(name), false, &at));
+    let basic = record(&symbol("test/common/basic()."), true, &[0, 7, 12]);
+    let docs = [
+        doc("a/main.rs", used.to_vec()),
+        doc("a/lib.rs", vec![]),
+        doc("a/escape.rs", vec![]),
+        doc("a/common.rs", vec![basic]),
+    ];
+    let nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    nav.refreshed("head").await?;
+    for (line, column, order) in [
+        (1, 12, ["a/lib.rs", "a/escape.rs"]),
+        (2, 21, ["a/common.rs", "b/common.rs"]),
+        (3, 3, ["a/escape.rs", "a/lib.rs"]),
+        (5, 12, ["a/escape.rs", "b/lib.rs"]),
+    ] {
+        let point = nav.point("head", "definition", line, column).await?;
+        let paths = [0, 1].map(|i| point["answer"]["targets"][i]["path"].clone());
+        assert_eq!(paths, order, "{point}");
     }
     nav.api.shutdown().await;
     Ok(())
@@ -1840,6 +1906,15 @@ fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<(
     build(&idle, &idle)?;
     fs::write(out.join("generated.rs"), "two")?;
     assert!(open().reusable(scope, &f.snapshot));
+    // A build script can clone code to include.
+    let out = root.join("target/debug/build/fruit-1/out/repo");
+    fs::create_dir_all(out.join(".git"))?;
+    fs::write(out.join("pick.rs"), "pub use crate::one::pick;")?;
+    build(&idle, &idle)?;
+    assert!(open().reusable(scope, &f.snapshot));
+    fs::write(out.join("pick.rs"), "pub use crate::two::pick;")?;
+    assert!(!open().reusable(scope, &f.snapshot));
+    build(&idle, &idle)?;
     // The index still answers for the tree it was built from.
     fs::write(root.join(saved), "two")?;
     assert!(open().reusable(scope, &f.snapshot));
@@ -1892,7 +1967,18 @@ async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() 
     let locked = "# This file is automatically @generated by Cargo.\n\
         # It is not intended for manual editing.\nversion = 4\n\n\
         [[package]]\nname = \"app\"\nversion = \"0.1.0\"\n";
-    let rows: [Row; 19] = [
+    let excluded = "[workspace]\nexclude = [\"app\", \"copies\"]";
+    let ignored = "copies/\nagents/\n/Cargo.toml\n";
+    let lockfile = "[resolver]\nlockfile-path = \"ROOT/other/Cargo.lock\"";
+    let rows: [Row; 21] = [
+        // Without the exclude, app would be in the workspace above it.
+        (
+            exclude,
+            &[(".gitignore", ignored), ("Cargo.toml", excluded)],
+            true,
+        ),
+        // Cargo 1.97 reads that lock file and not the one beside app.
+        ("", &[(".cargo/config.toml", lockfile)], false),
         (exclude, &[], true),
         (windows, &[], true),
         (onward, &[], true),
@@ -2069,7 +2155,9 @@ async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() 
         let code = if known { "copies/hub/src/lib.rs" } else { "" };
         let manifests = ["hub", "step", "root"].map(|d| format!("copies/{d}/Cargo.toml"));
         let read = manifests.iter().map(|name| &**name);
-        for name in read.chain([code, "copies/root/Cargo.lock"]) {
+        let top = files.iter().any(|(_, text)| *text == ignored);
+        let top = if top { "Cargo.toml" } else { "" };
+        for name in read.chain([code, top, "copies/root/Cargo.lock"]) {
             if !root.join(name).is_file() || root.join(name).is_symlink() {
                 continue;
             }

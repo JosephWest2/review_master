@@ -809,6 +809,27 @@ impl<'db> File<'db> {
             .unwrap_or(false)
     }
 
+    /// Whether the index gives a reason to list this target first: it names the
+    /// file, or the name is a module and the index has read this declaration of
+    /// one. That a target is not ruled out is no reason.
+    pub(crate) fn favors(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
+        let Some(site) = self.site(span.line, span.columns[0]) else {
+            return false;
+        };
+        let fallback = &self.data.symbols[&site.sym].fallback;
+        let named = fallback.as_ref().is_some_and(|f| !f.path.is_empty());
+        let module = || {
+            let query = "SELECT 1 FROM globals WHERE id=? AND symbol LIKE '%/'";
+            let conn = &self.db.reader.lock().unwrap().conn;
+            let found = conn
+                .prepare_cached(query)
+                .and_then(|mut q| q.exists([site.sym]));
+            found.unwrap_or(false)
+        };
+        (named || target.kind == Some(Kind::Module) && self.db.covers(target.path) && module())
+            && self.can_define(span, index, target)
+    }
+
     // Numeric IDs are private to one export. Only a full global SCIP symbol
     // can link uses in another. Old exports and local symbols stand alone.
     fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
