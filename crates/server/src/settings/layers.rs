@@ -614,15 +614,22 @@ pub(crate) fn agent_rules(saved: &Value) -> Value {
     rules
 }
 
-/// Said beside a null value, which would otherwise read as unset.
-pub(super) const WITHHELD: &str =
-    "The repository's own file sets this. Read it with get_guidelines (rvw guidelines).";
-
-/// Whether a value holds the repository's own text.
-pub(super) fn withheld(key: &str, source: &str) -> bool {
-    source == "combined"
-        || (source == "repository"
-            && (matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.")))
+/// What to say beside a null value that holds the repository's own text, and
+/// would otherwise read as unset.
+pub(super) fn withheld(key: &str, source: &str) -> Option<&'static str> {
+    match source {
+        "combined" => Some(
+            "The repository's own file adds to the saved value. Read both with get_guidelines (rvw guidelines).",
+        ),
+        "repository"
+            if matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.") =>
+        {
+            Some(
+                "The repository's own file sets this. Read it with get_guidelines (rvw guidelines).",
+            )
+        }
+        _ => None,
+    }
 }
 
 pub struct View<'a> {
@@ -706,7 +713,7 @@ impl<'a> View<'a> {
     // This is also the boundary for before/after values in durable history.
     pub fn public_value(&self, key: &str) -> (Value, &'static str) {
         let (value, source) = self.resolve(key);
-        if withheld(key, source) {
+        if withheld(key, source).is_some() {
             (Value::Null, source)
         } else {
             (value, source)

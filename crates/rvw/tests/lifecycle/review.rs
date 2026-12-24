@@ -3641,13 +3641,27 @@ options.sets.repo_marker_set={description="repo_marker_desc",options=[{id="repo_
     );
     let named = h.rvw(&["config", "get", "review.blocking_paths", "--repo", "."]);
     assert_eq!(named["settings"][0]["withheld"], paths["withheld"]);
-    h.rvw(&[
+    let set = h.rvw(&[
         "config",
         "set",
         "--repo",
         ".",
         r#"review.blocking_paths=["local"]"#,
     ]);
+    let withheld = &set["changes"][0]["withheld"];
+    assert_eq!(withheld["before"], paths["withheld"]);
+    assert!(
+        withheld["after"]
+            .as_str()
+            .unwrap()
+            .contains("adds to the saved")
+    );
+    assert_eq!(
+        h.rvw(&["config", "log"])["events"][0]["changes"],
+        set["changes"]
+    );
+    let named = h.rvw(&["config", "get", "review.blocking_paths", "--repo", "."]);
+    assert_eq!(named["settings"][0]["withheld"], withheld["after"]);
     for args in [
         &["config", "get", "review.blocking_paths", "--repo", "."][..],
         &["config", "log"],
