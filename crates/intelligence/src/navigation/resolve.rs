@@ -269,6 +269,7 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         // A Go embedded field is named by its type.
         Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
+        Role::Variable => !matches!(kind, Label | Lifetime | Constant),
     }
 }
 /// A C enum constant named outside its enum, from the end of its enumerator,
@@ -333,12 +334,20 @@ fn go_bare_field(f: &File, n: &Occurrence, d: &Definition) -> bool {
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
+/// A PHP constant is named without `$`, bare or after `::`, never after `->`.
+/// A variable is always named with it.
 fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
-    accepts(g, n.role, kind)
+    (accepts(g, n.role, kind)
         || g == Grammar::Java
             && n.role == Role::Call
             && kind == Kind::Field
-            && n.receiver.as_deref().is_some_and(|r| r != "this")
+            && n.receiver.as_deref().is_some_and(|r| r != "this"))
+        && (g != Grammar::Php
+            || match kind {
+                Kind::Constant => (n.receiver.as_deref()).is_none_or(|r| r.ends_with([':', '\\'])),
+                Kind::Variable | Kind::Parameter => n.role != Role::Read,
+                _ => true,
+            })
 }
 
 impl Index {
@@ -593,8 +602,18 @@ impl Index {
                 }
                 return self.ranked(f, n, known, expand, None);
             }
+            if g == Php
+                && let Some(scope) = receiver.strip_suffix("::")
+            {
+                return (self.php_class_constant(f, n, scope))
+                    .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
+            }
             if g == Php && receiver.ends_with('\\') {
-                return (self.php_qualified(f, n, receiver))
+                // `\TOP` is the constant `TOP` with no namespace before it.
+                return (receiver == "\\")
+                    .then(|| self.php_constant(f, n))
+                    .flatten()
+                    .or_else(|| self.php_qualified(f, n, receiver))
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
             }
             if (matches!(
@@ -694,6 +713,16 @@ impl Index {
                 }
             }
         } else {
+            // The constant an import takes from a namespace is not looked up.
+            // No `define` declares it.
+            if g == Php && n.role == Role::Read && f.symbols.php_const_imports.contains(name) {
+                return self.ranked(f, n, known, expand, None);
+            }
+            if g == Php
+                && let Some(result) = self.php_constant(f, n)
+            {
+                return result;
+            }
             // A name an import statement spells is its module's.
             let spelled = (family(g) == Typescript)
                 .then(|| {
@@ -720,6 +749,101 @@ impl Index {
             return result;
         }
         self.ranked(f, n, known, expand, hint)
+    }
+
+    /// `self::RATE`, `Tax::RATE` and `Suit::Hearts` name a constant or enum
+    /// case of the enclosing class or of the class the qualifier jumps to,
+    /// and `Tax::class` the class's own name. A constant the class inherits,
+    /// `static::` and `parent::`, and a qualifier that gives a list keep the
+    /// list any other member gets. A class outside the repository has its
+    /// constants outside too.
+    fn php_class_constant<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        scope: &str,
+    ) -> Option<Answer<'a>> {
+        if &*n.name == "class" {
+            return Some(Answer::None);
+        }
+        let constants = |other: &'a File, class: &str| {
+            (other.named(&n.name))
+                .filter(|d| d.kind == Kind::Constant && d.owner.as_deref() == Some(class))
+                .map(|d| (other, d))
+                .collect::<Vec<_>>()
+        };
+        if scope == "self" {
+            let class = f.owner(n)?;
+            let hits = constants(f, class);
+            return (!hits.is_empty()).then(|| answer(hits, Badge::Scoped));
+        }
+        let names = &f.symbols.names;
+        let q = &names[names.partition_point(|o| o.byte < n.byte).checked_sub(1)?];
+        if q.role != Role::Type || !scope.ends_with(&*q.name) {
+            return None;
+        }
+        let target = match self.resolve(f, q, Expansion::Full) {
+            Answer::Jump { target, .. } => target,
+            outside @ (Answer::Outside { .. } | Answer::External { .. } | Answer::None) => {
+                return Some(outside);
+            }
+            _ => return None,
+        };
+        let other = &self.files[*self.paths.get(target.path)?];
+        let hits = constants(other, &q.name);
+        let badge = match std::ptr::eq(f, other) {
+            true => Badge::Scoped,
+            false => Badge::Resolved,
+        };
+        (!hits.is_empty()).then(|| answer(hits, badge))
+    }
+
+    /// A name that a `define` and another `define` or `const` declare is a
+    /// list of them, a `const` of any namespace included. PHP or an extension
+    /// may supply the constant instead, and then a `define` in an `if` or a
+    /// function does not run. So one is a jump only where it has run (see
+    /// `extract::php_define_reach`) and is the only one, or where all are
+    /// `define`s and it is alone in the use's file and before the use.
+    fn php_constant<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
+        if n.role != Role::Read
+            || !accepts_use(Grammar::Php, n, Kind::Constant)
+            || own_declaration(f, n).is_some_and(|d| d.kind != Kind::Constant || d.owner.is_some())
+        {
+            return None;
+        }
+        let define = |(o, d): &Hit<'a>| {
+            let byte = o.symbols.names[d.pos as usize].byte;
+            Some((byte, o.symbols.php_defines.get(&byte)?))
+        };
+        let hits = (self.candidates(f, &n.name))
+            .filter(|(_, d)| d.kind == Kind::Constant && d.owner.is_none())
+            .collect::<Vec<_>>();
+        if !hits.iter().any(|hit| define(hit).is_some()) {
+            return None;
+        }
+        let mut here = hits.iter().filter(|(o, _)| std::ptr::eq(*o, f));
+        if let (Some(&hit), None) = (here.next(), here.next())
+            && hits.iter().all(|hit| define(hit).is_some())
+            && let Some((byte, block)) = define(&hit)
+            && byte <= n.byte
+            && block.contains(&n.byte)
+        {
+            return Some(answer(vec![hit], Badge::Scoped));
+        }
+        if let [(o, d)] = hits[..]
+            && define(&hits[0]).is_some_and(|(_, block)| *block != (0..u32::MAX))
+        {
+            return Some(Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: vec![o.location(d)],
+                truncated: false,
+            });
+        }
+        let badge = match self.unsure(Grammar::Php, &n.name) {
+            true => Badge::BestMatches,
+            false => Badge::Resolved,
+        };
+        Some(answer(hits, badge))
     }
 
     fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
@@ -789,6 +913,10 @@ impl Index {
         // What a namespace of this name can be merged with.
         let mut others = None;
         let mut depth = usize::MAX;
+        // Inside a closure that captures `$x` with `use ($x)` and also assigns
+        // it, a read can mean either value. So its assignments add to what
+        // the capture names instead of hiding it.
+        let mut recaptured = Vec::new();
         // Every other declaration of the name is skipped below.
         for d in f.named_at(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
@@ -843,6 +971,8 @@ impl Index {
             }
             if !(d.scope.contains(&n.byte) || matches!(g, Python | CSharp) && own)
                 || (d.hidden_at(n) && !own)
+                // A closure's `use ($x)` does not see the closure's own `$x`.
+                || g == Php && n.body_start > 0 && d.scope.start >= n.body_start
                 || d.type_parameter
                     && (f.symbols.python_defaults.iter())
                         .any(|(r, item)| r.contains(&n.byte) && *item == d.scope.start)
@@ -870,6 +1000,13 @@ impl Index {
                 possible.push((f, d));
                 continue;
             }
+            if g == Php
+                && !f.symbols.php_captures.is_empty()
+                && (f.symbols.php_captures).contains(&(d.scope.start, n.name.clone()))
+            {
+                recaptured.push((f, d));
+                continue;
+            }
             if d.scope.len() < depth {
                 // A conditional class assignment can still fall back to a global.
                 if !class.conditional(d.class, byte, n) {
@@ -884,6 +1021,8 @@ impl Index {
                 scoped.push((f, d))
             }
         }
+        recaptured.retain(|(_, d)| d.scope.len() < depth);
+        scoped.extend(recaptured);
         // Alone, a class's type parameter is no answer for a value.
         if family(g) == Typescript
             && n.role != Role::Type
