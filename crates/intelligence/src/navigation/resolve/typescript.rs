@@ -59,11 +59,21 @@ pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
     }
 }
 
+/// Whether `n` ends or continues a path of types and namespaces, where no
+/// property or variable can stand before it.
+fn type_path(n: &Occurrence) -> bool {
+    n.role == Role::Type
+        || matches!(
+            n.kind,
+            OccurrenceKind::TypeQualifier | OccurrenceKind::Alias
+        )
+}
+
 impl Index {
     /// Whether `d` can be the first name of the path to `n`. In a type only a
     /// namespace or an enum can. In a value, an interface or alias cannot.
     fn qualifies(&self, f: &File, d: &Definition, n: &Occurrence) -> bool {
-        if n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier {
+        if type_path(n) {
             d.kind == Kind::Module
                 || d.js_value_name
                     && (self.ts_enums).contains(&f.symbols.names[d.pos as usize].name)
@@ -98,12 +108,13 @@ impl Index {
                     .collect()
             }
         };
-        let types = n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier;
+        let types = type_path(n);
         let mut hits = ts_members(&roots, &segments.collect::<Vec<_>>(), &n.name, types)?;
         // A type-only export cannot supply a property read on a merged value,
-        // nor a namespace or value the type merged with it.
+        // nor a namespace or value the type merged with it. An alias names all.
         hits.retain(|(_, d)| {
             enum_member(d)
+                || n.kind == OccurrenceKind::Alias
                 || if n.role == Role::Type {
                     d.kind == Kind::Type
                 } else {

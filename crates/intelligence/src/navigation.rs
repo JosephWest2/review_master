@@ -67,6 +67,8 @@ pub struct Span {
 enum OccurrenceKind {
     Definition,
     TypeQualifier,
+    // The last name of `import X = N.T`: a type, a value or a namespace.
+    Alias,
     // A name in a TypeScript type that no type parameter or namespace around
     // it declares: a package's member, an index signature's key, a property a
     // signature takes apart, or a name the grammar misread.

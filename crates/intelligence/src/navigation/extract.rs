@@ -2943,7 +2943,14 @@ impl<'t, 's> Site<'_, 't, 's> {
                 )
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
-                    n.kind = OccurrenceKind::Other;
+                    let alias = edge.node.kind() == "import_alias"
+                        && self.field == "property"
+                        && i + 2 == self.ancestors.len();
+                    n.kind = if alias {
+                        OccurrenceKind::Alias
+                    } else {
+                        OccurrenceKind::Other
+                    };
                     break;
                 }
                 // A capitalized pattern can be a constant or a new binding.
