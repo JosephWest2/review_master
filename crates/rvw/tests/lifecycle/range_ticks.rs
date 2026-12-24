@@ -288,7 +288,9 @@ fn a_tick_goes_when_its_range_holds_other_text() {
                 .map(|id| { json!({"id":id,"path":"f","lines":lines,"base_lines":base_lines}) })
         );
         let input = json!({"repo":home.root.path().join("repo"),"base":"HEAD~1","head":"HEAD","items":items});
-        before.map(|text| home.change(text));
+        for text in before {
+            home.change(text);
+        }
         let id = &agent.call("submit_review", input)["review_id"];
         let at = |n: u32| List {
             home: &home,
@@ -298,7 +300,9 @@ fn a_tick_goes_when_its_range_holds_other_text() {
         let mut read = at(1).request("head", 0, true);
         read["item"] = json!("read");
         home.owner("check_item", read);
-        after.map(|text| home.change(text));
+        for text in after {
+            home.change(text);
+        }
         agent.call(
             "submit_revision",
             json!({"review_id":id,"base":"HEAD~1","head":"HEAD","items":items}),
