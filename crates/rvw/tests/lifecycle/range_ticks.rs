@@ -144,6 +144,22 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
     list.tick("head", 0, true);
     let read = agent.call("get_reading_list", list.at.clone());
     assert_eq!(read["items"][0]["progress"]["ranges"][0]["read"], true);
+    let mut mcp = Mcp::new(&home);
+    let mut call = |name: &str, arguments: Value| {
+        mcp.send("tools/call", json!({"name":name,"arguments":arguments}));
+        mcp.receive()
+    };
+    let same = call("get_reading_list", list.at.clone());
+    assert_eq!(same["structuredContent"], read);
+    // Agents cannot write what the reader has ticked.
+    let mut written = item.clone();
+    written["progress"] = read["items"][0]["progress"].clone();
+    let refused = call(
+        "set_reading_list",
+        json!({"repo":repo,"title":"Explore","items":[written,whole]}),
+    );
+    assert_eq!(refused["isError"], true);
+    assert_eq!(list.state(), ticked);
     for (item, expected) in [(&noted, &ticked), (&other, &none)] {
         agent.call(
             "set_reading_list",
@@ -228,38 +244,70 @@ fn range_ticks_last_while_the_target_and_its_code_stay_the_same() {
 #[test]
 fn a_tick_goes_when_its_range_holds_other_text() {
     let home = setup();
-    home.change("one\ntwo\nthree\nA\nB\nA\nB\nA\nold\n");
-    home.change("one\ntwo\nthree\nA\nB\nA\nB\nA\nnew\n");
-    let ranges = json!({"path":"f","lines":[[4,4],[5,5]],"base_lines":[[6,6]]});
-    let items = json!(["many", "read"].map(|id| {
-        let mut item = ranges.clone();
-        item["id"] = json!(id);
-        item
-    }));
     let mut agent = Agent {
         home: &home,
         mcp: None,
         pending: None,
     };
-    let submitted = agent.call(
-        "submit_review",
-        json!({"repo":home.root.path().join("repo"),"base":"HEAD~1","head":"HEAD","items":items}),
-    );
-    let id = &submitted["review_id"];
-    let at = |n: u32| List {
-        home: &home,
-        at: json!({"review_id":id,"revision":n}),
-    };
-    at(1).tick("head", 0, true);
-    let mut read = at(1).request("head", 0, true);
-    read["item"] = json!("read");
-    home.owner("check_item", read);
-    // Together the ranges still hold A, B, A, but the ticked one now holds B.
-    home.change("A\nB\nA\nB\nA\nnew\n");
-    agent.call(
-        "submit_revision",
-        json!({"review_id":id,"base":"HEAD~2","head":"HEAD","items":items}),
-    );
-    assert_eq!(at(2).state(), (false, Value::Null));
-    assert!(at(2).view()["checks"]["read"].is_object());
+    // Each revision selects the same rows in total, but range 1 holds others.
+    for (before, after, lines, base_lines) in [
+        (
+            [
+                "one\ntwo\nthree\nA\nB\nA\nB\nA\nold\n",
+                "one\ntwo\nthree\nA\nB\nA\nB\nA\nnew\n",
+            ],
+            [
+                "one\ntwo\nthree\nA\nB\nA\nB\nA\nold\n",
+                "A\nB\nA\nB\nA\nnew\n",
+            ],
+            json!([[4, 4], [5, 5]]),
+            json!([[6, 6]]),
+        ),
+        // Only the head range moves, only the base range, and both in a replacement.
+        (
+            ["one\nA\nB\nold\n", "one\nA\nB\nnew\n"],
+            ["one\nA\nB\nold\n", "A\nB\nnew\n"],
+            json!([[2, 2]]),
+            json!([[2, 3]]),
+        ),
+        (
+            ["one\nA\nB\nold\n", "one\nA\nB\nnew\n"],
+            ["A\nB\nold\n", "one\nA\nB\nnew\n"],
+            json!([[2, 3]]),
+            json!([[2, 2]]),
+        ),
+        (
+            ["A\nB\nend\n", "C\nD\nend\n"],
+            ["one\nA\nB\nend\n", "one\nC\nD\nend\n"],
+            json!([[2, 2]]),
+            json!([[2, 2]]),
+        ),
+    ] {
+        let items = json!(
+            ["many", "read"]
+                .map(|id| { json!({"id":id,"path":"f","lines":lines,"base_lines":base_lines}) })
+        );
+        let input = json!({"repo":home.root.path().join("repo"),"base":"HEAD~1","head":"HEAD","items":items});
+        for text in before {
+            home.change(text);
+        }
+        let id = &agent.call("submit_review", input)["review_id"];
+        let at = |n: u32| List {
+            home: &home,
+            at: json!({"review_id":id,"revision":n}),
+        };
+        at(1).tick("head", 0, true);
+        let mut read = at(1).request("head", 0, true);
+        read["item"] = json!("read");
+        home.owner("check_item", read);
+        for text in after {
+            home.change(text);
+        }
+        agent.call(
+            "submit_revision",
+            json!({"review_id":id,"base":"HEAD~1","head":"HEAD","items":items}),
+        );
+        assert_eq!(at(2).state(), (false, Value::Null), "{after:?}");
+        assert!(at(2).view()["checks"]["read"].is_object(), "{after:?}");
+    }
 }

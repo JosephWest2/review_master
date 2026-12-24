@@ -205,8 +205,9 @@ Compare file metadata too for paths in the starting snapshot, so a checkout and 
 rewrites a file invalidates the export. Ignored sources use content alone because build
 scripts can rewrite identical generated code on every run.
 Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
-created beside a manifest. Recheck them before reuse. On navigation, check
-exported files and Cargo metadata. Reading an entire dependency tree on every hover would
+created beside a manifest and the Rust code build scripts generated, which the export leaves
+out. Recheck them before reuse. On navigation, check exported files, Cargo metadata and that
+generated code. Reading an entire dependency tree on every hover would
 put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.

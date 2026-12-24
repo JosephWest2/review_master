@@ -210,7 +210,7 @@ export function Indexes(props: {
             </button>
           </Show>
         </div>
-        <Show when={!stale() && reused()}>
+        <Show when={reused()}>
           <p role="status">Reused the current working-tree index</p>
         </Show>
         <Show when={index()?.error}>

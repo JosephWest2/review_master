@@ -2685,13 +2685,17 @@ export async function filesPanel(page, repo, agent) {
   const long = "IncomingMessageDeliveryConfirmationAndRetryPolicy.java";
   const short = "QueueDeliveryNotice.java";
   mkdirSync(join(repo, folder), { recursive: true });
-  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {}\n");
+  for (const name of [long, short]) writeFileSync(join(repo, folder, name), "class Queue {\n}\n");
+  const two = [
+    [1, 1],
+    [2, 2],
+  ];
   const review = agent("submit", {
     repo,
     head: "WORKTREE",
     title: "Message delivery",
     mode: "non_blocking",
-    items: [long, short].map((name) => ({ path: `${folder}/${name}` })),
+    items: [long, short].map((name) => ({ path: `${folder}/${name}`, lines: two })),
   });
   await page.goto(review.items[0].url);
   const tree = page.locator(".tree");
@@ -2703,6 +2707,17 @@ export async function filesPanel(page, repo, agent) {
   await tree.press("ArrowRight");
   await tree.locator(".current").waitFor();
   assert.equal(await tree.locator(".current").getAttribute("aria-level"), "3");
+  // A long name leaves the count and its button in view, and on top.
+  const fold = page.locator(".items .fold").first();
+  assert.ok(
+    await fold.evaluate((el) => {
+      const list = el.closest(".items");
+      const { left, right, top, bottom } = el.getBoundingClientRect();
+      const end = list.getBoundingClientRect().left + list.clientWidth;
+      const over = document.elementFromPoint(left + 2, (top + bottom) / 2);
+      return list.scrollWidth > list.clientWidth && right <= end + 1 && over === el;
+    }),
+  );
   for (const panel of [tree, page.locator(".items")]) {
     const tip = async (name) => {
       const label = panel.getByText(name, { exact: true });
@@ -2732,6 +2747,17 @@ export async function filesPanel(page, repo, agent) {
       el.style.maxWidth = "150px";
     });
     await check(true);
+    // The name would fit here, but the count of its ranges covers the end.
+    if (panel !== tree) {
+      const { width } = await label.boundingBox();
+      await panel.evaluate(
+        (el, right) => {
+          el.style.maxWidth = `${right}px`;
+        },
+        left + width + 5,
+      );
+      await check(true);
+    }
     await panel.evaluate((el) => {
       el.style.maxWidth = "";
     });
