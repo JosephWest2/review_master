@@ -2441,6 +2441,9 @@ async fn a_key_finds_the_command_it_is_bound_to() {
         ("é", "shortcuts.next_item"),
         ("ctrl+pagedo", "shortcuts.previous_item"),
         ("?", "shortcuts.commands"),
+        // Many other rows have a p in their text.
+        ("p", "shortcuts.push"),
+        ("file finder", "shortcuts.find_file"),
     ] {
         let rows = m
             .execute(Action::Find, "agent:a".into(), None, json!({"query":query}))
@@ -2452,6 +2455,20 @@ async fn a_key_finds_the_command_it_is_bound_to() {
             "{query}: {rows}"
         );
     }
+    let find = async |query: &str| {
+        let input = json!({"query":query});
+        let rows = m.execute(Action::Find, "agent:a".into(), None, input);
+        let rows = rows.await.unwrap()["settings"].take();
+        let keys = rows.as_array().unwrap().iter();
+        keys.map(|s| s["key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Not every key with a modifier, though each is written with a plus elsewhere.
+    let plus = find("+").await;
+    assert!(plus.contains(&"shortcuts.zoom_in".into()), "{plus:?}");
+    assert!(!plus.contains(&"shortcuts.find_file".into()), "{plus:?}");
+    let larger = find("larger code text").await;
+    assert!(larger.contains(&"viewer.code_scale".into()), "{larger:?}");
 }
 
 #[tokio::test]
