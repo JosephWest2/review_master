@@ -567,6 +567,7 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     assert!(text.contains(entry["guidance"].as_str().unwrap()));
     assert!(entry["missing"].as_str().unwrap().contains("cargo"));
     assert!(entry["supply"].as_str().unwrap().contains("rustup"));
+    attached_files_leave_nothing_to_offer(&h);
     h.rvw(&["config", "set", "guidance.navigation=Custom"]);
     let show = mcp.call("show", json!({"repo":repo,"at":"working-tree"}));
     assert_eq!(show["navigation"][0]["guidance"], "Custom");
@@ -580,6 +581,70 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     ] {
         let help = success(h.command().args(args).output().unwrap());
         assert!(help.contains(rvw_server::operations::INDEXING), "{help}");
+    }
+}
+
+/// An attached file is stored for the root, and as `prebuilt` when its producer
+/// is unknown, so it can answer for a project that it does not name.
+fn attached_files_leave_nothing_to_offer(h: &Home) {
+    const OFFER: &str = "No index covers this code yet";
+    let open = |name: &str| {
+        let mut command = h.agent();
+        command.env("PATH", h.root.path()).arg(".");
+        success(
+            command
+                .current_dir(h.root.path().join(name))
+                .output()
+                .unwrap(),
+        )
+    };
+    for (name, sub, language) in [
+        ("unknown", "", &[][..]),
+        ("nested", "sub/", &["--language", "go"]),
+    ] {
+        let repo = h.root.path().join(name);
+        fs::create_dir_all(repo.join(sub)).unwrap();
+        fs::write(repo.join(sub).join("go.mod"), "module example\n").unwrap();
+        let source = "package a\nfunc A() { B() }\nfunc B() {}\n";
+        fs::write(repo.join(sub).join("a.go"), source).unwrap();
+        // One document with a local definition at [2,5,6] and a use at [1,11,12].
+        let path = format!("{sub}a.go");
+        let mut document = vec![0x0a, path.len() as u8];
+        document.extend(path.as_bytes());
+        document.extend(b"\x12\x10\x0a\x03\x02\x05\x06\x12\x07local 1\x18\x01");
+        document.extend(b"\x12\x0e\x0a\x03\x01\x0b\x0c\x12\x07local 1");
+        let mut data = vec![0x12, document.len() as u8];
+        data.extend(document);
+        fs::write(h.root.path().join("go.scip"), data).unwrap();
+        // Without Git a build is refused, so there is nothing to offer.
+        let text = open(name);
+        assert!(
+            text.contains("go navigation") && !text.contains(OFFER),
+            "{text}"
+        );
+        let dir = format!("../{name}");
+        h.git(&["init", "-q", &dir]);
+        h.git(&["-C", &dir, "add", "."]);
+        h.git(&["-C", &dir, "commit", "-qm", "Go"]);
+        assert!(open(name).contains(OFFER));
+        let attach = ["index", "attach", "HEAD", "../go.scip", "--repo", &dir];
+        h.rvw(&[&attach[..], language].concat());
+        let text = open(name);
+        assert!(text.contains("Precise index attached."), "{text}");
+        assert!(!text.contains(OFFER), "{text}");
+        // It says nothing about files of another language.
+        fs::write(repo.join("setup.py"), "").unwrap();
+        fs::write(repo.join("main.py"), "").unwrap();
+        h.git(&["-C", &dir, "add", "."]);
+        h.git(&["-C", &dir, "commit", "-qm", "Python"]);
+        h.rvw(&[&attach[..], language].concat());
+        let text = open(name);
+        assert!(
+            text.contains(&format!("python navigation: {OFFER}")),
+            "{text}"
+        );
+        assert!(!text.contains("The parser answers for this language.\ngo"));
+        assert_eq!(text.matches("The parser answers").count(), 1, "{text}");
     }
 }
 

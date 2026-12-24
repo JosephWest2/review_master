@@ -46,9 +46,11 @@ the browser after that, and nothing waits for pairing.
 interfaces. Each entry names a project with an indexer by language and directory, and says
 whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
 asks the agent to offer the person who will read the code an index, with its gain and cost, and to
-build it once they agree. It appears once for all of them.
-A tool missing from the caller's path and its usual install directory appears in `missing` with its remedy in `supply`. Packages that are not installed appear in
-`warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
+build it once they agree. It appears once for all of them, and not in a directory without Git, where
+a build is refused. A project is left out when indexes stored for another language or directory
+answer for at least half of its source, as an attached file can.
+A tool missing from the caller's path and its usual install directory appears in `missing` with its
+remedy in `supply`. Packages that are not installed appear in `warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
