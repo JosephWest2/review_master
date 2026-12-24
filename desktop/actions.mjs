@@ -2298,6 +2298,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await marked("100–101");
     // Changes only hides an item's range that nobody chose, and says so.
     await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
     await code.focus();
     await page.keyboard.press("z");
     await at(page, "Range 1 of 1 · head line 300 · hidden");
@@ -2314,6 +2315,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
     await page.keyboard.press("u");
     // A reload keeps the range and what is on screen.
+    await page.locator(".code .number + .number").first().waitFor();
     const far = await code.evaluate((el) => {
       el.scrollTop = 200 * parseFloat(getComputedStyle(el).lineHeight) + 5;
       return el.scrollTop;
