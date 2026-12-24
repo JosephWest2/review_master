@@ -485,28 +485,33 @@ mod tests {
         }
     }
 
-    // The decision that navigation makes, once for each way it can end.
+    // Once for each way the choice can end. Navigation reads each the same.
     #[test]
     fn a_header_has_one_grammar_and_its_own_parse() {
+        let long = Duration::from_secs(60);
         for (source, expected) in [
             ("int area(const struct point *p);\n", Grammar::C),
             // Broken as C and as C++, with nothing only C++ writes.
             ("API(x) struct { int a; } } ;\n", Grammar::C),
-            // No keyword of C++ in the text.
+            // Broken as C only, with no word in the text that suggests C++.
             ("struct A { int f() const; };\n", Grammar::Cpp),
-            // Broken in both, and only C++ has the namespace.
+            // Broken as both, and only C++ has the syntax.
             ("namespace a { int x = ; }\n", Grammar::Cpp),
-            // The text names a keyword, the code is C.
+            ("using namespace a;\nint x = ;\n", Grammar::Cpp),
+            // The text has the words, and the code is C.
             ("int template_count; /* namespace */\n", Grammar::C),
         ] {
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let (grammar, tree) = Grammar::header(source, deadline).unwrap();
-            assert_eq!(grammar, expected, "{source}");
+            let deadline = Instant::now() + long;
             let symbols = Grammar::header_symbols(source, deadline).unwrap();
             assert_eq!(symbols.grammar(), expected, "{source}");
+            let (grammar, tree) = Grammar::header(source, deadline, long).unwrap();
+            assert_eq!(grammar, expected, "{source}");
             let from_tree = grammar.highlight_tree(source, &tree, deadline).unwrap();
             let alone = grammar.highlight(source, deadline).unwrap();
             assert_eq!(from_tree.classes, alone.classes, "{source}");
+            // With no time for the C++ parse, it is C.
+            let (grammar, _) = Grammar::header(source, deadline, Duration::ZERO).unwrap();
+            assert_eq!(grammar, Grammar::C, "{source}");
         }
     }
 

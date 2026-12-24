@@ -263,7 +263,7 @@ impl Subject {
     /// Never waits for the index.
     pub(super) fn grammar(&self, base: bool, path: &str) -> Option<Grammar> {
         let side = if base { &self.base } else { &self.head };
-        side.index.try_read().ok()?.grammar(path)
+        Some(side.index.try_read().ok()?.symbols(path)?.grammar())
     }
 
     pub(super) fn request(&self, req: Request) -> Result<Vec<u8>> {

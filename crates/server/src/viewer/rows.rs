@@ -116,9 +116,9 @@ pub(super) struct Cache {
     files: Lru<FileKey, File>,
     // By blob, and by the language its path fixes: a `.h` file has none.
     tokens: Lru<(String, Option<Grammar>, u32), (Grammar, Styles)>,
-    // How long a first paint may take to decide whether a header the index
-    // does not have yet is C or C++. Past it the header is painted as C.
-    decide: Duration,
+    // How much longer a first paint may take to see that a header the index
+    // does not have yet is C++. Past it the header is painted as C.
+    extra: Duration,
 }
 
 impl Default for Cache {
@@ -126,7 +126,7 @@ impl Default for Cache {
         Self {
             files: Default::default(),
             tokens: Default::default(),
-            decide: Duration::from_millis(75),
+            extra: Duration::from_millis(75),
         }
     }
 }
@@ -193,10 +193,12 @@ impl Cache {
         let key = FileKey::new(reader, revision, path)?;
         let known = |base, path: &str| index?.grammar(base, path);
         if let Some(file) = self.files.get(&key) {
+            // The index has the last word on a header painted before it was ready.
+            let stale = |side: &Side, base, path| {
+                known(base, path).is_some_and(|grammar| side.language != Some(grammar))
+            };
             let previous = file.previous.as_deref().unwrap_or(&file.path);
-            if !(file.base.undecided && known(true, previous).is_some()
-                || file.head.undecided && known(false, &file.path).is_some())
-            {
+            if !stale(&file.base, true, previous) && !stale(&file.head, false, &file.path) {
                 return Ok(file);
             }
         }
@@ -271,37 +273,36 @@ impl Cache {
         let Some(grammar) = side.language else {
             return side;
         };
+        let fixed = cache_language(path, grammar);
+        let known = fixed.or(known);
+        side.language = Some(known.unwrap_or(grammar));
         if side.lines == 0 || file.notices.contains(&Notice::InvalidUtf8) {
             return side;
         }
-        let fixed = cache_language(path, grammar);
         let key = (entry.id.clone(), fixed, QUERY_VERSION);
-        if let Some(styles) = self.tokens.get(&key) {
+        if let Some(styles) = self.tokens.get(&key)
+            && known.is_none_or(|grammar| grammar == styles.0)
+        {
             side.language = Some(styles.0);
             side.styles = Some(styles);
             return side;
         }
         let source = source(rows());
-        let paint = || Instant::now() + Duration::from_millis(500);
-        // Deciding parses the file, so colour from that parse.
-        let (grammar, styles) = if let Some(grammar) = fixed.or(known) {
-            (grammar, grammar.highlight(&source, paint()))
-        } else if let Ok((grammar, tree)) = Grammar::header(&source, Instant::now() + self.decide) {
-            (grammar, grammar.highlight_tree(&source, &tree, paint()))
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let painted = if let Some(grammar) = known {
+            grammar.highlight(&source, deadline).map(|s| (grammar, s))
         } else {
-            side.undecided = true;
-            (grammar, grammar.highlight(&source, paint()))
+            let deadline = deadline + self.extra;
+            Grammar::header(&source, deadline, self.extra).and_then(|(grammar, tree)| {
+                let styles = grammar.highlight_tree(&source, &tree, deadline)?;
+                Ok((grammar, styles))
+            })
         };
-        side.language = Some(grammar);
-        match styles {
+        match painted {
             Ok(styles) => {
-                let cost = styles.bytes();
-                let styles = (grammar, styles);
-                side.styles = Some(if side.undecided {
-                    Arc::new(styles)
-                } else {
-                    self.tokens.insert(key, styles, cost, 4 << 20)
-                });
+                side.language = Some(styles.0);
+                let cost = styles.1.bytes();
+                side.styles = Some(self.tokens.insert(key, styles, cost, 4 << 20));
             }
             Err(reason) => side.limit = Some(reason),
         }
@@ -647,9 +648,6 @@ struct Side {
     limit: Option<Limit>,
     #[serde(skip)]
     styles: Option<Arc<(Grammar, Styles)>>,
-    /// A header painted as C because deciding its grammar took too long.
-    #[serde(skip)]
-    undecided: bool,
 }
 impl Side {
     fn cell<'a>(&self, r: &'a Row, line: usize, selected: bool) -> Cell<'a> {
@@ -750,21 +748,21 @@ mod tests {
                 tokens.contains(&(1, 9, "keyword")),
                 side.language == Some(Grammar::Cpp)
             );
-            (side.language.unwrap(), side.undecided)
+            side.language.unwrap()
         };
         let sides = |cache: &Cache, index| {
             let file = cache.file(&reader, &revision, "new.h", index).unwrap();
             assert_eq!(file.previous.as_deref(), Some("old.h"));
             (read(&file.base), read(&file.head))
         };
-        let cache = |decide| Cache {
-            decide,
+        let cache = |extra| Cache {
+            extra,
             ..Default::default()
         };
 
-        let decided = (Grammar::Cpp, false);
+        let cpp_sides = (Grammar::Cpp, Grammar::Cpp);
         let slow = Duration::from_secs(3600);
-        assert_eq!(sides(&cache(slow), None), (decided, decided));
+        assert_eq!(sides(&cache(slow), None), cpp_sides);
         // The same bytes under .c are C, whichever is opened first.
         for order in [["same.h", "same.c"], ["same.c", "same.h"]] {
             let cache = cache(slow);
@@ -772,14 +770,13 @@ mod tests {
                 let file = cache.file(&reader, &revision, path, None).unwrap();
                 let header = path.ends_with(".h");
                 let grammar = if header { Grammar::Cpp } else { Grammar::C };
-                assert_eq!(read(&file.head), (grammar, false), "{path} in {order:?}");
+                assert_eq!(read(&file.head), grammar, "{path} in {order:?}");
             }
         }
 
-        // With no time to decide, a header is C until the index has it.
+        // With no time to see C++, a header is C until the index has it.
         let cache = cache(Duration::ZERO);
-        let open = (Grammar::C, true);
-        assert_eq!(sides(&cache, None), (open, open));
+        assert_eq!(sides(&cache, None), (Grammar::C, Grammar::C));
         let background = navigation::Background::default();
         let job = background
             .schedule(
@@ -804,7 +801,7 @@ mod tests {
             [&page["base"]["language"], &page["head"]["language"]],
             ["cpp"; 2]
         );
-        assert_eq!(sides(&cache, None), (decided, decided));
+        assert_eq!(sides(&cache, None), cpp_sides);
     }
 
     #[test]

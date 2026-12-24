@@ -1157,12 +1157,6 @@ impl Index {
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
     }
-    /// The grammar a file is read with, once it is indexed.
-    pub fn grammar(&self, path: &str) -> Option<Grammar> {
-        let id = *self.paths.get(path)?;
-        Some(self.files[id].symbols.grammar)
-    }
-
     /// An import alias can hide every spelling of the declaration in a
     /// file that uses it. Any unread file in the family can hold uses.
     pub fn unsure_references(&self, path: &str) -> bool {
