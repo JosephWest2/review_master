@@ -604,7 +604,8 @@ main {
   max-height: var(--list-max, 49%);
   flex: 0 1 auto;
   min-height: 6rem;
-  padding-bottom: max(0.5rem, 8px);
+  /* The handle below lies over this. */
+  padding-bottom: 8px;
   --list: color-mix(in srgb, var(--paper) 55%, var(--panel));
   --row: transparent;
   background: var(--list);
@@ -658,7 +659,8 @@ main {
   row-gap: 0;
 }
 .heading > .cut {
-  white-space: normal;
+  /* Beside the arrow, also where it has to be cut. */
+  max-width: calc(100% - 1.25rem);
 }
 .heading > svg {
   width: 0.8rem;
@@ -832,7 +834,6 @@ main {
 .file {
   position: absolute;
   width: 100%;
-  height: 1.6rem;
   font-size: 0.96rem;
   padding: 0 1rem 0 0.8rem;
   gap: 0.45rem;
@@ -1118,7 +1119,12 @@ main {
     var(--mark-gutter),
     (var(--digits, 3) + 1.5) *
     1ch +
-    1.2rem
+    1.2rem,
+    /* Two marks of 8px, however small the text is. */
+    var(--digits, 3) *
+    1ch +
+    0.65rem +
+    16px
   );
   --mark-room: calc(var(--first-gutter) - var(--digits, 3) * 1ch - 0.59rem);
   --split-min: calc(

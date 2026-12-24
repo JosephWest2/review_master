@@ -309,7 +309,7 @@ function LocationPanel(props: PanelProps) {
       else if (y < box.top) panel.scrollTop -= Math.ceil(box.top - y);
     }
   }
-  createEffect(on(l.index, reveal));
+  createEffect(on(l.cursor, () => reveal(l.index())));
   return (
     <section
       ref={panel}
