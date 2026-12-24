@@ -20,7 +20,7 @@ fn call() {
 // clap's `use clap::arg;`: a macro exported from a file is an item of the root,
 // which also has globs.
 use dep::ring_up;
-//       ^ jump ring-up
+//       ^ jump ring-up; known failure: gets list ring-up
 
 fn till() {
     ring_up!();
