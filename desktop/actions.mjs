@@ -2310,9 +2310,24 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.reload();
     await marked("100–101");
     assert.equal(page.url(), many);
-    await page.goForward();
+    // Keys pressed while the review loads count as if it had loaded before each.
+    const whileLoading = async (...steps) => {
+      const pressed = Promise.withResolvers();
+      const hold = async (route) => {
+        await pressed.promise;
+        await route.continue();
+      };
+      await page.route("**/owner/get_review", hold);
+      for (const step of steps)
+        await (typeof step === "string" ? page.keyboard.press(step) : step());
+      pressed.resolve();
+      await page.unrouteAll({ behavior: "wait" });
+    };
+    await whileLoading(() => page.goForward(), "s");
     await page.locator("footer").getByText("head line 300").waitFor();
     assert.equal(page.url(), last);
+    await page.locator('[aria-pressed="true"]').getByText("Split", { exact: true }).waitFor();
+    await page.keyboard.press("s");
     // Changes only hides an item's range that nobody chose, and says so. The entry
     // that Forward returned to keeps that.
     await code.focus();
@@ -2325,17 +2340,38 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator('[data-item="many"] .itemLink').click();
     await row(page, "100–101").getByRole("button").click();
     // The range survives opening the file again in any form.
-    // Another comparison has to load before the key can change it again.
-    const against = page.locator('.selector[aria-label="Compare with"]');
-    for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
-      const none = (await against.textContent()).includes("None");
+    for (const key of ["y", "y", "s", "s", "z", "z"]) {
       await page.locator(".code").focus();
       await page.keyboard.press(key);
-      if (key === "d")
-        await against.filter({ [none ? "hasNotText" : "hasText"]: "None" }).waitFor();
       await page.locator(".code .row").first().waitFor();
       await marked("100–101");
     }
+    const against = page.locator('.selector[aria-label="Compare with"]');
+    const compared = (on) => against.filter({ [on ? "hasNotText" : "hasText"]: "None" }).waitFor();
+    const entries = await page.evaluate(() => history.length);
+    await whileLoading("d", "u", "d");
+    await page.waitForFunction((n) => history.length === n + 2, entries);
+    await compared(true);
+    await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+    // Going elsewhere meanwhile keeps the comparison off. An item with old lines needs it.
+    await whileLoading("d", () => page.locator('[data-item="last"] .itemLink').click());
+    await compared(false);
+    await page.locator('[data-item="last"].current').waitFor();
+    await page.locator('[data-item="many"] .itemLink').click();
+    await compared(true);
+    await whileLoading("d", () => row(page, "100–101").getByRole("button").click());
+    await marked("100–101");
+    await compared(true);
+    // One that fails is not asked for again.
+    let refused = 0;
+    await page.route("**/owner/get_review", (route) => {
+      refused++;
+      return route.fulfill({ status: 500, body: "{}" });
+    });
+    await page.keyboard.press("d");
+    await page.locator(".messages").getByText("Cannot complete get_review").waitFor();
+    assert.equal(refused, 1);
+    await page.unroute("**/owner/get_review");
     // The base range that the item also has does not end New only.
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
     await page.keyboard.press("u");
@@ -2550,7 +2586,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await launcher.waitFor();
   await page.keyboard.press("Escape");
   await launcher.waitFor({ state: "detached" });
-  await page.locator('[data-item="constructor"] .itemLink').click();
+  await page.keyboard.press("d");
   await page.waitForURL((next) => next.href !== start);
   await page.goBack();
   await launcher.waitFor();
