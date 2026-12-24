@@ -259,8 +259,9 @@ fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
 namespace std { template <> struct hash<A> {}; template <> struct tuple_size<A> {}; using size_t = int; }
 namespace lib { template <> struct box<A> { int item; }; void go<A>(); }
 namespace own { struct shared {}; struct single {}; }
+namespace mine { template <> struct part<A> {}; }
 ";
-    let uses = "std hash tuple_size size_t lib box item go own shared single\n";
+    let uses = "std hash tuple_size size_t lib box item go own shared single mine part\n";
     let keys = [
         "std/",
         "std/hash#",
@@ -273,6 +274,8 @@ namespace own { struct shared {}; struct single {}; }
         "own/",
         "own/shared#",
         "own/single#",
+        "mine/",
+        "mine/part#",
     ];
     let keys = keys.map(|name| format!("cxx . . $ {name}"));
     let site = |text: &str, (key, name): (&String, &str), def| {
@@ -292,7 +295,8 @@ namespace own { struct shared {}; struct single {}; }
     // scip-clang leaves out std::tuple_size, which the library declares first.
     // A header outside the repository has more names in own.
     let more = ["one", "two", "three", "four"].map(|n| format!("cxx . . $ own/{n}#"));
-    let left_out = |key: &&str| !key.contains("tuple") && !key.contains("single");
+    let left_out =
+        |key: &&str| !key.contains("tuple") && !key.contains("single") && !key.contains("mine");
     let external = keys.iter().chain(&more).map(String::as_str);
     let external: Vec<_> = external.filter(left_out).collect();
     let mut f = Fixture::new(&[("a.h", here), ("b.cc", uses)]);
@@ -311,7 +315,7 @@ namespace own { struct shared {}; struct single {}; }
                 targets,
                 truncated: true,
                 ..
-            } if targets.len() == 1 => "list",
+            } if targets.len() == 1 && targets[0].signature.is_some() => "list",
             answer => panic!("{answer:?}"),
         });
         let kinds = kinds.collect();
@@ -326,13 +330,14 @@ namespace own { struct shared {}; struct single {}; }
     };
     let mut kinds = [
         "outside", "list", "list", "list", "list", "list", "list", "list", "list", "jump", "jump",
+        "jump", "jump",
     ];
     assert_eq!(found("scip-clang", 1 << 20)?, kinds);
     // In a file too large to read, a specialization cannot be told apart.
-    kinds[9..].fill("list");
+    kinds[9..11].fill("list");
     assert_eq!(found("scip-clang", uses.len())?, kinds);
     // Nothing is known about the external names of other indexers.
-    assert_eq!(found("other", 1 << 20)?, ["jump"; 11]);
+    assert_eq!(found("other", 1 << 20)?, ["jump"; 13]);
     Ok(())
 }
 
