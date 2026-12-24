@@ -44,7 +44,11 @@ pub(super) fn said(error: &anyhow::Error) -> Option<&str> {
 /// the start or end of a line. Then one can at worst select a wrong reason.
 fn reason(message: &str) -> Option<String> {
     let line = |start: &str| message.lines().find_map(|l| l.strip_prefix(start));
-    if message.lines().any(|l| l.ends_with("Too many open files")) {
+    // The longer text means that the whole system has too many, not this process.
+    if message
+        .lines()
+        .any(|l| l.ends_with("Too many open files") || l.ends_with("Too many open files in system"))
+    {
         return Some("Too many open files".into());
     }
     if line("error: unable to resolve config blob").is_some() {
@@ -481,6 +485,10 @@ mod tests {
             (
                 "fatal: unable to access 'SECRET': Permission denied",
                 "Check their permissions",
+            ),
+            (
+                "fatal: unable to access 'SECRET': Too many open files in system",
+                "Too many open files",
             ),
             ("SECRET", "git exited"),
         ] {
