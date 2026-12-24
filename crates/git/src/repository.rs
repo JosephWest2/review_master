@@ -731,9 +731,7 @@ impl Operation<'_> {
         if !git_dir.join("commondir").try_exists()? {
             validate_common(git_dir)?;
             let checkout = self.setting(git_dir, "core.worktree")?;
-            if checkout.as_os_str().is_empty()
-                || git_dir.join(checkout).canonicalize().ok().as_ref() != Some(root)
-            {
+            if git_dir.join(checkout).canonicalize().ok().as_ref() != Some(root) {
                 ensure!(
                     self.setting(git_dir, "core.bare")? != Path::new("true"),
                     Refusal(format!(
