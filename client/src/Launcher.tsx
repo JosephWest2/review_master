@@ -10,6 +10,8 @@ import { Keys } from "./Overlay";
 export function Launcher(props: {
   inbox: Inbox;
   loaded: boolean;
+  // The reviews could not be read, and there are none from before.
+  failed: boolean;
   settings: () => void;
   active?: string;
   explore: (repo: string) => void;
@@ -181,8 +183,17 @@ export function Launcher(props: {
         </Show>
       </header>
       <div class="launcherScroll">
-        <div class="queue" aria-busy={!ready()}>
-          <Show when={ready()} fallback={<p class="hint">Loading reviews…</p>}>
+        <div class="queue" aria-busy={!ready() && !props.failed}>
+          <Show
+            when={ready()}
+            fallback={
+              <p class="hint">
+                {props.failed
+                  ? "The reviews could not be read."
+                  : "Loading reviews…"}
+              </p>
+            }
+          >
             <div class="flex">
               <h2>Reviews</h2>
               <small>{pending().length} open</small>

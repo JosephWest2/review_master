@@ -149,19 +149,24 @@ export async function behaviourSettings(page, root, env, rvw) {
     );
   // Wait until a click's own writes are saved and the list is read again after them.
   // The window has then gone on if it is going to.
+  // The route is set before the page loads, because a loaded page can send its
+  // next request past one that was only just set.
+  const checks = /\/owner\/check_(item|range)$/;
+  let write;
+  await page.route(checks, (route) => (write ? write(route) : route.continue()));
   const ticked = async (act, writes = 1, delay = 0) => {
     const again = ["inbox", "get_review"].map((name) =>
       page.waitForRequest((r) => !writes && r.url().includes(`/owner/${name}`)),
     );
-    const write = async (route) => {
+    write = async (route) => {
       await page.waitForTimeout(delay);
       const response = await route.fetch();
       writes--;
       await route.fulfill({ response });
     };
-    await page.route(/\/owner\/check_(item|range)$/, write, { times: writes });
     await act();
     for (const request of await Promise.all(again)) await (await request.response()).finished();
+    write = undefined;
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
   };
   await page.setViewportSize({ width: 1024, height: 677 });
@@ -564,12 +569,19 @@ export async function behaviourSettings(page, root, env, rvw) {
     await page.setViewportSize({ width: 1024, height: 677 });
     // Without an answer it uses the defaults and says so, until a later read succeeds.
     const defaults = ["newest", "any", "false", "false", ["Choice I", "Choice H", "Choice G"]];
+    const unread = find(".queue[aria-busy=false]").getByText("The reviews could not be read.");
     const yours = ["title", "blocking", "false", "false", ["Choice G", "Choice H"]];
     for (const lack of ["late", "lost", "failed"]) {
       const inbox = Promise.withResolvers();
+      const next = Promise.withResolvers();
+      let reads = 0;
       if (lack === "late")
         await page.route(/\/owner\/inbox/, async (route) => {
-          await inbox.promise;
+          if (!reads++) {
+            await inbox.promise;
+            return route.abort();
+          }
+          await next.promise;
           await route.continue();
         });
       await start(home);
@@ -578,8 +590,10 @@ export async function behaviourSettings(page, root, env, rvw) {
       if (lack === "late") {
         // Without the reviews there is none to count, whatever the settings are.
         await notice.waitFor();
-        await find(".queue").getByText("Loading reviews…").waitFor();
+        await find(".queue[aria-busy=true]").getByText("Loading reviews…").waitFor();
         inbox.resolve();
+        await unread.waitFor();
+        next.resolve();
       }
       await shows(launcher, defaults);
       await notice.getByText(/^Default settings are in use/).waitFor();
@@ -627,20 +641,21 @@ export async function behaviourSettings(page, root, env, rvw) {
     await limits.dispose();
     await page.unroute("**/owner/find_settings");
     await page.unroute(/\/owner\/inbox/);
-    // A browser that is not paired is told so once.
-    const pairing = await page.evaluate(() => {
-      const session = localStorage.getItem("rvw.browser");
-      localStorage.removeItem("rvw.browser");
-      return session;
-    });
-    await page.goto("about:blank");
-    await page.goto(home);
-    await find(".messages").getByText("Run rvw open --browser").first().waitFor();
-    await page.waitForTimeout(50);
-    assert.equal(await find(".messages > div").count(), 1);
+    // A browser that is not paired, or no longer, is told so once. It loads nothing.
+    const pairing = await page.evaluate(() => localStorage.getItem("rvw.browser"));
+    for (const session of ["", "revoked"]) {
+      await page.evaluate((session) => localStorage.setItem("rvw.browser", session), session);
+      await page.goto("about:blank");
+      await page.goto(home);
+      await find(".messages").getByText("Run rvw open --browser").first().waitFor();
+      await unread.waitFor();
+      await page.waitForTimeout(50);
+      assert.equal(await find(".messages > div").count(), 1);
+    }
     await page.evaluate((session) => localStorage.setItem("rvw.browser", session), pairing);
     for (const { review_id } of extra) agent("withdraw", { review_id });
   } finally {
+    await page.unroute(checks);
     await page.setViewportSize(size);
     // A key without a value goes back to its default.
     for (const [layer, all] of Object.entries(keys))

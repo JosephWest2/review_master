@@ -2564,6 +2564,7 @@ export function App() {
           settings={() => modal("settings")}
           inbox={inbox()}
           loaded={initialized()}
+          failed={!initialized() && !!offline()}
           active={review()?.id ?? shot()?.repo}
           explore={explore}
           close={() => setLauncher(false)}
