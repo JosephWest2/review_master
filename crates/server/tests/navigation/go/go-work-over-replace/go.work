@@ -1,16 +1,9 @@
 go 1.22
 
-// The workspace sits above the module and can change where its
-// replacements are built from.
 use (
     ./app
     ./wc
-    ./hi
     ./d
-    ./k
-    ./k2
 )
 
 replace ex.org/a => ./w
-
-replace ex.org/b => example.com/b v1.0.0

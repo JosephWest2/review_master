@@ -13,7 +13,7 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | --- | --- | --- | --- |
 | D1 | [Application shell](platform.md#d1-application-shell) | Accepted 2026-12-12; shell details proposed | platform |
 | D2 | [Code viewer](platform.md#d2-code-viewer) | Accepted 2026-12-12 | platform |
-| D3 | [Navigation without a language server](reading.md#d3-navigation-without-a-language-server) | Accepted 2026-12-19; parser tier built, index and language-server tiers not | reading |
+| D3 | [Navigation without a language server](reading.md#d3-navigation-without-a-language-server) | Accepted 2026-12-19; parser tier and index built (index builds for Rust only), language-server tier not | reading |
 | D4 | [Enforcing a blocking review](reviews.md#d4-enforcing-a-blocking-review) | Accepted as built | reviews |
 | D5 | [One Rust daemon](platform.md#d5-one-rust-daemon) | Accepted as built | platform |
 | D6 | [Feedback delivery](platform.md#d6-feedback-delivery) | Accepted as built; callback URL not built | platform |
@@ -48,3 +48,5 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D35 | [Documentation beside the code](reading.md#d35-documentation-beside-the-code) | Accepted 2026-12-12; built | reading |
 | D36 | [Go is parsed with a maintained fork of its grammar](reading.md#d36-go-is-parsed-with-a-maintained-fork-of-its-grammar) | Accepted 2026-12-20; built | reading |
 | D37 | [Navigation reads `Cargo.toml`](reading.md#d37-navigation-reads-cargotoml) | Accepted 2026-12-20; built | reading |
+| D38 | [Indexers are fetched, builds run in the daemon](reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon) | Proposed; built for Rust | reading |
+| D39 | [Agents can read the reader's ticks](reviews.md#d39-agents-can-read-the-readers-ticks) | Accepted 2026-12-22; built | reviews |

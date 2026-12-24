@@ -1,25 +1,71 @@
 use super::*;
 use rvw_core::{Mode, OptionSets};
 use rvw_git::{Policy, Reader};
-use std::{fs, io::Read, path::Path};
+use std::{
+    fs,
+    io::Read,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::Path,
+};
 
 pub type Values = BTreeMap<String, Value>;
+pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
 #[derive(Default, Clone, PartialEq)]
 pub struct User(pub BTreeMap<String, Values>);
 
-fn read(path: &Path) -> Result<String> {
+pub(super) fn read(path: &Path) -> Result<String> {
     let mut content = String::new();
-    fs::File::open(path)?
-        .take((2 << 20) + 1)
-        .read_to_string(&mut content)?;
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Expected a regular settings file"));
+    }
+    file.take((2 << 20) + 1).read_to_string(&mut content)?;
     if content.len() > 2 << 20 {
         return Err(invalid("Settings file exceeds 2 MiB"));
     }
     Ok(content)
 }
 
+pub(super) const CONFIG_FILE: &str = "config.toml";
+pub(super) const STYLESHEET_FILE: &str = "style.css";
+
+// An empty file is the same as none, so a reset empties it.
+pub(super) fn stylesheet(dir: &Path) -> Result<Value> {
+    let text = source(dir, STYLESHEET_FILE)?.unwrap_or_default();
+    if text.is_empty() {
+        return Ok(Value::Null);
+    }
+    let text = json!(text);
+    declaration(STYLESHEET)?.check(&text)?;
+    Ok(text)
+}
+
 fn table(text: &str) -> Result<Values> {
     toml::from_str(text).map_err(|_| invalid("Invalid settings TOML"))
+}
+
+// The value a file entry stands for, with its Markdown file read.
+fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
+    if d.key.starts_with("guidance.")
+        && let Some(file) = v["markdown"].as_str()
+    {
+        if !file.ends_with(".md") || file.contains('/') || v.as_object().unwrap().len() != 1 {
+            return Err(invalid(
+                "Expected a markdown file in the settings directory",
+            ));
+        }
+        // The read refuses a link.
+        let text =
+            read(&dir.join(file)).map_err(|e| invalid(format!("Cannot read {file}: {e}")))?;
+        v = json!(text);
+    }
+    rvw_core::normalize_saved_option_set(&d.key, &mut v);
+    shortcuts::tidy(&d.key, &mut v)?;
+    d.check(&v)?;
+    Ok(v)
 }
 
 fn flatten(
@@ -27,10 +73,11 @@ fn flatten(
     raw: Values,
     values: &mut Values,
     dir: &Path,
-    scoped: bool,
+    scope: &str,
+    rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
-    for (name, mut v) in raw {
+    let mut visit = |name: String, v: Value| {
         let key = if prefix.is_empty() {
             name
         } else {
@@ -38,49 +85,75 @@ fn flatten(
         };
         if RETIRED.contains(&key.as_str()) {
             retired.insert(key);
-            continue;
+            return Ok(());
         }
         if let Ok(d) = declaration(&key) {
-            if d.secret || (scoped && d.scope == "global") {
-                return Err(invalid(format!(
-                    "{key} is not allowed in this file or scope"
-                )));
+            if d.secret {
+                return Err(invalid(format!("{key} is not allowed in this file")));
             }
-            if key.starts_with("guidance.")
-                && let Some(file) = v["markdown"].as_str()
-            {
-                if !file.ends_with(".md")
-                    || file.contains('/')
-                    || v.as_object().unwrap().len() != 1
-                    || fs::symlink_metadata(dir.join(file))?
-                        .file_type()
-                        .is_symlink()
-                {
-                    return Err(invalid(
-                        "Expected a markdown file in the settings directory",
-                    ));
+            let checked = if key == STYLESHEET {
+                Err(invalid("Put the CSS in style.css beside config.toml"))
+            } else if !scope.is_empty() && d.scope == "global" {
+                Err(invalid(format!("{key} cannot be set for one repository")))
+            } else if values.contains_key(&key) {
+                Err(invalid(format!("{key} is set twice")))
+            } else {
+                accept(&d, dir, v.clone())
+            };
+            let v = match checked {
+                Ok(v) => v,
+                Err(error) => {
+                    rejected
+                        .entry(key)
+                        .or_default()
+                        .push(json!({"scope":scope, "value":v, "reason":error.to_string()}));
+                    return Err(error);
                 }
-                v = json!(read(&dir.join(file))?);
-            }
-            rvw_core::normalize_saved_option_set(&key, &mut v);
-            d.check(&v)?;
-            if values.insert(key, v).is_some() {
-                return Err(invalid("Duplicate setting"));
-            }
-        } else if v.is_object() && !v.as_object().unwrap().is_empty() {
+            };
+            values.insert(key, v);
+        } else if v.is_object()
+            && (!v.as_object().unwrap().is_empty()
+                || REGISTRY
+                    .keys()
+                    .any(|name| name.starts_with(&format!("{key}."))))
+        {
             flatten(
                 &key,
                 serde_json::from_value(v)?,
                 values,
                 dir,
-                scoped,
+                scope,
+                rejected,
                 retired,
             )?;
         } else {
-            return Err(invalid("Unknown setting. See config schema."));
+            return Err(invalid(
+                "Unknown setting. Look for it with find_settings (rvw config search).",
+            ));
         }
+        Ok(())
+    };
+    let mut result = Ok(());
+    for (name, v) in raw {
+        result = result.and(visit(name, v));
     }
-    Ok(())
+    result
+}
+
+pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
+    let mut values = Values::new();
+    flatten(
+        "",
+        table(&format!("{key} = {value}"))?,
+        &mut values,
+        dir,
+        "",
+        &mut Rejected::new(),
+        &mut BTreeSet::new(),
+    )?;
+    values
+        .remove(key)
+        .ok_or_else(|| invalid("Cannot restore setting"))
 }
 
 impl User {
@@ -89,96 +162,106 @@ impl User {
     }
     /// Also names the retired settings the file still holds.
     pub fn read_noting_retired(dir: &Path) -> Result<(Self, BTreeSet<String>)> {
-        let path = dir.join("config.toml");
+        Self::parse(dir, &source(dir, CONFIG_FILE)?.unwrap_or_default())
+    }
+    pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
+        Self::parse_noting(dir, text, &mut Rejected::new())
+    }
+    pub(super) fn parse_noting(
+        dir: &Path,
+        text: &str,
+        rejected: &mut Rejected,
+    ) -> Result<(Self, BTreeSet<String>)> {
         let mut retired = BTreeSet::new();
-        if !path.try_exists()? {
-            return Ok((Self::default(), retired));
-        }
-        let mut raw = table(&read(&path)?)?;
+        let mut raw = table(text)?;
         let mut user = Self::default();
-        if let Some(repos) = raw.remove("repo") {
-            let repos: BTreeMap<String, Values> =
-                serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
-            for (scope, values) in repos {
-                if !Path::new(&scope).is_absolute() {
-                    return Err(invalid(
-                        "Use the absolute main worktree or bare repository path",
-                    ));
-                }
-                flatten(
-                    "",
-                    values,
-                    user.0.entry(scope).or_default(),
-                    dir,
-                    true,
-                    &mut retired,
-                )?;
-            }
-        }
-        flatten(
+        // Collect rejected values across scopes, but still apply the file atomically.
+        let repos = raw.remove("repo");
+        let mut result = flatten(
             "",
             raw,
             user.0.entry(String::new()).or_default(),
             dir,
-            false,
+            "",
+            rejected,
             &mut retired,
-        )?;
+        );
+        if let Some(repos) = repos {
+            let mut tables = |v| {
+                serde_json::from_value(v).unwrap_or_else(|_| {
+                    result = Err(invalid("Expected repository tables"));
+                    Values::new()
+                })
+            };
+            let repos: Vec<_> = tables(repos)
+                .into_iter()
+                .map(|(scope, v)| (scope, tables(v)))
+                .collect();
+            for (scope, values) in repos {
+                if !Path::new(&scope).is_absolute() {
+                    result = result.and(Err(invalid(
+                        "Use the absolute main worktree or bare repository path",
+                    )));
+                }
+                result = result.and(flatten(
+                    "",
+                    values,
+                    user.0.entry(scope.clone()).or_default(),
+                    dir,
+                    &scope,
+                    rejected,
+                    &mut retired,
+                ));
+            }
+        }
         user.0.retain(|_, values| !values.is_empty());
-        user.validate()?;
+        result.and(user.validate_noting(rejected))?;
         Ok((user, retired))
     }
     pub fn validate(&self) -> Result<()> {
-        for scope in self.0.keys().map(String::as_str).chain([""]) {
-            let view = View::new(self, scope);
-            view.options()?;
-        }
-        Ok(())
+        self.validate_noting(&mut Rejected::new())
     }
-    pub fn stage(&self, dir: &Path) -> Result<tempfile::NamedTempFile> {
-        use std::io::Write;
-        fs::create_dir_all(dir)?;
-        let mut root = json!({});
-        for (scope, values) in &self.0 {
-            for (key, value) in values {
-                if key == SECRET {
-                    continue;
-                }
-                let mut dest = if scope.is_empty() {
-                    &mut root
-                } else {
-                    &mut root["repo"][scope]
-                };
-                for k in key.split('.') {
-                    dest = &mut dest[k]
-                }
-                *dest = if key.starts_with("guidance.")
-                    && value
-                        .as_str()
-                        .is_some_and(|s| s.len() > 512 || s.contains('\n'))
-                {
-                    let text = value.as_str().unwrap();
-                    let name = format!(
-                        "{key}-{}.md",
-                        blake3::hash(format!("{scope}\0{text}").as_bytes())
-                    );
-                    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-                    tmp.write_all(text.as_bytes())?;
-                    tmp.persist(dir.join(&name)).map_err(|e| e.error)?;
-                    json!({"markdown":name})
-                } else {
-                    value.clone()
-                };
+    fn validate_noting(&self, rejected: &mut Rejected) -> Result<()> {
+        let mut result = Ok(());
+        for scope in self.0.keys() {
+            let view = View::new(self, scope);
+            if let Err(error) = view.options_noting(rejected) {
+                result = Err(error);
             }
         }
-        let text = toml::to_string_pretty(&root)
-            .map_err(|_| invalid("Cannot store these settings in TOML"))?;
-        if text.len() > 2 << 20 {
-            return Err(invalid("Settings file exceeds 2 MiB"));
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(text.as_bytes())?;
-        tmp.as_file().sync_all()?;
-        Ok(tmp)
+        result
+    }
+}
+
+pub(super) fn target(dir: &Path, name: &str) -> Result<PathBuf> {
+    let path = dir.join(name);
+    // A link of either name to the other, or two links to one file.
+    let file = |name| fs::metadata(dir.join(name)).map(|m| (m.dev(), m.ino()));
+    if name == STYLESHEET_FILE
+        && let (Ok(css), Ok(config)) = (file(name), file(CONFIG_FILE))
+        && css == config
+    {
+        return Err(Error::SettingsConflict(format!(
+            "{name} and {CONFIG_FILE} are the same file. Give the CSS a file of its own."
+        )));
+    }
+    if !path.is_symlink() {
+        return Ok(path);
+    }
+    path.canonicalize()
+        .ok()
+        .filter(|p| p.is_file())
+        .ok_or_else(|| {
+            Error::SettingsConflict(format!(
+                "Fix the {name} link so it points to an existing regular file."
+            ))
+        })
+}
+
+pub(super) fn source(dir: &Path, name: &str) -> Result<Option<String>> {
+    match read(&target(dir, name)?) {
+        Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        other => other.map(Some),
     }
 }
 
@@ -269,7 +352,7 @@ impl Project {
         }
     }
 
-    fn from_files(
+    pub(super) fn from_files(
         scope: String,
         branch: &str,
         user: &User,
@@ -539,6 +622,24 @@ pub(crate) fn agent_rules(saved: &Value) -> Value {
     rules
 }
 
+/// What to say beside a null value that holds the repository's own text, and
+/// would otherwise read as unset.
+pub(super) fn withheld(key: &str, source: &str) -> Option<&'static str> {
+    match source {
+        "combined" => Some(
+            "The repository's own file adds to the saved value. Read both with get_guidelines (rvw guidelines).",
+        ),
+        "repository"
+            if matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.") =>
+        {
+            Some(
+                "The repository's own file sets this. Read it with get_guidelines (rvw guidelines).",
+            )
+        }
+        _ => None,
+    }
+}
+
 pub struct View<'a> {
     user: &'a User,
     scope: &'a str,
@@ -620,10 +721,7 @@ impl<'a> View<'a> {
     // This is also the boundary for before/after values in durable history.
     pub fn public_value(&self, key: &str) -> (Value, &'static str) {
         let (value, source) = self.resolve(key);
-        if source == "combined"
-            || (source == "repository"
-                && (matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.")))
-        {
+        if withheld(key, source).is_some() {
             (Value::Null, source)
         } else {
             (value, source)
@@ -672,8 +770,11 @@ impl<'a> View<'a> {
         (own, project)
     }
     fn options(&self) -> Result<OptionSets> {
+        self.options_noting(&mut Rejected::new())
+    }
+    fn options_noting(&self, rejected: &mut Rejected) -> Result<OptionSets> {
         let (own, project) = self.sets();
-        let default = |key: &str| {
+        let mut default = |key: &str| {
             let (name, layer) = self.resolve(key);
             let name = name.as_str().unwrap();
             let qualified = format!("repository:{name}");
@@ -682,11 +783,19 @@ impl<'a> View<'a> {
             } else if own.contains_key(name) {
                 Ok(name.to_owned())
             } else {
-                Err(invalid(format!("{key} needs an available option set")))
+                let reason = format!("{key} needs an available option set");
+                if self.scope.is_empty() || layer == "repository_override" {
+                    rejected
+                        .entry(key.into())
+                        .or_default()
+                        .push(json!({"scope":self.scope,"value":name,"reason":reason}));
+                }
+                Err(invalid(reason))
             }
         };
-        let blocking = default("options.default.blocking")?;
+        let blocking = default("options.default.blocking");
         let non_blocking = default("options.default.non_blocking")?;
+        let blocking = blocking?;
         let sets = own
             .into_iter()
             .chain(project)

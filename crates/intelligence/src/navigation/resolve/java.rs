@@ -92,12 +92,12 @@ impl Index {
     /// annotation type or a Kotlin class. Java gives an outside answer only
     /// where this is false.
     pub(super) fn java_known(&self, path: &str) -> bool {
-        self.jvm_unread
+        self.note(self.jvm_unread)
             || (path
                 .match_indices('.')
                 .map(|(i, _)| &path[..i])
                 .chain([path]))
-            .any(|prefix| self.packages.contains(prefix))
+            .any(|prefix| self.packages.contains(prefix) || self.spells_all(Grammar::Java, prefix))
     }
 
     /// Whether a declaration in the snapshot can take `n` before an import
@@ -122,6 +122,7 @@ impl Index {
         expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         if plain(receiver) {
+            self.depends_on(Grammar::Java, receiver);
             let mut hits = self.java_named(f, n, &format!("{receiver}.{}", n.name));
             let (head, rest) = receiver.split_once('.').unwrap_or((receiver, ""));
             if hits.is_empty() {
@@ -149,7 +150,7 @@ impl Index {
                 }
             }
             if !hits.is_empty() {
-                let badge = if self.incomplete {
+                let badge = if self.unsure(f.symbols.grammar, &n.name) {
                     Badge::BestMatches
                 } else if hits.iter().all(|(o, _)| std::ptr::eq(*o, f)) {
                     Badge::Scoped
@@ -293,7 +294,7 @@ impl Index {
         {
             pending.push((f, r));
         }
-        for (r, _) in f.symbols.java_derived.iter() {
+        for (r, ..) in f.symbols.java_derived.iter() {
             if r.contains(&n.byte) && !f.symbols.containers.iter().any(|(c, _)| c == r) {
                 pending.push((f, r));
             }
@@ -303,22 +304,12 @@ impl Index {
         while let Some((o, range)) = pending.pop() {
             // Declared in this type itself.
             hidden.extend(
-                o.named(&n.name)
-                    .filter(|d| {
-                        // A member type's own declaration is not the one around it.
-                        let at = o.symbols.names[d.pos as usize].byte;
-                        let around = (o.symbols.containers.iter()).rfind(|(r, t)| {
-                            r.contains(&at) && (d.kind != Kind::Type || *t != n.name)
-                        });
-                        !d.local
-                            && kind(d)
-                            && d.owner.is_some()
-                            && around.map(|(r, _)| r) == Some(range)
-                    })
+                (o.named(&n.name))
+                    .filter(|d| kind(d) && member_of(o, d, range))
                     .map(|d| (o, d)),
             );
-            let supertypes = o.symbols.java_derived.iter().find(|(r, _)| r == range);
-            for s in supertypes.into_iter().flat_map(|(_, s)| s) {
+            for s in supertypes(o, range) {
+                self.depends_on(Grammar::Java, s);
                 let types = match self.java_type(o, range.start, s) {
                     TypeRef::Found(t, d) => vec![(t, d)],
                     TypeRef::Outside(_) => vec![],
@@ -331,18 +322,120 @@ impl Index {
                         );
                     }
                 };
-                for (t, d) in types {
-                    let at = t.symbols.names[d.pos as usize].byte;
-                    if let Some(range) = innermost(t, at)
-                        && seen.len() < 64
-                        && seen.insert((t.path.as_str(), range.start))
-                    {
-                        pending.push((t, range));
-                    }
-                }
+                enqueue(&mut pending, &mut seen, types);
             }
         }
         Some(hidden)
+    }
+
+    /// The member types that the simple type name `n` names: those of the
+    /// types whose body holds it, innermost first, each before those it
+    /// inherits. None where a supertype that cannot be read is met first, as
+    /// it could declare one, or where there is none.
+    pub(super) fn java_member_type<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        expand: &mut Expansion<'a, '_>,
+    ) -> Option<Vec<Hit<'a>>> {
+        // A synthetic qualifier or supertype lookup uses the ordinary rules.
+        if n.span.line == 0
+            || excluded(f, n.byte)
+            || (f.named(&n.name)).any(|d| d.local && d.scope.contains(&n.byte))
+        {
+            return None;
+        }
+        if !(self.indexed(f, &n.name)).any(|(_, d)| d.kind == Kind::Type && d.owner.is_some()) {
+            self.unsure(Grammar::Java, &n.name);
+            return None;
+        }
+        let mut around = (f.symbols.java_derived.iter())
+            .filter(|(r, body, _)| *body <= n.byte && n.byte < r.end)
+            .collect::<Vec<_>>();
+        around.sort_by_key(|(r, ..)| std::cmp::Reverse(r.start));
+        // Cache only after checking position-dependent exclusions and locals.
+        let cache = match expand {
+            Expansion::Batch(m) => Some(&mut **m),
+            Expansion::Page(page) => Some(&mut page.java_members),
+            _ => None,
+        };
+        let key = (f.path.as_str(), around.first()?.0.start, &*n.name);
+        if let Some((hits, unread)) = cache.as_ref().and_then(|m| m.get(&key)) {
+            self.note(*unread);
+            return hits.clone();
+        }
+        let types = around.into_iter().map(|(r, ..)| r);
+        let (result, unread) = unread::noting(|| self.java_member_walk(f, &n.name, types));
+        self.note(unread);
+        if let Some(cache) = cache {
+            cache.insert(key, (result.clone(), unread));
+        }
+        result
+    }
+
+    /// Searches `types`, the declarations around a use in `f`, for `name`.
+    fn java_member_walk<'a>(
+        &'a self,
+        f: &'a File,
+        name: &str,
+        types: impl Iterator<Item = &'a std::ops::Range<u32>>,
+    ) -> Option<Vec<Hit<'a>>> {
+        for r in types {
+            let (mut found, mut seen) = (Vec::new(), HashSet::new());
+            let mut pending = vec![(f, r, true)];
+            'walk: while let Some((o, range, same_package)) = pending.pop() {
+                let own = std::ptr::eq(o, f) && range == r;
+                for d in (o.named(name)).filter(|d| d.kind == Kind::Type && !d.local) {
+                    // The nearest body includes anonymous classes and excludes
+                    // the member type's own header.
+                    let at = o.symbols.names[d.pos as usize].byte;
+                    let owner = (o.symbols.java_derived.iter())
+                        .rfind(|(r, body, _)| *body <= at && at < r.end);
+                    if owner.map(|(r, ..)| r) != Some(range) {
+                        continue;
+                    }
+                    if excluded(o, at) {
+                        return None;
+                    }
+                    if !own
+                        && match d.java_access {
+                            JavaAccess::Private => true,
+                            JavaAccess::Package => !same_package,
+                            JavaAccess::PublicOrProtected => false,
+                        }
+                    {
+                        continue 'walk;
+                    }
+                    found.push((o, d));
+                }
+                // A type's own member types hide those it inherits.
+                if !found.is_empty() && own {
+                    break;
+                }
+                for s in supertypes(o, range) {
+                    self.depends_on(Grammar::Java, s);
+                    let TypeRef::Found(t, d) = self.java_type(o, range.start, s) else {
+                        return None;
+                    };
+                    let at = t.symbols.names[d.pos as usize].byte;
+                    if excluded(t, at) {
+                        return None;
+                    }
+                    let parent = innermost(t, at)?;
+                    if seen.insert((t.path.as_str(), parent.start)) {
+                        if seen.len() > 64 {
+                            return None;
+                        }
+                        let same = same_package && t.symbols.package == f.symbols.package;
+                        pending.push((t, parent, same));
+                    }
+                }
+            }
+            if !found.is_empty() {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// The types that a supertype `s` of a type in `f`, which no single type
@@ -351,12 +444,54 @@ impl Index {
     /// outside; a Kotlin, Groovy or Scala supertype is not searched (#503).
     fn java_unfound<'a>(&'a self, f: &'a File, s: &str) -> Option<Vec<Hit<'a>>> {
         let name = s.rsplit('.').next().unwrap_or(s);
+        // An unread file that spells it may declare it.
+        if self.unsure(f.symbols.grammar, name) {
+            return None;
+        }
         Some(
             (self.candidates(f, name))
                 .filter(|(_, d)| d.kind == Kind::Type)
                 .collect(),
         )
     }
+}
+
+fn excluded(f: &File, at: u32) -> bool {
+    f.symbols.java_excluded.iter().any(|r| r.contains(&at))
+}
+
+/// Whether `d` is a member that the type declared at `range` of `file` declares
+/// itself. A member type's own declaration is not the one around it.
+fn member_of(file: &File, d: &Definition, range: &std::ops::Range<u32>) -> bool {
+    let at = file.symbols.names[d.pos as usize].byte;
+    let around = (file.symbols.containers.iter())
+        .rfind(|(r, t)| r.contains(&at) && (d.kind != Kind::Type || **t != *d_name(file, d)));
+    !d.local && d.owner.is_some() && around.map(|(r, _)| r) == Some(range)
+}
+
+/// Queues the declaration of each of `types` to be searched once, up to 64.
+fn enqueue<'a>(
+    pending: &mut Vec<(&'a File, &'a std::ops::Range<u32>)>,
+    seen: &mut HashSet<(&'a str, u32)>,
+    types: Vec<Hit<'a>>,
+) {
+    for (t, d) in types {
+        let at = t.symbols.names[d.pos as usize].byte;
+        if let Some(range) = innermost(t, at)
+            && seen.len() < 64
+            && seen.insert((t.path.as_str(), range.start))
+        {
+            pending.push((t, range));
+        }
+    }
+}
+
+/// The supertypes that the type declared at `range` of `file` names.
+fn supertypes<'a>(file: &'a File, range: &std::ops::Range<u32>) -> impl Iterator<Item = &'a Name> {
+    (file.symbols.java_derived.iter())
+        .find(|(r, ..)| r == range)
+        .into_iter()
+        .flat_map(|(.., s)| s)
 }
 
 /// The declaration of the innermost type around byte `at` of `file`.

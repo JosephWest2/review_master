@@ -12,6 +12,8 @@ pub(crate) struct Exported {
     pub(super) decls: Vec<(u32, u32)>,
     pub(super) modules: Vec<u32>,
     pub(super) uncertain: bool,
+    // An unread file may change the answer, so it is marked.
+    pub(super) unread: bool,
     // Gathered through `export *` rather than named by the module.
     star: bool,
 }
@@ -29,6 +31,7 @@ impl Exported {
             }
         }
         self.uncertain |= other.uncertain;
+        self.unread |= other.unread;
     }
 }
 
@@ -42,40 +45,222 @@ pub(crate) struct ExportMap {
     // The map met a module still being built: itself, in a cycle, or the
     // depth limit. It is kept only for lookups that start at this module.
     cyclic: bool,
+    // An `export *` names a module an unread file may be, or that may
+    // itself gather names from one: any name may be missing.
+    unread: bool,
 }
 
 impl ExportMap {
+    pub(in crate::navigation) fn add_ambient(&mut self, name: &str, file: usize, pos: u32) {
+        self.names
+            .entry(name.into())
+            .or_default()
+            .decls
+            .push((file as u32, pos));
+    }
+
     /// What the module exports as `name`. Nothing is certain about a map
     /// that was cut short, so it answers nothing for any name.
-    fn get(&self, name: &str) -> Exported {
+    pub(super) fn get(&self, name: &str) -> Exported {
         if self.cut {
             return Exported {
                 uncertain: true,
+                unread: self.unread,
                 ..Default::default()
             };
         }
-        self.names.get(name).cloned().unwrap_or_default()
+        let mut x = self.names.get(name).cloned().unwrap_or_default();
+        x.unread |= self.unread;
+        x
     }
 }
 
 // The extensions a module path can leave out, in the files the index reads.
 const JS_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
 // A chain of modules longer than this gives a list.
-const JS_DEPTH: usize = 32;
+pub(super) const JS_DEPTH: usize = 32;
 // Names an `export *` may collect into one map before it gives lists.
 const JS_STAR_NAMES: usize = 20_000;
 
+impl Import {
+    pub(super) fn required_name(&self) -> &str {
+        if self.name.is_empty() {
+            "module.exports"
+        } else {
+            &self.name
+        }
+    }
+}
+
 impl Index {
+    fn require_path(&self, f: &File, module: &str) -> Option<usize> {
+        if !matches!(module, "." | "..") && !module.starts_with("./") && !module.starts_with("../")
+        {
+            return None;
+        }
+        let mut path = relative(directory(&f.path), module)?;
+        // Node tries files first. JSON, native code and a package manifest
+        // can all preempt index.js, but we don't read their exports or main.
+        if !matches!(module.rsplit('/').next(), Some("" | "." | "..")) {
+            let stem = path.len();
+            for ext in ["", ".js", ".json", ".node"] {
+                path.truncate(stem);
+                path.push_str(ext);
+                if self.require_blockers.contains(&path) {
+                    return None;
+                }
+                if let Some(id) = self.file_at(&path) {
+                    return Some(id);
+                }
+            }
+            path.truncate(stem);
+        }
+        if !path.is_empty() {
+            path.push('/');
+        }
+        if self
+            .require_blockers
+            .contains(&format!("{path}package.json"))
+        {
+            return None;
+        }
+        path.push_str("index.js");
+        self.file_at(&path)
+    }
+
+    fn forwarded_module(&self, mut id: usize) -> Option<usize> {
+        for _ in 0..JS_DEPTH {
+            let f = &self.files[id];
+            if f.symbols.unsafe_loader {
+                return None;
+            }
+            let Some(CommonJs::Forward(module)) = f.symbols.commonjs.get("*") else {
+                return Some(id);
+            };
+            id = self.require_path(f, module)?;
+        }
+        None
+    }
+
+    // Follow one key, never expand a forwarding module into a copy of its
+    // dependency's exports. A cycle or a long chain leaves ordinary lookup intact.
+    pub(super) fn commonjs_target<'a>(
+        &'a self,
+        id: usize,
+        name: &str,
+        depth: usize,
+    ) -> Option<Location<'a>> {
+        if depth == 0 {
+            return None;
+        }
+        let id = if self.files[id].symbols.commonjs.contains_key("*") {
+            let mut cache = self.forwarded.lock().unwrap();
+            let (target, unread) =
+                *(cache.entry(id)).or_insert_with(|| unread::noting(|| self.forwarded_module(id)));
+            self.note(unread);
+            target?
+        } else {
+            id
+        };
+        let f = &self.files[id];
+        let s = &f.symbols;
+        if s.unsafe_loader {
+            return None;
+        }
+        let entry = s.commonjs.get(name)?;
+        let byte = |d: &Definition| s.names[d.pos as usize].byte;
+        let target = match entry {
+            CommonJs::Property(at) => f
+                .named(name)
+                .find(|d| byte(d) == *at)
+                .map(|d| f.location(d)),
+            CommonJs::Anonymous => Some(f.start()),
+            CommonJs::Forward(_) => None,
+            CommonJs::Local(local) => {
+                let top = |d: &&Definition| !d.local && !d.js_member;
+                // A namespace merged with a class or function only adds to it.
+                let merged = (f.named(local).filter(top)).any(|d| d.kind != Kind::Module);
+                let mut declared =
+                    (f.named(local).filter(top)).filter(|d| !merged || d.kind != Kind::Module);
+                let d = declared.next()?;
+                if declared.next().is_some() {
+                    return None;
+                }
+                if let Some(i) = s.imports.iter().find(|i| i.byte == byte(d)) {
+                    self.commonjs_target(
+                        self.require_path(f, &i.module)?,
+                        i.required_name(),
+                        depth - 1,
+                    )
+                } else {
+                    Some(f.location(d))
+                }
+            }
+        }?;
+        // A forwarding key can lead to the one write that defines it.
+        // Compare with the final declaration, not the intermediate binding.
+        self.unsure(s.grammar, name);
+        if let Some(write) = self.member_writes.get(name) {
+            let (file, at) = (*write)?;
+            if self.files[file].path != target.path
+                || self
+                    .at(target.path, target.span.line, target.span.columns[0])?
+                    .1
+                    .byte
+                    != at
+            {
+                return None;
+            }
+        }
+        Some(target)
+    }
+
+    pub(super) fn required<'a>(&'a self, f: &File, i: &Import, name: &str) -> Option<Answer<'a>> {
+        if i.local || f.symbols.unsafe_loader {
+            return None;
+        }
+        let id = if i.commonjs {
+            self.require_path(f, &i.module)?
+        } else {
+            if !i.module.starts_with('.') {
+                return None;
+            }
+            let (targets, unread) = self.js_modules(f, &i.module);
+            self.note(unread);
+            let [id] = targets[..] else {
+                return None;
+            };
+            id
+        };
+        let target = self.commonjs_target(id, name, JS_DEPTH)?;
+        Some(if self.incomplete {
+            Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: vec![target],
+                truncated: false,
+            }
+        } else {
+            Answer::Jump {
+                badge: Badge::Resolved,
+                target,
+            }
+        })
+    }
+
     /// The files that relative module path `module` names from `f`: the path
     /// itself, with an extension, or its `index` file. `./x.js` also names
     /// `x.ts`, which compiles to it.
-    fn js_modules(&self, f: &File, module: &str) -> Vec<usize> {
+    fn js_modules(&self, f: &File, module: &str) -> (Vec<usize>, bool) {
         let Some(target) = relative(directory(&f.path), module) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let mut files = Vec::new();
         let mut path = String::with_capacity(target.len() + 12);
+        // Keep the mark with the cached export, using exactly the paths
+        // we try, including extension substitutions and directory indexes.
+        let mut unread = false;
         let mut add = |path: &str| {
+            unread |= self.unread_paths.contains(path);
             if let Some(&id) = self.paths.get(path)
                 && !files.contains(&id)
             {
@@ -98,16 +283,18 @@ impl Index {
             path.extend([&*target, "/index.", e]);
             add(&path);
         }
-        files
+        (files, unread)
     }
 
     /// What the modules `module` names from `f` export as `name`.
     pub(super) fn js_imported(&self, f: &File, module: &str, name: &str) -> Exported {
         let mut found = Exported::default();
         if module.starts_with('.') {
-            for id in self.js_modules(f, module) {
+            let (targets, skipped) = self.js_modules(f, module);
+            for id in targets {
                 found.merge(&self.export_map(id, &mut Vec::new()).0.get(name));
             }
+            found.unread |= skipped;
         }
         found
     }
@@ -132,6 +319,7 @@ impl Index {
                 names: HashMap::new(),
                 cut: true,
                 cyclic: true,
+                unread: false,
             };
             return (Arc::new(cut), 0);
         }
@@ -183,17 +371,20 @@ impl Index {
         let mut cut = symbols.js_exports_cut;
         let mut star = HashMap::<Box<str>, Exported>::new();
         let mut uncertain = false;
+        let mut unread = false;
         for e in symbols.js_exports.iter().filter(|e| &*e.name == "*") {
             let Some(module) = e.module.as_deref().filter(|m| m.starts_with('.')) else {
                 uncertain = true;
                 continue;
             };
-            let targets = self.js_modules(f, module);
+            let (targets, skipped) = self.js_modules(f, module);
             uncertain |= targets.is_empty();
+            unread |= skipped;
             for t in targets {
                 let (child, l) = self.export_map(t, building);
                 low = low.min(l);
                 cut |= child.cut;
+                unread |= child.unread;
                 for (name, x) in &child.names {
                     if &**name != "default" && !names.contains_key(name) {
                         star.entry(name.clone()).or_default().merge(x);
@@ -215,6 +406,7 @@ impl Index {
             names,
             cut,
             cyclic: low <= k,
+            unread,
         });
         if low < k {
             return (map, low);
@@ -234,12 +426,13 @@ impl Index {
         low: &mut usize,
         out: &mut Exported,
     ) {
-        let targets = if module.starts_with('.') {
+        let (targets, skipped) = if module.starts_with('.') {
             self.js_modules(f, module)
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         out.uncertain |= targets.is_empty();
+        out.unread |= skipped;
         for t in targets {
             if name == "*" {
                 out.merge(&Exported {

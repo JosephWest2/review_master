@@ -1,8 +1,9 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
+use super::reexports::{Export, python_import_at};
 use super::*;
 use std::borrow::Cow;
 
-use gomod::{Found, Replaced};
+use gomod::Found;
 
 fn join(dir: &str, rest: &str) -> String {
     match (dir, rest) {
@@ -19,7 +20,10 @@ impl Index {
     fn go_import(&self, from: &str, module: &str) -> Cow<'_, Found> {
         let dir = directory(from);
         match self.go_found.get(dir).and_then(|m| m.get(module)) {
-            Some(found) => Cow::Borrowed(found),
+            Some((found, unread)) => {
+                self.note(*unread);
+                Cow::Borrowed(found)
+            }
             None => Cow::Owned(self.go_find(dir, module)),
         }
     }
@@ -36,11 +40,10 @@ impl Index {
     /// The file's module is the nearest `go.mod` above `dir`. A package
     /// belongs to the longest module path that prefixes it: the module's own
     /// (unless the directory has a `go.mod` of its own), a replaced one or a
-    /// required one. Without a readable `go.mod`, imports under the root
-    /// module's path, or naming a directory, are in the snapshot.
+    /// required one. Without a `go.mod` that names a module, imports under the
+    /// root module's path, or naming a directory, are in the snapshot.
     pub(in crate::navigation) fn go_find(&self, dir: &str, module: &str) -> Found {
-        let own = self.go_owner(dir);
-        let Some((main, Some(m))) = own else {
+        let Some((main, Some(m))) = self.go_above(dir, "go.mod", &self.go_mods) else {
             let path = match &self.go_module {
                 Some(root) if root == module => Some(""),
                 Some(root) => module.strip_prefix(root).and_then(|p| p.strip_prefix('/')),
@@ -48,107 +51,81 @@ impl Index {
             };
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
+        let owned = |dir: &str, by: &str| {
+            (self.go_above(dir, "go.mod", &self.go_mods)).is_some_and(|(o, _)| o == by)
+        };
+        let mut dirs = vec![];
         let mut prefix = module;
         while !prefix.is_empty() {
             let rest = module[prefix.len()..].trim_start_matches('/');
             if prefix == m.path {
                 let dir = join(main, rest);
-                if self.go_owner(&dir).is_some_and(|(o, _)| o == main) {
+                if owned(&dir, main) {
                     return Found::Dir(dir);
                 }
                 break;
             }
             match m.replaces.get(prefix) {
-                // A `go.work` that may build the module from elsewhere, or
-                // select another version, makes the replacement one of a list.
-                Some(Replaced::Dir(to, pinned)) => {
-                    let mut dirs = vec![to.clone()];
-                    let declares = |u: &&String| {
-                        let m = self.go_mods.get(*u);
-                        m.is_some_and(|m| m.as_ref().is_some_and(|m| m.path == prefix))
-                    };
-                    let moved = match self.go_work(main) {
-                        None => false,
-                        Some(None) => true,
-                        Some(Some(w)) => {
-                            let used: Vec<&String> = w.uses.iter().filter(declares).collect();
-                            dirs.extend(used.iter().filter(|u| **u != to).map(|u| u.to_string()));
-                            dirs.extend(match w.replaces.get(prefix) {
-                                Some(Replaced::Dir(d, _)) => vec![d.clone()],
-                                Some(Replaced::List(ds)) => ds.clone(),
-                                _ => vec![],
-                            });
-                            // A module the workspace uses is built from its
-                            // own directory, whatever replaces it.
-                            match used.as_slice() {
-                                [u] => *u != to,
-                                [] => {
-                                    w.replaces.contains_key(prefix)
-                                        || *pinned && w.uses.iter().any(|u| u != main)
-                                }
-                                _ => true,
-                            }
-                        }
-                    };
-                    // A replacement with no Go files here cannot be built from here.
+                Some(Some(to)) => {
                     let dir = join(to, rest);
-                    return match self.go_directories.contains(&dir) {
-                        _ if moved => self.go_listed(&dirs, rest),
-                        true => Found::Dir(dir),
-                        false => Found::Outside,
-                    };
+                    // A `go.work` that uses this module can build the replaced
+                    // one from elsewhere, unless it uses this directory too.
+                    let work = self.go_above(main, "go.work", &self.go_works);
+                    let uses = |uses: &[String], dir: &str| uses.iter().any(|u| u == dir);
+                    if work.is_none_or(|(_, w)| !uses(w, main) || uses(w, to)) {
+                        // Without Go files here it cannot be built from here.
+                        return match self.go_directories.contains(&dir) {
+                            true => Found::Dir(dir),
+                            false => Found::Outside,
+                        };
+                    }
+                    dirs.push(dir);
+                    break;
                 }
-                Some(Replaced::List(to)) => return self.go_listed(to, rest),
-                Some(Replaced::Outside) => return Found::Outside,
+                Some(None) => return Found::Outside,
                 None if m.requires.contains_key(prefix) => break,
                 None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
             }
         }
-        // From the module cache, unless modules here declare the path.
+        // From the module cache, unless modules here declare the path. An
+        // unread `go.mod` could be one.
+        self.note(self.unread_paths.iter().any(|p| p.ends_with("go.mod")));
         let copies = (self.go_mods.iter())
-            .filter_map(|(d, m)| Some((d, m.as_ref()?)))
             .filter_map(|(d, m)| {
-                let rest = module.strip_prefix(&m.path)?;
+                let path = &m.as_ref()?.path;
+                let rest = module.strip_prefix(path)?;
                 let rest = rest.strip_prefix('/').or(rest.is_empty().then_some(""))?;
                 let dir = join(d, rest);
-                (self.go_owner(&dir).is_some_and(|(o, _)| o == d)).then_some((m.path.len(), dir))
+                owned(&dir, d).then_some((path.len(), dir))
             })
             .collect::<Vec<_>>();
         let longest = copies.iter().map(|c| c.0).max();
-        let mut dirs: Vec<_> = (copies.into_iter())
-            .filter(|c| Some(c.0) == longest && self.go_directories.contains(&c.1))
-            .map(|c| c.1)
-            .collect();
+        dirs.extend((copies.into_iter()).filter_map(|c| (Some(c.0) == longest).then_some(c.1)));
+        dirs.retain(|dir| self.go_directories.contains(dir));
         dirs.sort();
+        dirs.dedup();
         match dirs.is_empty() {
             true => Found::Outside,
             false => Found::Copies(dirs),
         }
     }
 
-    /// The package `rest` in each of `dirs` that has Go files.
-    fn go_listed(&self, dirs: &[String], rest: &str) -> Found {
-        let dirs: Vec<String> = (dirs.iter().map(|to| join(to, rest)))
-            .filter(|dir| self.go_directories.contains(dir))
-            .collect();
-        match dirs.is_empty() {
-            true => Found::Outside,
-            false => Found::Copies(dirs),
-        }
-    }
-
-    /// The nearest `go.work` at or above `dir`, and what it says if it was read.
-    fn go_work(&self, dir: &str) -> Option<Option<&gomod::Module>> {
+    /// The nearest directory at or above `dir` with the manifest `name`, and
+    /// what it says. An unread one on the way marks the answer.
+    fn go_above<'a, T>(
+        &self,
+        dir: &str,
+        name: &str,
+        manifests: &'a HashMap<String, T>,
+    ) -> Option<(&'a str, &'a T)> {
         std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)))
-            .find_map(|d| self.go_works.get(d))
-            .map(Option::as_ref)
-    }
-
-    /// The nearest `go.mod` at or above `dir`, with its module.
-    fn go_owner(&self, dir: &str) -> Option<(&str, Option<&gomod::Module>)> {
-        std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)))
-            .find_map(|d| self.go_mods.get_key_value(d))
-            .map(|(k, m)| (k.as_str(), m.as_ref()))
+            .find_map(|d| {
+                if !self.unread_paths.is_empty() {
+                    self.file_at(&join(d, name));
+                }
+                manifests.get_key_value(d)
+            })
+            .map(|(k, m)| (k.as_str(), m))
     }
 
     /// Whether the import binds `name` in `f`. A Go import with no name binds
@@ -157,8 +134,9 @@ impl Index {
     /// its path, and also takes the name the go command assumes for a major
     /// version suffix or a gopkg.in path, unless another import of the file
     /// or a declaration of the package already has that name.
-    /// `renamed` is `self.go_renamed.get(name)`, which the caller looks up once
-    /// for all the imports of a file. The directory is looked up only where it
+    /// `renamed` is `self.go_renamed.get(name)`, and `spelled` whether an unread
+    /// Go file spells the name. The caller looks both up once for all the
+    /// imports of a file. The directory is looked up only where it
     /// can change the answer.
     pub(super) fn binds(
         &self,
@@ -166,9 +144,20 @@ impl Index {
         i: &Import,
         name: &str,
         renamed: Option<&Vec<String>>,
+        spelled: bool,
     ) -> bool {
         if !i.implicit {
             return i.alias == name;
+        }
+        // An implicit binding comes from the package declaration, which
+        // can be absent from both the name and directory indexes.
+        if self.unread.contains_key(&Grammar::Go)
+            && (i.alias == name
+                || renamed.is_some()
+                || spelled
+                || go_assumed(&i.module) == Some(name))
+        {
+            self.go_unread(&i.module, self.go_path(&f.path, &i.module).as_deref());
         }
         if i.alias == name {
             // Two imports cannot bind one name: an explicit alias decides.
@@ -198,6 +187,8 @@ impl Index {
             None => {
                 i.alias == name
                     || go_assumed(&i.module) == Some(name)
+                        // An unread file of the package can declare it.
+                        && !self.unsure_in_package(directory(&f.path), name)
                         && !f.symbols.imports.iter().any(|o| {
                             !std::ptr::eq(o, i)
                                 && (o.alias == name
@@ -243,15 +234,15 @@ impl Index {
             return None;
         }
         let name = receiver.unwrap_or(&n.name);
-        let renamed = (f.symbols.grammar == Grammar::Go)
-            .then(|| self.go_renamed.get(name))
-            .flatten();
+        let go = f.symbols.grammar == Grammar::Go;
+        let renamed = go.then(|| self.go_renamed.get(name)).flatten();
+        let spelled = go && self.spelled_unread(Grammar::Go, name);
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
                 && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
-                && (i.alias == "*" || self.binds(f, i, name, renamed))
+                && (i.alias == "*" || self.binds(f, i, name, renamed, spelled))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())
     }
@@ -273,18 +264,12 @@ impl Index {
         // An import in the package, or a star import, can rebind the name.
         // `from . import sub` in the package binds the same submodule.
         let rebinds = python_stems(dir, &i.module).into_iter().any(|stem| {
-            self.paths
-                .get(&format!("{stem}/__init__.py"))
-                .is_some_and(|&id| {
+            self.file_at(&format!("{stem}/__init__.py"))
+                .is_some_and(|id| {
                     let package = &self.files[id];
                     package.symbols.uncertain_bindings
-                        || package.symbols.imports.iter().any(|p| {
-                            python::binding(&p.alias) == i.name
-                                && !(p.name == i.name
-                                    && p.alias == i.name
-                                    && python_stems(directory(&package.path), &p.module)
-                                        .contains(&stem))
-                        })
+                        || !package.symbols.python_stars.is_empty()
+                        || python_import_rebinds(package, &stem, &i.name)
                 })
         });
         if rebinds {
@@ -298,10 +283,10 @@ impl Index {
         python_stems(dir, &module)
             .into_iter()
             .find_map(|stem| {
-                (self.paths.get(&format!("{stem}/__init__.py")))
-                    .or_else(|| self.paths.get(&format!("{stem}.py")))
+                (self.file_at(&format!("{stem}/__init__.py")))
+                    .or_else(|| self.file_at(&format!("{stem}.py")))
             })
-            .map(|&id| &self.files[id])
+            .map(|id| &self.files[id])
     }
 
     /// Whether Python import `i` can answer for `n`, a name in the module
@@ -357,8 +342,8 @@ impl Index {
             let stems = python_stems(directory(&f.path), &i.module);
             stems.iter().any(|s| {
                 ["py", "pyi"].iter().any(|e| {
-                    self.paths.contains_key(&format!("{s}.{e}"))
-                        || self.paths.contains_key(&format!("{s}/__init__.{e}"))
+                    self.file_at(&format!("{s}.{e}")).is_some()
+                        || self.file_at(&format!("{s}/__init__.{e}")).is_some()
                 })
             })
         };
@@ -385,8 +370,11 @@ impl Index {
         let class = f.class_lookup(n, receiver.unwrap_or(name));
         let mut modules = Vec::new();
         let mut reexported = false;
+        let on_path = g == Grammar::Python
+            && python_import_at(f, n).is_some_and(|i| i.path.contains(&n.byte));
         let mut statics = false;
         let mut crossed = false;
+        let mut unsure = matches!(g, Grammar::C | Grammar::Cpp) && self.unsure(g, name);
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
         // a `use`, nor one in an inline module the name is outside, nor where
@@ -404,18 +392,39 @@ impl Index {
                 && statement.is_none_or(|u| u.0.start == i.byte && i.imported.contains(&n.byte))
                 && own.is_none_or(|k| uses[k].1.contains(&n.byte));
             unresolved |= class.conditional(i.class, i.byte, n);
+            let go = (g == Grammar::Go).then(|| self.go_import(&origin.path, &i.module));
+            unsure |= match go.as_deref() {
+                Some(Found::Dir(dir)) => self.unsure_in_package(dir, name),
+                Some(Found::Copies(dirs)) => {
+                    (dirs.iter()).any(|dir| self.unsure_in_package(dir, name))
+                }
+                // An include is read only at its own path, noted below.
+                _ if matches!(g, Grammar::C | Grammar::Cpp) => false,
+                _ => self.unsure_import(g, name, i),
+            };
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 // `from pkg import sub` then `sub.run()`: a member of the module.
                 if !wild && let Some(module) = self.python_submodule(origin, i) {
-                    let found = module
+                    let mut found = module
                         .named(name)
                         .filter(|d| !d.local && d.owner.is_none() && accepts_use(g, n, d.kind))
+                        .map(|d| (module, d))
                         .collect::<Vec<_>>();
-                    // The module may re-export the member (#322).
+                    // The module may re-export the member.
+                    if !found.is_empty() {
+                        modules.extend(self.python_collision(module, name));
+                    } else if let Export::Found(more, certain, files) =
+                        self.python_namespace(module, name)
+                    {
+                        modules.extend(files);
+                        found = more;
+                        found.retain(|(_, d)| accepts_use(g, n, d.kind));
+                        unresolved |= !certain;
+                    }
                     reexported |= found.is_empty();
                     // Two statements can import the same module.
-                    for d in found {
+                    for (module, d) in found {
                         if !hits.iter().any(|&(_, h)| std::ptr::eq(h, d)) {
                             hits.push((module, d));
                         }
@@ -423,10 +432,9 @@ impl Index {
                 }
                 continue;
             }
-            let go = (g == Grammar::Go).then(|| self.go_import(&origin.path, &i.module));
             // A copy here may not be what the go command downloads.
             unresolved |= matches!(go.as_deref(), Some(Found::Copies(_)));
-            if go.as_deref() == Some(&Found::Outside) && !self.incomplete {
+            if go.as_deref() == Some(&Found::Outside) && !unsure {
                 outside = Some(Answer::Outside {
                     path: Some(&origin.path),
                     line: Some(i.line),
@@ -450,7 +458,7 @@ impl Index {
             }
             if matches!(g, Grammar::C | Grammar::Cpp) {
                 if let Some(path) = relative(directory(&f.path), &i.module)
-                    && let Some(&id) = self.paths.get(&path)
+                    && let Some(id) = self.file_at(&path)
                     && compatible(f, &self.files[id])
                 {
                     let other = &self.files[id];
@@ -476,8 +484,21 @@ impl Index {
                 } else {
                     wanted
                 };
-                let exported = self.js_imported(origin, &i.module, wanted);
+                if let Some(answer) = self.required(origin, i, wanted) {
+                    return Some(answer);
+                }
+                // Another package's import says nothing about `pkg.T`.
+                let ambient = (self.js_ambient.get(i.module.as_str()))
+                    .filter(|_| n.kind != OccurrenceKind::Unbound);
+                // An unread file can declare the package too.
+                unsure |= !i.module.starts_with('.') && self.spells_all(g, &i.module);
+                let exported = if let Some(module) = ambient {
+                    module.get(wanted)
+                } else {
+                    self.js_imported(origin, &i.module, wanted)
+                };
                 unresolved |= exported.uncertain;
+                unsure |= self.note(exported.unread);
                 for hit in exported
                     .decls
                     .iter()
@@ -529,6 +550,9 @@ impl Index {
                 } else if !module_matches(self, f, other, d, i, crates) {
                     continue;
                 }
+                if g == Grammar::Python {
+                    modules.extend(self.python_collision(other, wanted));
+                }
                 found = true;
                 statics |= g == Grammar::Java && i.name == "static";
                 // The module the path names can also bind the name through a
@@ -540,7 +564,7 @@ impl Index {
                         self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
                 {
                     let module = match d.kind {
-                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
+                        Kind::Macro => self.file_at(lib).map(|id| &self.files[id]),
                         _ => Some(other),
                     };
                     reexported |=
@@ -558,6 +582,34 @@ impl Index {
                 }
             }
             if !found && !wild {
+                // `from pkg import Model` where `pkg/__init__.py` imports it.
+                if g == Grammar::Python
+                    && !on_path
+                    // `import a.b as s` takes b from a's namespace. The
+                    // physical subpackage alone cannot answer for s.
+                    && !(receiver.is_some() && i.module.rsplit_once('.').is_some_and(|(parent, child)| {
+                        self.python_modules(directory(&origin.path), parent).iter().any(|m| {
+                            python_import_rebinds(m, directory(&m.path), child)
+                        })
+                    }))
+                    && let Export::Found(more, certain, files) =
+                        self.python_export(origin, &i.module, wanted)
+                {
+                    let mut more = more.into_iter().filter(|(_, d)| accepts_use(g, n, d.kind));
+                    if let Some(first) = more.next() {
+                        modules.extend(files);
+                        unresolved |= !certain;
+                        for hit in std::iter::once(first).chain(more) {
+                            if !hits.iter().any(|&(_, h)| std::ptr::eq(h, hit.1)) {
+                                hits.push(hit);
+                            }
+                        }
+                        if hits.len() > LIMIT {
+                            return Some(answer(hits, Badge::BestMatches));
+                        }
+                        continue;
+                    }
+                }
                 if receiver.is_none()
                     && let Some(module) = self.python_submodule(origin, i)
                 {
@@ -588,12 +640,9 @@ impl Index {
                     _ => false,
                 };
                 if external
-                    && !self.incomplete
+                    && !unsure
                     && (g == Grammar::Java
-                        || !self
-                            .definitions
-                            .get(&family(g))
-                            .is_some_and(|map| map.contains_key(wanted))
+                        || !self.declared(f, n, wanted)
                         || family(g) == Grammar::Typescript && i.name.is_empty()
                         || i.module.starts_with("node:")
                         || i.name != i.alias && !wild)
@@ -624,24 +673,14 @@ impl Index {
             if let [module] = modules[..]
                 && hits.is_empty()
                 && !unresolved
-                && !self.incomplete
+                && !unsure
             {
                 return Some(Answer::Jump {
                     badge: Badge::Resolved,
                     target: module.start(),
                 });
             }
-            let targets = hits
-                .into_iter()
-                .take(LIMIT)
-                .map(|(f, d)| f.location(d))
-                .chain(modules.into_iter().map(File::start))
-                .collect();
-            return Some(Answer::Matches {
-                badge: Badge::BestMatches,
-                targets,
-                truncated: false,
-            });
+            return Some(with_modules(hits, modules));
         }
         if hits.is_empty() {
             outside
@@ -652,13 +691,46 @@ impl Index {
         } else {
             Some(answer(
                 hits,
-                if unresolved || self.incomplete {
+                if unresolved || unsure {
                     Badge::BestMatches
                 } else {
                     Badge::Resolved
                 },
             ))
         }
+    }
+}
+
+fn python_import_rebinds(package: &File, stem: &str, name: &str) -> bool {
+    package.symbols.imports.iter().any(|p| {
+        python::binding(&p.alias) == name
+            && !(p.name == name
+                && p.alias == name
+                && python_stems(directory(&package.path), &p.module)
+                    .iter()
+                    .any(|s| s == stem))
+    })
+}
+
+pub(super) fn with_modules<'a>(hits: Vec<Hit<'a>>, files: Vec<&'a File>) -> Answer<'a> {
+    let truncated = hits.len() > LIMIT;
+    let mut targets: Vec<_> = hits
+        .into_iter()
+        .take(LIMIT)
+        .map(|(f, d)| f.location(d))
+        .collect();
+    for file in files {
+        if !targets
+            .iter()
+            .any(|t| t.kind.is_none() && t.path == file.path)
+        {
+            targets.push(file.start());
+        }
+    }
+    Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        truncated,
     }
 }
 
@@ -810,11 +882,7 @@ fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
     };
     let shared = parts[..=kind].join("/");
     match parts.get(kind + 1) {
-        Some(name)
-            if index
-                .paths
-                .contains_key(&format!("{shared}/{name}/main.rs")) =>
-        {
+        Some(name) if (index.file_at(&format!("{shared}/{name}/main.rs"))).is_some() => {
             (format!("{shared}/{name}"), true, None)
         }
         Some(_) => match (kind + 2..=parts.len()).rev().find(|&i| package(i)) {
@@ -827,7 +895,7 @@ fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
 
 /// The path stems, without an extension, that a Python module name can
 /// denote from a file in `dir`.
-fn python_stems(dir: &str, m: &str) -> Vec<String> {
+pub(super) fn python_stems(dir: &str, m: &str) -> Vec<String> {
     let dots = m.len() - m.trim_start_matches('.').len();
     let module = m[dots..].replace('.', "/");
     if dots > 0 {

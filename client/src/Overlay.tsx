@@ -1,20 +1,59 @@
-import { type JSX, onCleanup, onMount } from "solid-js";
+import { For, type JSX, onCleanup, onMount } from "solid-js";
+import { closes, keepOpen, keys, type Shortcut, shown } from "./commands";
+import { fadeOut } from "./motion";
+
+// The keys in use for a command, each followed by a space.
+export const Keys = (props: { id: Shortcut; first?: boolean }) => (
+  <For each={keys(props.id).slice(0, props.first ? 1 : undefined)}>
+    {(key) => (
+      <>
+        <kbd>{shown(key)}</kbd>{" "}
+      </>
+    )}
+  </For>
+);
 
 export function Overlay(props: {
   title: string;
   close: () => void;
   children: JSX.Element;
   class?: string;
+  // The name a person's stylesheet has for it.
+  area?: string;
 }) {
   let dialog!: HTMLDialogElement;
+  // The browser turns Escape into a cancel event for the dialog on top, after a
+  // search field had the chance to clear itself. `keepOpen` stops it when the
+  // key does not close. Any other key has to be handled here, also when
+  // focus fell to the page because a control in the dialog went away.
+  function key(e: KeyboardEvent) {
+    keepOpen(e);
+    if (e.defaultPrevented || e.key === "Escape" || !closes(e)) return;
+    e.preventDefault();
+    props.close();
+  }
   onMount(() => {
+    document.addEventListener("keydown", key);
     dialog.showModal();
     dialog.querySelector<HTMLElement>("[data-first]")?.focus();
   });
-  onCleanup(() => dialog.close());
+  onCleanup(() => {
+    document.removeEventListener("keydown", key);
+    fadeOut(dialog);
+    dialog.close();
+    // Closing gives the focus back. Chrome then drops what is typed in a text
+    // field when the dialog had its own field focused and is removed at once,
+    // until the field gets the focus again.
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && field.matches("input,textarea")) {
+      field.blur();
+      field.focus({ preventScroll: true });
+    }
+  });
   return (
     <dialog
       class={props.class}
+      data-area={props.area ?? "pop-up"}
       aria-label={props.title}
       ref={dialog}
       onCancel={(e) => {
@@ -22,10 +61,11 @@ export function Overlay(props: {
         props.close();
       }}
     >
-      <div class="cap">
+      <div class="cap bar">
         <span>{props.title}</span>
         <button type="button" onClick={props.close}>
-          <kbd>Esc</kbd> Close
+          <Keys id="close" />
+          Close
         </button>
       </div>
       <div class="contents">{props.children}</div>

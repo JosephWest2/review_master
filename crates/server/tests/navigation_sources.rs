@@ -40,6 +40,188 @@ fn build_with(blobs: &mut Blobs, files: &[(&str, &[u8])], budgets: Budgets) -> (
     (index.into_inner().unwrap(), stats)
 }
 
+// In Shift-JIS, GBK and Big5 the second byte of a character can be a
+// backslash or a brace, which changes how the parser reads later lines.
+#[test]
+fn a_file_the_parser_may_misread_counts_as_unread() {
+    let user = "using Lib;\nnamespace App { class U { void M() { Panel p; } } }";
+    let other = b"namespace Lib { public class Panel {} }";
+    let answers = |text: &[u8]| {
+        let a = [
+            b"namespace App {\nclass T { ".as_slice(),
+            text,
+            b" }\nclass Panel {}\n}",
+        ]
+        .concat();
+        let files = [("A.cs", &*a), ("B.cs", other), ("U.cs", user.as_bytes())];
+        let (index, stats) = build(&files, Budgets::default());
+        assert_eq!(stats.skipped, 0);
+        let at = user.lines().nth(1).unwrap().find("Panel").unwrap() as u32 + 1;
+        let jumps = match index.lookup("U.cs", 2, at) {
+            Answer::Jump { target, .. } => Some(target.path == "A.cs"),
+            _ => None,
+        };
+        (jumps, index.unsure_at("U.cs", 2, at))
+    };
+    for text in [
+        // The last one lines up as a UTF-8 character before the backslash.
+        b"string s = \"\x95\\\";".as_slice(),
+        b"string s = $\"\x83\x7b\";",
+        b"string s = \"\xb1\xc3\xa9\\\";",
+        // Big5 letters of a name, in code.
+        b"int \xa4\xa4\xa4\xe5 = 1;",
+    ] {
+        assert_eq!(answers(text), (None, true), "{text:?}");
+    }
+    // Latin-1 marks only its own line.
+    for text in [
+        b"string s = \"caf\xe9\";".as_slice(),
+        b"/* d\xe9j\xe0 vu, \xe9t\xe9. */",
+        // An error elsewhere in the file changes nothing.
+        b"int a = ; /* \xe9t\xe9 */",
+        b"\n#region \xe9t\xe9\n#endregion\n",
+    ] {
+        assert_eq!(answers(text), (Some(true), false), "{text:?}");
+    }
+}
+
+// A no-break or ideographic space is no parse error in JavaScript. Replaced,
+// it joins `var` and the name after it.
+#[test]
+fn a_replaced_character_in_code_counts_as_unread() {
+    let answer = |path: &str, text: &[u8], line: u32, column: u32| {
+        let (index, stats) = build(&[(path, text)], Budgets::default());
+        assert_eq!(stats.skipped, 0);
+        let jump = matches!(index.lookup(path, line, column), Answer::Jump { .. });
+        (jump, index.unsure_at(path, line, column))
+    };
+    for (path, keyword) in [("a.js", "var"), ("a.ts", "let")] {
+        // The last one lines up as a valid no-break space in GBK.
+        for space in [b"\xa0".as_slice(), b"\xa1\xa1", b"\xc2\xa0"] {
+            let text = [
+                b"function size() {}\nfunction m() {\n  ".as_slice(),
+                keyword.as_bytes(),
+                space,
+                b"first = 1,\n      size = 2;\n  return size;\n}\n// \xe9",
+            ]
+            .concat();
+            assert!(answer(path, &text, 5, 10).1, "{path} {space:?}");
+        }
+        // Marks only the names on its own line where it is text.
+        let text = b"function size() {}\nf(\"\xe9t\xe9\", `\xe9 ${1}`, /\xe9/); // \xe9\nsize();";
+        assert_eq!(answer(path, text, 3, 1), (true, false), "{path}");
+        // Inside an interpolation it is code again.
+        let text = b"function size() {}\nf(`${\xe9}`);\nsize();";
+        assert!(answer(path, text, 3, 1).1, "{path}");
+    }
+    // It leaves this comment open, and no node covers it.
+    let text = b"fn run() {}\nfn go() { run(); }\n/* a *\xe9/\n";
+    assert!(answer("lib.rs", text, 2, 11).1);
+}
+
+// A replaced include path names no file, so one of two headers goes missing.
+#[test]
+fn a_replaced_import_path_counts_as_unread() {
+    let answer = |text: &[u8]| {
+        let header = b"void run(void);";
+        let files = [("a.h", &header[..]), ("\u{e9}.h", header), ("use.c", text)];
+        let (index, _) = build(&files, Budgets::default());
+        let jump = matches!(index.lookup("use.c", 3, 18), Answer::Jump { .. });
+        (jump, index.unsure_at("use.c", 3, 18))
+    };
+    let code = "#include \"a.h\"\n#include \"\u{e9}.h\"\nvoid use(void) { run(); }";
+    assert_eq!(answer(code.as_bytes()), (false, false));
+    let latin: Vec<u8> = code.chars().map(|c| c as u32 as u8).collect();
+    assert_eq!(answer(&latin), (false, true));
+}
+
+// The same for a module that is forwarded and a Rust file that is included.
+// With `export *` another module can take its place, and `require` falls back
+// to the local line.
+#[test]
+fn a_replaced_forwarding_path_counts_as_unread() {
+    let unsure = |files: &[(&str, &[u8])], user: &str| {
+        let (index, _) = build(files, Budgets::default());
+        index.unsure_at(user, 2, 1)
+    };
+    let run = b"export function run() {}".as_slice();
+    for (name, replaced) in [("\u{e9}".as_bytes(), false), (b"\xe9", true)] {
+        let hop = [b"export * from \"./", name, b"\";"].concat();
+        let files = [
+            ("use.ts", &b"import { run } from \"./index\";\nrun();"[..]),
+            ("index.ts", b"export * from \"./hop\";"),
+            ("hop.ts", &hop),
+            ("hop/index.ts", b"export * from \"../b\";"),
+            ("b.ts", run),
+            ("\u{e9}.ts", run),
+        ];
+        assert_eq!(unsure(&files, "use.ts"), replaced);
+        let hop = [b"module.exports = require(\"./", name, b"\");"].concat();
+        let files = [
+            (
+                "use.js",
+                &b"const { run } = require(\"./index\");\nrun();"[..],
+            ),
+            ("index.js", b"module.exports = require(\"./hop\");"),
+            ("hop.js", &hop),
+            ("\u{e9}.js", b"module.exports = { run() {} };"),
+        ];
+        assert_eq!(unsure(&files, "use.js"), replaced);
+        let lib = [
+            b"fn go() {\nrun(); }\ninclude!(\"",
+            name,
+            b".rs\");\nfn run() {}",
+        ]
+        .concat();
+        assert_eq!(unsure(&[("src/lib.rs", &lib)], "src/lib.rs"), replaced);
+    }
+}
+
+// After an open string the parser drops `\\t` and indexes `Total`, which no
+// split of the bytes gives. So it does with `\\A` in a name.
+#[test]
+fn a_name_only_the_index_holds_is_marked() {
+    let other = b"package app;\nclass Total {}\nclass Run {}";
+    let string = b"class M { String[] h = {\"\x94\x5c\", \"\\tTotal\"}; }".as_slice();
+    for (text, word) in [(string, "Total"), (b"class M { \x94\x5cARun a; }", "Run")] {
+        let text = [b"package app;\n", text].concat();
+        let files = [("app/M.java", &text[..]), ("app/Other.java", other)];
+        let (index, _) = build(&files, Budgets::default());
+        let shown = String::from_utf8_lossy(&text);
+        let line = shown.lines().nth(1).unwrap();
+        let at = line[..line.find(word).unwrap()].chars().count() as u32 + 1;
+        let mut links = index.links("app/M.java");
+        let link = links.find(|l| l.span.line == 2 && l.span.columns[0] == at);
+        assert!(link.is_some_and(|l| l.incomplete), "{word}");
+        assert!(index.unsure_at("app/M.java", 2, at), "{word}");
+    }
+}
+
+// The original spelling of a replaced name is lost, so any name beyond ASCII
+// may be declared there.
+#[test]
+fn a_replaced_name_can_be_any_name_beyond_ascii() {
+    let class =
+        |namespace: &str| format!("namespace {namespace} {{ public class Gr\u{f6}\u{df}e {{}} }}");
+    let latin: Vec<u8> = class("App").chars().map(|c| c as u32 as u8).collect();
+    let (other, user) = (
+        class("Lib"),
+        "using Lib;\nnamespace App { class U { Gr\u{f6}\u{df}e g; } }",
+    );
+    let (index, _) = build(
+        &[
+            ("A.cs", &latin),
+            ("B.cs", other.as_bytes()),
+            ("U.cs", user.as_bytes()),
+        ],
+        Budgets::default(),
+    );
+    let at = "namespace App { class U { ".len() as u32 + 1;
+    let answer = index.lookup("U.cs", 2, at);
+    assert!(!matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    assert!(index.unsure_at("U.cs", 2, at));
+}
+
 #[test]
 fn global_partial_type_overloads_span_directories() {
     let panel = "partial class Panel {
@@ -91,7 +273,6 @@ fn unreadable_source_keeps_a_single_visible_overload_in_a_list() {
     for bytes in [
         utf16,
         format!("{MORE}\0").into_bytes(),
-        [MORE.as_bytes(), b"// \xff"].concat(),
         format!("{MORE:256}").into_bytes(),
     ] {
         let (index, stats) = build(
@@ -106,7 +287,8 @@ fn unreadable_source_keeps_a_single_visible_overload_in_a_list() {
             },
         );
         assert_eq!(stats.skipped, 1);
-        assert!(index.incomplete);
+        // The skipped file can spell `Print`, so the answer is a list.
+        assert!(!index.incomplete);
         let answer = print_call(&index);
         assert!(
             matches!(answer, Answer::Matches { badge: Badge::BestMatches, ref targets, .. }
@@ -154,8 +336,44 @@ fn a_readable_first_line_can_identify_unreadable_source() {
         ],
         Budgets::default(),
     );
-    assert_eq!(stats.skipped, 2);
-    assert!(index.incomplete);
+    assert_eq!(stats.skipped, 1);
+    assert!(!index.incomplete);
+}
+
+#[test]
+fn bytes_that_are_not_utf8_are_replaced() {
+    // Latin-1 in a comment, as in Spring's OpMultiply.java.
+    let more = [MORE.as_bytes(), b"\n// \xe9t\xe9 Paint\n"].concat();
+    let (index, stats) = build(
+        &[
+            ("Run.cs", RUN.as_bytes()),
+            ("Widget.cs", WIDGET),
+            ("More.cs", &more),
+            ("Paint.cs", b"namespace N; class Paint {}"),
+            ("Use.cs", b"namespace N; class Use { Paint p; Widget w; }"),
+        ],
+        Budgets::default(),
+    );
+    assert_eq!(stats.skipped, 0);
+    let answer = print_call(&index);
+    assert!(
+        matches!(answer, Answer::Matches { ref targets, .. } if targets.len() == 2),
+        "{answer:?}"
+    );
+    // A name on a line with replaced bytes may have been spelled with them.
+    let lookup = |name| {
+        index.unsure_at(
+            "Use.cs",
+            1,
+            b"namespace N; class Use { Paint p; Widget w; }"
+                .windows(6)
+                .position(|w| w == name)
+                .unwrap() as u32
+                + 1,
+        )
+    };
+    assert!(lookup(b"Paint "));
+    assert!(!lookup(b"Widget"));
 }
 
 #[test]

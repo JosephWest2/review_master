@@ -34,7 +34,7 @@ const python = register(
 );
 register("go golang", "func type struct interface map chan var const package");
 register(
-  "java cs csx csharp c# c h cpp cc hh cxx hxx hpp ipp c++ php php8 phtml",
+  "java cs csx csharp c# c h cpp cc hh cxx hxx hpp ipp tcc inl cppm c++ php php8 phtml",
   "public private protected static final abstract class struct enum interface new extends implements throws virtual override async sealed internal partial const readonly ref out in volatile extern inline typedef template typename namespace union auto function record synchronized",
 );
 const types = new Set(

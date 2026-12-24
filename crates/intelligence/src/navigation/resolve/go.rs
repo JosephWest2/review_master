@@ -28,14 +28,19 @@ impl Index {
         // Another package's struct field is exported, so a lower-case key
         // in the literal of a type the index does not see is a map key, as
         // in `http.Header{key: v}`.
-        let unseen = || match name.starts_with(char::is_uppercase) {
-            true => Key::Struct(None),
-            false => Key::Value,
+        let unseen = || {
+            self.unread_family(Grammar::Go);
+            match name.starts_with(char::is_uppercase) {
+                true => Key::Struct(None),
+                false => Key::Value,
+            }
         };
         let (t, dir) = match base.split_once('.') {
             Some((alias, t)) => {
                 let renamed = self.go_renamed.get(alias);
-                let import = (f.symbols.imports.iter()).find(|i| self.binds(f, i, alias, renamed));
+                let spelled = self.spelled_unread(Grammar::Go, alias);
+                let import =
+                    (f.symbols.imports.iter()).find(|i| self.binds(f, i, alias, renamed, spelled));
                 match import.and_then(|i| self.go_path(&f.path, &i.module)) {
                     Some(dir) => (t, Some(dir)),
                     // A key of a C struct through cgo is a field.
@@ -45,6 +50,7 @@ impl Index {
             }
             None => (base, None),
         };
+        self.unsure_in_package(dir.as_deref().unwrap_or_else(|| directory(&f.path)), t);
         let here = |o: &File| {
             dir.as_deref()
                 .map_or(package(f, o), |d| directory(&o.path) == d)
@@ -80,6 +86,8 @@ impl Index {
                     let next = inner.to_owned() + &"[]".repeat(steps - depth);
                     self.go_key(f, at, &next, name, hops + 1)
                 }
+                // An unread file of the package may declare it as a struct.
+                _ if self.unsure_in_package(directory(&f.path), t) => Key::Struct(None),
                 _ => Key::Value,
             };
         }
