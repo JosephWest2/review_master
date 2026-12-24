@@ -110,6 +110,9 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
+  // The setting whose change was not saved, or empty for several at once.
+  // Settings takes it down.
+  unsaved?: string;
   action?: string;
   run?: () => void;
 }
@@ -364,12 +367,19 @@ export function App() {
   let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
   const look = appearance(
     (text, key) => {
-      setMessages((messages) => messages.filter((m) => m.text !== text));
-      notify(text, "Show", () => {
+      const run = () => {
         look.find(key);
         modal("settings");
-      });
+      };
+      setMessages((messages) => [
+        ...messages.filter((m) => m.unsaved !== key),
+        { text, unsaved: key, action: "Show", run },
+      ]);
     },
+    (settled) =>
+      setMessages((messages) =>
+        messages.filter((m) => m.unsaved === undefined || !settled(m.unsaved)),
+      ),
     scope,
     (on) => {
       if (String(on) === wrapSetting) return;
@@ -464,10 +474,14 @@ export function App() {
       return;
     }
     const text = some(
-      (changes ?? []).map(
-        (c) =>
-          `${c.key} → ${shorten(JSON.stringify(c.after))}${c.scope ? ` · ${c.scope}` : ""}`,
-      ),
+      (changes ?? []).map((c) => {
+        // The provider's address can hold a private path.
+        const value =
+          c.key === "assistant.address"
+            ? ""
+            : ` → ${shorten(JSON.stringify(c.after))}`;
+        return `${c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+      }),
     );
     notify(`${event.by} changed ${text}`, "Undo", () =>
       act("undo_settings", { id: event.id }),
@@ -2608,7 +2622,7 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      dismiss();
+                      if (message.unsaved === undefined) dismiss();
                     }}
                   >
                     {message.action}

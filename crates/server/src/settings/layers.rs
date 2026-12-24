@@ -95,6 +95,8 @@ fn flatten(
                 Err(invalid("Put the CSS in style.css beside config.toml"))
             } else if !scope.is_empty() && d.scope == "global" {
                 Err(invalid(format!("{key} cannot be set for one repository")))
+            } else if values.contains_key(&key) {
+                Err(invalid(format!("{key} is set twice")))
             } else {
                 accept(&d, dir, v.clone())
             };
@@ -108,9 +110,7 @@ fn flatten(
                     return Err(error);
                 }
             };
-            if values.insert(key, v).is_some() {
-                return Err(invalid("Duplicate setting"));
-            }
+            values.insert(key, v);
         } else if v.is_object()
             && (!v.as_object().unwrap().is_empty()
                 || REGISTRY
@@ -187,8 +187,16 @@ impl User {
             &mut retired,
         );
         if let Some(repos) = repos {
-            let repos: BTreeMap<String, Values> =
-                serde_json::from_value(repos).map_err(|_| invalid("Expected repository tables"))?;
+            let mut tables = |v| {
+                serde_json::from_value(v).unwrap_or_else(|_| {
+                    result = Err(invalid("Expected repository tables"));
+                    Values::new()
+                })
+            };
+            let repos: Vec<_> = tables(repos)
+                .into_iter()
+                .map(|(scope, v)| (scope, tables(v)))
+                .collect();
             for (scope, values) in repos {
                 if !Path::new(&scope).is_absolute() {
                     result = result.and(Err(invalid(
