@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { motion, saved } from "./installation.mjs";
-import { point } from "./navigation.mjs";
+import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
@@ -1357,16 +1357,19 @@ export async function reviewSettings(page) {
     const heading = dialog.getByRole("heading", { name: "Rubric and policy", exact: true });
     await heading.waitFor();
     if (name === "Rubric and policy") {
-      // It stays in sight when the settings arrive above it.
+      // It stays in sight when the settings arrive above it and the rubric below.
       await dialog.locator(".setting").first().waitFor({ state: "attached" });
-      await page.waitForFunction(
-        (heading) => {
-          const { top, bottom } = heading.getBoundingClientRect();
-          const list = heading.closest(".settings").getBoundingClientRect();
-          return top >= list.top && bottom <= list.bottom;
-        },
-        await heading.elementHandle(),
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll(".reviewPolicy > div")].every((text) => text.offsetHeight),
       );
+      await frames(page);
+      const seen = await heading.evaluate((heading) => {
+        const { left, top, bottom } = heading.getBoundingClientRect();
+        const list = heading.closest(".settings").getBoundingClientRect();
+        const front = document.elementFromPoint(left + 1, (top + bottom) / 2);
+        return { above: list.top - top, below: bottom - list.bottom, front: front === heading };
+      });
+      assert.ok(seen.above <= 0 && seen.below <= 0 && seen.front, JSON.stringify(seen));
       assert.ok(await heading.evaluate((el) => el === document.activeElement));
     }
     await dialog.getByText("Revision 1 · Read-only", { exact: true }).waitFor();
