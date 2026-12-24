@@ -22,7 +22,8 @@ export function cssColor(s?: Setting) {
 }
 
 // What a colour comes to now. Many are mixed from others or see-through, and a
-// picker holds only a solid colour, so paint it over the page.
+// picker holds only a solid colour, so paint it over the page. `el` is not
+// displayed: a colour never eases there, so it cannot be read halfway.
 let pixel: CanvasRenderingContext2D | null | undefined;
 function solidColor(el: HTMLElement, property: string) {
   pixel ??= document
@@ -52,7 +53,7 @@ export function ColorField(props: {
   const changed = () => repaint((n) => n + 1);
   document.addEventListener("rvw-theme", changed);
   onCleanup(() => document.removeEventListener("rvw-theme", changed));
-  let swatch!: HTMLInputElement;
+  let probe!: HTMLElement;
   const [resolved, setResolved] = createSignal("#000000");
   createEffect(() => {
     painted();
@@ -60,11 +61,12 @@ export function ColorField(props: {
     const shown = props.value === colors.transparent ? props.line : undefined;
     const { property } = (shown ?? props.setting).accepted as Colors;
     setResolved(
-      props.setting.color_hex?.slice(0, 7) ?? solidColor(swatch, property),
+      props.setting.color_hex?.slice(0, 7) ?? solidColor(probe, property),
     );
   });
   return (
     <div class="colorField">
+      <i ref={probe} hidden />
       <input
         aria-label={props.setting.label}
         aria-describedby={props.description}
@@ -76,7 +78,6 @@ export function ColorField(props: {
         }
       />
       <input
-        ref={swatch}
         type="color"
         aria-label={`Pick ${props.setting.label}`}
         aria-describedby={props.description}

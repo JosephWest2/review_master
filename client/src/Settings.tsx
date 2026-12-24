@@ -153,9 +153,13 @@ export function settingsWindow(
   const fail = (e: unknown) => setError(message(e));
   let open = false;
   let version = 0;
-  async function refresh() {
-    if (!open) return false;
-    const id = ++version;
+  let latest = Promise.resolve(false);
+  function refresh() {
+    if (open) latest = load(++version);
+    return open ? latest : Promise.resolve(false);
+  }
+  // Whether the list is current. A load that a newer one overtook waits for it.
+  async function load(id: number): Promise<boolean> {
     const find = (input = {}) =>
       request<{ settings: Setting[]; file_error?: string }>(
         "find_settings",
@@ -174,12 +178,13 @@ export function settingsWindow(
         // The daemon's order, so that the field being edited stays in place.
         rows.sort((a, b) => (a.key < b.key ? -1 : 1));
       }
-      if (id !== version) return false;
+      if (id !== version) return open && latest;
       setAll(reconcile(rows, { key: "key" }));
       setError(data.file_error ?? "");
       return true;
     } catch (e) {
-      if (id === version) setError(`Cannot refresh settings. ${message(e)}`);
+      if (id !== version) return open && latest;
+      setError(`Cannot refresh settings. ${message(e)}`);
       return false;
     }
   }
