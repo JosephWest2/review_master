@@ -79,4 +79,4 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Includes and files]
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | C source | `constexpr int f(){ return 42; }` | Coloured. | Works | `c.hl.upstream-query` |
-| A `.h` file with C++ in it | `namespace a { template<class T> class B {}; }` in `x.h` | Always coloured as C, so C++ syntax loses colour, although navigation reads it as C++. † | Gap, to fix | `c.hl.header-uses-c-query` [#316](https://github.com/JosephWest2/review_master/issues/316) |
+| A `.h` file with C++ in it | `namespace a { template<class T> class B {}; }` in `x.h` | Coloured and labelled as the language navigation reads it as. A very large header opened before the repository is indexed can show as C until it is opened again. | Works | `c.hl.header-uses-c-query` |

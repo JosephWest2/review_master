@@ -318,7 +318,9 @@ impl Api {
                 })
             } else {
                 let (mut bytes, head, base) =
-                    viewer.cache.page(&reader, &revision, decode(input)?)?;
+                    viewer
+                        .cache
+                        .page(&reader, &revision, decode(input)?, &job)?;
                 if !stream_rows {
                     return Ok(reply(bytes));
                 }

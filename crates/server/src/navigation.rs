@@ -107,7 +107,9 @@ fn parse(
     })
 }
 
-fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
+/// The language the path fixes. None for a `.h` file, which is C or C++ by
+/// its content.
+pub(crate) fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
     (!path.ends_with(".h")).then_some(grammar)
 }
 
