@@ -455,9 +455,14 @@ async fn slow_or_missing_memory_samples_leave_a_visible_time_only_limit() {
     let (b, _) = builds
         .start_one(Build::new("repo".into(), &RECIPES[0], "1".into()))
         .unwrap();
+    // The run ends before the warning, as with an indexer that is ending.
+    let ending = builds.measure(b.id, std::future::ready(None));
+    let ended = tokio::time::timeout(Duration::from_secs(1), ending).await;
+    assert!(ended.is_err());
+    assert!(builds.list(None).unwrap()[0].warnings.is_empty());
     let start = tokio::time::Instant::now();
     assert!(builds.measure(b.id, std::future::pending()).await.is_none());
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(3));
     assert!(builds.list(None).unwrap()[0].warnings[0].contains("memory limit is not enforced"));
     assert!(!builds.list(None).unwrap()[0].finished());
     assert!(builds.cancel("repo").unwrap().is_some());
@@ -1688,6 +1693,11 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     let list = settled().await;
     assert!(names(&list["builds"]).contains(&"python .".into()));
     assert!(!names(&list["builds"]).contains(&"python lib".into()));
+    // Both read a path the same way. Only a project here can be detached.
+    let detach = json!({"repo":scope,"commit":"WORKTREE","project":"web/../lib"});
+    let caller = rvw_core::AgentSession::new("test".into())?;
+    let error = api.dispatch(op, caller, detach).await.unwrap_err();
+    assert!(error.to_string().contains("contains \"..\""), "{error}");
     for project in ["..", "web/../lib", "a.py", "missing", "/", "/lib"] {
         assert!(
             build(json!({"language":"python","project":project}))

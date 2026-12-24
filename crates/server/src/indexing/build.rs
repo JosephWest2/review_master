@@ -232,7 +232,7 @@ impl Builds {
 
     pub(super) fn retire(&self, obsolete: &[Build]) {
         if let Ok(mut state) = self.state.lock() {
-            let gone = |b: &Build| obsolete.iter().any(|o| o.same(b) && o.reuses == b.reuses);
+            let gone = |b: &Build| obsolete.iter().any(|o| o.reuses == b.reuses);
             state.reused.retain(|b| !gone(b));
         }
     }
@@ -586,6 +586,9 @@ impl Builds {
             .ok()
             .flatten();
         if used.is_none() {
+            // An indexer that is ending has no memory left to measure. The
+            // caller drops this as soon as it has ended.
+            tokio::time::sleep(Duration::from_secs(2)).await;
             self.update(id, |b| b.warnings.push("Cannot measure memory. The memory limit is not enforced. The time limit still applies.".into()));
         }
         used
