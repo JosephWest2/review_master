@@ -17,6 +17,7 @@ pub enum RustModulePath {
 
 impl RustScope {
     pub(super) fn shadow(&mut self, name: &str) {
+        self.glob |= name == "*";
         self.slice_shadowed |= name == "str";
         self.owned_shadowed |= name == "String";
         if let Some(i) = RUST_LIBRARIES.iter().position(|&root| name == root) {
@@ -36,6 +37,7 @@ impl RustScope {
         self.modules |= other.modules;
         self.no_std |= other.no_std;
         self.prelude_overridden |= other.prelude_overridden;
+        self.glob |= other.glob;
         self.slice_shadowed |= other.slice_shadowed;
         self.owned_shadowed |= other.owned_shadowed;
         self.extension |= other.extension;

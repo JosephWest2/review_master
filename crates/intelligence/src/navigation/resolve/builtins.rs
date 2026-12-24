@@ -63,14 +63,18 @@ pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'stati
 }
 
 impl Index {
-    /// Whether a glob visible at `n` in `f` may supply the type `name`.
+    /// Whether a glob visible at `n` in `f` may supply the type `name`. One in
+    /// a file that includes `f` is not followed, so it may.
     fn rust_glob_may(&self, f: &File, n: &Occurrence, name: &str) -> bool {
         let s = &f.symbols;
+        let own = s.imports.iter().any(|i| i.alias == "*" && i.visible_at(n));
         let unread = s
             .rust_unread
             .iter()
             .any(|(r, w)| &**w == "*" && r.contains(&n.byte));
-        unread || !(self.rust_globs(f, n, name)).is_some_and(|e| e.lacks(rust_modules::TYPES))
+        unread
+            || f.rust_at(n.byte).glob && !own
+            || !(self.rust_globs(f, n, name)).is_some_and(|e| e.lacks(rust_modules::TYPES))
     }
 
     pub(super) fn rust_method(&self, f: &File, n: &Occurrence) -> Option<&'static str> {

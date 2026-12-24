@@ -781,6 +781,8 @@ struct RustScope {
     modules: bool,
     no_std: bool,
     prelude_overridden: bool,
+    // A glob import, also of a file that includes this one.
+    glob: bool,
     slice_shadowed: bool,
     owned_shadowed: bool,
     extension: bool,
