@@ -173,12 +173,13 @@ function Tick(props: {
   label: string;
   checked: boolean;
   mixed?: boolean;
-  // What the box ticks. An amendment can put something else in the same row.
+  // What the box ticks. An amendment can put something else in the same row,
+  // and another window can tick it during a press.
   target?: Target;
   change: () => void;
 }) {
   let box!: HTMLInputElement;
-  const target = () => JSON.stringify(props.target);
+  const target = () => JSON.stringify([props.target, props.checked]);
   let pressed: string | undefined;
   // The box shows what the list says. A click only asks for a change.
   const show = () => {

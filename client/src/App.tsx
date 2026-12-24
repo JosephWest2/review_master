@@ -112,6 +112,8 @@ interface Message {
   appearance?: string[];
   // The settings whose change was not saved. Settings takes it down.
   unsaved?: string[];
+  // The daemon could not be reached. It goes once the daemon answers again.
+  unreached?: boolean;
   action?: string;
   run?: () => void;
 }
@@ -341,7 +343,11 @@ export function App() {
   // Every read fails for the same reason in a browser that is not paired.
   const repeats = (text: string) => !!offline() && text.endsWith(offline());
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-  const fail = (e: unknown) => notify(reason(e));
+  const fail = (e: unknown) =>
+    setMessages((messages) => [
+      ...messages,
+      { text: reason(e), unreached: e instanceof TypeError },
+    ]);
   // A new toast replaces the one on screen. A kept one stays until dismissed.
   // It comes first and in view, because the stack of notices can scroll.
   let notices!: HTMLElement;
@@ -607,6 +613,7 @@ export function App() {
       shown?.revision === place()?.revision
     ) {
       const old = current();
+      const at = rangeHere();
       const options = rev()?.options;
       if (
         options &&
@@ -614,11 +621,28 @@ export function App() {
           JSON.stringify(updated.view.revision.options)
       )
         updated.view.revision.options = options;
-      setView(updated.view);
+      batch(() => {
+        setView(updated.view);
+        if (old && !current() && !keepRange(old, at))
+          notify("The list changed. Select an item again to check it off.");
+      });
       if (completed(updated.view.entry)) void afterAnswer();
-      if (old && !current())
-        notify("The list changed. Select an item again to check it off.");
     }
+  }
+  // An amendment that leaves the reader's range in place keeps the item.
+  function keepRange(old: Item, range: Place["range"]) {
+    const target = items().find((i) => i.id === old.id)?.target;
+    const lines = range?.side === "base" ? target?.base_lines : target?.lines;
+    if (
+      !target ||
+      target.missing ||
+      target.path !== old.target.path ||
+      !lines?.some(([a, b]) => a === range?.first && b === range.last)
+    )
+      return false;
+    preserve(() => {}, undefined, { target, range });
+    toast("The ranges of this item changed.");
+    return true;
   }
   async function act(action: string, data: object) {
     try {
@@ -755,15 +779,14 @@ export function App() {
   function preserve(
     action: () => void,
     focused = document.activeElement?.classList.contains("code") ?? false,
-    position?: Position,
+    change?: Partial<Place>,
   ) {
     const here = place();
     if (!here) return;
     batch(() => {
       action();
       focusNext = focused;
-      const next = state(here);
-      if (position) next.position = position;
+      const next = { ...state(here), ...change };
       setPlace(next);
       remember(next, true);
     });
@@ -796,7 +819,8 @@ export function App() {
       const position = await place?.(next);
       if (!current()) return;
       // Another layout can have replaced the code the place was taken from.
-      if (input() === from) preserve(() => setRuns(mine.runs), true, position);
+      if (input() === from)
+        preserve(() => setRuns(mine.runs), true, position && { position });
       else preserve(() => setRuns(mine.runs));
     } catch (e) {
       if (current()) fail(e);
@@ -1346,13 +1370,16 @@ export function App() {
         return item;
     }
   }
-  // The range that a step to the next one starts from, while it is unticked.
-  function unticked() {
-    const item = current();
-    const at = ranges()[rangeIndex()];
-    if (!item || !at) return;
+  // The range that a step to the next one starts from.
+  function rangeHere() {
     // This snapshot may not have the reader's range. Another is not in its place.
     if (place()?.range && !display()?.current) return;
+    return ranges()[rangeIndex()];
+  }
+  function unticked() {
+    const item = current();
+    const at = rangeHere();
+    if (!item || !at) return;
     const { checks, partial } = ticks();
     const range = itemRanges(item, checks, partial).find(
       (r) => r.side === at.side && r.first === at.first && r.last === at.last,
@@ -1841,6 +1868,8 @@ export function App() {
       { signal: controller.signal },
     );
     const connection = (message: string) => {
+      if (!message && offline())
+        setMessages((messages) => messages.filter((m) => !m.unreached));
       setOffline(message);
       if (!message) retryBehaviour();
     };
@@ -2065,7 +2094,7 @@ export function App() {
                     items={items()}
                     checks={ticks().checks}
                     partial={ticks().partial}
-                    range={current() ? display()?.current : undefined}
+                    range={rangeHere()}
                     changed={data().revision.changed}
                     threads={data().threads}
                     selected={selectedItem()?.id}
