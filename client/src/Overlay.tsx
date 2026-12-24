@@ -41,6 +41,14 @@ export function Overlay(props: {
     document.removeEventListener("keydown", key);
     fadeOut(dialog);
     dialog.close();
+    // Closing gives the focus back. Chrome then drops what is typed in a text
+    // field when the dialog had its own field focused and is removed at once,
+    // until the field gets the focus again.
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && field.matches("input,textarea")) {
+      field.blur();
+      field.focus({ preventScroll: true });
+    }
   });
   return (
     <dialog
