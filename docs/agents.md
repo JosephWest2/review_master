@@ -142,6 +142,7 @@ depends on server notifications, sampling, tasks or input requests, because clie
 interface, and the number of open discussions. Questions, requests and the answer reach the agent
 only through that call. For an agent that was asked only to submit and stopped, they are saved with
 the review, and `get_review` shows them later.
+`get_review` gives `next` only to the session that submitted the review.
 The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the

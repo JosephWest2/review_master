@@ -402,8 +402,10 @@ async fn agent(
     let caller = next::Caller {
         session: session.as_ref().map_or("", |s| s.name()).to_owned(),
         command_line: cli.is_some(),
-        unnamed: cli.as_deref() == Some("unnamed"),
-        given: input["caller"].is_string() || input["session"].is_string(),
+        named: match cli.as_deref() {
+            Some(cli) => cli != "unnamed",
+            None => input["caller"].is_string() || input["session"].is_string(),
+        },
     };
     let mut result = if let Some(session) = session {
         api.dispatch(op, session, input).await

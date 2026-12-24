@@ -8,10 +8,9 @@ use serde_json::{Value, json};
 pub(crate) struct Caller {
     pub session: String,
     pub command_line: bool,
-    /// The command had no session name, so it got one.
-    pub unnamed: bool,
-    /// An MCP call named its session instead of using the connection's.
-    pub given: bool,
+    /// The call named its session. Otherwise the name was made up for one
+    /// command, or is the one of the MCP connection.
+    pub named: bool,
 }
 
 impl Api {
@@ -33,20 +32,22 @@ impl Api {
         if review.mode != Mode::Blocking || review.status != Status::Pending {
             return;
         }
+        // Someone who only reads the review has nothing to wait for.
+        if action == Action::Status && review.session != caller.session {
+            return;
+        }
         let id = review_id::format(id);
+        let session = if caller.named {
+            &caller.session
+        } else {
+            &review.session
+        };
         let wait = if caller.command_line {
-            let session = if caller.unnamed {
-                &review.session
-            } else {
-                &caller.session
-            };
             format!("rvw wait {id} --session={}", quoted(session))
         } else {
             let mut args = json!({"reviews":[id]});
-            if caller.given {
-                args["caller"] = json!(caller.session);
-            } else if review.session != caller.session {
-                args["caller"] = json!(review.session);
+            if caller.named || *session != caller.session {
+                args["caller"] = json!(session);
             }
             format!("wait_for_feedback {args}")
         };

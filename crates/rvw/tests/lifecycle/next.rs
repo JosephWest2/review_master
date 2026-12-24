@@ -40,8 +40,12 @@ fn an_unnamed_blocking_submission_gives_the_call_that_waits() {
     let thread = h.owner("comment", comment)["thread_id"].clone();
     let feedback = h.unnamed(&wait[1..]);
     assert_eq!(feedback["events"][0]["thread"]["id"], thread);
-    let status = h.unnamed(&["status", id]);
+    let status = h.unnamed(&["status", id, &session]);
     assert_eq!(status["next"], format!("{next} Open discussions: 1."));
+    // Whoever only reads the review is not the one the reader answers.
+    assert!(h.unnamed(&["status", id]).get("next").is_none());
+    let other = h.unnamed(&["status", id, "--session=other"]);
+    assert!(other.get("next").is_none());
 
     // Only the session with the claim can say that this addresses the thread.
     let thread = thread.as_str().unwrap();
@@ -50,7 +54,8 @@ fn an_unnamed_blocking_submission_gives_the_call_that_waits() {
     h.needs_session(&["revise", id, "--head", "HEAD", "--addresses", thread]);
 
     h.rvw(&["decide", id, "--revision", "2", "--option", "approve"]);
-    assert!(h.rvw(&["status", id]).get("next").is_none());
+    let status = h.unnamed(&["status", id, &session]);
+    assert!(status.get("next").is_none());
 }
 
 #[test]
@@ -89,8 +94,10 @@ fn an_mcp_wait_names_the_session_that_submitted() {
     let submission = json!({"repo":repo,"head":"HEAD","mode":"blocking","session":"lead"});
     let receipt = mcp.call("submit_review", submission);
     let id = &receipt["review_id"];
-    let status = mcp.call("get_review", json!({"review_id":id}));
-    assert_eq!(status["next"], receipt["next"]);
+    let status = json!({"review_id":id,"caller":"lead"});
+    assert_eq!(mcp.call("get_review", status)["next"], receipt["next"]);
+    let reader = mcp.call("get_review", json!({"review_id":id}));
+    assert!(reader.get("next").is_none());
 
     // The agent's own comment is not news to it. The reader's is.
     let own = json!({"review_id":id,"revision":1,"body":"Note","caller":"lead"});
@@ -102,6 +109,10 @@ fn an_mcp_wait_names_the_session_that_submitted() {
     let feedback = mcp.call("wait_for_feedback", args);
     assert_eq!(feedback["events"].as_array().unwrap().len(), 1);
     assert_eq!(feedback["events"][0]["thread"]["id"], thread);
+
+    let amend = json!({"review_id":id,"revision":1,"title":"Changed"});
+    let amended = mcp.call("amend_review", amend);
+    assert!(amended["next"].as_str().unwrap().contains(call));
 }
 
 #[test]
