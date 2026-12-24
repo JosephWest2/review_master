@@ -143,13 +143,18 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     );
 
     // The font alone can give the height of a line.
-    write(".code { font: 20px monospace; line-height: normal; }");
+    write(".code { font: 20px monospace; line-height: normal; } .tree { line-height: normal; }");
     await open();
     await drawn(".code", "line-height", "normal");
     await page.waitForFunction(() => {
       const [first, second] = document.querySelectorAll(".code .row");
       const step = second?.getBoundingClientRect().top - first?.getBoundingClientRect().top;
       return step > 20 && step < 30;
+    });
+    await page.waitForFunction(() => {
+      const [first, second] = document.querySelectorAll(".tree .file");
+      const gap = second?.getBoundingClientRect().top - first?.getBoundingClientRect().bottom;
+      return Math.abs(gap) < 1 && getComputedStyle(first).lineHeight === "normal";
     });
 
     // Nothing draws every line, file or use, however little room each has.

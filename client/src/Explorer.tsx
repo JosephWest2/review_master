@@ -618,6 +618,7 @@ export function Explorer(props: {
                   aria-selected={!!here()}
                   style={{
                     top: `${size() * row()}px`,
+                    height: `${size()}px`,
                     "--depth": Math.min(node.depth, 10),
                   }}
                   onClick={() => {
