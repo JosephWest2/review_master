@@ -67,23 +67,23 @@ impl Index {
                 break;
             }
             match m.replaces.get(prefix) {
-                Some(Some(to)) => {
-                    let dir = join(to, rest);
+                Some(to) => {
+                    let dir = to.as_ref().map(|to| join(to, rest));
                     // A `go.work` that uses this module can build the replaced
                     // one from elsewhere, unless it uses this directory too.
                     let work = self.go_above(main, "go.work", &self.go_works);
                     let uses = |uses: &[String], dir: &str| uses.iter().any(|u| u == dir);
-                    if work.is_none_or(|(_, w)| !uses(w, main) || uses(w, to)) {
+                    if work.is_none_or(|(_, w)| {
+                        !uses(w, main) || to.as_ref().is_some_and(|to| uses(w, to))
+                    }) {
                         // Without Go files here it cannot be built from here.
-                        return match self.go_directories.contains(&dir) {
-                            true => Found::Dir(dir),
-                            false => Found::Outside,
-                        };
+                        return dir
+                            .filter(|dir| self.go_directories.contains(dir))
+                            .map_or(Found::Outside, Found::Dir);
                     }
-                    dirs.push(dir);
+                    dirs.extend(dir);
                     break;
                 }
-                Some(None) => return Found::Outside,
                 None if m.requires.contains_key(prefix) => break,
                 None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
             }

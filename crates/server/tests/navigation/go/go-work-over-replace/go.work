@@ -4,6 +4,7 @@ use (
     ./app
     ./wc
     ./d
+    ./f
 )
 
 replace ex.org/a => ./w

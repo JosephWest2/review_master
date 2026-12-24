@@ -5,6 +5,7 @@ import (
     "ex.org/a"
     "ex.org/c"
     "ex.org/d"
+    "ex.org/f"
 )
 
 func main() {
@@ -17,4 +18,7 @@ func main() {
     // The workspace uses the replacement itself.
     d.Find()
     //^ jump d-find
+    // The workspace uses a module that app replaces with a download.
+    f.Find()
+    //^ list f-find
 }
