@@ -51,7 +51,7 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
     let Some(own) = json(run(&list).await) else {
         return found;
     };
-    let lock = Path::new(own["workspace_root"].as_str().unwrap_or_default()).join("Cargo.lock");
+    let root = PathBuf::from(own["workspace_root"].as_str().unwrap_or_default());
     let mut names = HashSet::new();
     let mut complete = true;
     let mut pending = vec![(own, None)];
@@ -101,15 +101,20 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
     // This fails if the lock file is missing or would change.
     let current = ["update", "--workspace", "--offline", "--locked"];
     complete &= run(&current).await.is_some();
-    let lock = std::fs::read_to_string(lock).unwrap_or_default();
+    let read = |file: &str| {
+        let text = std::fs::read_to_string(root.join(file)).ok()?;
+        toml::from_str::<Value>(&text).ok()
+    };
+    // Cargo takes these two from the root alone. The lock file does not say
+    // where the replacement is.
+    complete &= read("Cargo.toml")
+        .is_some_and(|manifest| ["patch", "replace"].iter().all(|k| manifest[k].is_null()));
     // Packages from a directory have no source.
-    complete &= toml::from_str::<Value>(&lock).is_ok_and(|lock| {
+    complete &= read("Cargo.lock").is_some_and(|lock| {
         let mut all = lock["package"].as_array().into_iter().flatten();
-        lock["patch"].is_null()
-            && all.all(|p| {
-                !p["source"].is_null()
-                    || names.contains(&["name", "version"].map(|k| p[k].to_string()))
-            })
+        all.all(|p| {
+            !p["source"].is_null() || names.contains(&["name", "version"].map(|k| p[k].to_string()))
+        })
     });
     found.complete = complete;
     found

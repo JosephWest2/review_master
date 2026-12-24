@@ -1515,7 +1515,17 @@ async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() 
     let windows = "[target.\"cfg(windows)\".dependencies]\nhub = { path = \"../copies/hub\" }";
     let onward = "[dependencies]\nstep = { path = \"../copies/link\" }";
     let members = "[workspace]\nmembers = [\"app\", \"copies/*\"]";
-    let manifest_patch = &format!("{by_name}\n{patch}");
+    // An optional dependency that is not used has the same name and version
+    // as the patch, which is the one in the lock file.
+    let twice = &format!(
+        "{by_name}\nstep = {{ path = \"../copies/step\" }}\n{}",
+        patch.replace("hub\" }", "root\" }")
+    );
+    let optional = &package(
+        "step",
+        "[dependencies]\nhub = { path = \"../hub\", optional = true }",
+    );
+    let same = &package("hub", "");
     // How app gets to hub, files beside that, and whether Cargo tells enough
     // to leave out the agent's worktree.
     type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
@@ -1534,7 +1544,16 @@ async fn ignored_packages_are_compared_unless_cargo_is_known_not_to_read_them() 
             true,
         ),
         ("", &[("Cargo.toml", members)], true),
-        (manifest_patch, &[], false),
+        (
+            twice,
+            &[
+                ("copies/step/Cargo.toml", optional),
+                ("copies/step/src/lib.rs", ""),
+                ("copies/root/Cargo.toml", same),
+                ("copies/root/src/lib.rs", ""),
+            ],
+            false,
+        ),
         // Unused for now. An edit there can change that.
         (patch, &[], false),
         (by_name, &[(".cargo/config", patch)], false),
