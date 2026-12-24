@@ -448,7 +448,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         anchor: { path: "sizes.ts", side: "head", lines: [line, line] },
       },
     );
-  await post(61, "beside a note");
+  for (let i = 0; i < 10; i++) await post(61, "beside a note");
   const note = { path: "sizes.ts", lines: [61, 61], quote: "tally(60)", body: "A note" };
   agent("annotate", { review_id, set: "Sizes", notes: [note] });
   const changed = code.locator(".row").filter({ hasText: "été new" });
@@ -456,12 +456,25 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   for (const layout of ["unified", "split"]) {
     if (layout === "split") await press("s");
     await page.locator(`.code${layout === "split" ? ".split" : ":not(.split)"}`).waitFor();
-    for (const look of [{}, { interface_scale: 150, code_scale: 50, line_spacing: 200 }])
+    for (const look of [
+      {},
+      { interface_scale: 150, code_scale: 50, line_spacing: 200 },
+      { interface_scale: 75, code_scale: 50 },
+    ])
       for (const numbers of [true, false]) {
         await wear({ ...look, "show.line_numbers": numbers });
         await centre("été new");
-        const [marks, plus, digits] = await changed.evaluate((row) => {
+        const [marks, plus, digits, fits] = await changed.evaluate((row) => {
           const range = document.createRange();
+          const [mark, note] = row.querySelectorAll(".marker");
+          range.selectNodeContents(mark);
+          const [box, count] = [mark, range].map((el) => el.getBoundingClientRect());
+          // The count is inside its mark, and both marks can be hit.
+          const fits =
+            /^1\d$/.test(mark.textContent) &&
+            count.left >= box.left &&
+            count.right <= box.right &&
+            Math.min(box.width, note.getBoundingClientRect().width) > 7.9;
           range.selectNodeContents(row.querySelector(".head .sign").firstChild);
           const ends = [...row.querySelectorAll(".marker")].map(
             (mark) => mark.getBoundingClientRect().right,
@@ -473,8 +486,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
           ].find((el) => el.textContent);
           range.selectNodeContents(number);
           const { right, width } = range.getBoundingClientRect();
-          return [Math.max(...ends), left, right - (3 * width) / number.textContent.length];
+          return [Math.max(...ends), left, right - (3 * width) / number.textContent.length, fits];
         });
+        check(fits, layout, look, numbers, "the count or the size of the marks");
         if (numbers)
           check(marks <= digits + 0.5, layout, look, "marks over the number", marks, digits);
         check(marks <= plus + 0.5, layout, look, numbers, "marks over the plus", marks, plus);
@@ -511,8 +525,32 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     await page.mouse.click(x + 60, y + height - 4);
     await list.locator(".chosen").waitFor();
   };
-  // Each last step chooses the last row in view.
-  for (const [list, open, choose] of [
+  // The end of the next search arrives when `finishSearch` is called.
+  const holdSearch = () =>
+    page.evaluate(() => {
+      const fetch = window.fetch;
+      window.fetch = async (url, init) => {
+        const answer = await fetch(url, init);
+        if (!String(url).endsWith("/owner/search")) return answer;
+        window.fetch = fetch;
+        const lines = (await answer.text()).trim().split("\n");
+        const end = lines.pop();
+        const body = new ReadableStream({
+          start(stream) {
+            const send = (line) => stream.enqueue(new TextEncoder().encode(`${line}\n`));
+            for (const line of lines) send(line);
+            window.finishSearch = () => {
+              send(end);
+              stream.close();
+            };
+          },
+        });
+        return new Response(body, answer);
+      };
+    });
+  // `choose` chooses the last row in view, and `grow` replaces the list with
+  // one that goes on after the same rows.
+  for (const [list, open, choose, grow] of [
     [
       tree,
       async () => {
@@ -549,16 +587,31 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         assert.equal(await second(uses), before);
         await wear({ interface_scale: 75 });
       },
+      async () => {
+        const count = await panel.locator(".locationCount").textContent();
+        await panel.getByRole("button", { name: "More uses" }).click();
+        await page.waitForFunction((count) => {
+          const now = document.querySelector(".usagePanel .locationCount").textContent;
+          return parseInt(now.split("/")[1], 10) > parseInt(count.split("/")[1], 10);
+        }, count);
+      },
     ],
     [
       page.locator(".locations .results"),
       async () => {
+        await holdSearch();
         await press("Control+Shift+f");
         const search = page.getByLabel("Search in all files", { exact: true });
         await search.fill("tally");
         await search.press("Enter");
       },
       () => lastInView(page.locator(".locations .results")),
+      async () => {
+        const searching = page.locator(".locationHeader").filter({ hasText: "Searching…" });
+        await searching.waitFor();
+        await page.evaluate(() => window.finishSearch());
+        await searching.waitFor({ state: "detached" });
+      },
     ],
     [
       feedback,
@@ -601,6 +654,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       await frames();
       await wear({});
       assert.equal(await list.evaluate((el) => el.scrollTop), 0);
+      await grow?.();
+      await frames();
+      assert.equal(await list.evaluate((el) => el.scrollTop), 0, "more rows moved the list");
     }
     await press("Escape");
   }

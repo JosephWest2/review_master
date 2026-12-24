@@ -8,13 +8,18 @@ export async function resizePanes(page, review) {
     await page.locator(".code.split .row").first().waitFor();
   }
   await open();
-  // The handle of the list leaves the whole bar below it to its button. In the
-  // narrowest panel a long count leaves the title whole.
+  // The handle of the list leaves the whole bar below it to its button, and the
+  // list above it to its rows. In the narrowest panel a long count leaves the
+  // title whole, and the largest size leaves it beside its arrow.
   const heading = await page.locator(".files .heading").evaluate((bar) => {
     const { left, top } = bar.getBoundingClientRect();
-    return bar.contains(document.elementFromPoint(left + 40, top + 1));
+    const rows = document.querySelector(".reading .items").getBoundingClientRect();
+    const handle = document.querySelector(".listEdge").getBoundingClientRect();
+    return (
+      bar.contains(document.elementFromPoint(left + 40, top + 1)) && rows.bottom <= handle.top + 0.1
+    );
   });
-  assert.ok(heading, "the list's handle covers the bar below it");
+  assert.ok(heading, "the list's handle covers the bar below it or the rows above it");
   const cut = await page.locator(".reading .heading").evaluate((bar) => {
     const panel = document.querySelector("aside");
     const [title, count] = [bar.querySelector(".cut"), bar.querySelector(".progress span")];
@@ -27,11 +32,15 @@ export async function resizePanes(page, review) {
       return top >= box.top && bottom <= box.bottom;
     });
     const cut = !inside || title.scrollWidth > title.clientWidth;
+    const root = document.documentElement;
+    root.style.setProperty("--interface-scale", "1.5");
+    const [arrow, name] = [bar.querySelector("svg"), title].map((el) => el.getBoundingClientRect());
+    root.style.removeProperty("--interface-scale");
     count.textContent = text;
     panel.style.width = "";
-    return cut;
+    return cut || arrow.bottom < name.top;
   });
-  assert.ok(!cut, "the title of the reading list is cut off");
+  assert.ok(!cut, "the title of the reading list is cut off or below its arrow");
   const saved = [];
   for (const [name, selector, other, axis] of [
     ["Side panel width", "aside", "main", "width"],
