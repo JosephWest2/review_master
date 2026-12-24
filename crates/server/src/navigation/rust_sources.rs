@@ -12,6 +12,20 @@ pub(super) struct Sources<'a> {
     pub(super) automatic: Vec<(&'a str, &'a str)>,
 }
 
+/// Which directories ".." may leave. An unsaved one can be a link on disk,
+/// and its parent is then somewhere else.
+#[derive(Clone, Copy, PartialEq)]
+enum Parents {
+    Any,
+    Saved,
+}
+
+fn saved_directory(snapshot: &Snapshot, path: &str) -> bool {
+    let prefix = format!("{path}/");
+    let mut below = snapshot.files().range(prefix.clone()..);
+    below.next().is_some_and(|(p, _)| p.starts_with(&prefix))
+}
+
 enum Saved<'a> {
     File(&'a str, &'a str),
     Directory,
@@ -27,6 +41,7 @@ fn source<'a>(
     literal: &str,
     budget: &mut usize,
     linked: &mut bool,
+    parents: Parents,
 ) -> Option<Saved<'a>> {
     *budget = budget.saturating_sub(path.len() + literal.len());
     if *budget == 0 || literal.starts_with('/') || literal.len() > 4096 {
@@ -39,6 +54,7 @@ fn source<'a>(
         match part {
             "" | "." => continue,
             ".." if path.is_empty() => return None,
+            ".." if parents == Parents::Saved && !saved_directory(snapshot, path) => return None,
             ".." => path.truncate(path.rfind('/').unwrap_or(0)),
             component => {
                 let base = path.len();
@@ -81,6 +97,46 @@ fn source<'a>(
     Some(Saved::Directory)
 }
 
+/// The text of every saved link short enough to be a path.
+pub(crate) fn link_texts<'a>(
+    reader: &Reader,
+    snapshot: &'a Snapshot,
+) -> anyhow::Result<HashMap<&'a str, String>> {
+    let links = snapshot.files().iter();
+    let links: Vec<_> = links
+        .filter(|(_, e)| e.mode == 0o120000 && e.size <= 4096)
+        .map(|(p, _)| p.as_str())
+        .collect();
+    let texts = reader.link_texts(snapshot, &links)?;
+    let texts = links.into_iter().zip(texts);
+    Ok(texts
+        .filter_map(|(p, text)| Some((p, String::from_utf8(text?.to_vec()).ok()?)))
+        .collect())
+}
+
+/// Where a path leads once saved links are followed. None when that is
+/// outside the repository or cannot be told. The result may be unsaved.
+pub(crate) fn through_links(
+    snapshot: &Snapshot,
+    links: &HashMap<&str, String>,
+    path: &str,
+) -> Option<String> {
+    let (mut target, mut budget) = (String::new(), PATH_BYTES);
+    let parents = Parents::Saved;
+    match source(
+        snapshot,
+        links,
+        &mut target,
+        path,
+        &mut budget,
+        &mut false,
+        parents,
+    )? {
+        Saved::File(_, saved) => Some(saved.to_owned()),
+        Saved::Directory => Some(target),
+    }
+}
+
 // Apply the same target rules at the link as at an ordinary directory.
 // Only a possible target directory can lead to another scan, so the
 // depth is bounded by the target layout, even for a link back to a parent.
@@ -93,7 +149,15 @@ fn linked_targets<'a>(
     targets: &mut Vec<(&'a str, String)>,
 ) -> bool {
     let mut dir = owner.to_owned();
-    match source(snapshot, links, &mut dir, link, budget, &mut false) {
+    match source(
+        snapshot,
+        links,
+        &mut dir,
+        link,
+        budget,
+        &mut false,
+        Parents::Any,
+    ) {
         Some(Saved::File(..)) => return true, // File links are checked separately.
         None => return false,
         Some(Saved::Directory) => {}
@@ -304,6 +368,7 @@ impl<'a> Sources<'a> {
                 literal,
                 &mut path_bytes,
                 &mut linked,
+                Parents::Any,
             ) {
                 Some(Saved::File(name, saved)) => Ok((name, saved)),
                 _ => Err(Missing {
@@ -362,6 +427,8 @@ impl<'a> Sources<'a> {
         let mut work = 1 << 17;
         let mut visited = HashSet::new();
         let mut ownership = Ownership::default();
+        let mut leaves = HashSet::new();
+        let mut included = HashSet::new();
         for &(_, name) in &targets {
             ownership.selected.insert(name, Directory::Beside);
         }
@@ -489,6 +556,7 @@ impl<'a> Sources<'a> {
                     // another saved file, regardless of its suffix.
                     check(site, target.err().as_slice(), Selection::Include);
                     let target = target.ok()?;
+                    included.insert(target.1);
                     select(target, Directory::Beside);
                     Some(target.0)
                 });
@@ -507,17 +575,28 @@ impl<'a> Sources<'a> {
                 if let Some(bytes) = reader.contents(snapshot, &[path])?.pop().flatten()
                     && let Ok(text) = std::str::from_utf8(&bytes)
                     && !text.contains('\0')
-                    && let Ok(symbols) = Grammar::Rust.symbols(text, super::deadline(parse_time))
                 {
-                    record(&symbols);
-                    continue;
+                    if let Ok(symbols) = Grammar::Rust.symbols(text, super::deadline(parse_time)) {
+                        record(&symbols);
+                        continue;
+                    }
+                    // A module with no outgoing edges cannot change a
+                    // sibling's scope. An include shares the caller's scope,
+                    // so check for incoming includes after walking all paths.
+                    let mut words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                    if path.ends_with(".rs")
+                        && !words.any(|w| matches!(w, "mod" | "include" | "path"))
+                    {
+                        leaves.insert(path);
+                        continue;
+                    }
                 }
             }
             // Unlike an absent path, a saved source we could not inspect
             // can contain an arbitrary chain of includes across packages.
             return Ok(RustIncludes::uncertain_side());
         }
-        if path_bytes == 0 || work == 0 {
+        if path_bytes == 0 || work == 0 || !leaves.is_disjoint(&included) {
             return Ok(RustIncludes::uncertain_side());
         }
         ownership.apply(cargo, targets, unseen, &mut includes);

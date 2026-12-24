@@ -5,9 +5,10 @@ mod diff;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children};
+pub use repository::{IndexStamps, Refusal, Repository, ShallowRepository, refusal, repository_at};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
-pub use code::{Code, SymbolResolver};
+pub use code::Code;
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
 
 use anyhow::{Context, Result, ensure};
@@ -244,7 +245,8 @@ impl SnapshotStore for DirectoryStore {
     }
 }
 
-fn diagnostic(message: &str) -> String {
+/// Repository text for a message, on one line and without format controls.
+pub fn diagnostic(message: &str) -> String {
     message
         .chars()
         .take(4096)
@@ -297,18 +299,11 @@ fn hash(bytes: &[u8], kind: gix_hash::Kind) -> Result<String> {
     )
 }
 
-/// Check for a checkout or bare repository before reopening a stored path.
-/// The reader still validates its Git metadata.
-pub fn repository_exists(root: &Path) -> std::io::Result<bool> {
-    Ok(root.join(".git").try_exists()?
-        || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
-}
-
 /// One reader per repository root or plain directory. No checkout is needed.
 #[derive(Clone)]
 pub struct Reader {
     root: PathBuf,
-    linked_common: Option<PathBuf>,
+    link: Option<repository::Link>,
     store: Arc<dyn SnapshotStore>,
     budgets: Budgets,
     timeout: Duration,
@@ -321,21 +316,121 @@ impl Reader {
             .canonicalize()
             .context("cannot open snapshot root")?;
         ensure!(root.is_dir(), "expected a directory");
-        let linked_common = repository::validate_root(&root)?;
-        Ok(Self {
+        let mut reader = Self {
             root,
-            linked_common,
+            link: None,
             store,
             timeout: Duration::from_millis(Budgets::default().timeout_ms as u64),
             budgets: Budgets::default(),
-        })
+        };
+        let link = reader.operation().link()?;
+        reader.link = link;
+        Ok(reader)
     }
     /// Verify the candidate with the same restricted Git used for snapshots.
+    /// What Git says against it reaches the person as a [`Refusal`].
     pub fn is_worktree_root(&self) -> Result<bool> {
-        Ok(self
-            .operation()
-            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])?
-            == "true")
+        self.operation()
+            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])
+            .map(|answer| answer == "true")
+            .map_err(|e| self.explain(e))
+    }
+    fn explain(&self, error: anyhow::Error) -> anyhow::Error {
+        let text = format!("{error:#}");
+        let Some(message) = repository::said(&text) else {
+            return error;
+        };
+        let root = self.root.display();
+        // In older Git the wording was "unsafe repository".
+        let message = if message.contains("dubious ownership")
+            || message.contains("unsafe repository")
+        {
+            format!(
+                "{root} belongs to another user, so Git does not read it here. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting."
+            )
+        } else {
+            format!("Git cannot read the repository at {root}: {message}")
+        };
+        error.context(Refusal(message))
+    }
+    /// Whether a directory of this checkout is in a submodule without a
+    /// repository of its own yet. Git counts such a place as the outer checkout.
+    /// So it is, for an embedded repository that .gitmodules does not list.
+    pub fn in_empty_submodule(&self, directory: &Path) -> Result<bool> {
+        let relative = directory.strip_prefix(&self.root)?.to_owned();
+        let Some(top) = relative.components().next() else {
+            return Ok(false);
+        };
+        let mut op = self.operation();
+        let mut cmd = op.command()?;
+        cmd.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+            .args([top.as_os_str(), ".gitmodules".as_ref()]);
+        // The list can be long, so keep only the answer. Read all of it, or
+        // Git fails on the closed pipe.
+        let (link, unmerged, listed) = op
+            .run_with(cmd, &[], move |out, _| {
+                let (mut link, mut unmerged, mut listed) = (None, false, false);
+                for record in std::io::BufReader::new(out).split(0) {
+                    let record = record?;
+                    // Mode, id and stage come before the tab.
+                    let Some(tab) = record.iter().position(|b| *b == b'\t') else {
+                        continue;
+                    };
+                    let (head, path) = (&record[..tab], &record[tab + 1..]);
+                    let modules = path == b".gitmodules";
+                    listed |= modules;
+                    if head.starts_with(b"160000 ")
+                        && relative.starts_with(std::ffi::OsStr::from_bytes(path))
+                    {
+                        link = Some(path.to_vec());
+                    } else if !modules {
+                        continue;
+                    }
+                    unmerged |= !head.ends_with(b" 0");
+                }
+                Ok((0, (link, unmerged, listed)))
+            })
+            .map_err(|e| self.explain(e))?;
+        let Some(link) = link else {
+            return Ok(false);
+        };
+        // A conflict may have dropped the submodule from .gitmodules.
+        if unmerged {
+            return Ok(true);
+        }
+        let path = [b".path\n", &link[..]].concat();
+        // Git reads the first of these that exists. Any of them will do here,
+        // because the others may already lack a submodule that is still there.
+        let head = "HEAD:.gitmodules";
+        for (exists, option, source) in [
+            (
+                repository::entry(&self.root.join(".gitmodules"))?,
+                "--file",
+                ".gitmodules",
+            ),
+            (listed, "--blob", ":.gitmodules"),
+            (true, "--blob", head),
+        ] {
+            if !exists {
+                continue;
+            }
+            match op.git(&["config", option, source, "--list", "-z"], &[], MAX_FILE) {
+                Ok(modules) => {
+                    if modules
+                        .split(|b| *b == 0)
+                        .any(|s| s.starts_with(b"submodule.") && s.ends_with(&path))
+                    {
+                        return Ok(true);
+                    }
+                }
+                Err(e)
+                    if source == head
+                        && format!("{e:#}").contains("unable to resolve config blob") => {}
+                // Damaged. It may well list this one.
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);

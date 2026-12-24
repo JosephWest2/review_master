@@ -1,4 +1,8 @@
-import { element } from "../viewer/paint";
+import { createEffect, createRoot } from "solid-js";
+import { closes, is, keepOpen, keys, shown } from "../commands";
+import { interfaceScale, rowsInView } from "../look";
+import { fadeOut } from "../motion";
+import { element, lineHeight } from "../viewer/paint";
 import { signatureCode } from "../viewer/signature";
 import catalog from "./catalog.txt?raw";
 import "./reference.css";
@@ -88,13 +92,15 @@ export async function openReference(
   if (signal.aborted) return;
   const modal = document.createElement("dialog");
   modal.className = peek ? "reference quick" : "reference";
+  // Clicking the text keeps the keys in the dialog.
+  modal.tabIndex = -1;
   modal.setAttribute("aria-label", `CPython reference · ${source.symbol}`);
   const add = (to: HTMLElement, kind: string, css: string, t = "") => {
     const item = element(kind, css, t);
     to.append(item);
     return item;
   };
-  const head = add(modal, "header", "refHead");
+  const head = add(modal, "header", "refHead bar");
   add(head, "span", "provenance", python);
   add(head, "span", "refFile", `${source.path} · ${source.at}`);
   const button = (title: string, fn: () => void) => {
@@ -157,7 +163,6 @@ export async function openReference(
       for (let index = from; index < limit; index++) show(index);
     };
   }
-  pre.addEventListener("scroll", () => drawVisible?.(), { passive: true });
   const resize = new ResizeObserver(() => drawVisible?.());
   resize.observe(pre);
 
@@ -174,17 +179,44 @@ export async function openReference(
       pre.focus({ preventScroll: true });
     });
   }
-  const leave = () => modal.close();
+  const leave = () => {
+    fadeOut(modal);
+    modal.close();
+    modal.remove();
+  };
   button("Back", leave);
   const foot = add(modal, "footer", "refFoot");
   add(foot, "span", "", "Offline reference · Read-only");
-  add(foot, "span", "", "Esc or Alt+← to return");
+  const help = add(foot, "span", "");
+  createRoot((dispose) => {
+    const { scroll } = rowsInView(
+      () => pre,
+      () => {
+        interfaceScale();
+        return lineHeight(pre);
+      },
+      () => drawVisible?.(),
+    );
+    pre.addEventListener("scroll", scroll, { passive: true });
+    signal.addEventListener("abort", dispose, { once: true });
+    modal.addEventListener("close", dispose, { once: true });
+    createEffect(() => {
+      const ways = [...keys("close"), ...keys("back")].map(shown);
+      help.textContent = ways.length ? `${ways.join(" or ")} to return` : "";
+    });
+  });
   modal.addEventListener("keydown", (e) => {
     e.stopPropagation();
-    if (e.key === "Escape" || (e.key === "ArrowLeft" && e.altKey)) {
+    keepOpen(e);
+    if (closes(e) || is(e, "back")) {
       e.preventDefault();
       leave();
     }
+  });
+  // The browser and `requestClose()` ask with this event.
+  modal.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    leave();
   });
   modal.addEventListener("click", (e) => {
     if (e.target === modal && e.clientY < modal.getBoundingClientRect().top)
@@ -197,7 +229,6 @@ export async function openReference(
       () => {
         resize.disconnect();
         signal.removeEventListener("abort", leave);
-        modal.remove();
         resolve();
       },
       { once: true },

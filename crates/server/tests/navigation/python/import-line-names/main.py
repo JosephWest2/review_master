@@ -5,9 +5,9 @@
 from a import types
 #             ^ jump a/types/__init__.py
 
-# `b` does not declare `types` but re-exports it (#322): a list that holds it.
+# `b` does not declare `types` but re-exports it.
 from b import types as btypes
-#             ^ jump b-types; known failure: gets list b-types
+#             ^ jump b-types
 
 # A module the snapshot holds only as a stub is not outside.
 from stubs._rust import openssl

@@ -1,13 +1,17 @@
-import { createSignal, For } from "solid-js";
-import type { Command } from "./commands";
-import { Overlay } from "./Overlay";
-export function Palette(props: { commands: Command[]; close: () => void }) {
+import { createSignal, For, Show } from "solid-js";
+import { type Command, is, nameOf } from "./commands";
+import { Keys, Overlay } from "./Overlay";
+export function Palette(props: {
+  commands: Command[];
+  change: () => void;
+  close: () => void;
+}) {
   const [search, setSearch] = createSignal("");
   const matches = () =>
     props.commands.filter(
       (c) =>
         c.enabled !== false &&
-        c.name.toLowerCase().includes(search().toLowerCase()),
+        nameOf(c).toLowerCase().includes(search().toLowerCase()),
     );
   function run(command?: Command) {
     if (command) {
@@ -23,7 +27,7 @@ export function Palette(props: { commands: Command[]; close: () => void }) {
         aria-label="Find a command"
         onInput={(e) => setSearch(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.isComposing) {
+          if (is(e, "open")) {
             // Enter would also click the newly focused dialog's Close button.
             e.preventDefault();
             run(matches()[0]);
@@ -33,18 +37,24 @@ export function Palette(props: { commands: Command[]; close: () => void }) {
       <For each={matches()}>
         {(c) => (
           <button type="button" class="option" onClick={() => run(c)}>
-            {c.name}
-            <kbd>{c.key}</kbd>
+            {nameOf(c)}
+            <Show when={c.id}>
+              {(id) => (
+                <small>
+                  <Keys id={id()} />
+                </small>
+              )}
+            </Show>
           </button>
         )}
       </For>
       <p class="hint">
-        Use arrows, Page Up, Page Down, Home and End to read. Hold Shift to
-        select lines. Drag to select text or double-click a word. Ctrl or Cmd +
-        C copies the selection. Point and press g or Ctrl-click (Cmd-click on
-        macOS) to follow a name. Use v to peek or w to find uses. After a jump,
-        arrows move by line or name. In a comment, Enter starts a line, Ctrl or
-        Cmd + Enter posts and Escape keeps a draft.
+        Click a name to select it, including in Peek. Hover for documentation.
+        Click away to clear. Drag to select text or double-click a word.
+        Ctrl-click (Cmd-click on macOS) follows a name.{" "}
+        <button type="button" class="link" onClick={props.change}>
+          Change shortcuts
+        </button>
       </p>
     </Overlay>
   );
