@@ -14,3 +14,5 @@ echo \SPLIT;
 //    ^ list one-split, two-split
 echo ALONE;
 //   ^ jump alone
+echo \ALONE;
+//    ^ jump alone
