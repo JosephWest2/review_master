@@ -2302,6 +2302,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText("head line 300").waitFor();
     const last = page.url();
     assert.notEqual(last, many);
+    // Its entry now has a layout.
+    for (let i = 0; i < 2; i++) await page.keyboard.press("s");
     const loading = page.waitForRequest("**/owner/get_review");
     await page.route("**/owner/get_review", () => {});
     await page.goBack();
@@ -2356,6 +2358,20 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     // Going elsewhere meanwhile keeps the comparison off. An item with old lines needs it.
     await whileLoading("d", () => page.locator('[data-item="last"] .itemLink').click());
     await compared(false);
+    await page.locator('[data-item="last"].current').waitFor();
+    const only = (value) =>
+      page.locator(`[aria-pressed="${value}"]`).getByText("Changes only").waitFor();
+    await whileLoading(() => page.locator('[data-item="many"] .itemLink').click(), "z");
+    await compared(true);
+    await only(true);
+    await page.keyboard.press("z");
+    await only(false);
+    // Back shows its entry as it was, whatever was on its way before.
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator('[data-item="last"].current').waitFor();
+    await whileLoading("d", () => page.goBack());
+    await page.locator('[data-item="many"].current').waitFor();
+    await page.goForward();
     await page.locator('[data-item="last"].current').waitFor();
     await page.locator('[data-item="many"] .itemLink').click();
     await compared(true);
