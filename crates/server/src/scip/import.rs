@@ -252,7 +252,7 @@ struct Import {
     built: bool,
     /// Symbols with a definition that is not where the index says.
     misplaced: Vec<usize>,
-    /// The first line that lost a name to the parser, by file.
+    /// The first definition whose name is not the text there, by file.
     withheld: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
@@ -439,7 +439,7 @@ impl Import {
                         found.is_some_and(|m| m.word == word && !(nameless && m.own))
                     });
                 }
-                if expanded || differs && !unnamed {
+                if differs && !unnamed {
                     self.withheld.entry(id).or_insert(line + 1);
                 }
                 if differs {
@@ -743,8 +743,8 @@ pub(super) fn compile(
         DELETE FROM sites WHERE word='' AND NOT EXISTS (
         SELECT 1 FROM sites s WHERE s.sym=sites.sym AND s.def=1 AND s.word IS NOT '')",
     )?;
-    // Such a file can still hold choices for names elsewhere. When the index
-    // answers for none of its own, it does not count as covered.
+    // A file with a definition that differs can still hold choices for names
+    // elsewhere. When none of its own has an answer, it is not covered.
     for (id, line) in import.withheld {
         let mut leave = transaction.prepare_cached(
             "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (

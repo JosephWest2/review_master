@@ -385,7 +385,11 @@ fn macro_definitions_are_choices_in_whichever_order_they_come() -> Result<()> {
     // scip-clang gives no display names and does not sort its occurrences.
     let header =
         "#define TYPE(T) template <> struct kind<T> {}\nstruct kind {};\nTYPE(int);\nkind k;\n";
-    let f = Fixture::new(&[("a.h", header), ("b.h", "TYPE(char);\n")]);
+    let f = Fixture::new(&[
+        ("a.h", header),
+        ("b.h", "TYPE(char); value;\n"),
+        ("c.h", "TYPE(bool);\n"),
+    ]);
     let kind = "cxx . . $ kind#";
     let plain = record(kind, true, &[1, 7, 11]);
     let made = record(kind, true, &[2, 0, 4]);
@@ -402,12 +406,19 @@ fn macro_definitions_are_choices_in_whichever_order_they_come() -> Result<()> {
         let only = vec![
             record(kind, true, &[0, 0, 4]),
             record("cxx . . $ `a.h:1:9`!", false, &[0, 0, 4]),
+            record("local 0", true, &[0, 0, 4]),
+            record("local 0", false, &[0, 12, 17]),
         ];
-        let result = f.attach(&[doc("a.h", sites), doc("b.h", only)])?;
+        // Nothing here differs from a name. It was never refused.
+        let quiet = vec![
+            record("cxx . . $ made#", true, &[0, 0, 4]),
+            record("cxx . . $ `a.h:1:9`!", false, &[0, 0, 4]),
+        ];
+        let result = f.attach(&[doc("a.h", sites), doc("b.h", only), doc("c.h", quiet)])?;
         let reason = "b.h: line 1: SCIP definition differs from the snapshot";
         assert_eq!(result["skipped_files"], json!([reason]));
         let db = f.open();
-        assert_eq!((db.holds("."), db.covers("b.h")), (1, false));
+        assert_eq!((db.holds("."), db.covers("b.h")), (2, false));
         let file = db.file("a.h", None)?;
         let Some((_, Answer::Matches { targets, .. })) = file.lookup(4, 1, false, 0) else {
             panic!()
