@@ -89,7 +89,7 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
     ];
     let mut complete = json(run(&config).await).is_some_and(|config| {
         let mut replacing = ["patch", "paths", "source"].iter();
-        replacing.all(|key| config[key].is_null())
+        replacing.all(|key| config[key].is_null()) && config["resolver"]["lockfile-path"].is_null()
     });
     // This fails if the lock file is missing or would change.
     let current = ["update", "--workspace", "--offline", "--locked"];

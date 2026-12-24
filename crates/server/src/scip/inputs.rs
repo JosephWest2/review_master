@@ -220,8 +220,9 @@ fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
                 continue;
             };
             if kind.is_dir() {
-                // A checkout inside this one builds for itself.
-                if !path.join(".git").exists() {
+                // A checkout inside this one builds for itself. A build script
+                // can still fetch one.
+                if output(&format!("{name}/")).is_some() || !path.join(".git").exists() {
                     dirs.push(path);
                 }
             } else if kind.is_file()
@@ -388,7 +389,9 @@ impl Inputs {
         if cargo.complete {
             let manifests = self.ignored.keys().filter(|name| manifest(name));
             unread.extend(manifests.filter_map(|name| self.closest(name)));
-            unread.retain(|dir| !packages.union(&workspaces).any(|read| inside(read, dir)));
+            // Cargo looks for a workspace in the root too.
+            let read = |dir: &str| packages.union(&workspaces).any(|read| inside(read, dir));
+            unread.retain(|dir| !dir.is_empty() && !read(dir));
         }
         let unread = |name: &str| self.closest(name).is_some_and(|dir| unread.contains(dir));
         // The export has no documents for some packages, but their code
