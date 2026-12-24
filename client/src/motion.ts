@@ -79,10 +79,9 @@ export function fadeOut(el: HTMLElement) {
   queueMicrotask(() => {
     el.inert = true;
     // The same window can open again before the copy has gone. Only that one is
-    // found by its name or by an id.
+    // found by its name or by an id. Styles still match an empty id as `[id]`.
     el.ariaHidden = "true";
-    for (const part of [el, ...el.querySelectorAll("[id]")])
-      part.removeAttribute("id");
+    for (const part of el.querySelectorAll("[id]")) part.id = "";
     el.classList.add("leaving");
     Object.assign(el.style, {
       position: "fixed",
