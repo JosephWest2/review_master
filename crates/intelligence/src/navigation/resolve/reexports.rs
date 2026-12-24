@@ -91,13 +91,15 @@ struct Seen<'a> {
     cuts: usize,
 }
 
+type Modules = (Vec<usize>, bool);
+
 /// Answers kept for the index as it is, by file id: what a module binds a
 /// name to, and the files a module name denotes from a directory.
 #[derive(Default)]
 pub(in crate::navigation) struct PythonExports {
     // Each with whether an unread file may change it.
     namespaces: HashMap<usize, HashMap<Box<str>, (Kept, bool)>>,
-    modules: HashMap<Box<str>, HashMap<Box<str>, (Vec<usize>, bool)>>,
+    modules: HashMap<Box<str>, HashMap<Box<str>, Modules>>,
 }
 
 #[derive(Clone)]
