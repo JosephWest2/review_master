@@ -9,7 +9,7 @@ using App.Entities;
 
 namespace App {
   public class ClaimsController : Controller {
-    void Run(object o) {
+    void Run() {
       var c = User.Claims;
 //                 ^ list claims, bclaims
       User.Save();
@@ -26,6 +26,10 @@ namespace App {
 //                        ^ jump claims
       var m = nameof(App.Entities.User.Claims);
 //                                     ^ jump claims
+    }
+  }
+  public class Matcher {
+    void Run(object o) {
       var p = o is Order { Owner.Name: "x" };
 //                               ^ list pname, oname
       var q = o is Order { Owner.Name.Length: 1 };
