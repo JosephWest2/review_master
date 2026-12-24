@@ -10,3 +10,7 @@ echo ROOT;
 //   ^ jump cli-root
 define('SHORT', 2);
 //      ^ def cli-short
+echo \SPLIT;
+//    ^ list one-split, two-split
+echo ALONE;
+//   ^ jump alone

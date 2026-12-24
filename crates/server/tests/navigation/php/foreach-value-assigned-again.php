@@ -24,3 +24,13 @@ function resort($rows, $fallback) {
 //                   ^ jump loop-size
     }
 }
+
+// A plain value is its loop's own, also where the body assigns it.
+function plain($rows) {
+    foreach ($rows as $row) {
+//                     ^ def plain-row
+        echo $row;
+//            ^ jump plain-row
+        $row = 1;
+    }
+}

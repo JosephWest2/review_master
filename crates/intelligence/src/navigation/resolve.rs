@@ -713,6 +713,11 @@ impl Index {
                 }
             }
         } else {
+            // The constant an import takes from a namespace is not looked up.
+            // No `define` declares it.
+            if g == Php && n.role == Role::Read && f.symbols.php_const_imports.contains(name) {
+                return self.ranked(f, n, known, expand, None);
+            }
             if g == Php
                 && let Some(result) = self.php_constant(f, n)
             {
@@ -751,7 +756,7 @@ impl Index {
     /// and `Tax::class` the class's own name. A constant the class inherits,
     /// `static::` and `parent::`, and a qualifier that gives a list keep the
     /// list any other member gets. A class outside the repository has its
-    /// constants outside too. Two classes of that name in its file give a list.
+    /// constants outside too.
     fn php_class_constant<'a>(
         &'a self,
         f: &'a File,
@@ -790,13 +795,14 @@ impl Index {
             true => Badge::Scoped,
             false => Badge::Resolved,
         };
-        (hits.len() == 1).then(|| answer(hits, badge))
+        (!hits.is_empty()).then(|| answer(hits, badge))
     }
 
-    /// A global constant that a `define` and another `define` or `const`
-    /// declare is a list of them, a `const` of any namespace included. It is
-    /// a jump where all are `define`s and one of them, the only one in the
-    /// use's file, runs before the use whenever the use does.
+    /// A `define` is global wherever it is. A name that a `define` and another
+    /// `define` or `const` declare is a list of them, a `const` of any
+    /// namespace included. It is a jump where all are `define`s and one of
+    /// them, the only one in the use's file, runs before the use whenever the
+    /// use does.
     fn php_constant<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
         if n.role != Role::Read
             || !accepts_use(Grammar::Php, n, Kind::Constant)
@@ -811,7 +817,7 @@ impl Index {
         let hits = (self.candidates(f, &n.name))
             .filter(|(_, d)| d.kind == Kind::Constant && d.owner.is_none())
             .collect::<Vec<_>>();
-        if hits.len() < 2 || !hits.iter().any(|hit| define(hit).is_some()) {
+        if !hits.iter().any(|hit| define(hit).is_some()) {
             return None;
         }
         let mut here = hits.iter().filter(|(o, _)| std::ptr::eq(*o, f));
@@ -985,7 +991,6 @@ impl Index {
                 continue;
             }
             if g == Php
-                && own_declaration.is_none()
                 && !f.symbols.php_captures.is_empty()
                 && (f.symbols.php_captures).contains(&(d.scope.start, n.name.clone()))
             {

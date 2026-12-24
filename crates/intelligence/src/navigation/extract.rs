@@ -455,6 +455,7 @@ impl Grammar {
             class_deletions: HashMap::new(),
             php_defines: HashMap::new(),
             php_captures: HashSet::new(),
+            php_const_imports: HashSet::new(),
             declared_imports: Vec::new(),
             python_stars: Vec::new(),
             python_all: None,
