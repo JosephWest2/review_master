@@ -12,6 +12,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(files: &[(&str, &str)]) -> Self {
+        Self::bytes(files.iter().map(|(path, body)| (*path, body.as_bytes())))
+    }
+    fn bytes<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source");
         fs::create_dir(&source).unwrap();
@@ -159,6 +162,15 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 }
 
 #[test]
+fn a_source_in_another_encoding_leaves_out_only_itself() {
+    let f = Fixture::bytes([("a.txt", &b"x\n"[..]), ("b.txt", b"x \xe9\n")]);
+    let docs = ["a.txt", "b.txt"].map(|p| doc(p, vec![record("local 0", true, &[0, 0, 1])]));
+    let report = f.attach(&docs).unwrap();
+    assert_eq!(report["skipped_files"], json!(["b.txt: not UTF-8"]));
+    assert_eq!(report["documents"], 1);
+}
+
+#[test]
 fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     // scip-python states no encoding. A name after "é" could be at UTF-8
     // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
@@ -290,6 +302,43 @@ fn java_constructors_are_declared_on_the_class_name() {
         panic!()
     };
     assert_eq!((target.span.line, target.span.columns), (1, [7, 7]));
+}
+
+#[test]
+fn java_enum_names_and_tab_columns_are_read_as_scip_java_writes_them() {
+    let f = Fixture::new(&[(
+        "E.java",
+        "enum E { ONE(1); }\n  \tE a;\t\tE b;\n\t\t/* é */ E c;\tE d;\n",
+    )]);
+    let class = "scip-java maven . . p/E#";
+    let one = "scip-java maven . . p/E#ONE.";
+    // javac's tab stops are every eight columns. scip-java takes them back
+    // for the tabs that a line starts with.
+    let uses = [[1, 8, 9], [1, 24, 25], [2, 10, 11], [2, 18, 19]];
+    let mut records = vec![
+        record(class, true, &[0, 5, 6]),
+        record(one, true, &[0, 9, 12]),
+    ];
+    records.extend(uses.iter().map(|at| record(class, false, at)));
+    let mut d = doc("E.java", records);
+    d.symbols.push(wire::Symbol {
+        symbol: one.into(),
+        display_name: "ONE(1)".into(),
+        ..Default::default()
+    });
+    let result = f.export(&[d], Some("scip-java")).unwrap();
+    assert_eq!(result["skipped"], 0, "{result}");
+    let db = f.open();
+    let file = db.file("E.java", None).unwrap();
+    for (line, column) in [(1, 10), (2, 4), (2, 10), (3, 11), (3, 16)] {
+        assert!(
+            matches!(
+                file.lookup(line, column, false, 0),
+                Some((_, Answer::Jump { .. }))
+            ),
+            "{line}:{column}"
+        );
+    }
 }
 
 #[test]

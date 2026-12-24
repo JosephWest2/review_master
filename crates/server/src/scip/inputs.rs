@@ -1,7 +1,7 @@
 //! The saved snapshot covers tracked and visible untracked files. An
 //! export can also describe ignored sources that affect answers elsewhere.
 use super::*;
-use crate::indexing::{Seen, Transfer};
+use crate::indexing::{Seen, Transfer, incomplete};
 use anyhow::Context;
 use rvw_git::diagnostic;
 use std::{collections::BTreeMap, io::Read};
@@ -61,7 +61,7 @@ fn manifest(name: &str) -> bool {
     )
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Built {
     #[serde(default)]
     pub id: u64,
@@ -101,6 +101,34 @@ fn relevant(language: &str, name: &str) -> bool {
             ext,
             "go" | "mod" | "sum" | "work" | "c" | "h" | "s" | "syso"
         ),
+        // The project's own build writes to these, and an index build does
+        // not read them. A package below src can have any of the names.
+        "java" => {
+            let output = |d| matches!(d, "target" | "build" | "out" | "bin" | ".gradle");
+            let mut above = name.split('/').take_while(|d| *d != "src");
+            // Maven's own options and the wrapper scripts, whatever the extension.
+            let own = |d| matches!(d, ".mvn" | "mvnw" | "gradlew");
+            let ext = if name.split('/').any(own) { "xml" } else { ext };
+            matches!(
+                ext,
+                "java"
+                    | "kt"
+                    | "kts"
+                    | "groovy"
+                    | "gradle"
+                    | "xml"
+                    | "properties"
+                    | "toml"
+                    | "lockfile"
+                    | "jar"
+                    | "aar"
+                    | "proto"
+                    | "avsc"
+                    | "g4"
+                    | "xsd"
+                    | "wsdl"
+            ) && !above.any(|d| output(d) || d == "node_modules")
+        }
         _ => name.ends_with(".rs") || manifest(name),
     }
 }
@@ -149,6 +177,12 @@ impl Inputs {
                 ..Default::default()
             },
         })
+    }
+
+    /// Every input, with its Git mode if it is saved.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&String, Option<u32>)> {
+        let saved = self.saved.files().iter().map(|(p, e)| (p, Some(e.mode)));
+        saved.chain(self.ignored.keys().map(|p| (p, None)))
     }
 
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
@@ -221,8 +255,16 @@ impl Inputs {
                 .chain(self.ignored.keys())
                 .filter(|p| manifest(p)),
         ) {
+            let known =
+                |n: &str| self.saved.files().contains_key(n) || self.ignored.contains_key(n);
+            let mut above = Path::new(name).ancestors().filter_map(Path::to_str);
+            if self.built.language == "java" && !above.any(known) {
+                // Generated in the private copy from the inputs checked here.
+                // The import left it out.
+                continue;
+            }
             let target;
-            let name = if self.saved.files().contains_key(name) || self.ignored.contains_key(name) {
+            let name = if known(name) {
                 name
             } else {
                 target = self.target(root, reader, &mut links, name)?;
@@ -260,6 +302,12 @@ impl Inputs {
                 "was touched or replaced, so the indexer may have read other contents",
             ));
         }
+        let mut built = self.built.clone();
+        if built.language == "java" {
+            built
+                .warnings
+                .extend(incomplete(&self.saved, &built.project, docs));
+        }
         conn.execute(
             "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT, repo TEXT, tree TEXT)",
             [],
@@ -268,7 +316,7 @@ impl Inputs {
             "INSERT INTO inputs VALUES (?,?,?,?,?)",
             params![
                 serde_json::to_string(&extra)?,
-                serde_json::to_string(&self.built)?,
+                serde_json::to_string(&built)?,
                 if self.built.language == "rust" {
                     None
                 } else {

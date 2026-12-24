@@ -69,6 +69,9 @@ milliseconds unless a row says otherwise.
   `PropertyEntryTest.cs` (4,890 lines) 11.1 / 11.5, kubernetes `scheduling_queue_test.go`
   (12,715) 15.2 / 16.3, django `admin_views/tests.py` (9,245) 17.6 / 17.9, rust-analyzer
   `nodes.rs` (10,786) 14.7 / 16.7; under 20 per 5,000 lines in each. 2026-12-21, e7669734.
+- With a Java index attached, all 17,655 links in Commons Lang 3.17.0 `ArrayUtilsTest.java`
+  (6,580 lines) took 11.2 / 11.4 / 12.3 ms over 60 requests after five warmups, 8.5 per
+  5,000 lines at the median (Linux release, three cores, 2026-12-23).
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no

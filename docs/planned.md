@@ -108,9 +108,9 @@ indexes and repository code are in [security.md](security.md#repository-content-
 - A `tags` file adds name matches only, so its answers are lists.
 - **Building an index**
   ([#491](https://github.com/JosephWest2/review_master/issues/491)): an agent can build and
-  attach one for each Rust, TypeScript, JavaScript, Python and Go project
+  attach one for each Rust, TypeScript, JavaScript, Python, Go and Java project
   ([D38](decisions/reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon)).
-  Next are Java, C# and C++. Keeping an index current as the tree changes is open.
+  Next are C# and C++. Keeping an index current as the tree changes is open.
 - Precise answers are marked precise; the window promotes these tiers only through the offer.
 - **Go to implementation** finds implementing types, methods and subclasses. Structural
   interfaces (Go, TypeScript) need separate evidence.

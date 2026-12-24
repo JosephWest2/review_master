@@ -217,8 +217,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   version can match any version of the same name.
   Definition jumps use only the index covering the calling file. A declaration or overload
   in a separate index can be missing from the answer.
-- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
-  and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the
+- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python, Go
+  and Java [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
@@ -229,6 +229,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
   request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
+- [Java](#java-projects) needs a JDK, 17 or newer, and the project's Maven or Gradle.
 - If the checkout or an input differs at the end, the build discards the result, names a file
   that differs and asks you to build again. A file the indexer reached through a link to a
   directory is checked where it really is, and the parser answers for it. A project that reads
@@ -248,7 +249,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
-  manifest, toolchain and Go settings. An index answers for the settings shown by
+  manifest, toolchain and Go settings. Java checks the JDK, `~/.m2/settings.xml`, Gradle's
+  `gradle.properties` and the Java, Maven, Gradle and Android variables. An index answers for the settings shown by
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
   The window sends no shell environment.
@@ -257,7 +259,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   running, until then. Use `--repo` to check one working tree. Without it, list checks
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
-  versions and install markers unchanged can go unnoticed until the next build.
+  versions and install markers unchanged, or a Java dependency installed again under the same
+  version (such as a snapshot), can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
@@ -472,7 +475,8 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 ### Precise index projects
 
 A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
-`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` and `go.mod` in the saved tree and
+`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `go.mod`, `pom.xml`,
+`settings.gradle`, `build.gradle` and their `.kts` forms in the saved tree and
 builds the directories that also hold source of that language.
 
 - Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
@@ -492,6 +496,36 @@ builds the directories that also hold source of that language.
   towards it, so building again continues with the rest, then with those that failed, longest ago
   first. When a Rust build writes `Cargo.lock`, an index that was current needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
+
+### Java projects
+
+scip-java compiles main and test sources with the project's own build, using your Maven and
+Gradle caches and settings as that build would.
+
+- The build runs in a private copy of the repository: the saved files, the ignored build inputs
+  outside output directories, and the Git history. Your `target/`, `build/` and `.gradle` are
+  neither read nor written, so each build compiles everything and needs disk space for it. A
+  build that reads files outside the repository by relative path does not find them. Links that
+  lead out of it are left out, with a warning, as are links to an ignored file. A build whose
+  settings name an absolute path still writes there.
+- scip-java cannot build under a path with a space. If the data directory has one, as on macOS,
+  the copy is made in `~/Library/Caches/review-master`, on Linux in `~/.cache/review-master`.
+  The copy has the checkout's directory name, but one with a space reads differently to the build.
+- The wrapper (`mvnw` or `gradlew`) closest above the project is used, then `mvn` or `gradle`
+  on `PATH`. A directory with both kinds of build uses Maven, unless only Gradle has a wrapper.
+- `JAVA_HOME` is used, then the JDK of `java` on `PATH`. If neither is 17 or newer and starts,
+  another JDK in a usual location is used, 21 first. `rvw index list` shows the choice in
+  `settings`.
+- Maven runs `test-compile` without the Enforcer, Checkstyle, Spotless and RAT checks. A module that needs another one's packaged file, such as a shaded
+  jar, finds it only after `mvn install`, which writes `target/` directories into the checkout and
+  the modules into `~/.m2`.
+- Generated sources are compiled and then skipped, since the saved tree does not hold them. Names
+  they declare have no definition to open.
+- An index with fewer than nine in ten of the project's Java files has a warning with both numbers.
+- If the build finishes without an index, its compiler settings kept scip-java out. A compiler
+  named through a property of the Apache Commons parent is handled.
+- Error Prone options that span several lines in `pom.xml` make the compile fail in scip-java
+  0.14.2.
 
 ### Precise index limits
 

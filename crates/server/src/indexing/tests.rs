@@ -469,8 +469,11 @@ async fn slow_or_missing_memory_samples_leave_a_visible_time_only_limit() {
 async fn linux_reads_the_group_without_ps() {
     // SAFETY: getpgrp takes no arguments and changes nothing.
     let group = unsafe { libc::getpgrp() };
-    assert!(build::resident(Some(group)).await.unwrap() > 0);
-    assert!(build::resident(Some(-2)).await.is_none());
+    // Dropping a group ends it, and this one is the test's own.
+    let own = std::mem::ManuallyDrop::new(build::Group::new(Some(group), false));
+    assert!(own.resident().await.unwrap() > 0);
+    let none = std::mem::ManuallyDrop::new(build::Group::new(Some(-2), false));
+    assert!(none.resident().await.is_none());
 }
 
 #[tokio::test]
@@ -1375,7 +1378,7 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
     for result in [&batch, &restored] {
         assert_eq!(result["parser"], json!([]), "{result}");
         assert_eq!(result["builds"].as_array().unwrap().len(), 4);
-        for (i, r) in RECIPES.iter().enumerate() {
+        for (i, r) in RECIPES[..4].iter().enumerate() {
             let row = &result["builds"][i];
             assert_eq!(row["language"], r.language);
             assert_eq!(row["state"], "attached", "{row}");
@@ -1498,8 +1501,10 @@ struct Fake {
 
 impl Fake {
     async fn new(root: &Path) -> anyhow::Result<Self> {
+        Self::within(tempfile::tempdir()?, root).await
+    }
+    async fn within(data: tempfile::TempDir, root: &Path) -> anyhow::Result<Self> {
         use std::fs;
-        let data = tempfile::tempdir()?;
         let api = crate::Api::open(data.path(), 0, "a".repeat(64)).await?;
         let executable = |file: &Path, script: &str| -> std::io::Result<()> {
             fs::write(file, script)?;
@@ -2121,4 +2126,421 @@ fn cancelling_an_attached_build_still_ends_what_would_follow() {
     jobs[0].1.attach(file, &dir.path().join("index")).unwrap();
     builds.cancel("repo").unwrap();
     assert!(builds.finish(jobs[0].0.clone(), vec![new()]).is_empty());
+}
+
+/// A home directory with JDKs that only start, and one that does not.
+fn jdk(at: &Path, version: &str, starts: bool) -> PathBuf {
+    let home = at.join(format!("jdk-{version}"));
+    std::fs::create_dir_all(home.join("bin")).unwrap();
+    std::fs::write(
+        home.join("release"),
+        format!("IMPLEMENTOR=\"x\"\nJAVA_VERSION=\"{version}\"\n"),
+    )
+    .unwrap();
+    for program in ["java", "javac"] {
+        let file = home.join("bin").join(program);
+        std::fs::write(&file, format!("#!/bin/sh\nexit {}\n", i32::from(!starts))).unwrap();
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    home
+}
+
+#[tokio::test]
+async fn java_uses_the_persons_own_jdk_if_it_is_new_enough_and_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    let [old, broken, good] = [("1.8.0_392", true), ("27", false), ("17.0.9", true)]
+        .map(|(version, starts)| jdk(&at, version, starts));
+    let vars = [
+        ("JAVA_HOME", broken.clone().into_os_string()),
+        ("PATH", good.join("bin").into_os_string()),
+    ];
+    let get = |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+    let mut found = java::jdks(get);
+    // Whatever this machine has comes after these.
+    found.truncate(2);
+    assert_eq!(java::working_jdk(found).await.ok().unwrap().home, good);
+    let vars = [("JAVA_HOME", old.into_os_string())];
+    let get = |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+    let mut found = java::jdks(get);
+    found.truncate(1);
+    found.push(java::Jdk {
+        home: broken,
+        version: 27,
+    });
+    let error = java::working_jdk(found).await.err().unwrap();
+    assert!(error.contains("JDK 8 at") && error.contains("too old"));
+    assert!(error.contains("JDK 27 at") && error.contains("does not start"));
+}
+
+#[tokio::test]
+async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::Result<()> {
+    use std::fs;
+    let add = "fn add() {}\n";
+    let (dir, root) = repository(&[
+        (
+            ".gitignore",
+            "target/\nlocal.properties\nmaven.config\nindex\nsays\nreal\n",
+        ),
+        ("app/pom.xml", ""),
+        ("app/core/pom.xml", ""),
+        ("app/core/src/main/java/A.java", add),
+        ("app/core/src/main/java/target/B.java", add),
+        ("app/core/src/test/java/T.java", add),
+        // Not executable and above the project, so scip-java would miss it.
+        (
+            "mvnw",
+            // Some run the installed Maven, with the JDK chosen here.
+            "test \"$1\" = compile && mkdir target && mvn && java && pwd > target/ran",
+        ),
+        ("app/local.properties", "x=1"),
+        ("app/.mvn/maven.config", "-Plocal"),
+        ("app/target/kept.xml", "kept"),
+    ]);
+    let git = |args: &[&str]| {
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{args:?}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    std::os::unix::fs::symlink("core", root.join("app/link"))?;
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    fake_index(
+        &root,
+        "app",
+        &["core/src/main/java/A.java", "target/gen/G.java"],
+    )?;
+    let fake = Fake::new(&root).await?;
+    let program = {
+        let r = super::recipe("java").unwrap();
+        let release = fake.api.settings().value(&r.setting());
+        install::target(r, fake.data.path(), &release).join(r.program)
+    };
+    let real = root.display();
+    let script = |then: &str| -> std::io::Result<()> {
+        fs::create_dir_all(program.parent().unwrap())?;
+        let text = format!("#!/bin/sh\nset -e\n{then}\n");
+        let hash = blake3::hash(text.as_bytes()).to_string();
+        fs::write(&program, text)?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+        fs::write(program.with_extension("hash"), hash)
+    };
+    script(&format!(
+        "test \"$(cat local.properties)\" = x=1
+        test ! -e target
+        test -f core/src/main/java/target/B.java
+        test \"$(cat .mvn/maven.config)\" = -Plocal
+        test \"$(cd -P link && pwd)\" = \"$(cd -P core && pwd)\"
+        test \"$(basename \"$(cd .. && pwd)\")\" = {}
+        test \"$(git rev-parse HEAD)\" = {}
+        test -z \"$(git status --porcelain)\"
+        test \"$4\" = --build-tool=maven
+        mvn compile
+        test -s target/ran
+        test \"$(command -v java)\" = \"$JAVA_HOME/bin/java\"
+        echo built > '{real}/app/target/new.xml'
+        cp '{real}/app/index' \"$3\"",
+        root.file_name().unwrap().display(),
+        head.trim()
+    ))?;
+    let home = jdk(dir.path(), "21.0.1", true);
+    let own = jdk(dir.path(), "28", false).join("bin");
+    fs::copy(home.join("bin/java"), own.join("mvn"))?;
+    let path = format!("{}:/usr/bin:/bin", own.display());
+    let environment = json!({"JAVA_HOME":home,"PATH":path});
+    let build = async || {
+        let args = json!({"environment":environment,"project":"app"});
+        let action = crate::operations::Action::BuildIndex;
+        let scope = fake.scope.clone();
+        let started = fake.api.indexing(action, scope, args).await.unwrap();
+        assert_eq!(names(&started["builds"]), ["java app"]);
+        let list = fake.settled().await;
+        // Its modules are part of it.
+        assert_ne!(names(&list["parser"]), ["java app/core"]);
+        list["builds"][0].clone()
+    };
+    let built = build().await;
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(built["attached"]["documents"], 1);
+    assert_eq!(built["attached"]["skipped"], 1);
+    let warnings = built["warnings"].to_string();
+    assert!(
+        warnings.contains(
+            "saw 1 of the project's 2 Java files. The others can belong to projects inside this one"
+        ),
+        "{warnings}"
+    );
+    assert_eq!(built["settings"]["build"], "mvnw");
+    assert_eq!(built["settings"]["java"], 21);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    assert_eq!(
+        fs::read_to_string(root.join("app/target/kept.xml"))?,
+        "kept"
+    );
+    assert!(!root.join("app/target/ran").exists());
+    let left = leftovers(program.parent().unwrap().parent().unwrap());
+    assert_eq!(left.len(), 1, "{left:?}");
+
+    // An ignored input counts, the build's own output does not.
+    let id = built["id"].clone();
+    assert_eq!(build().await["id"], id);
+    fs::write(root.join("app/local.properties"), "x=1\n")?;
+    let second = build().await["id"].clone();
+    assert_ne!(second, id);
+    fs::write(root.join("app/.mvn/maven.config"), "-Plocal\n")?;
+    assert_ne!(build().await["id"], second);
+
+    fs::write(root.join("app/core/src/main/java/A.java"), "class A {")?;
+    let source = "echo \"[ERROR] $PWD/core/src/main/java/A.java:[1,10] reached end\"; exit 1";
+    for (says, missing, shows) in [
+        (
+            source,
+            "source that compiles",
+            "app/core/src/main/java/A.java:[1,10]",
+        ),
+        (
+            "echo '> Could not resolve all files for configuration'; exit 1",
+            "own modules that is not installed, or a library",
+            "writes target/ directories into the checkout",
+        ),
+        (
+            "echo 'No SCIP shards found. This typically means'",
+            "compiler output",
+            "<executable>",
+        ),
+        ("true", "compiler output", "<executable>"),
+        (
+            "echo 'Downloading https://example.com/gradle.zip'
+            echo 'Exception in thread \"main\" java.net.ConnectException: Connection refused'
+            for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do echo '\tat x'; done
+            exit 1",
+            "could not be fetched",
+            "ConnectException: Connection refused",
+        ),
+        (
+            "echo 'Exception in thread \"main\" java.io.IOException: Downloading from https://example.com/gradle.zip failed: timeout (10000ms)'; exit 1",
+            "could not be fetched",
+            "failed: timeout",
+        ),
+        (
+            "echo '[ERROR] A.java:[2,8] error while writing A: No space left on device'; exit 1",
+            "disk space",
+            "No space left",
+        ),
+        (
+            "echo '[WARNING] Could not resolve old artifacts'
+            echo 'warning: could not resolve'
+            echo 'A.java:1: warning: could not resolve'
+            echo '[ERROR] A.java:[1,10] reached end'; exit 1",
+            "source that compiles",
+            "[1,10] reached end",
+        ),
+        (
+            "echo '[WARNING] A.java:[1,1] deprecated'; echo '[ERROR] killed'; exit 1",
+            "",
+            "[ERROR] killed",
+        ),
+    ] {
+        script(says)?;
+        let failed = build().await;
+        assert_eq!(failed["state"], "failed", "{failed}");
+        let named = failed["missing"].as_str().unwrap_or_default();
+        assert!(
+            named.contains(missing) && named.is_empty() == missing.is_empty(),
+            "{failed}"
+        );
+        let error = failed["error"].as_str().unwrap();
+        assert!(error.contains(shows), "{error}");
+        assert!(!error.contains(".install-"), "{error}");
+        let jdk = format!(
+            "JDK 21 at {}. If the project needs another, set JAVA_HOME",
+            home.display()
+        );
+        assert_eq!(error.contains(&jdk), missing.is_empty(), "{error}");
+    }
+    // A Gradle daemon has a session of its own, and what started it is gone.
+    script(&format!(
+        "(perl -MPOSIX -e 'POSIX::setsid(); sleep 30' & echo $! > '{0}/pid'; sleep 1.5)
+        : > '{0}/left'; sleep 30",
+        fake.data.path().display()
+    ))?;
+    use crate::operations::Action::{BuildIndex, CancelBuild};
+    let args = json!({"environment":environment,"project":"app"});
+    let scope = || fake.scope.clone();
+    fake.api.indexing(BuildIndex, scope(), args).await?;
+    while !fake.data.path().join("left").exists() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    fake.api.indexing(CancelBuild, scope(), json!({})).await?;
+    fake.settled().await;
+    let pid: i32 = fs::read_to_string(fake.data.path().join("pid"))?
+        .trim()
+        .parse()?;
+    let start = std::time::Instant::now();
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "it outlived the build"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    fs::remove_file(root.join("mvnw"))?;
+    let bare = json!({"project":"app","environment":{"JAVA_HOME":home,"PATH":fake.data.path()}});
+    fake.api.indexing(BuildIndex, scope(), bare).await?;
+    let failed = fake.settled().await["builds"][0].clone();
+    assert_eq!(failed["missing"], "Maven", "{failed}");
+
+    // An installed Maven can share a directory with a JDK that does not work.
+    fs::write(root.join("app/core/src/main/java/A.java"), add)?;
+    let shared = jdk(fake.data.path(), "27", false).join("bin");
+    fs::copy(home.join("bin/java"), shared.join("mvn"))?;
+    script(&format!("mvn; java; cp '{real}/app/index' \"$3\""))?;
+    let path = format!("{}:/usr/bin:/bin", shared.display());
+    let args = json!({"project":"app","environment":{"JAVA_HOME":home,"PATH":path}});
+    fake.api.indexing(BuildIndex, scope(), args).await?;
+    let built = fake.settled().await["builds"][0].clone();
+    assert_eq!(built["state"], "attached", "{built}");
+
+    // Nothing shows whether a source outside the repository stayed the same.
+    std::os::unix::fs::symlink(fake.data.path(), root.join("app/out"))?;
+    fs::write(fake.data.path().join("O.java"), add)?;
+    fake_index(&root, "app", &["core/src/main/java/A.java", "out/O.java"])?;
+    let args = json!({"project":"app","environment":{"JAVA_HOME":home,"PATH":path}});
+    fake.api.indexing(BuildIndex, scope(), args).await?;
+    let failed = fake.settled().await["builds"][0].clone();
+    let error = failed["error"].as_str().unwrap_or_default();
+    assert!(error.contains("app/out/O.java stayed the same"), "{failed}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<()> {
+    use std::{fs, os::unix::fs::symlink};
+    let add = "fn add() {}\n";
+    let (dir, root) = repository(&[
+        (".gitignore", "out/\nindex\nmvnw\n"),
+        ("we are/app/pom.xml", ""),
+        ("we are/app/mvnw", "echo new > target/kept"),
+        ("we are/app/A.java", add),
+        ("we are/app/in/pom.xml", ""),
+        ("we are/app/in/B.java", add),
+        ("docs/fail", ""),
+        ("we_are/README", ""),
+        ("out/kept", "mine"),
+    ]);
+    let real = root.canonicalize()?;
+    let links = root.join("docs");
+    for (target, name) in [
+        (real.join("out"), "../we are/app/target"),
+        ("..".into(), "up"),
+        (real.join("docs/up/we are"), "chain"),
+        (
+            format!("../../{}/docs", root.file_name().unwrap().display()).into(),
+            "around",
+        ),
+        (real.join("later/file"), "later"),
+        ("../..".into(), "away"),
+        ("up/../../x".into(), "missing"),
+        (dir.path().join("jdk-21"), "jdk"),
+        ("../out/kept".into(), "notes"),
+        ("/".into(), "root"),
+        ("loop".into(), "loop"),
+    ] {
+        symlink(target, links.join(name))?;
+    }
+    let mut files = vec!["A.java".to_owned(), "in/B.java".into()];
+    files.extend((0..18).map(|n| format!("N{n}.java")));
+    for file in files[2..]
+        .iter()
+        .map(String::as_str)
+        .chain(["Unbuilt.java"])
+    {
+        fs::write(root.join("we are/app").join(file), add)?;
+    }
+    let indexed: Vec<_> = files.iter().map(String::as_str).collect();
+    fake_index(&root, "we are/app", &indexed)?;
+    // As on macOS.
+    let data = tempfile::Builder::new().prefix("rvw data ").tempdir()?;
+    let fake = Fake::within(data, &root).await?;
+    let r = super::recipe("java").unwrap();
+    let release = fake.api.settings().value(&r.setting());
+    let program = install::target(r, fake.data.path(), &release).join(r.program);
+    fs::create_dir_all(program.parent().unwrap())?;
+    let script = format!(
+        "#!/bin/sh
+        set -e
+        case \"$(pwd -P)\" in *' '*) echo spaces; exit 1; esac
+        copy=$(cd -P ../.. && pwd)
+        cd \"$copy/docs\"
+        for link in *; do test ! -L $link || echo \"$link $(readlink $link)\"; done
+        test \"$(cd -P up && pwd)\" = \"$copy\"
+        test -f chain/app/A.java
+        cd - > /dev/null
+        mvn
+        # Bash 3.2 needs a JVM option there, even to print the version.
+        for last; do :; done
+        compiler=${{last#*executable=}}
+        printf '#!/bin/sh\\ntest \"$1\" = -version && test \"${{2#-J}}\" != \"$2\"\\n' > \"${{compiler%/*}}/javac\"
+        chmod +x \"${{compiler%/*}}/javac\"
+        \"$compiler\" -version
+        echo \"$PWD/A.java\"
+        test ! -f \"$copy/docs/fail\"
+        cp '{}/we are/app/index' \"$3\"
+        ",
+        root.display()
+    );
+    fs::write(&program, &script)?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755))?;
+    let hash = blake3::hash(script.as_bytes()).to_string();
+    fs::write(program.with_extension("hash"), hash)?;
+    let home = jdk(dir.path(), "21", true);
+    let caches = dir.path().join("caches");
+    let build = async |caches: &Path| {
+        let args = json!({"project":"we are/app","environment":{"JAVA_HOME":home,"PATH":"/usr/bin:/bin","XDG_CACHE_HOME":caches}});
+        let action = crate::operations::Action::BuildIndex;
+        let started = fake.api.indexing(action, fake.scope.clone(), args).await;
+        started.unwrap();
+        fake.settled().await["builds"][0].clone()
+    };
+    let failed = build(&dir.path().join("my caches")).await;
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("XDG_CACHE_HOME"), "{error}");
+    let failed = build(&caches).await;
+    let error = failed["error"].as_str().unwrap();
+    // The links that lead outside are not there.
+    let said = "\naround docs\nchain we are\nlater later/file\nnotes ../out/kept\nup ..\nwe are/app/A.java\n";
+    assert!(error.contains(said), "{error}");
+    // The project inside it can be independent.
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["parser"]),
+        ["java we are/app failed", "java we are/app/in"]
+    );
+    assert!(list["parser"][0]["warnings"].is_null(), "{list}");
+    fs::remove_file(root.join("docs/fail"))?;
+    let built = build(&caches).await;
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(built["attached"]["documents"], 20);
+    // The index is nearly complete, and a link that leads nowhere is not news.
+    let warnings = built["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let named = "docs/away, docs/jdk, docs/notes and 1 more.";
+    assert!(
+        warnings[0].as_str().unwrap().contains(named),
+        "{warnings:?}"
+    );
+    assert_eq!(built["settings"]["build"], "we are/app/mvnw");
+    assert_eq!(fs::read_to_string(root.join("out/kept"))?, "mine");
+    assert!(leftovers(&caches.join("review-master")).is_empty());
+    fake.api.shutdown().await;
+    Ok(())
 }

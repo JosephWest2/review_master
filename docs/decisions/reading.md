@@ -7,7 +7,7 @@ an optional live language server. When the parser is unsure, it shows a ranked l
 jumping.
 
 **Status.** Accepted 2026-12-19. The parser tier, an attached SCIP index and building one for
-Rust, TypeScript, JavaScript, Python and Go (D38) are built. Other languages and the language-server tier are not (see
+Rust, TypeScript, JavaScript, Python, Go and Java (D38) are built. Other languages and the language-server tier are not (see
 [planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
@@ -188,6 +188,13 @@ same import can name another file under another one, and a wrong jump is worse t
 answer.
 Builds do not run side by side: one indexer can take several gigabytes.
 
+A Java index comes from the project's own Maven or Gradle build. That build writes into the
+checkout, and scip-java needs it to start from nothing, which would delete the person's compiled
+classes. Maven has no option to put `target/` elsewhere. So the build runs in a private copy of
+the files its index is checked against, removed at the end, and a generated source in the copy is
+left out of the index without stopping the rest. The copy borrows the Git objects, because
+version plugins fail without a history.
+
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
 Opening a window needs no build or paired browser to report this. The default guidance says
@@ -211,7 +218,7 @@ put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.
 
-**Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
+**Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)) and Java ([#664](https://github.com/JosephWest2/review_master/issues/664)).
 
 **Reason.** A pinned binary behaves the same on every machine and needs nothing from the person's
 toolchain, which Review Master never changes. The working tree is what the indexer can read

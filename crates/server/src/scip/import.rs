@@ -42,14 +42,15 @@ impl std::fmt::Display for Mismatch {
 impl std::error::Error for Mismatch {}
 
 // SCIP counts code units. The reader counts scalars and uses one-based
-// inclusive spans. Build a map only for non-ASCII lines that need one.
+// inclusive spans. Build a map only for the lines that need one.
 struct Source<'a> {
     lines: Vec<&'a str>,
     encoding: i32,
+    java: bool,
     units: HashMap<usize, Vec<(usize, usize)>>,
 }
 impl<'a> Source<'a> {
-    fn new(text: &'a str, encoding: i32) -> Result<Self> {
+    fn new(text: &'a str, encoding: i32, java: bool) -> Result<Self> {
         ensure!(
             (0..=3).contains(&encoding),
             "Unknown SCIP position encoding"
@@ -59,7 +60,9 @@ impl<'a> Source<'a> {
                 .split('\n')
                 .map(|s| s.strip_suffix('\r').unwrap_or(s))
                 .collect(),
-            encoding,
+            // scip-java states none and counts as Java does, in UTF-16.
+            encoding: if java && encoding == 0 { 2 } else { encoding },
+            java,
             units: HashMap::new(),
         })
     }
@@ -71,18 +74,23 @@ impl<'a> Source<'a> {
             .get(row)
             .ok_or(Mismatch("SCIP line outside the file"))?;
         let units = self.units.entry(row).or_insert_with(|| {
-            if s.is_ascii() {
+            let tabs = self.java && s.contains('\t');
+            if s.is_ascii() && !tabs {
                 return vec![];
             }
+            // javac's columns have a tab stop every eight. scip-java takes
+            // that back only for the tabs a line starts with.
+            let leading = s.bytes().take_while(|&b| tabs && b == b'\t').count();
             let mut offset = 0;
             let mut units = vec![(0, 0)];
             for (i, c) in s.char_indices() {
                 offset += match self.encoding {
+                    _ if tabs && c == '\t' => 8 - offset % 8,
                     2 => c.len_utf16(),
                     3 => 1,
                     _ => c.len_utf8(),
                 };
-                units.push((offset, i + c.len_utf8()));
+                units.push((offset.saturating_sub(leading * 7), i + c.len_utf8()));
             }
             units
         });
@@ -139,6 +147,7 @@ struct Import {
     limit: Limit,
     strings: Strings,
     typescript: bool,
+    java: bool,
     globals: HashMap<String, usize>,
     locals: HashMap<String, usize>,
     symbols: Vec<Symbol>,
@@ -194,7 +203,11 @@ impl Import {
         sym.external |= external;
         sym.described |= !external;
         if !info.display_name.is_empty() {
-            let name = spelling(&info.display_name);
+            // scip-java names an enum constant with its arguments.
+            let name = match info.display_name.split_once('(') {
+                Some((name, _)) if self.java => name,
+                _ => spelling(&info.display_name),
+            };
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
             self.strings.charge(name.len())?;
             sym.name = name.to_owned();
@@ -228,7 +241,7 @@ impl Import {
         if supplied && doc.text != text {
             Err(Mismatch("SCIP source text differs from the snapshot"))?;
         }
-        let mut source = Source::new(text, doc.position_encoding)?;
+        let mut source = Source::new(text, doc.position_encoding, self.java)?;
         for sym in doc.symbols {
             self.describe(sym, false)?;
         }
@@ -439,6 +452,7 @@ pub(super) fn compile(
     let transaction = conn.transaction()?;
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
+        java: index.tool == "scip-java",
         limit: limits[2],
         strings: Strings::default(),
         globals: HashMap::new(),
@@ -491,7 +505,10 @@ pub(super) fn compile(
                 ));
                 continue;
             };
-            let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                skipped.push(format!("{name}: not UTF-8"));
+                continue;
+            };
             let mut doc = wire::Document::decode(record)?;
             doc.relative_path.clone_from(&name);
             match import.document(&transaction, id, doc, text) {

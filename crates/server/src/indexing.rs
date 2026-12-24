@@ -4,6 +4,7 @@
 //! never a language's toolchain.
 mod build;
 mod install;
+mod java;
 mod languages;
 mod projects;
 mod resolution;
@@ -14,6 +15,7 @@ mod tests;
 
 pub(crate) use build::Builds;
 pub(crate) use install::{Transfer, install, installed, remove};
+pub(crate) use java::incomplete;
 use projects::{Project, projects};
 use serde_json::{Value, json};
 use std::{
@@ -50,6 +52,17 @@ pub const ENVIRONMENT: &[&str] = &[
     "GOCACHE",
     "VIRTUAL_ENV",
     "RUSTUP_TOOLCHAIN",
+    "JAVA_HOME",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "MAVEN_ARGS",
+    "MAVEN_OPTS",
+    "MAVEN_USER_HOME",
+    "GRADLE_OPTS",
+    "GRADLE_USER_HOME",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "XDG_CACHE_HOME",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -65,6 +78,8 @@ pub(crate) enum Format {
     Gzip,
     /// A gzip-compressed tar archive holding the executable at `program`.
     TarGz,
+    /// The executable itself.
+    File,
     Node(&'static str),
 }
 
@@ -81,6 +96,7 @@ pub(crate) struct Need {
 }
 
 /// Text in the indexer's output that names a cause it cannot fix itself.
+/// A `*` in it stands for anything in between.
 pub(crate) struct Cause {
     pub text: &'static str,
     pub missing: &'static str,
@@ -114,6 +130,7 @@ pub(crate) static RECIPES: &[Recipe] = &[
     languages::TYPESCRIPT,
     languages::PYTHON,
     languages::GO,
+    java::JAVA,
 ];
 
 const RUST: Recipe = Recipe {
@@ -327,13 +344,19 @@ pub fn navigation_requirements(
         }
         if entry["attached"] != true
             && let Some(recipe) = entry["language"].as_str().and_then(recipe)
-            && let Some(need) = recipe
+            && let Some((missing, supply)) = recipe
                 .needs
                 .iter()
                 .find(|n| build::find(n.program, n.homes, &path).is_none())
+                .map(|n| (n.missing, n.supply))
+                .or_else(|| {
+                    let java = recipe.language == "java";
+                    let get = |k: &str| get(k).or_else(|| std::env::var_os(k));
+                    (java && java::lacks_jdk(get)).then_some(java::JDK)
+                })
         {
-            entry["missing"] = json!(need.missing);
-            entry["supply"] = json!(need.supply);
+            entry["missing"] = json!(missing);
+            entry["supply"] = json!(supply);
         }
     }
 }
