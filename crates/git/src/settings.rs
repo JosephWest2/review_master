@@ -97,12 +97,13 @@ impl Reader {
     }
 
     /// Linked worktrees share the main checkout's path or, for a bare
-    /// repository, the common Git directory itself.
+    /// repository, the common Git directory itself. A submodule is the main
+    /// checkout of its own repository.
     pub fn settings_scope(&self) -> Result<PathBuf> {
-        let Some(common) = &self.linked_common else {
+        let Some(repository::Link::Worktree(common)) = &self.link else {
             // Reopening a bare scope for a file edit or undo bypasses the
-            // checkout checks in validate_root. Apply them to the directory itself.
-            if !self.root.join(".git").try_exists()? {
+            // checkout checks in Operation::link. Apply them to the directory itself.
+            if repository_at(&self.root)? != Some(Repository::Checkout) {
                 repository::validate_common(&self.root)?;
             }
             return Ok(self.root.clone());
@@ -123,6 +124,11 @@ impl Reader {
                 .parent()
                 .context("Missing main working tree")?
                 .to_owned());
+        }
+        if let Some(checkout) = self.operation().checkout_of(common)?
+            && checkout.join(".git").is_file()
+        {
+            return Ok(checkout);
         }
         Ok(common.clone())
     }

@@ -12,6 +12,18 @@ use std::path::PathBuf;
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
+/// Why a repository cannot be used, in Git's or our words where they help.
+fn unusable(error: anyhow::Error, otherwise: &str) -> Error {
+    if rvw_git::exhausted(&error) {
+        Error::Descriptors
+    } else if let Some(refusal) = rvw_git::refusal(&error) {
+        invalid(refusal.to_string())
+    } else if format!("{error:#}").contains("timed out") {
+        invalid("Git timed out checking the working tree")
+    } else {
+        invalid(otherwise)
+    }
+}
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
 }
@@ -287,45 +299,59 @@ impl Api {
                     "Choose a directory other than the filesystem root or home directory",
                 ));
             }
+            let works_without_tree = matches!(
+                action,
+                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
+            );
             for root in path.ancestors() {
                 if root.file_name().is_some_and(|n| n == ".git") {
                     return Err(invalid("Choose a working directory outside Git metadata"));
                 }
-                if !root
-                    .join(".git")
-                    .try_exists()
-                    .map_err(|_| invalid("Cannot inspect the repository path"))?
-                {
+                let found = rvw_git::repository_at(root)
+                    .map_err(|e| unusable(e.into(), "Cannot inspect the repository path"))?;
+                let Some(found) = found else {
                     continue;
-                }
-                if forbidden(root)
-                    || !code
-                        .reader(
-                            root.to_str()
-                                .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
-                        )
-                        .and_then(|reader| reader.is_worktree_root())
-                        .map_err(|error| {
-                            if rvw_git::exhausted(&error) {
-                                Error::Descriptors
-                            } else if format!("{error:#}").contains("timed out") {
-                                invalid("Git timed out checking the working tree")
-                            } else {
-                                invalid("Git failed to check the working tree")
-                            }
-                        })?
-                {
+                };
+                if forbidden(root) {
                     return Err(invalid("Expected a Git working tree"));
+                }
+                let bare = found == rvw_git::Repository::Bare;
+                if bare && (root != path || root.ancestors().any(|p| p.ends_with(".git"))) {
+                    return Err(invalid("Choose a working directory outside Git metadata"));
+                }
+                let failed = |e| unusable(e, "Git failed to check the working tree");
+                let reader = code
+                    .reader(
+                        root.to_str()
+                            .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
+                    )
+                    .map_err(failed)?;
+                let checkout = reader.is_worktree_root().map_err(failed)?;
+                if bare {
+                    if works_without_tree {
+                        break;
+                    }
+                    return Err(invalid(format!(
+                        "{} is a bare repository, which has no working tree. Use a checkout of it.",
+                        root.display()
+                    )));
+                }
+                if !checkout {
+                    return Err(invalid("Expected a Git working tree"));
+                }
+                if reader.in_empty_submodule(&path).map_err(failed)? {
+                    return Err(invalid(format!(
+                        "{} is in a submodule that is not checked out. Run git submodule update --init, or choose a directory of {}.",
+                        path.display(),
+                        root.display()
+                    )));
                 }
                 return root
                     .to_str()
                     .map(String::from)
                     .ok_or_else(|| invalid("Expected a UTF-8 path"));
             }
-            if !matches!(
-                action,
-                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
-            ) {
+            if !works_without_tree {
                 return Err(invalid("This operation needs a Git working tree"));
             }
             path.into_os_string()

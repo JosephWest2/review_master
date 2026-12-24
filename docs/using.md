@@ -12,7 +12,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   CLI, Gemini CLI) and pairs a browser. `--dry-run` shows the plan; `rvw uninstall` removes it.
 - `rvw .`, `rvw <path>[:line]` or `rvw <path> --at <rev> --compare <rev>` opens a repository like
   an editor would; a plain directory opens without comparisons, and a subdirectory opens its
-  repository with the explorer there. Linked worktrees are separate scopes.
+  repository with the explorer there. Linked worktrees and submodules are separate scopes. An empty
+  or broken `.git` directory counts as none. Where Git refuses a repository, the message says why.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.

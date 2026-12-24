@@ -2221,6 +2221,115 @@ fn repository_scope_and_errors() {
 }
 
 #[test]
+fn a_nested_repository_is_never_taken_for_the_outer_one() {
+    let home = Home::repo();
+    let root = home.root.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    home.git(&["init", "-q", "--bare", "inner.git"]);
+    home.git(&["init", "-q", "../source"]);
+    home.git(&[
+        "-C",
+        "../source",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "inner",
+    ]);
+    home.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "-q",
+        "add",
+        "../source",
+        "sub",
+    ]);
+    home.git(&["commit", "-qm", "submodule"]);
+    home.git(&["worktree", "add", "-q", "--detach", "../linked"]);
+    let call =
+        |cwd: &Path, args: &[&str]| home.agent().current_dir(cwd).args(args).output().unwrap();
+    let submit = |cwd: &Path| call(cwd, &["submit", "--head", "HEAD"]);
+
+    let review = parse(&success(submit(&repo.join("sub"))));
+    let listed = |cwd: &Path| parse(&success(call(cwd, &["list"])))["reviews"].clone();
+    assert_eq!(listed(&repo.join("sub"))[0]["id"], review["review_id"]);
+    assert_eq!(listed(&repo), json!([]));
+
+    fs::create_dir_all(repo.join("lost/deep")).unwrap();
+    fs::write(repo.join("lost/.git"), "gitdir: ../nowhere\n").unwrap();
+    for (path, reason) in [
+        ("repo/inner.git", "bare repository"),
+        ("repo/inner.git/refs", "outside Git metadata"),
+        ("repo/.git/modules/sub", "outside Git metadata"),
+        ("linked/sub", "submodule update --init"),
+        ("repo/lost/deep", "does not lead to a repository"),
+    ] {
+        let output = submit(&root.join(path));
+        assert_eq!(output.status.code(), Some(2), "{path}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(reason), "{path}: {text}");
+    }
+    assert_eq!(listed(&repo), json!([]));
+
+    // The bare repository still opens as itself.
+    let list = ["reading-list", "set", "--title", "Bare", "--items", "[]"];
+    let list = parse(&success(call(&repo.join("inner.git"), &list)));
+    assert_eq!(list["repo"], repo.join("inner.git").to_str().unwrap());
+}
+
+#[test]
+fn a_broken_git_directory_above_a_plain_one_is_ignored_but_a_refusal_is_told() {
+    let home = Home::repo();
+    let root = home.root.path().canonicalize().unwrap();
+    let plain = root.join("stray/plain");
+    fs::create_dir_all(&plain).unwrap();
+    fs::create_dir(root.join("stray/.git")).unwrap();
+    fs::write(plain.join("file"), "text").unwrap();
+
+    // Real ownership needs a second user, so stand in for Git's answer.
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let wrapper = root.join("git");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *--is-inside-work-tree*)
+  echo "fatal: detected dubious ownership in repository at '$PWD'" >&2
+  exit 128 ;;
+esac
+exec '{}' "$@"
+"#,
+        git.display()
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = home
+        .agent()
+        .env("PATH", &root)
+        .arg("list")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("belongs to another user"), "{text}");
+
+    let shot = home.owner("explore", json!({"repo":plain}));
+    assert!(shot["exploration_id"].is_string());
+
+    // Root reads everything, so only another user can see this refusal.
+    let dot = root.join("stray/.git");
+    fs::set_permissions(&dot, fs::Permissions::from_mode(0)).unwrap();
+    if fs::read_dir(&dot).is_err() {
+        let args = json!({"repo":plain});
+        let error = home.owner_status("explore", args, 400);
+        assert!(error.to_string().contains("Check its permissions"));
+    }
+    fs::set_permissions(&dot, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
 fn malformed_stdio_lines_do_not_end_the_session() {
     let home = Home::repo();
     let mut m = Mcp::new(&home);

@@ -48,10 +48,13 @@ fn identify(
         );
         if interface == Interface::Cli && fields.contains_key("key") {
             // An exact repeat is a retry. Any other call gets its own session.
-            // Any directory of a working tree stands for the tree.
+            // Any directory of a working tree stands for the tree. The daemon
+            // finds the repository the same way.
             let mut args = args.clone();
             let path = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?;
-            let root = path.ancestors().find(|p| p.join(".git").exists());
+            let root = path
+                .ancestors()
+                .find(|p| !matches!(rvw_server::repository_at(p), Ok(None)));
             args["repo"] = root.unwrap_or(&path).to_string_lossy().into();
             let hash = blake3::hash(args.to_string().as_bytes()).to_hex();
             return Ok((format!("session-{}", &hash[..32]), true));

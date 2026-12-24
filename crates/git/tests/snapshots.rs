@@ -1429,6 +1429,113 @@ fn nested_repositories_and_worktrees_are_reported_and_skipped() {
 }
 
 #[test]
+fn a_submodule_is_its_own_repository_in_every_checkout() {
+    let r = Repo::new();
+    r.file("inner", "inner");
+    let inner = r.commit();
+    let tmp = r._tmp.path().canonicalize().unwrap();
+    let (outer, other) = (tmp.join("outer"), tmp.join("other"));
+    git(&tmp, &["init", "-q", "-b", "main", "outer"]);
+    let allow = ["-c", "protocol.file.allow=always", "submodule", "-q"];
+    let submodule = |root: &Path, args: &[&str]| git(root, &[&allow, args].concat());
+    submodule(&outer, &["add", r.scope(), "sub"]);
+    git(&outer, &["commit", "-qm", "outer"]);
+    git(&outer, &["worktree", "add", "-q", "--detach", "../other"]);
+    let open = |path: &Path| {
+        Reader::new(
+            path,
+            Arc::new(DirectoryStore::new(tmp.join("cache")).unwrap()),
+        )
+    };
+    // Until it is filled, the directory belongs to no repository a caller means.
+    let sub = other.join("sub");
+    assert!(open(&other).unwrap().in_empty_submodule(&sub).unwrap());
+    submodule(&other, &["update", "--init"]);
+
+    // A linked worktree of a submodule shares its settings.
+    git(&sub, &["worktree", "add", "-q", "--detach", "../../linked"]);
+    let linked = open(&tmp.join("linked")).unwrap();
+    assert_eq!(linked.settings_scope().unwrap(), sub);
+
+    for root in [outer.join("sub"), sub] {
+        let reader = open(&root).unwrap();
+        assert!(reader.is_worktree_root().unwrap());
+        assert_eq!(reader.settings_scope().unwrap(), root);
+        assert!(reader.project_revisions("", "").is_ok());
+        let live = reader.snapshot("WORKTREE").unwrap();
+        assert_eq!(live.checkout(), Some(inner.as_str()));
+        let scope = root.to_str().unwrap();
+        let payload = json!({"head":{"commit":inner}});
+        let revision = core::Revision {
+            number: 1,
+            payload,
+            ..Default::default()
+        };
+        r.code().pin(scope, 9, &revision).unwrap();
+        assert_eq!(
+            git(&root, &["rev-parse", "refs/review-master/9/1-head"]),
+            inner
+        );
+    }
+    assert_eq!(git(&outer, &["for-each-ref", "refs/review-master"]), "");
+
+    // A copy's .git file leads to the original's repository.
+    let copy = outer.join("copy");
+    fs::create_dir(&copy).unwrap();
+    fs::copy(outer.join("sub/.git"), copy.join(".git")).unwrap();
+    let error = open(&copy).err().unwrap();
+    assert!(
+        rvw_git::refusal(&error)
+            .unwrap()
+            .to_string()
+            .contains("does not lead back")
+    );
+}
+
+#[test]
+fn a_directory_without_a_valid_repository_is_plain() {
+    use rvw_git::{Repository, repository_at};
+    type Setup = fn(&Path);
+    let cases: [(&str, Setup); 5] = [
+        ("empty directory", |dot| fs::create_dir(dot).unwrap()),
+        ("no objects", |dot| {
+            fs::create_dir_all(dot.join("refs")).unwrap();
+            fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        }),
+        ("empty HEAD", |dot| {
+            fs::create_dir_all(dot.join("refs")).unwrap();
+            fs::create_dir(dot.join("objects")).unwrap();
+            fs::write(dot.join("HEAD"), "").unwrap();
+        }),
+        ("empty file", |dot| fs::write(dot, "").unwrap()),
+        ("link to nothing", |dot| {
+            std::os::unix::fs::symlink("nowhere", dot).unwrap()
+        }),
+    ];
+    for (name, setup) in cases {
+        let r = Repo::plain();
+        r.file("file", "text");
+        setup(&r.path.join(".git"));
+        assert_eq!(repository_at(&r.path).unwrap(), None, "{name}");
+        let shot = r.code().reader(r.scope()).unwrap().snapshot("WORKTREE");
+        let shot = shot.unwrap();
+        let files: Vec<_> = shot.files().keys().collect();
+        assert_eq!(files, ["file"], "{name}");
+    }
+
+    // These held somebody's work, so they are never passed over.
+    let r = Repo::plain();
+    fs::write(r.path.join(".git"), "gitdir: /nowhere\n").unwrap();
+    assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
+    let error = r.code().reader(r.scope()).err().unwrap();
+    assert!(rvw_git::refusal(&error).is_some(), "{error:#}");
+    let r = Repo::new();
+    r.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    r.git(&["switch", "-q", "--detach"]);
+    assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
+}
+
+#[test]
 fn user_ignore_rules_are_isolated_from_all_other_configuration() {
     if std::env::var_os("TEST_IGNORE_CHILD").is_some() {
         let r = Repo::new();
