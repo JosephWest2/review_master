@@ -236,12 +236,12 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // What was not saved has no clash to settle.
   assert.equal(await button("Keep both").count(), 0);
   await button("Use current").click();
-  // A swap starts from what an unsaved reset or removal comes to, and the old key
-  // is not lost when that has already freed the new one.
+  // A swap starts from what an unsaved reset comes to. An unsaved removal settles
+  // the clash by itself and leaves no swap to press.
   await elsewhere({ commands: ["?"] });
   for (const [key, id, name, first, left] of [
     ["?", "commands", "Commands and keys", "Reset Commands and keys", ["j", "Ctrl-Shift-p"]],
-    ["k", "previous_item", "Previous item", "Remove k from Previous item", ["j"]],
+    ["k", "previous_item", "Previous item", "Remove k from Previous item", []],
   ]) {
     await button("Change j for Next item").click();
     await live(() => press(key));
@@ -259,12 +259,38 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await live(() => typed.press("Enter"));
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
   assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
-  // The old key can be given away once, also before the first swap is saved. The
-  // next change to the same command keeps it.
-  await clash.evaluateAll((all) => {
-    for (const swap of all.map((el) => el.querySelector("button"))) swap.click();
-  });
-  await gone(clash.first());
+  // After a refused swap the old key is still there to give.
+  const write = "**/owner/change_settings";
+  const settle = (key, name) => clash.filter({ hasText: `${key} is also` }).getByText(name);
+  await page.route(
+    write,
+    (route) => route.fulfill({ status: 500, json: { error: { message: "Refused" } } }),
+    { times: 1 },
+  );
+  await settle("k", "Swap").click();
+  await row("Previous item").getByText("Refused").waitFor();
+  assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
+  // It is given away once, also before that is saved. The next change to the same
+  // command goes on from it.
+  const sent = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await page.route(
+    write,
+    async (route) => {
+      const response = await route.fetch();
+      sent.resolve();
+      await answer.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await settle("F7", "Swap").click();
+  await sent.promise;
+  await settle("k", "Remove it there").click();
+  await settle("x", "Remove it there").click();
+  answer.resolve();
+  await row("Check off").getByRole("button", { name: "Reset Check off" }).waitFor();
+  assert.equal(await clash.count(), 0);
   assert.deepEqual([read("previous_item"), read("check_off")], [["j"], []]);
   for (const name of ["Previous item", "Check off"])
     await live(() => button(`Reset ${name}`).click());

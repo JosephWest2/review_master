@@ -196,6 +196,19 @@ export function settingsWindow(
     all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
   );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  // The keys of each command, with the changes still being saved. A change
+  // without a value is a reset.
+  const bound = createMemo(
+    () =>
+      new Map(
+        all.flatMap((s) => {
+          const id = shortcutOf(s.key);
+          const { pending } = edits()[s.key] ?? {};
+          const keys = pending ? (pending.value ?? s.default) : s.value;
+          return id ? [[id, [...(keys as string[])]]] : [];
+        }),
+      ),
+  );
   const failed = () => shown().filter((s) => edits()[s.key]?.error);
   function report(key: string, label: string, error: string) {
     notSaved(`${label} was not saved. ${error}`, key);
@@ -711,20 +724,11 @@ export function settingsWindow(
                 value={list()}
                 base={base()}
                 save={(value, base) => change(value, undefined, base)}
-                give={(id, edit) => {
+                keys={(id) => bound().get(id) ?? []}
+                give={(id, value) => {
                   const key = `shortcuts.${id}`;
-                  // Goes on from a change that is still being saved. One
-                  // without a value is a reset.
                   const { pending, base } = edits()[key] ?? {};
-                  const s = byKey().get(key);
-                  const keys = pending
-                    ? (pending.value ?? s?.default)
-                    : s?.value;
-                  save(
-                    [{ key, value: edit(keys as string[]) }],
-                    undefined,
-                    pending && base,
-                  );
+                  save([{ key, value }], undefined, pending && base);
                 }}
               />
             )}

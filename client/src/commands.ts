@@ -216,8 +216,13 @@ const together = (a: string, b: string) =>
   a === b ||
   [a, b].some((place) => place === "everywhere" || place === "desktop") ||
   /^(code (find|comment)|(find|comment) code)$/.test(`${a} ${b}`);
-// Other commands that take the same key while this one applies.
-export function clashes(id: Shortcut, key: string) {
+// Other commands that take the same key while this one applies, by the keys
+// that `keys` gives for each.
+export function clashes(
+  id: Shortcut,
+  key: string,
+  keys: (id: Shortcut) => string[],
+) {
   return (Object.keys(table) as Shortcut[]).filter(
     (other) =>
       other !== id &&
