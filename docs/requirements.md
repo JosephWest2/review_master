@@ -17,7 +17,12 @@ A feature that cannot work without setup is justified on this page, and its setu
 ## Reviews
 
 - A check-off carries the target the reader saw. If the list changed since, the check is refused
-  and the reader decides again on the new list.
+  and the reader decides again on the new list. A tick on one range is refused the same way.
+- Only a whole item counts as read, for the count, for hiding and for required reading. Ticking
+  its last range checks the item off.
+- Range ticks survive a new note, section or order. They go when the item's target changes. A new
+  revision keeps them when the target and the text of each range are unchanged; they are not
+  matched to ranges that moved.
 - A snapshot that left anything out or holds raw filtered changes cannot satisfy a blocking gate,
   because an approval must cover every byte that will ship.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
@@ -30,8 +35,12 @@ A feature that cannot work without setup is justified on this page, and its setu
 - A live update leaves a response you are typing, the code focus and the scroll position alone.
 - Nothing takes focus from a field you are typing in, such as a reply arriving or a notice
   appearing. Single letters are commands on the code, so stolen focus turns typing into commands.
+- A control fills the bar or row it sits in, and its hover colour shows the whole area that
+  reacts. There is no dead space around a small button.
 - When rows change height (the window is resized, the font changes, wrapped lines are measured
   again), the row under the pointer stays where it is on screen.
+- When the interface size changes, a list keeps its first visible row, and its chosen row stays in
+  view if it was in view before.
 - Every action is reachable from the command palette, whatever happens to its key. In a browser
   tab some keys belong to the browser, and not every browser lets a page take them.
 - The client depends on nothing from the desktop shell, so everything also works in a paired

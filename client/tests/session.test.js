@@ -57,6 +57,9 @@ test("the ticket leaves history before pairing and the session stays on its port
   };
   await pair();
   assert.equal(destination, "/r/rv_a");
+  location.hash = "#ticket/rv_a?stylesheet=off";
+  await pair();
+  assert.equal(destination, "/r/rv_a?stylesheet=off");
   await assert.rejects(owner("respond", {}), /fetch failed/);
   await request(other);
   assert.equal(otherRequests.length, 1);

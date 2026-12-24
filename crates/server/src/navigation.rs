@@ -1,6 +1,7 @@
 //! Batch loader for a review side or a standalone snapshot. Never materialize a checkout.
 mod rust_sources;
-use rvw_git::{Reader, Snapshot};
+pub(crate) use rust_sources::{link_texts, through_links};
+use rvw_git::{Budgets, Reader, Snapshot};
 use rvw_intelligence::{
     Grammar, Limit,
     navigation::{Index, Symbols},
@@ -32,6 +33,8 @@ impl Default for Blobs {
 
 // Estimated retained bytes per side, including the reverse index.
 const MAX_COST: usize = 1024 << 20;
+/// The most bytes of files too large to index read for the names they spell.
+const SCAN_BYTES: usize = 64 << 20;
 
 /// Large index allocations raise glibc's automatic trim threshold for every
 /// worker. Even malloc_trim can leave tens of MiB free at the ends of their
@@ -62,6 +65,16 @@ fn deadline(parse_time: Option<Duration>) -> Instant {
     Instant::now() + parse_time.unwrap_or(Duration::from_secs(86_400))
 }
 
+/// A path or a readable first line can identify source even when the
+/// reader omitted the blob or the rest of it isn't usable text.
+fn navigable(path: &str, bytes: Option<&[u8]>) -> Option<Grammar> {
+    let first_line = bytes
+        .and_then(|b| b.split(|&c| c == b'\n').next())
+        .and_then(|line| std::str::from_utf8(line).ok())
+        .unwrap_or("");
+    Grammar::detect(path, first_line).filter(|g| g.navigable())
+}
+
 fn parse(
     path: &str,
     bytes: Option<&[u8]>,
@@ -69,17 +82,13 @@ fn parse(
     id: &str,
     parse_time: Option<Duration>,
 ) -> Result<Parsed, &'static str> {
-    // A path or a readable first line can identify source even when the
-    // reader omitted the blob or the rest of it isn't usable text.
-    let first_line = bytes
-        .and_then(|b| b.split(|&c| c == b'\n').next())
-        .and_then(|line| std::str::from_utf8(line).ok())
-        .unwrap_or("");
-    let Some(grammar) = Grammar::detect(path, first_line).filter(|g| g.navigable()) else {
+    let Some(grammar) = navigable(path, bytes) else {
         return Ok(None);
     };
     let bytes = bytes.filter(|b| !b.contains(&0)).ok_or("not text")?;
-    let src = std::str::from_utf8(bytes).map_err(|_| "not UTF-8")?;
+    // Bytes that are not UTF-8 are read as replacement characters, as the
+    // viewer shows them.
+    let src = String::from_utf8_lossy(bytes);
 
     let language = cache_language(path, grammar);
     if let Some(symbols) = cached.get(&(id.into(), language)).and_then(Weak::upgrade) {
@@ -87,8 +96,8 @@ fn parse(
     }
     let deadline = deadline(parse_time);
     match language {
-        Some(grammar) => grammar.symbols(src, deadline),
-        None => Grammar::header_symbols(src, deadline),
+        Some(grammar) => grammar.symbols(&src, deadline),
+        None => Grammar::header_symbols(&src, deadline),
     }
     .map(|s| Some(Arc::new(s)))
     .map_err(|limit| match limit {
@@ -989,7 +998,18 @@ impl Blobs {
         cancel: impl Fn() -> bool + Sync,
     ) -> anyhow::Result<Stats> {
         self.parsed.retain(|_, s| s.strong_count() > 0);
-        index.write().unwrap().incomplete = true;
+        {
+            let mut index = index.write().unwrap();
+            index.incomplete = true;
+            for (path, entry) in snapshot.files() {
+                if !matches!(entry.mode, 0o100644 | 0o100755)
+                    || !Grammar::detect(path, "").is_some_and(Grammar::navigable)
+                    || path.ends_with(".node")
+                {
+                    index.add_require_blocker(path);
+                }
+            }
+        }
         if snapshot
             .files()
             .get("go.mod")
@@ -1018,6 +1038,7 @@ impl Blobs {
         let mut linked_paths = false;
         let mut sources = rust_sources::Sources::default();
         let mut entries = snapshot.files().iter().peekable();
+        let mut large = vec![];
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
             if cancel() {
@@ -1037,8 +1058,18 @@ impl Blobs {
                     let name = path.rsplit('/').next().unwrap();
                     // A module directory is named by a Rust identifier.
                     linked_paths |= linked && !name.contains('.');
+                    // Without the manifest there is no reliable mapping
+                    // from import names to the packages on this side.
+                    if regular && (path == "go.mod" || cargo_file(path)) {
+                        let grammar = if path == "go.mod" {
+                            Grammar::Go
+                        } else {
+                            Grammar::Rust
+                        };
+                        index.write().unwrap().add_unread(path, grammar, None);
+                    }
                     if regular && jvm_source(path) {
-                        index.write().unwrap().add_jvm_packages(path, None);
+                        large.push((path.as_str(), None, e.unavailable()));
                     }
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
@@ -1056,7 +1087,8 @@ impl Blobs {
                     }
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
-                    if regular && Grammar::detect(path, "").is_some_and(Grammar::navigable) {
+                    if regular && let Some(grammar) = navigable(path, None) {
+                        large.push((path.as_str(), Some(grammar), e.unavailable()));
                         stats.skipped += 1;
                         let reason = if e.unavailable() {
                             "unavailable"
@@ -1137,11 +1169,20 @@ impl Blobs {
                     Ok(Some(s)) => s,
                     Ok(None) => continue,
                     Err(reason) => {
+                        let bytes = data[i].as_deref();
+                        if let Some(grammar) = navigable(path, bytes) {
+                            index.write().unwrap().add_unread(path, grammar, bytes);
+                        }
                         stats.skipped += 1;
                         stats.skipped_paths.push((path.to_owned(), reason));
                         continue;
                     }
                 };
+                if let Some(bytes) = data[i].as_deref()
+                    && std::str::from_utf8(bytes).is_err()
+                {
+                    (index.write().unwrap()).add_replaced(path, &symbols, bytes);
+                }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
                 if stats.estimated_bytes > MAX_COST {
@@ -1167,6 +1208,37 @@ impl Blobs {
                     .insert(path.into(), symbols, changed.contains(path));
             }
         }
+        // Names in files too large to index, up to a total. Past it a file
+        // stands for any name in its language.
+        let mut budget = SCAN_BYTES;
+        let scan = reader.clone().with_budgets(Budgets {
+            diff_bytes: SCAN_BYTES,
+            ..reader.budgets().clone()
+        });
+        for (path, grammar, unavailable) in large {
+            let size = snapshot.files()[path].size as usize;
+            let bytes = (!unavailable && size <= budget && !cancel())
+                .then(|| scan.contents(snapshot, &[path]).ok()?.pop().flatten())
+                .flatten();
+            budget -= bytes.as_ref().map_or(0, |b| b.len());
+            let mut index = index.write().unwrap();
+            if let Some(grammar) = grammar {
+                index.add_unread(path, grammar, bytes.as_deref());
+            } else {
+                // Only the packages of a Kotlin, Groovy or Scala file count.
+                let text = bytes.as_deref().map(String::from_utf8_lossy);
+                index.add_jvm_packages(path, text.as_deref());
+            }
+        }
+        // A skipped source may be the only caller of an included file.
+        // It has no parsed edges to put it on the normal work list.
+        sources.callers.extend(
+            stats
+                .skipped_paths
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .filter(|path| Grammar::detect(path, "") == Some(Grammar::Rust)),
+        );
         cargo.check_configs(reader, snapshot, &cancel)?;
         let includes =
             sources.collect(reader, snapshot, index, &cargo, &cancel, self.parse_time)?;
@@ -1187,7 +1259,8 @@ impl Blobs {
             |dir| modern_rust_paths(&cargo.editions, dir),
             includes,
         );
-        index.incomplete = snapshot.omitted_count() > 0 || stats.skipped != 0;
+        // File skips are recorded separately for definitions and use lists.
+        index.incomplete = snapshot.omitted_count() > 0;
         Ok(stats)
     }
 }
@@ -1195,7 +1268,7 @@ impl Blobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rvw_git::{Budgets, DirectoryStore};
+    use rvw_git::DirectoryStore;
     use rvw_intelligence::navigation::{Answer, Badge};
     use std::fs;
 
@@ -1222,18 +1295,80 @@ mod tests {
         index
     }
 
-    // A Kotlin file the index skips for its size could declare any package,
-    // so an import from a package no Java file declares is not outside.
     #[test]
-    fn an_unread_kotlin_file_keeps_java_imports_from_outside() {
-        let java = "package app;\nimport greet.Greeter;\nclass Uses { Greeter g; }\n";
+    fn commonjs_respects_files_before_indexes_and_unread_candidates() {
+        for (candidate, value, expected) in [
+            ("unused", "", "x/index.js"),
+            ("x.js", "module.exports = {a() {}}", "x.js"),
+            ("x/package.json", r#"{"main":"other.js"}"#, "app.js"),
+            ("x.json", "{}", "app.js"),
+            ("x.node", "module.exports = {a() {}}", "app.js"),
+            ("x.js", "link", "app.js"),
+            ("x.js", &" ".repeat(1_200_000), "list"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            fs::create_dir(root.path().join("x")).unwrap();
+            for (path, source) in [
+                (
+                    "app.js",
+                    "const {a} = require('./x');\na()\nconst m = require('./x');\nm.a()\nconst {a: b} = require('./via');\nb()",
+                ),
+                ("x/index.js", "module.exports = {a() {}}"),
+                ("x/other.js", "module.exports = {a() {}}"),
+                ("via.js", "module.exports = require('./x')"),
+                (candidate, value),
+            ] {
+                if source == "link" {
+                    std::os::unix::fs::symlink("x/other.js", root.path().join(path)).unwrap();
+                } else {
+                    fs::write(root.path().join(path), source).unwrap();
+                }
+            }
+            let objects = tempfile::tempdir().unwrap();
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs()
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            let index = index.into_inner().unwrap();
+            for (line, col) in [(2, 1), (4, 3), (6, 1)] {
+                let result = index.lookup("app.js", line, col);
+                let ok = match &result {
+                    Answer::Matches {
+                        badge: Badge::BestMatches,
+                        ..
+                    } => expected == "list" || expected == "app.js" && line == 4,
+                    Answer::Jump { target, .. } => target.path == expected,
+                    Answer::None => expected == "app.js" && line == 4,
+                    _ => false,
+                };
+                assert!(ok, "{candidate} line {line}: {result:?}");
+            }
+        }
+    }
+
+    // A large Kotlin file is read for its packages like any other, and says
+    // nothing about the names Java files declare.
+    #[test]
+    fn a_large_kotlin_file_affects_only_imports_from_its_packages() {
+        let java = "package app;\nimport greet.Greeter;\nclass Uses { Greeter g; Uses u; }\n";
         let namesake = "package other;\npublic class Greeter {}\n";
-        for (size, outside) in [(64, true), ((1 << 20) + 1, false)] {
+        let pad = "/".repeat((1 << 20) + 1);
+        for (kotlin, outside) in [
+            ("////".to_owned(), true),
+            (pad.clone(), true),
+            (format!("package greet\nclass Uses\n{pad}"), false),
+        ] {
             let root = tempfile::tempdir().unwrap();
             fs::create_dir_all(root.path().join("app")).unwrap();
             fs::write(root.path().join("app/Uses.java"), java).unwrap();
             fs::write(root.path().join("Greeter.java"), namesake).unwrap();
-            fs::write(root.path().join("Big.kt"), "/".repeat(size)).unwrap();
+            fs::write(root.path().join("Big.kt"), &kotlin).unwrap();
             // A link is not a source the index skips.
             std::os::unix::fs::symlink("Big.kt", root.path().join("Link.kt")).unwrap();
             let objects = tempfile::tempdir().unwrap();
@@ -1249,7 +1384,14 @@ mod tests {
                 .unwrap();
             let index = index.into_inner().unwrap();
             let answer = index.lookup("app/Uses.java", 3, 14);
+            let size = kotlin.len();
             assert_eq!(matches!(answer, Answer::Outside { .. }), outside, "{size}");
+            assert!(!index.unsure_at("app/Uses.java", 3, 14), "{size}");
+            assert!(matches!(
+                index.lookup("app/Uses.java", 3, 25),
+                Answer::Jump { .. }
+            ));
+            assert!(!index.unsure_at("app/Uses.java", 3, 25), "{size}");
         }
     }
 
@@ -3809,7 +3951,11 @@ mod tests {
             };
             assert_eq!(targets.len(), 2 - skipped);
             assert_eq!(stats.skipped, skipped);
-            assert_eq!(index.incomplete, skipped != 0);
+            // The skipped file marks the names it spells, not the side. One
+            // the reader omits could spell any name.
+            assert!(!index.incomplete);
+            let run = call.find("Run").unwrap() as u32 + 1;
+            assert_eq!(index.unsure_at("Run.cs", 1, run), size > capture_limit);
             if skipped != 0 {
                 assert!(matches!(
                     answer,
@@ -3819,6 +3965,168 @@ mod tests {
                     }
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn uses_through_a_skipped_default_chain_are_marked() {
+        let files = [
+            (
+                "main.ts",
+                "import M from \"./menu\";\nM();\nimport D from \"./d1\";\nD();\n\
+                 import L from \"./lib\";\nL();\n",
+            ),
+            ("menu.ts", "export { default } from \"./impl\";\n"),
+            ("impl.ts", "export default function Shown() {}\n"),
+            ("d1.ts", "export { default } from \"./d2\";\n"),
+            ("d2.ts", "import Dee from \"./d3\";\nexport default Dee;\n"),
+            ("d3.ts", "export default function Dee() {}\n"),
+            ("lib/index.ts", "export default function Lib() {}\n"),
+        ];
+        // Where used on each declaration, and from each use.
+        let points = [
+            ("impl.ts", 1, 25),
+            ("d3.ts", 1, 25),
+            ("lib/index.ts", 1, 25),
+            ("main.ts", 2, 1),
+            ("main.ts", 4, 1),
+        ];
+        let mut blobs = blobs();
+        let mut full = Vec::new();
+        for skip in ["", "main.ts", "menu.ts", "d1.ts", "d2.ts"] {
+            let root = tempfile::tempdir().unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            for (path, text) in files {
+                let long = if path == skip {
+                    "x".repeat(16 << 10)
+                } else {
+                    String::new()
+                };
+                fs::create_dir_all(root.path().join("lib")).unwrap();
+                fs::write(root.path().join(path), format!("{text}// {long}\n")).unwrap();
+            }
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            let stats = blobs
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            assert_eq!(stats.skipped, usize::from(!skip.is_empty()));
+            let index = index.into_inner().unwrap();
+            for (k, &(path, line, column)) in points.iter().enumerate() {
+                if path == skip {
+                    continue;
+                }
+                let uses = format!("{:?}", index.references(path, line, column, 0));
+                let marked = index.unsure_references(path);
+                if skip.is_empty() {
+                    assert!(uses.contains("main.ts"), "{path}: {uses}");
+                    assert!(!marked, "{path}");
+                    full.push(uses);
+                } else if uses != full[k] {
+                    assert!(marked, "{skip} skipped: {path}:{line}:{column} {uses}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_skipped_file_in_a_reexport_chain_marks_the_answers_through_it() {
+        let long = format!("\n// {}\n", "x".repeat(16 << 10));
+        let main = "import { Card } from \"./barrel\";\nimport Menu from \"./menu\";\n\
+                    import { Plain } from \"./plain\";\nimport { A } from \"./b\";\n\
+                    import { B } from \"./a\";\nimport { Final } from \"./star.js\";\n\
+                    Card(); Menu(); Plain(); A(); B(); Final();\n";
+        let files = [
+            ("main.ts", main),
+            ("barrel.ts", "export { Inner as Card } from \"./middle\";\n"),
+            ("middle.ts", "export { Last as Inner } from \"./target\";\n"),
+            ("target.ts", "export function Last() {}\n"),
+            ("star.ts", "export * from \"./final\";\n"),
+            ("final.ts", "export function Final() {}\n"),
+            ("menu.ts", "export { default } from \"./impl\";\n"),
+            ("impl.ts", "export default function Shown() {}\n"),
+            ("plain.ts", "export function Plain() {}\n"),
+            // A re-export cycle that gathers from a skipped module.
+            ("a.ts", "export * from \"./b\";\nexport function A() {}\n"),
+            (
+                "b.ts",
+                "export * from \"./a\";\nexport * from \"./c\";\nexport function B() {}\n",
+            ),
+            ("c.ts", "export function C() {}\n"),
+        ];
+        let calls = ["Card", "Menu", "Plain", "A", "B", "Final"].map(|name| {
+            let line = main.lines().last().unwrap();
+            let at = line.find(&format!("{name}(")).unwrap();
+            (name, at as u32 + 1)
+        });
+        let mut blobs = blobs();
+        let skips = [
+            "barrel.ts",
+            "middle.ts",
+            "target.ts",
+            "star.ts",
+            "impl.ts",
+            "c.ts",
+            "",
+        ];
+        for skip in skips {
+            let root = tempfile::tempdir().unwrap();
+            let objects = tempfile::tempdir().unwrap();
+            for (path, text) in files {
+                let text = text.to_owned() + if path == skip { &long } else { "" };
+                fs::write(root.path().join(path), text).unwrap();
+            }
+            let reader = Reader::new(
+                root.path(),
+                Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+            )
+            .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let build = |blobs: &mut Blobs| {
+                let index = RwLock::new(Index::default());
+                blobs
+                    .build(&reader, &shot, &HashSet::new(), &index, || false)
+                    .unwrap();
+                index.into_inner().unwrap()
+            };
+            let read = |index: &Index, order: Vec<(&'static str, u32)>| {
+                let mut seen = order
+                    .into_iter()
+                    .map(|(name, col)| {
+                        let answer = format!("{:?}", index.lookup("main.ts", 7, col));
+                        (name, answer, index.unsure_at("main.ts", 7, col))
+                    })
+                    .collect::<Vec<_>>();
+                seen.sort();
+                seen
+            };
+            // Marks and answers do not depend on which module is read first,
+            // in a fresh index or in one that has answered before.
+            let forward = read(&build(&mut blobs), calls.to_vec());
+            let backward = build(&mut blobs);
+            assert_eq!(
+                read(&backward, calls.iter().rev().copied().collect()),
+                forward
+            );
+            assert_eq!(read(&backward, calls.to_vec()), forward);
+            let marked = forward
+                .iter()
+                .filter(|(_, _, unsure)| *unsure)
+                .map(|(name, ..)| *name)
+                .collect::<Vec<_>>();
+            let expected: &[&str] = match skip {
+                "barrel.ts" | "middle.ts" | "target.ts" => &["Card"],
+                "star.ts" => &["Final"],
+                "impl.ts" => &["Menu"],
+                "c.ts" => &["A", "B"],
+                _ => &[],
+            };
+            assert_eq!(marked, expected, "{skip} skipped");
         }
     }
 

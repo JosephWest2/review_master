@@ -32,16 +32,14 @@ pub(super) fn candidates(branch: &str) -> Vec<String> {
 impl Reader {
     /// Settings scopes are canonical main checkouts or bare common directories.
     pub fn project_revisions(&self, before: &str, after: &str) -> Result<[ProjectRevision; 2]> {
-        ensure!(
-            self.linked_common.is_none(),
-            "expected a shared settings scope"
-        );
         let dot = self.root.join(".git");
-        let dir = if dot.try_exists()? {
-            &dot
-        } else {
-            repository::validate_common(&self.root)?;
-            &self.root
+        let dir = match &self.link {
+            Some(repository::Link::Worktree(_)) => {
+                anyhow::bail!("expected a shared settings scope")
+            }
+            Some(repository::Link::Own(dir)) => dir,
+            None if repository_at(&self.root)? == Some(Repository::Checkout) => &dot,
+            None => &self.root,
         };
         ensure!(
             dir.join("HEAD").is_file()

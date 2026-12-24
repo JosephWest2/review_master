@@ -6,44 +6,127 @@ use hyper::{Request, body::Bytes, client::conn::http1};
 use hyper_util::rt::TokioIo;
 use rvw_server::operations::{Action, Operation};
 use serde_json::Value;
-use std::{fs, time::Duration};
+use std::{fs, sync::LazyLock, time::Duration};
 use tokio::{sync::OnceCell, time::timeout};
 
 static STARTED: OnceCell<()> = OnceCell::const_new();
 
-fn identify(op: &Operation, args: &Value, caller: Option<&str>) -> Result<String> {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Interface {
+    Cli,
+    Mcp,
+}
+
+/// The session name, and whether it was made up here.
+fn identify(
+    op: &Operation,
+    args: &Value,
+    caller: Option<&str>,
+    interface: Interface,
+) -> Result<(String, bool)> {
     let fields = args
         .as_object()
         .context("Expected an object of arguments")?;
-    let caller = caller
+    let Some(caller) = caller
         .or_else(|| fields.get("caller").and_then(Value::as_str))
         .or_else(|| {
-            (op.action == Action::Submit)
+            matches!(op.action, Action::Submit | Action::Amend)
                 .then(|| fields.get("session")?.as_str())
                 .flatten()
         })
-        .or_else(|| (op.action == Action::Gate).then_some("gate"))
-        .or_else(|| {
-            matches!(op.action, Action::AttachIndex | Action::DetachIndex).then_some("index")
-        })
-        .context("Supply RVW_SESSION, --session or caller to identify this session")?;
+    else {
+        // Retryable writes record a session even without a key. Sets have
+        // owners, waits renew claims, and open threads depend on the caller.
+        ensure!(
+            interface == Interface::Mcp
+                || op.action == Action::Submit
+                || !op.optional.contains(&"key")
+                    && !matches!(op.action, Action::Annotate | Action::Wait)
+                    && args["open_threads"] != true,
+            "rvw {} needs a session name, because claims, retries and your own events belong to one. Repeat it with --session=NAME: the session in the reply to your submission, or a name you will keep using.",
+            op.command
+        );
+        if interface == Interface::Cli && fields.contains_key("key") {
+            // An exact repeat is a retry. Any other call gets its own session.
+            // Any directory of a working tree stands for the tree. The daemon
+            // finds the repository the same way.
+            let mut args = args.clone();
+            let path = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?;
+            let root = path
+                .ancestors()
+                .find(|p| !matches!(rvw_server::repository_at(p), Ok(None)));
+            args["repo"] = root.unwrap_or(&path).to_string_lossy().into();
+            let hash = blake3::hash(args.to_string().as_bytes()).to_hex();
+            return Ok((format!("session-{}", &hash[..32]), true));
+        }
+        // One process serves one MCP connection or one CLI invocation.
+        static DEFAULT: LazyLock<Result<String, getrandom::Error>> = LazyLock::new(|| {
+            let mut bytes = [0; 16];
+            getrandom::fill(&mut bytes)?;
+            Ok(format!("session-{:032x}", u128::from_le_bytes(bytes)))
+        });
+        return Ok((DEFAULT.clone()?, true));
+    };
     ensure!(
         !caller.trim().is_empty()
             && caller.trim() == caller
             && caller.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
         "Give a nonempty printable caller session"
     );
-    Ok(caller.to_owned())
+    Ok((caller.to_owned(), false))
 }
 
-pub async fn call(op: &Operation, args: Value, caller: Option<&str>) -> Result<Value> {
-    let session = match identify(op, &args, caller) {
-        Ok(name) => name,
+pub async fn call(
+    op: &Operation,
+    mut args: Value,
+    caller: Option<&str>,
+    interface: Interface,
+) -> Result<Value> {
+    // The daemon keeps a short environment. A build uses the caller's
+    // toolchain, the way a build in the caller's own shell would, and the
+    // list says what that build would lack.
+    if matches!(
+        op.action,
+        Action::BuildIndex | Action::InstallIndexer | Action::ListIndexers
+    ) && let Some(fields) = args.as_object_mut()
+        && !fields.contains_key("environment")
+    {
+        let mut found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT
+            .iter()
+            .filter_map(|name| Some((name.to_string(), std::env::var(name).ok()?.into())))
+            .collect();
+        // The detached daemon starts in its data directory.
+        if let Some(path) = found.get("PATH").and_then(Value::as_str) {
+            let cwd = std::env::current_dir()?;
+            let dirs = std::env::split_paths(path).map(|dir| cwd.join(dir));
+            found.insert(
+                "PATH".into(),
+                std::env::join_paths(dirs)?.to_string_lossy().into(),
+            );
+        }
+        fields.insert("environment".into(), found.into());
+    }
+    // A connection with a fixed name refuses any other caller, so the reply
+    // has to suggest its next call under this one.
+    if interface == Interface::Mcp
+        && let Some(caller) = caller
+        && matches!(op.action, Action::Submit | Action::Amend | Action::Revise)
+        && let Some(fields) = args.as_object_mut()
+    {
+        fields.entry("caller").or_insert_with(|| caller.into());
+    }
+    let (session, unnamed) = match identify(op, &args, caller, interface) {
+        Ok(found) => found,
         Err(e) => {
             return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
         }
     };
-    let value = request(op.name, args, Some(&session)).await?;
+    let command_line = match interface {
+        Interface::Mcp => None,
+        Interface::Cli if unnamed => Some("unnamed"),
+        Interface::Cli => Some("1"),
+    };
+    let value = request(op.name, args, Some(&session), command_line).await?;
     if op.viewer() && value["opening"] == true {
         let view = value["view"].as_str().context("Missing window handle")?;
         let launch = crate::install::launch(&format!("view={view}"), false, false).await;
@@ -73,7 +156,8 @@ pub async fn discovery() -> Result<&'static Value> {
     static SCHEMA: OnceCell<Value> = OnceCell::const_new();
     SCHEMA
         .get_or_try_init(|| async {
-            let schema = request("schema", serde_json::json!({}), Some("mcp discovery")).await?;
+            let schema =
+                request("schema", serde_json::json!({}), Some("mcp discovery"), None).await?;
             ensure!(
                 schema["instructions"].is_string() && schema["operations"].is_array(),
                 "Missing daemon schema"
@@ -84,10 +168,17 @@ pub async fn discovery() -> Result<&'static Value> {
 }
 
 pub async fn command_line(op: &Operation, args: Value) -> Result<Value> {
-    request(op.name, args, None).await
+    request(op.name, args, None, Some("1")).await
 }
 
-pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> Result<Value> {
+pub(crate) async fn request(
+    name: &str,
+    args: Value,
+    session: Option<&str>,
+    command_line: Option<&str>,
+) -> Result<Value> {
+    let body = serde_json::to_vec(&args)?;
+    ensure!(body.len() <= crate::INPUT_LIMIT, "Input exceeds 2 MiB");
     let repair = (name == "change_settings")
         .then(|| {
             let change = args["changes"]
@@ -111,13 +202,19 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     let request = Request::post(format!("/api/{name}"))
         .header("host", address.to_string())
         .header("authorization", format!("Bearer {token}"));
-    let request = match session {
-        Some(session) => request.header("x-rvw-session", session),
-        None => request.header("x-rvw-command-line", "1"),
-    }
+    let request = [
+        ("x-rvw-session", session),
+        ("x-rvw-command-line", command_line),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .fold(request, |request, (name, value)| {
+        request.header(name, value)
+    })
     .header("content-type", "application/json")
-    .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
-    let value: Value = timeout(Duration::from_secs(95), async {
+    .body(Full::new(Bytes::from(body)))?;
+    let budget = rvw_server::request_timeout(request.uri().path()) + Duration::from_secs(5);
+    let mut value: Value = timeout(budget, async {
         let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
         let mut tasks = tokio::task::JoinSet::new();
         tasks.spawn(connection);
@@ -131,5 +228,41 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     })
     .await
     .context("Daemon request timed out")??;
+    let repo = value["repo"].as_str().unwrap_or_default().to_owned();
+    if matches!(name, "explore" | "get_context" | "show" | "annotate")
+        && let Some(status) = value.get_mut("navigation")
+    {
+        rvw_server::navigation_requirements(status, &repo, |name| std::env::var_os(name));
+    }
     Ok(value)
+}
+
+#[test]
+fn mcp_tools_share_the_process_session_unless_named() {
+    use rvw_server::operations::OPERATIONS;
+    use serde_json::json;
+
+    let session = identify(&OPERATIONS[0], &json!({}), None, Interface::Mcp)
+        .unwrap()
+        .0;
+    for op in OPERATIONS {
+        assert_eq!(
+            identify(op, &json!({}), None, Interface::Mcp).unwrap().0,
+            session,
+            "{}",
+            op.name
+        );
+        assert_eq!(
+            identify(op, &json!({"caller":"named"}), None, Interface::Mcp)
+                .unwrap()
+                .0,
+            "named"
+        );
+        assert_eq!(
+            identify(op, &json!({}), Some("explicit"), Interface::Mcp)
+                .unwrap()
+                .0,
+            "explicit"
+        );
+    }
 }

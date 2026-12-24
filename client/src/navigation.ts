@@ -1,10 +1,12 @@
 import type { Comparison, Item, Side, Target } from "./api";
+import type { Source } from "./viewer/target";
 
 export interface Position {
+  went?: Source;
   side: Side;
   line: number;
   offset?: number;
-  left?: number;
+  left?: Partial<Record<Side, number>>;
   passive?: boolean;
   baseId?: string;
   headAnchor?: number;
@@ -22,11 +24,16 @@ export interface Position {
 export interface Place extends Comparison {
   item?: string;
   itemJump?: boolean;
+  range?: { index: number; side: Side; first: number; last: number };
+  // Where the reader was when an amendment changed the item. Opening the file
+  // again could otherwise take another of its ranges for theirs.
+  kept?: Place["range"];
   target?: Target;
   position?: Position;
   reading?: Pick<Item, "id" | "target">;
   changes?: boolean;
   split?: boolean;
+  newOnly?: boolean;
   badge?: string;
 }
 

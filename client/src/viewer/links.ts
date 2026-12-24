@@ -14,6 +14,7 @@ export interface Span {
   columns: Interval;
 }
 export interface Destination extends Span {
+  skipped?: boolean;
   path: string;
   changed: boolean;
   signature?: string;
@@ -63,6 +64,8 @@ export interface Link extends Span {
   answer: Answer;
   provisional?: boolean;
   unavailable?: boolean;
+  /** A file the index could not read may change this answer. */
+  incomplete?: boolean;
 }
 type EncodedLink = Omit<Link, "answer"> & {
   answer: Answer | { kind: "candidates"; id: number };
@@ -83,7 +86,7 @@ type Encoded = Omit<Batch, "links"> & {
 };
 // An export may omit a local definition. Only an actual attached
 // destination is final before the parser has checked the saved tree.
-function attachedDefinition(answer: Answer) {
+export function attachedDefinition(answer: Answer) {
   return "badge" in answer && answer.badge === "scip";
 }
 function attach(batch: Encoded): Batch {
@@ -92,7 +95,10 @@ function attach(batch: Encoded): Batch {
       link.answer = batch.candidates?.[link.answer.id] ?? { kind: "none" };
     if (batch.pending && !attachedDefinition(link.answer))
       link.provisional = true;
-    if ((batch.pending || batch.incomplete) && link.answer.kind === "outside")
+    if (
+      (batch.pending || batch.incomplete || link.incomplete) &&
+      link.answer.kind === "outside"
+    )
       link.answer.reference = undefined;
     if (link.doc !== undefined) link.documentation = batch.docs?.[link.doc];
   }
@@ -118,7 +124,7 @@ export function subject({
 
 // Decode complete records, including a split multibyte character or two
 // records delivered together. Never await links before returning the rows.
-async function* records(body: NonNullable<Response["body"]>) {
+export async function* records(body: NonNullable<Response["body"]>) {
   const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
   try {
@@ -136,7 +142,7 @@ async function* records(body: NonNullable<Response["body"]>) {
 
 export class FileLinks {
   private answers?: Answers;
-  private updated?: () => void;
+  private updated?: (refresh?: boolean) => void;
   private active?: AbortController;
   private tail?: AbortController;
   private failed = new Map<Side, unknown>();
@@ -150,10 +156,34 @@ export class FileLinks {
     return this.published[side];
   }
 
+  async check(input: Query) {
+    const version = this.version;
+    const signal = this.active?.signal;
+    if (!signal || signal.aborted) return;
+    const ids = await request<Record<Side, string | null>>(
+      "navigation",
+      {
+        ...subject(input),
+        path: input.path,
+        side: "head",
+        action: "attachments",
+      },
+      signal,
+    );
+    if (signal.aborted || this.version !== version) return;
+    for (const side of ["head", "base"] as const) {
+      const id = this.published[side];
+      if (id !== undefined && ids[side] !== id) {
+        this.invalidate();
+        break;
+      }
+    }
+  }
+
   invalidate() {
     this.version++;
     this.answers = { head: null, base: null };
-    this.updated?.();
+    this.updated?.(true);
   }
 
   private notify(refreshed?: Side) {
@@ -229,7 +259,7 @@ export class FileLinks {
   ) {
     this.active?.abort();
     let controller: AbortController;
-    const start = () => {
+    const start = (refresh = false) => {
       controller?.abort();
       controller = new AbortController();
       this.active = controller;
@@ -267,7 +297,9 @@ export class FileLinks {
       }
       // Install the wake-ups before a stationary hover or queued Go sees
       // a provisional answer, including when the first tail arrives late.
-      paint();
+      // Leave the painted links in place while new answers load. A jump
+      // already waits for the new batch because invalidate cleared answers.
+      if (!refresh) paint();
       this.notify();
     };
     this.updated = start;
@@ -373,7 +405,9 @@ export class FileLinks {
           attachment: batch?.attachment ?? null,
           columns: link.columns,
           pending: false,
-          incomplete: !!batch?.incomplete && !attachedDefinition(link.answer),
+          incomplete:
+            (!!batch?.incomplete || !!link.incomplete) &&
+            !attachedDefinition(link.answer),
         };
       if (batch && !batch.pending && batch.next === null) return;
       if (this.failed.has(side)) throw this.failed.get(side);
@@ -488,7 +522,7 @@ export class FileLinks {
       column,
       selected,
       pending: batch?.pending,
-      incomplete: batch?.incomplete,
+      incomplete: batch?.incomplete || link?.incomplete,
       complete: batch && !batch.pending && batch.next === null,
     };
   }

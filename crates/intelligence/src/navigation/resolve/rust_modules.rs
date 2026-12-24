@@ -113,7 +113,7 @@ impl Index {
     /// as `crate::a::b`, `super::a`, `self::a`, `dep::a` or a child `a::b`.
     /// None where it is not a module in its own conventional file.
     pub(super) fn rust_module<'a>(&'a self, from: &'a File, path: &str) -> Option<&'a File> {
-        let file = |p: &str| self.paths.get(p).map(|&id| &self.files[id]);
+        let file = |p: &str| self.file_at(p).map(|id| &self.files[id]);
         let mut parts = path.trim_start_matches("::").split("::").peekable();
         let mut at = match *parts.peek()? {
             "crate" => {
@@ -177,8 +177,8 @@ impl Index {
         }
         let dir = Self::rust_children(module);
         let [a, b] = [format!("{dir}/{name}.rs"), format!("{dir}/{name}/mod.rs")];
-        match (self.paths.get(&a), self.paths.get(&b)) {
-            (Some(&id), None) | (None, Some(&id)) => Some(&self.files[id]),
+        match (self.file_at(&a), self.file_at(&b)) {
+            (Some(id), None) | (None, Some(id)) => Some(&self.files[id]),
             _ => None,
         }
     }
@@ -196,8 +196,8 @@ impl Index {
             Some("mod.rs") => directory(&module.path).rsplit('/').next(),
             name => name.and_then(|n| n.strip_suffix(".rs")),
         }?;
-        let mut found = (candidates.iter().filter_map(|p| self.paths.get(p)))
-            .map(|&id| &self.files[id])
+        let mut found = (candidates.iter().filter_map(|p| self.file_at(p)))
+            .map(|id| &self.files[id])
             .filter(|p| self.rust_declares(p, stem));
         match (found.next(), found.next()) {
             (Some(parent), None) => Some(parent),

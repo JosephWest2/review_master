@@ -1,30 +1,41 @@
-import { createMemo, createSignal, For, onCleanup, onMount } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onMount,
+} from "solid-js";
 import { type Comparison, request } from "./api";
+import { choice } from "./commands";
+import { candidate, find } from "./fuzzy";
 import { Overlay } from "./Overlay";
 import type { FileInfo } from "./viewer/rows";
 
-function score(path: string, query: string) {
-  const name = path.toLowerCase();
-  let at = -1,
-    total = 0;
-  for (const ch of query) {
-    const next = name.indexOf(ch, at + 1);
-    if (next < 0) return -1;
-    total += next === at + 1 ? 8 : 1;
-    if (next === 0 || "/_.-".includes(name[next - 1])) total += 10;
-    at = next;
-  }
-  return (
-    total + (name.slice(name.lastIndexOf("/") + 1).includes(query) ? 30 : 0)
-  );
-}
 export function Finder(props: {
   snapshot: Comparison;
   open: (path: string) => void;
   close: () => void;
 }) {
-  const [files, setFiles] = createSignal<FileInfo[]>([]);
-  const [text, setText] = createSignal("");
+  const files: ReturnType<typeof candidate>[] = [];
+  const [matches, setMatches] = createSignal<ReturnType<typeof find>>([]);
+  // A closed window fades out beside one just opened, so ids differ in each.
+  const listId = createUniqueId();
+  // Named by file, not by position, so that another file taking the selected
+  // position is announced. An id cannot hold a space.
+  const optionId = (path: string) => `${listId}-${encodeURIComponent(path)}`;
+  let query = "",
+    moved = false,
+    // Enter came before any match. The next page that has one opens it.
+    waiting = false;
+  let list!: HTMLDivElement;
+  createEffect(() => {
+    matches();
+    index();
+    queueMicrotask(() =>
+      list.querySelector(".chosen")?.scrollIntoView({ block: "nearest" }),
+    );
+  });
   const [message, setMessage] = createSignal("Loading…");
   const [index, setIndex] = createSignal(0);
   const stop = new AbortController();
@@ -38,32 +49,35 @@ export function Finder(props: {
           { ...props.snapshot, limit: 4096, offset },
           stop.signal,
         );
-        setFiles((items) =>
-          items.concat(
-            page.files.filter((f) => f.after && f.after.mode !== 40960),
-          ),
+        const added = page.files
+          .filter((f) => f.after && f.after.mode !== 40960)
+          .map(candidate);
+        files.push(...added);
+        const selected = moved ? matches()[index()]?.file : undefined;
+        // Only the current leaders can survive another page.
+        const next = find(
+          matches()
+            .map((m) => m.file)
+            .concat(added),
+          query,
+          selected,
         );
+        setMatches(next);
+        if (selected) setIndex(next.findIndex((m) => m.file === selected));
+        if (waiting && next.length) return choose(index());
         offset = page.next;
       }
       setMessage("No matching files");
     }
     load().catch((e) => setMessage(e.message));
   });
-  const matches = createMemo(() => {
-    const query = text().toLowerCase();
-    return files()
-      .map((file) => ({ file, rank: score(file.path, query) }))
-      .filter((m) => m.rank >= 0)
-      .sort(
-        (a, b) =>
-          Number(!!b.file.status) - Number(!!a.file.status) ||
-          b.rank - a.rank ||
-          a.file.path.length - b.file.path.length,
-      )
-      .slice(0, 100);
-  });
+  const chosen = () => {
+    const match = matches()[index()];
+    return match && optionId(match.file.path);
+  };
   function choose(i: number) {
     const match = matches()[i];
+    waiting = !match;
     if (match) {
       props.close();
       props.open(match.file.path);
@@ -73,42 +87,67 @@ export function Finder(props: {
     <Overlay title="Find a file" close={props.close}>
       <input
         data-first
+        role="combobox"
         aria-label="Find a file"
+        aria-autocomplete="list"
+        aria-controls={listId}
+        aria-expanded={matches().length > 0}
+        aria-activedescendant={chosen()}
         placeholder="Type part of a file name or path"
         onInput={(e) => {
-          setText(e.currentTarget.value);
+          query = e.currentTarget.value;
+          moved = waiting = false;
+          setMatches(find(files, query));
           setIndex(0);
         }}
         onKeyDown={(e) => {
-          if (e.isComposing) return;
-          if (e.key === "Enter") choose(index());
-          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-            e.preventDefault();
+          const id = choice(e, "open", "choose_previous", "choose_next");
+          if (!id) return;
+          e.preventDefault();
+          if (id === "open") choose(index());
+          else {
+            moved = true;
+            waiting = false;
             setIndex((i) =>
               Math.max(
                 0,
                 Math.min(
-                  i + (e.key === "ArrowUp" ? -1 : 1),
+                  i + (id === "choose_previous" ? -1 : 1),
                   matches().length - 1,
                 ),
               ),
             );
-            e.currentTarget.parentElement
-              ?.querySelector(".chosen")
-              ?.scrollIntoView({ block: "nearest" });
           }
         }}
       />
-      <div class="finder">
+      <div
+        class="finder"
+        id={listId}
+        role="listbox"
+        // Otherwise a list that scrolls is a Tab stop of its own.
+        tabindex="-1"
+        aria-label="Matching files"
+        ref={list}
+        // Typing and the arrow keys go on in the field after a press here.
+        onMouseDown={(e) => e.preventDefault()}
+      >
         <For each={matches()} fallback={<div class="hint">{message()}</div>}>
           {(match, i) => (
             <button
               type="button"
+              role="option"
+              tabindex="-1"
+              id={optionId(match.file.path)}
+              aria-selected={index() === i()}
               class="option"
+              aria-label={[match.file.path, match.file.status].join(" ").trim()}
+              title={match.file.path}
               classList={{ chosen: index() === i() }}
               onClick={() => choose(i())}
             >
-              <span class="cut">{match.file.path}</span>
+              <span class="cut" dir="rtl">
+                <bdi dir="ltr">{marked(match.file.path, match.marks)}</bdi>
+              </span>
               <small>{match.file.status}</small>
             </button>
           )}
@@ -116,4 +155,17 @@ export function Finder(props: {
       </div>
     </Overlay>
   );
+}
+
+function marked(path: string, marks: Set<number>) {
+  const chars = Array.from(path);
+  const parts = [];
+  let start = 0;
+  for (let i = 1; i <= chars.length; i++) {
+    if (i < chars.length && marks.has(i) === marks.has(start)) continue;
+    const part = chars.slice(start, i).join("");
+    parts.push(marks.has(start) ? <mark>{part}</mark> : part);
+    start = i;
+  }
+  return parts;
 }

@@ -16,10 +16,11 @@ import {
   type Target,
   transient,
 } from "./api";
+import type { Command } from "./commands";
 import type { ExplorerActions, Filters } from "./Explorer";
 import type { Location, Locations } from "./locations";
 import { Markdown, type MarkdownEvent } from "./Markdown";
-import { Overlay } from "./Overlay";
+import { Keys, Overlay } from "./Overlay";
 import type { Marker } from "./viewer/markers";
 import type { Viewer } from "./viewer/target";
 import "./agents.css";
@@ -87,7 +88,8 @@ function same(a: Comparison, b: Comparison) {
 
 export function agents(
   snapshot: () => Comparison,
-  currentTarget: () => Target | undefined,
+  path: () => string | undefined,
+  checkedId: () => string | undefined,
   itemNote: () => string | undefined,
   viewer: () => Viewer | undefined,
   explorer: () => ExplorerActions | undefined,
@@ -124,7 +126,7 @@ export function agents(
   function context() {
     return {
       snapshot: snapshot(),
-      file: currentTarget()?.path ?? null,
+      file: path() ?? null,
       note: itemNote() ?? null,
       files: explorer()?.filters() ?? {},
       visible: null,
@@ -325,7 +327,7 @@ export function agents(
       await change(action, target);
       if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
       // A reader can cancel the jump without leaving the snapshot or even the file.
-      if (target && currentTarget()?.checked?.id !== target.checked?.id) return;
+      if (target && checkedId() !== target.checked?.id) return;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
@@ -396,7 +398,7 @@ export function agents(
     setHidden([]);
   });
   createEffect(() => {
-    const current = currentTarget()?.path;
+    const current = path();
     setPopup();
     if (current)
       setNotice((previous) =>
@@ -448,9 +450,9 @@ export function agents(
     });
     setPopup();
   }
-  function commands() {
+  function commands(): Command[] {
     return [
-      { name: "Toggle annotations", key: "n", run: toggle },
+      { id: "annotations", run: toggle },
       ...sets().flatMap((set) => [
         {
           name: `Step through annotations · ${set.set} · ${by(set)}`,
@@ -473,7 +475,8 @@ export function agents(
   const Controls = () => (
     <Show when={sets().length}>
       <button type="button" aria-pressed={shown()} onClick={toggle}>
-        <kbd>n</kbd> Annotations
+        <Keys id="annotations" first />
+        Annotations
       </button>
       <Show
         when={
@@ -494,7 +497,7 @@ export function agents(
   const Banner = () => (
     <Show when={notice()}>
       {(action) => (
-        <div class="agentBanner">
+        <div class="agentBanner bar">
           <span>
             {by(action())} · {action().locations[0]?.status ?? "View updated"}
           </span>

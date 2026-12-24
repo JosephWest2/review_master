@@ -32,7 +32,7 @@ fn main() -> anyhow::Result<()> {
     // Anything that makes the answers incomplete goes first, so that diff shows it.
     let mut skipped = stats.skipped_paths.clone();
     skipped.sort();
-    let complete = !index.incomplete && !stats.limited;
+    let complete = !index.incomplete && !stats.limited && stats.skipped == 0;
     writeln!(
         w,
         "# incomplete {}, limited {}, omitted {}, skipped {}",
@@ -82,10 +82,11 @@ fn main() -> anyhow::Result<()> {
     }
     if !complete {
         eprintln!(
-            "the answers are incomplete (incomplete {}, limited {}, omitted {})",
+            "the answers are incomplete (incomplete {}, limited {}, omitted {}, skipped {})",
             index.incomplete,
             stats.limited,
-            snapshot.omitted_count()
+            snapshot.omitted_count(),
+            stats.skipped
         );
         std::process::exit(2);
     }

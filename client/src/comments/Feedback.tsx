@@ -2,21 +2,32 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  Index,
   on,
   onCleanup,
   Show,
   untrack,
 } from "solid-js";
 import { type Comparison, request, type View } from "../api";
-import type { Command } from "../commands";
+import { type Command, control } from "../commands";
+import { listening } from "../events";
 import type { Workspace } from "../explore";
+import { interfaceScale, rowsInView } from "../look";
+import { fades } from "../motion";
+import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
 import type { FileInfo } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
 import {
   type Anchor,
+  answer,
   commentTarget,
+  describe,
+  moved,
+  outsideReview,
+  peekAnchor,
+  place,
   post,
   reply,
   resolve,
@@ -28,9 +39,17 @@ interface Draft {
   destination: Comparison;
   anchor: Anchor;
   thread?: string;
+  push?: boolean;
 }
 interface Open extends Draft {
   rect?: DOMRect;
+  // Opened from the left pane, which shows the previous revision.
+  left?: boolean;
+}
+// The end of a longer selection is on another line.
+function columnsOf({ lines, columns }: NonNullable<Anchor>): Marker["columns"] {
+  if (!columns || lines?.[0] === lines?.[1]) return columns;
+  return [columns[0]];
 }
 function key(d: Draft) {
   return JSON.stringify([
@@ -49,8 +68,14 @@ export function feedback(
   active: () => boolean,
   refresh: () => Promise<void>,
   fail: (error: unknown) => void,
+  visit: (
+    at: Comparison,
+    anchor: NonNullable<Anchor>,
+    show: () => void,
+  ) => void,
 ) {
   const [open, setOpen] = createSignal<Open>();
+  const [push, setPush] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [menu, setMenu] = createSignal(false);
   const [drafts, setDrafts] = createSignal<
@@ -70,11 +95,28 @@ export function feedback(
   const hold = () => !!view()?.entry?.hold_comments;
   const count = () => view()?.held_comments ?? 0;
   const threads = () => view()?.threads ?? [];
-  const current = () => threads().find((t) => t.id === open()?.thread);
+  const current = () => {
+    const d = open();
+    const t = threads().find((t) => t.id === d?.thread);
+    // The anchor still matches there, whatever became of it since.
+    return t && d?.left
+      ? { ...t, outdated: false, anchor: { ...t.anchor, data: d.anchor } }
+      : t;
+  };
   const canPublish = () =>
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
+  // Whether an agent's wait covers a push made in this window.
+  const heard = () => {
+    const v = view();
+    return listening().some(([watch, name]) =>
+      v?.entry
+        ? (watch === "review" && name === v.entry.review.id) ||
+          (watch === "session" && name === v.entry.review.session)
+        : watch === "repo" && name === v?.repo,
+    );
+  };
   const [before, setBefore] = createSignal<Thread[]>([]);
   createEffect(() => {
     const { review_id, base_revision: revision } = snapshot();
@@ -94,13 +136,14 @@ export function feedback(
     });
   });
   createEffect(on(snapshot, () => setBefore([])));
-  function save(d: Draft, body: string) {
+  function save(d: Draft, body: string, pushing = push()) {
     const next = { ...saved };
-    if (body)
+    if (body || pushing)
       next[key(d)] = {
         destination: d.destination,
         anchor: d.anchor,
         thread: d.thread,
+        push: pushing,
         body,
       };
     else delete next[key(d)];
@@ -111,11 +154,19 @@ export function feedback(
       fail("Drafts will only last until reload.");
     }
   }
+  let prior: Element | null;
   function close(focus = true) {
+    const restore = focus && menu() ? prior : null;
     setMenu(false);
-    setDrafts(saved);
-    setOpen(undefined);
-    if (focus) viewer()?.focus();
+    if (!restore?.closest(".blurb")) {
+      setDrafts(saved);
+      setOpen(undefined);
+    }
+    if (focus) {
+      if (restore instanceof HTMLElement && restore.isConnected)
+        restore.focus({ preventScroll: true });
+      else viewer()?.focus();
+    }
   }
   createEffect(() => {
     if (!menu()) return;
@@ -138,15 +189,25 @@ export function feedback(
       sessionStorage.setItem("rvw.seen", JSON.stringify(next));
     }
   });
-  function show(d: Draft, row?: number) {
+  function show(d: Draft & Pick<Open, "left">, row?: number) {
     setMenu(false);
     setDrafts(saved);
+    setPush(!!d.push);
     setOpen({
       ...d,
       rect: row === undefined ? undefined : viewer()?.rect(row),
     });
   }
-  function create(anchor: Anchor, row?: number) {
+  function previousPane(d: Draft) {
+    const previous = snapshot().base_revision;
+    return (
+      !!previous &&
+      !d.destination.exploration_id &&
+      d.destination.revision === previous &&
+      d.anchor?.side === "head"
+    );
+  }
+  function create(anchor: Anchor, row?: number, push = false) {
     let dest = destination();
     const previous = snapshot().base_revision;
     // When comparing two revisions the left pane is the older head.
@@ -154,16 +215,28 @@ export function feedback(
       dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
-    show({ destination: dest, anchor }, row);
+    const draft = { destination: dest, anchor, push };
+    show(saved[key(draft)] ?? draft, row);
   }
-  async function comment() {
+  async function comment(push = false) {
     const v = viewer();
     if (!v) return;
     const selection = v.selected();
     try {
+      const excerpt = peekAnchor(v.commandTarget().peek);
+      if (excerpt) return create(excerpt, undefined, push);
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
-        create(result.anchor, result.row);
+        // Only c resumes a selection or reply just because it starts here.
+        // p targets the code, leaving other drafts on the line alone.
+        const draftsHere = marks().filter(
+          (m) =>
+            m.localDraft &&
+            m.side === result.anchor?.side &&
+            m.line === result.anchor.lines?.[0],
+        );
+        if (!push && draftsHere.length === 1) draftsHere[0].open(result.row);
+        else create(result.anchor, result.row, push);
         return;
       }
       const { anchor, row } = await result;
@@ -174,7 +247,7 @@ export function feedback(
         !open() &&
         !document.querySelector("dialog[open]")
       )
-        create(anchor, row);
+        create(anchor, row, push);
     } catch (e) {
       fail(e);
     }
@@ -188,9 +261,14 @@ export function feedback(
           : { path: page.previous ?? page.path, side: "base" },
       );
   }
-  function discussion(t: Thread, row?: number) {
+  function discussion(t: Thread, row?: number, left = false) {
     show(
-      { destination: destination(), anchor: t.anchor.data, thread: t.id },
+      {
+        destination: destination(),
+        anchor: place(t),
+        thread: t.id,
+        left,
+      },
       row,
     );
   }
@@ -198,30 +276,96 @@ export function feedback(
     const list = threads();
     const t =
       list[(list.findIndex((t) => t.id === open()?.thread) + 1) % list.length];
-    if (t) discussion(t);
+    if (!t) return;
+    select(t);
   }
-  async function update(action: Promise<unknown>, done?: () => void) {
+  function original(t: Thread): Comparison | undefined {
+    const { review_id, revision, exploration_id } = snapshot();
+    if (
+      review_id &&
+      t.revision &&
+      (revision !== t.revision ||
+        exploration_id ||
+        snapshot().base_revision !== undefined)
+    )
+      return { review_id, revision: t.revision };
+    const saved = t.original.data?.exploration_id;
+    if (!review_id && saved && saved !== exploration_id)
+      return { exploration_id: saved };
+  }
+  function openOriginal() {
+    const t = current();
+    const at = t?.original.data && original(t);
+    return t && at ? () => select(t, at) : undefined;
+  }
+  function select(t: Thread, at?: Comparison) {
+    const a = (at ? t.original : t.anchor).data;
+    if (!a || (!at && t.outdated)) return discussion(t);
+    close(false);
+    const here = snapshot();
+    // The submitted base may be hidden or replaced by a previous revision.
+    const submitted =
+      a.side === "base" &&
+      here.review_id &&
+      !here.exploration_id &&
+      here.base_revision !== undefined;
+    visit(at ?? (submitted ? destination() : here), a, () => {
+      const found = threads().find((row) => row.id === t.id);
+      if (found)
+        discussion(
+          found,
+          a.lines
+            ? viewer()?.rows.loaded(a.side ?? "head", a.lines[0])
+            : undefined,
+        );
+    });
+  }
+  async function update(action: Promise<unknown>) {
     try {
       await action;
-      done?.();
       await refresh();
     } catch (e) {
       fail(e);
     }
   }
-  function send(d: Open, body: string) {
-    if (pending() || !body.trim()) return;
+  async function send(d: Open, body: string) {
+    const pushing = push();
+    if (pending() || (!pushing && !body.trim())) return;
     setPending(true);
-    update(
-      d.thread ? reply(d.thread, body) : post(d.destination, d.anchor, body),
-      () => {
-        if (saved[key(d)]?.body === body) {
-          save(d, "");
-          setDrafts(saved);
-        }
+    try {
+      const result = d.thread
+        ? await reply(d.thread, body)
+        : await post(d.destination, d.anchor, body, pushing, previousPane(d));
+      if (saved[key(d)]?.body === body) {
+        save(d, "", false);
+        setDrafts(saved);
+      }
+      if (open() === d && !pushing) close();
+      try {
+        await refresh();
+      } catch (e) {
         if (open() === d) close();
-      },
-    ).finally(() => setPending(false));
+        throw e;
+      }
+      // A push invites a live answer. Keep the discussion beside the code
+      // only if the reader hasn't moved on while it was being sent.
+      if (pushing && open() === d) {
+        if (!result || !threads().some((t) => t.id === result.thread_id))
+          return close();
+        setPush(false);
+        setOpen({
+          ...d,
+          destination: destination(),
+          thread: result.thread_id,
+          push: false,
+          left: previousPane(d),
+        });
+      }
+    } catch (e) {
+      fail(e);
+    } finally {
+      setPending(false);
+    }
   }
   const changeState = (resolved: boolean) => {
     const t = current();
@@ -244,7 +388,7 @@ export function feedback(
     const { base_revision, revision, review_id } = snapshot();
     const matches = (anchor: Anchor) =>
       anchor?.path === page.path || anchor?.path === page.previous;
-    const result: Marker[] = [];
+    const result: (Marker & { localDraft?: boolean })[] = [];
     function append(t: Thread, left = false) {
       const a = t.anchor.data;
       if (t.outdated || !a?.lines || !matches(a)) return;
@@ -261,17 +405,20 @@ export function feedback(
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
+        columns: columnsOf(a),
         kind:
           draft || last?.draft
             ? "draft"
             : t.state === "resolved"
               ? "resolved"
               : "comment",
+        id: t.id,
+        localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
-          : `${last?.draft ? "Held" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
-        open: (row) => discussion(t, row),
+          : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
+        open: (row) => discussion(t, row, left),
       });
     }
     for (const d of Object.values(drafts())) {
@@ -283,11 +430,7 @@ export function feedback(
         !matches(a)
       )
         continue;
-      const left =
-        !!base_revision &&
-        !d.destination.exploration_id &&
-        d.destination.revision === base_revision &&
-        a.side === "head";
+      const left = previousPane(d);
       if (
         !left &&
         (d.destination.exploration_id !== snapshot().exploration_id ||
@@ -298,8 +441,11 @@ export function feedback(
       result.push({
         side: left ? "base" : a.side,
         line: a.lines[0],
+        columns: columnsOf(a),
         kind: "draft",
-        title: `Draft · ${d.body.split("\n")[0]}`,
+        id: key(d),
+        localDraft: true,
+        title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
         open: (row) => show(d, row),
       });
     }
@@ -318,17 +464,53 @@ export function feedback(
     if (mark) mark.open(t.row);
     else fail("No comment on this line.");
   }
-  const commands = (): Command[] => [
-    { name: "Feedback", run: () => setMenu(true) },
+  const [selected, setSelected] = createSignal(0);
+  const [start, setStart] = createSignal(0);
+  // Seven visible rows and a small margin on either side.
+  const height = () => 62 * interfaceScale();
+  let list!: HTMLDivElement;
+  const { scroll } = rowsInView(
+    () => list,
+    height,
+    (row) => setStart(Math.max(0, row - 2)),
+    selected,
+    () => choose(0),
+  );
+  function toggleMenu() {
+    if (menu()) return close();
+    prior = document.activeElement;
+    setSelected(0);
+    setMenu(true);
+    // This is a new list, at its top.
+    scroll();
+    list.focus({ preventScroll: true });
+  }
+  const listKey = control(
     {
+      choose_next: () => choose(1),
+      choose_previous: () => choose(-1),
+      open: () => select(threads()[selected()]),
+    },
+    () => !!threads()[selected()],
+  );
+  function choose(step: number) {
+    const i = Math.max(0, Math.min(threads().length - 1, selected() + step));
+    setSelected(i);
+    const top = i * height();
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + height() > list.scrollTop + list.clientHeight)
+      list.scrollTop = top + height() - list.clientHeight;
+  }
+  const commands = (): Command[] => [
+    { id: "feedback", run: toggleMenu },
+    {
+      id: "close",
       name: "Keep draft and close",
-      key: "Escape",
       enabled: !!open(),
       run: () => close(),
     },
     {
-      name: "Post comment or reply",
-      key: "Ctrl-Enter",
+      id: "post",
       enabled: active() && !!open(),
       run: () => {
         const d = open();
@@ -336,33 +518,38 @@ export function feedback(
       },
     },
     {
-      name: "Comment on target",
-      key: "c",
+      id: "comment",
       enabled: active() && !!viewer(),
-      run: comment,
+      run: () => comment(),
     },
-    { name: "Comment on file", enabled: active() && !!source(), run: file },
     {
-      name: "Comment on review",
+      id: "push",
+      enabled: active() && !!viewer(),
+      run: () => comment(true),
+    },
+    { id: "comment_file", enabled: active() && !!source(), run: file },
+    {
+      id: "comment_review",
       enabled: active() && !!view()?.entry,
       run: () => create(null),
     },
     {
-      name: "Open thread or draft at target",
+      id: "open_thread",
       enabled: !!marks().length,
       run: atTarget,
     },
-    { name: "Next thread", enabled: !!threads().length, run: next },
+    { id: "next_thread", enabled: !!threads().length, run: next },
     {
+      id: "hold",
       name: hold()
         ? "Send future comments immediately"
         : "Hold until I publish",
       enabled: active() && !!view()?.entry,
       run: toggle,
     },
-    { name: "Publish held comments", enabled: canPublish(), run: publish },
+    { id: "publish", enabled: canPublish(), run: publish },
     {
-      name: "Resolve thread",
+      id: "resolve",
       enabled:
         active() &&
         !!current()?.comments.some((c) => !c.draft) &&
@@ -370,7 +557,7 @@ export function feedback(
       run: () => changeState(true),
     },
     {
-      name: "Reopen thread",
+      id: "reopen",
       enabled:
         active() &&
         !!current()?.comments.some((c) => !c.draft) &&
@@ -380,21 +567,108 @@ export function feedback(
   ];
   const Controls = () => (
     <>
-      <button type="button" disabled={!active() || !viewer()} onClick={comment}>
-        <kbd>c</kbd> Comment
+      <button
+        type="button"
+        disabled={!active() || !viewer()}
+        onClick={() => comment()}
+      >
+        <Keys id="comment" first />
+        Comment
       </button>
       <button
         type="button"
         class="feedbackButton"
         classList={{ warning: hold() || threads().some(unread) }}
         aria-expanded={menu()}
-        onClick={() => setMenu(!menu())}
+        onClick={toggleMenu}
       >
         Feedback{hold() ? " · Holding" : ""}
         {count() ? ` · ${count()} held` : ""}
       </button>
       <Show when={menu()}>
-        <div class="feedbackMenu">
+        <div class="feedbackMenu" data-area="comments" ref={fades}>
+          <div class="feedbackHeading">
+            <b>Feedback · {threads().length}</b>
+            <small>
+              <Keys id="choose_previous" first />
+              <Keys id="choose_next" first />
+              Choose · <Keys id="open" first />
+              Open · <Keys id="close" />
+              Close
+            </small>
+          </div>
+          <div
+            class="feedbackRows"
+            role="listbox"
+            aria-label="Feedback"
+            tabindex="0"
+            ref={list}
+            aria-activedescendant={threads()[selected()]?.id}
+            onKeyDown={listKey}
+            onScroll={scroll}
+          >
+            <div style={{ height: `${threads().length * height()}px` }}>
+              <Index each={threads().slice(start(), start() + 12)}>
+                {(t, i) => {
+                  const first = () => t().comments[0];
+                  const answered = createMemo(() => answer(t()) >= 0);
+                  const label = () => describe(place(t()));
+                  return (
+                    <button
+                      type="button"
+                      role="option"
+                      tabindex="-1"
+                      id={t().id}
+                      aria-selected={selected() === start() + i}
+                      classList={{
+                        current: selected() === start() + i,
+                        waitingPush: first().push && !answered(),
+                        answered: answered(),
+                      }}
+                      style={{
+                        height: `${height()}px`,
+                        top: `${(start() + i) * height()}px`,
+                      }}
+                      onClick={() => select(t())}
+                    >
+                      <b>
+                        {first().push
+                          ? "Push"
+                          : first().by === "agent"
+                            ? "Agent"
+                            : "Comment"}
+                      </b>
+                      <small class="cut" title={label()}>
+                        {t().outdated
+                          ? "Outdated · "
+                          : moved(t())
+                            ? "Moved · "
+                            : outsideReview(t())
+                              ? "Outside the review · "
+                              : ""}
+                        {label()}
+                      </small>
+                      <strong>
+                        {first().draft
+                          ? "Held"
+                          : answered()
+                            ? "Answered"
+                            : first().push
+                              ? "Waiting"
+                              : "No answer"}
+                      </strong>
+                      <div class="cut">
+                        {first().body.trim() || t().original.quote}
+                      </div>
+                    </button>
+                  );
+                }}
+              </Index>
+            </div>
+            <Show when={!threads().length}>
+              <div class="hint">No comments</div>
+            </Show>
+          </div>
           <Show when={active()}>
             <button type="button" onClick={file} disabled={!source()}>
               Comment on file
@@ -416,18 +690,10 @@ export function feedback(
               </label>
             </Show>
           </Show>
-          <Show when={threads().length}>
-            <button type="button" onClick={next}>
-              Read threads · {threads().length}
-            </button>
-          </Show>
           <Show when={canPublish()}>
             <button type="button" class="btn primary" onClick={publish}>
               Publish held comments ({count()})
             </button>
-          </Show>
-          <Show when={!threads().length && !active() && !count()}>
-            No comments
           </Show>
         </div>
       </Show>
@@ -437,12 +703,24 @@ export function feedback(
     <Show when={open()} keyed>
       {(d) => (
         <Blurb
-          anchor={d.anchor}
+          anchor={
+            d.anchor && (d.left || previousPane(d))
+              ? { ...d.anchor, side: "base" }
+              : d.anchor
+          }
           rect={d.rect}
           thread={current()}
+          original={openOriginal()}
           pending={pending()}
           active={active()}
           hold={hold()}
+          canPush={!!d.anchor?.lines && !d.thread}
+          push={push()}
+          heard={heard()}
+          togglePush={(value, body) => {
+            setPush(value);
+            save(d, body);
+          }}
           next={threads().length > (d.thread ? 1 : 0) ? next : undefined}
           draft={untrack(() => drafts()[key(d)]?.body ?? "")}
           change={(body) => save(d, body)}
