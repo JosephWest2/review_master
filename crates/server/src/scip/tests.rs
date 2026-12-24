@@ -245,25 +245,24 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
 
 #[test]
 fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
-    // scip-clang lists a name as external only if it is defined outside.
-    let source = "\
-namespace std { template <> struct hash<A> {}; }
-namespace own { struct a {}; struct b {}; }
-std::hash<int> h; own::a x;
+    let here = "\
+namespace std { template <> struct hash<A> {}; template <> struct tuple_size<A> {}; using size_t = int; }
+namespace lib { template <> struct box<A> { int item; }; void go<A>(); }
+namespace own { struct shared {}; struct single {}; }
 ";
-    let f = Fixture::new(&[("a.cc", source)]);
-    let [std, hash, own, a, b] =
-        ["std/", "std/hash#", "own/", "own/a#", "own/b#"].map(|name| format!("cxx . . $ {name}"));
-    let sites = vec![
-        record(&std, true, &[0, 10, 13]),
-        record(&hash, true, &[0, 35, 39]),
-        record(&own, true, &[1, 10, 13]),
-        record(&a, true, &[1, 23, 24]),
-        record(&b, true, &[1, 36, 37]),
-        record(&std, false, &[2, 0, 3]),
-        record(&hash, false, &[2, 5, 9]),
-        record(&own, false, &[2, 18, 21]),
-        record(&a, false, &[2, 23, 24]),
+    let uses = "std hash tuple_size size_t lib box item go own shared single\n";
+    let keys = [
+        "std/",
+        "std/hash#",
+        "std/tuple_size#",
+        "std/size_t#",
+        "lib/",
+        "lib/box#",
+        "lib/box#item.",
+        "lib/go(1).",
+        "own/",
+        "own/shared#",
+        "own/single#",
     ];
     let keys = keys.map(|name| format!("cxx . . $ {name}"));
     let site = |text: &str, (key, name): (&String, &str), def| {
@@ -1068,9 +1067,9 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         assert_eq!(
             file.can_define(link.span, &index, &target),
             link.span.line == 2
+        );
         // The same place in another file has a definition of its own.
         assert!(!file.can_define(link.span, &index, &db.location((1, span))));
-        );
     }
     let reader = db.reader.lock().unwrap();
     let query = reader.conn.prepare_cached(CHECK_TARGET).unwrap();
