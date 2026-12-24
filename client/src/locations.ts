@@ -45,7 +45,8 @@ function single(
   visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [list, update] = createSignal<LocationList>();
-  const [cursor, setCursor] = createSignal(-1);
+  // A row that is chosen again comes into view again.
+  const [cursor, setCursor] = createSignal(-1, { equals: false });
   let preview: Preview | undefined;
   const pinned: Pinned = {};
   function takePreview() {
