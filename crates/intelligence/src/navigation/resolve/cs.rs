@@ -245,6 +245,16 @@ impl Index {
         else {
             return None;
         };
+        // Outside `nameof`, a type name cannot reach an instance member. The
+        // qualifier is then a value the index does not see, such as a property
+        // inherited from an outside class.
+        let names = &f.symbols.names;
+        let at = names.binary_search_by_key(&n.byte, |o| o.byte).ok()?;
+        let nameof = (at.checked_sub(path.split('.').count() + 1))
+            .is_some_and(|i| &*names[i].name == "nameof");
+        if !nameof && hits.iter().any(|(o, d)| !o.cs_static(d)) {
+            return None;
+        }
         // A call may bind to an overload of a base class that was not read.
         let method = hits.iter().any(|(_, d)| d.kind == Kind::Method);
         if method && !lookup.bases_read(&types, 32) {

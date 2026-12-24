@@ -3461,6 +3461,12 @@ impl<'t, 's> Site<'_, 't, 's> {
             } else {
                 field_text(p, key, self.source)
             };
+            // `{ Owner.Name: "x" }` starts from the matched value's members.
+            let pattern = self.grammar == Grammar::CSharp
+                && (ancestors.iter().rev().map(|a| a.node.kind()))
+                    .find(|&k| k != "member_access_expression")
+                    == Some("subpattern");
+            let qualifier = qualifier.filter(|_| !pattern);
             n.receiver = Some(intern(pool, qualifier.unwrap_or("")));
         }
         // `$count` in `Counter::$count` is a static property, not a variable.
