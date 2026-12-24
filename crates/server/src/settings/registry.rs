@@ -1110,7 +1110,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "Navigation is approximate until an index is attached. When the person asks for an index or for exact definitions and uses, in their request or in their standing instructions, run rvw index build (build_index). It fetches the indexer, builds the index and attaches it. The background build can run project code, including build scripts and macros. It can start before browser pairing finishes. Small projects take seconds, large ones can take minutes and several GB of memory."
+            "No index covers this code yet, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
@@ -1167,7 +1167,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, text, help) in [
         (
             "waiting",
-            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives.",
+            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives. If you end your reply before that, say that you are no longer listening and ask them to write to you once they have answered.",
             "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait} becomes the call for the agent's interface. Leave empty to hide it.",
         ),
         (
