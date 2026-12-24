@@ -1509,7 +1509,9 @@ fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
             if result["pending"] == false {
                 return result;
             }
-            assert!(start.elapsed() < Duration::from_secs(8));
+            // The daemon reads 2 MiB of names in the background for each side,
+            // in an unoptimised build. Only a hang takes this long.
+            assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(20));
         }
     };
