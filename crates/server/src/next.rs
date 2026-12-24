@@ -10,7 +10,7 @@ pub(crate) struct Caller {
     pub command_line: bool,
     /// The command had no session name, so it got one.
     pub unnamed: bool,
-    /// An MCP call named its caller instead of using the connection's session.
+    /// An MCP call named its session instead of using the connection's.
     pub given: bool,
 }
 
@@ -45,6 +45,8 @@ impl Api {
             let mut args = json!({"reviews":[id]});
             if caller.given {
                 args["caller"] = json!(caller.session);
+            } else if review.session != caller.session {
+                args["caller"] = json!(review.session);
             }
             format!("wait_for_feedback {args}")
         };

@@ -76,6 +76,35 @@ fn an_mcp_reply_gives_the_tool_call_and_only_when_an_answer_is_awaited() {
 }
 
 #[test]
+fn an_mcp_wait_names_the_session_that_submitted() {
+    let h = Home::repo();
+    let mut command = h.agent();
+    command.env_remove("RVW_SESSION");
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(command)),
+        pending: None,
+    };
+    let repo = h.root.path().join("repo");
+    let submission = json!({"repo":repo,"head":"HEAD","mode":"blocking","session":"lead"});
+    let receipt = mcp.call("submit_review", submission);
+    let id = &receipt["review_id"];
+    let status = mcp.call("get_review", json!({"review_id":id}));
+    assert_eq!(status["next"], receipt["next"]);
+
+    // The agent's own comment is not news to it. The reader's is.
+    let own = json!({"review_id":id,"revision":1,"body":"Note","caller":"lead"});
+    mcp.call("start_thread", own);
+    let comment = json!({"review_id":id,"revision":1,"body":"Why?"});
+    let thread = h.owner("comment", comment)["thread_id"].clone();
+    let call = receipt["next"].as_str().unwrap().split('`').nth(1).unwrap();
+    let args = parse(call.strip_prefix("wait_for_feedback ").unwrap());
+    let feedback = mcp.call("wait_for_feedback", args);
+    assert_eq!(feedback["events"].as_array().unwrap().len(), 1);
+    assert_eq!(feedback["events"][0]["thread"]["id"], thread);
+}
+
+#[test]
 fn an_unnamed_key_only_finds_an_exact_repeat() {
     let h = Home::repo();
     let submit = ["submit", "--head", "HEAD", "--key", "main"];
