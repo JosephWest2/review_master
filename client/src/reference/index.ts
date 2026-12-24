@@ -189,7 +189,7 @@ export async function openReference(
   add(foot, "span", "", "Offline reference · Read-only");
   const help = add(foot, "span", "");
   createRoot((dispose) => {
-    const scroll = rowsInView(
+    const { scroll } = rowsInView(
       () => pre,
       () => {
         interfaceScale();

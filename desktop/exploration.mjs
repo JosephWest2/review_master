@@ -395,6 +395,8 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     // An id names one element, so it cannot hold a space.
     const rowId = () => field.getAttribute("aria-activedescendant");
     await field.fill("labels");
+    // The files can arrive after the text on a slow machine.
+    await options.filter({ hasText: "labels" }).first().waitFor();
     await active(path, 0);
     assert.doesNotMatch(await rowId(), /\s/);
     await field.fill("untr nested");
