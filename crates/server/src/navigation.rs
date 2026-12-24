@@ -3969,6 +3969,11 @@ mod tests {
             "namespace N; partial class Widget { void Print(double x) {} }",
         )
         .unwrap();
+        // More.cs spells this member but not its type, so only a file whose
+        // text was not read could change the answer.
+        let color = "enum Color { Print } class Use { Color C() => Color.Print; }";
+        fs::write(root.path().join("Color.cs"), color).unwrap();
+        let print = color.rfind("Print").unwrap() as u32 + 1;
         let mut more = b"namespace N; partial class Widget { void Print(int x) {} }".to_vec();
         let mut blobs = blobs();
         for (size, capture_limit, skipped) in
@@ -3998,6 +4003,8 @@ mod tests {
             assert!(!index.incomplete);
             let run = call.find("Run").unwrap() as u32 + 1;
             assert_eq!(index.unsure_at("Run.cs", 1, run), size > capture_limit);
+            let jumps = matches!(index.lookup("Color.cs", 1, print), Answer::Jump { .. });
+            assert_eq!(jumps, size <= capture_limit);
             if skipped != 0 {
                 assert!(matches!(
                     answer,

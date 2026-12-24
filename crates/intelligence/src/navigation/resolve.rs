@@ -558,6 +558,14 @@ impl Index {
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
+            // It checks the names a skipped file must spell to change its
+            // answer, so doubt met along the way is dropped.
+            if g == CSharp
+                && known
+                && let (Some(answer), _) = unread::noting(|| self.csharp_type_member(f, n))
+            {
+                return answer;
+            }
             if family(g) == Typescript
                 && receiver != "this"
                 && let Some(result) = self.ts_member(f, n)
