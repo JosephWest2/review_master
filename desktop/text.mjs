@@ -72,6 +72,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   };
   for (let i = 100; i < 200; i++) writeFileSync(join(dir, `${i}`), "");
   write("old");
+  writeFileSync(join(dir, "count.py"), "count = len([])\n");
   git("-C", dir, "init", "-q", "-b", "main");
   git("-C", dir, "add", ".");
   git("-C", dir, "commit", "-qm", "Before");
@@ -81,7 +82,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     head: "WORKTREE",
     base: "HEAD",
     mode: "non_blocking",
-    items: [{ path: "sizes.ts", lines: [[61, 62]] }],
+    items: [{ path: "sizes.ts", lines: [[61, 62]] }, { path: "count.py" }],
   });
   const press = (key) => page.keyboard.press(key);
   const code = page.locator('.code[aria-label="sizes.ts"]');
@@ -362,6 +363,53 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     return mark?.width && sign?.width && mark.right <= sign.left;
   });
 
+  // A comment and an agent note on a changed line leave its plus in view, in
+  // the narrowest gutters too.
+  const { review_id } = review;
+  const post = (line, body) =>
+    page.evaluate(
+      async (comment) => {
+        const { owner } = await import("/session.js");
+        const answer = await owner("comment", comment);
+        if (!answer.ok) throw Error(await answer.text());
+      },
+      {
+        review_id,
+        revision: 1,
+        push: false,
+        body,
+        anchor: { path: "sizes.ts", side: "head", lines: [line, line] },
+      },
+    );
+  await post(61, "beside a note");
+  const note = { path: "sizes.ts", lines: [61, 61], quote: "tally(60)", body: "A note" };
+  agent("annotate", { review_id, set: "Sizes", notes: [note] });
+  const changed = code.locator(".row").filter({ hasText: "été new" });
+  await changed.locator(".marker").nth(1).waitFor();
+  for (const layout of ["unified", "split"]) {
+    if (layout === "split") await press("s");
+    await page.locator(`.code${layout === "split" ? ".split" : ":not(.split)"}`).waitFor();
+    for (const look of [{}, { interface_scale: 150, code_scale: 50, line_spacing: 200 }])
+      for (const numbers of [true, false]) {
+        await wear({ ...look, "show.line_numbers": numbers });
+        await centre("été new");
+        const [marks, plus] = await changed.evaluate((row) => {
+          const range = document.createRange();
+          range.selectNodeContents(row.querySelector(".head .sign").firstChild);
+          const ends = [...row.querySelectorAll(".marker")].map(
+            (mark) => mark.getBoundingClientRect().right,
+          );
+          return [Math.max(...ends), range.getBoundingClientRect().left];
+        });
+        check(marks <= plus + 0.5, layout, look, numbers, "marks over the plus", marks, plus);
+      }
+  }
+  assert.deepEqual(problems, []);
+  await press("s");
+  await page.locator(".code:not(.split)").waitFor();
+  await wear({});
+  agent("annotate", { review_id, set: "Sizes", clear: true });
+
   // Lists that draw only the rows in view keep them there, one below the other.
   const files = page.getByRole("button", { name: "Toggle left panel" });
   if ((await files.getAttribute("aria-pressed")) === "false") await files.click();
@@ -373,8 +421,34 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       const row = document.elementFromPoint(left + 60, top + 1.5 * height)?.closest("button");
       return row && (row.title || row.dataset.path || row.textContent);
     });
-  for (const [list, open] of [
-    [tree, () => tree.locator("[data-path]").first().waitFor()],
+  for (let i = 0; i < 20; i++) await post(100 + i, `Comment ${i}`);
+  const feedback = page.locator(".feedbackRows");
+  // Whether the chosen row of a list is in view.
+  const inView = (list) =>
+    list.evaluate((el) => {
+      const row = el.querySelector(".cursor, .chosen, .current")?.getBoundingClientRect();
+      const { top, bottom } = el.getBoundingClientRect();
+      return !!row && row.top > top - 1 && row.bottom < bottom + 1;
+    });
+  const lastInView = async (list) => {
+    const { x, y, height } = await list.boundingBox();
+    await page.mouse.click(x + 60, y + height - 4);
+    await list.locator(".chosen").waitFor();
+  };
+  // Each last step chooses the last row in view.
+  for (const [list, open, choose] of [
+    [
+      tree,
+      async () => {
+        await tree.locator("[data-path]").first().waitFor();
+        await tree.focus();
+        await press("Home");
+      },
+      async () => {
+        await tree.focus();
+        await press("End");
+      },
+    ],
     [
       panel.locator(".results"),
       async () => {
@@ -390,12 +464,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
         await search.fill("tally");
         await search.press("Enter");
       },
+      () => lastInView(page.locator(".locations .results")),
     ],
     [
-      page.locator(".feedbackRows"),
+      feedback,
       async () => {
         await press("Escape");
         await press("t");
+      },
+      async () => {
+        for (let i = 0; i < 22; i++) await press("ArrowDown");
       },
     ],
   ]) {
@@ -415,9 +493,50 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     assert.equal(await second(list), before);
     assert.ok(await rowsMeet(rows));
     assert.ok(Math.abs((await height()) - 2 * small) < 1);
+    if (choose) {
+      await wear({ interface_scale: 75 });
+      await choose();
+      await frames();
+      assert.ok(await inView(list));
+      await wear({ interface_scale: 150 });
+      assert.ok(await inView(list), `${await list.getAttribute("class")} lost its chosen row`);
+    }
     await press("Escape");
   }
+  // Feedback opened again starts at its top, and a change leaves it there.
+  await press("t");
+  await feedback.locator("button").first().waitFor();
+  assert.equal(await feedback.evaluate((el) => el.scrollTop), 0);
+  await wear({ interface_scale: 75 });
+  assert.equal(await feedback.evaluate((el) => el.scrollTop), 0);
+  await press("Escape");
   await wear({});
+
+  // The offline reference keeps its first line.
+  await page.goto(review.items[1].url);
+  const python = page.locator('.code[aria-label="count.py"]');
+  await python.locator(".source").first().waitFor();
+  await point(page, "count =", "len", "head", python);
+  await press("g");
+  const reader = page.locator("dialog.reference[open] .refSource");
+  await reader.waitFor();
+  const firstLine = () =>
+    reader.evaluate((el) => {
+      const { left, top } = el.getBoundingClientRect();
+      return document.elementFromPoint(left + 20, top + 3).closest(".refLine")?.dataset.sourceLine;
+    });
+  await reader.evaluate((el) => {
+    el.scrollTop = 40_000;
+  });
+  await frames();
+  const line = await firstLine();
+  assert.ok(Number(line) > 1500);
+  await wear({ interface_scale: 150 });
+  assert.equal(await firstLine(), line);
+  await press("Escape");
+  await wear({});
+  await page.goto(review.items[0].url);
+  await code.locator(".source").first().waitFor();
 
   // A repository's own tab width counts in its window only.
   const tabs = () => code.evaluate((el) => getComputedStyle(el).tabSize);
@@ -501,6 +620,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await list.waitFor();
   assert.ok(kept);
   assert.equal(await second(tree), kept);
+  // Also when it is shown at the size that hid it.
+  await wear({ interface_scale: 120 });
+  await list.waitFor({ state: "hidden" });
+  await files.click();
+  await list.waitFor();
+  await frames();
+  assert.equal(await second(tree), kept);
+  await files.click();
+  await wear({});
+  await list.waitFor();
   // The style sheets agree when the window opens at that size.
   await wear({ interface_scale: 120 });
   await page.reload();
