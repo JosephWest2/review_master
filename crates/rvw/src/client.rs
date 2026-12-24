@@ -28,7 +28,7 @@ fn identify(
     let Some(caller) = caller
         .or_else(|| fields.get("caller").and_then(Value::as_str))
         .or_else(|| {
-            (op.action == Action::Submit)
+            matches!(op.action, Action::Submit | Action::Amend)
                 .then(|| fields.get("session")?.as_str())
                 .flatten()
         })

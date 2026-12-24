@@ -90,6 +90,14 @@ pub trait Kind: Send + Sync + 'static {
     /// Resolve the subject independently of the reading list.
     fn prepare(&self, request: Prepare<'_>) -> Result<Prepared>;
 
+    /// Refuse a payload that names another subject than this revision, or
+    /// presents it in another way. Fields the payload leaves out agree.
+    fn describes(&self, _scope: &str, _revision: &Revision, _payload: Value) -> Result<()> {
+        Err(Error::Invalid(
+            "This kind cannot compare a payload with a revision".into(),
+        ))
+    }
+
     /// Reconstruct a missing blocking requirement off the store thread, using
     /// only the rules and subject saved with the revision.
     fn legacy_requires_blocking(&self, _scope: &str, _revision: &Revision) -> Result<bool> {

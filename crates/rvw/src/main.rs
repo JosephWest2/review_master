@@ -30,6 +30,23 @@ fn flag(name: &'static str) -> Arg {
     Arg::new(name).long(name).action(ArgAction::SetTrue)
 }
 
+/// The schema's own descriptions, so that help and MCP name the same fields.
+fn items_help(schema: &Value) -> String {
+    let mut help =
+        "Items in reading order: a JSON array, file path or - for stdin. Fields of an item:"
+            .to_owned();
+    for (name, field) in schema["items"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = field["description"].as_str() {
+            help += &format!("\n  {name}: {text}");
+        }
+    }
+    help
+}
+
 fn operation(
     op: &Operation,
     name: &'static str,
@@ -101,7 +118,19 @@ fn operation(
             arg = arg.value_name("blocking|non_blocking");
         }
         if field == "items" {
-            arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
+            arg = arg.help(items_help(&schema["properties"][field]));
+        }
+        if field == "repo" && op.checks_repo() {
+            arg = arg.help("Repository path. With a review or thread, the one it belongs to");
+        }
+        if op.action == Action::Amend
+            && matches!(
+                field,
+                "head" | "base" | "compare" | "agent" | "session" | "follows" | "options"
+            )
+        {
+            // They come with a submission file, which the description explains.
+            arg = arg.hide(true);
         }
         if field == "anchor" {
             arg = arg.help("JSON object with path and optional side, lines and columns, or path and the selection from rvw context");
@@ -311,11 +340,14 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
         ) || matches!(op.action, Action::AttachIndex | Action::DetachIndex)
             || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
-            || (op.action == Action::Amend
-                && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
+            || op.action == Action::Amend
+            || (name == "repo" && op.checks_repo())
         {
+            // Two spellings of one path agree.
+            let path = |value: &Value| fs::canonicalize(value.as_str()?).ok();
             ensure!(
-                fields.get(name).is_none_or(|prior| prior == &value),
+                fields.get(name).is_none_or(|prior| prior == &value
+                    || name == "repo" && path(prior).is_some() && path(prior) == path(&value)),
                 "Conflicting {name} values for {}",
                 op.command
             );
