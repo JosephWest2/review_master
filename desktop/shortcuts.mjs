@@ -449,6 +449,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("F4");
   await press("c");
   const draft = page.locator(".blurb textarea");
+  await draft.fill("Weigh the pears");
+  assert.match(await page.locator(".blurbActions").textContent(), /F4 Keep draft/);
   if (window) {
     // A comment keeps the keys that write and move in it.
     await draft.fill("Weigh");
@@ -458,9 +460,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       (el) => el.value === "Weigh\n" && el.selectionStart < 6,
       await draft.elementHandle(),
     );
+    await draft.fill("Weigh the pears");
   }
-  await draft.fill("Weigh the pears");
-  assert.match(await page.locator(".blurbActions").textContent(), /F4 Keep draft/);
   await press("Control+s");
   await gone(draft);
   await press("t");
