@@ -262,6 +262,19 @@ mod tests {
         .await?
     }
 
+    #[test]
+    fn the_reason_is_from_this_start() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let earlier = format!("{FAILED}an earlier reason\n");
+        fs::write(log.path(), &earlier).unwrap();
+        assert_eq!(failure(log.path(), earlier.len()), None);
+        fs::write(log.path(), format!("{earlier}{FAILED}this one\n")).unwrap();
+        assert_eq!(
+            failure(log.path(), earlier.len()).as_deref(),
+            Some("this one")
+        );
+    }
+
     #[tokio::test]
     async fn occupied_replacement_port_keeps_the_previous_daemon() -> Result<()> {
         let dir = tempfile::tempdir_in("/tmp")?;

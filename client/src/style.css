@@ -1371,28 +1371,28 @@ main {
 }
 /* The scheme's own fills are for its own colours. A colour that a person chose
    is mixed into the code background as it is. This looks at the colours of the
-   page once, because a look for each row slows scrolling. */
+   code view once, because a look for each row slows scrolling. */
 @container style(--code-paper: var(--stock-paper)) {
   @container style(--added: var(--stock-green)) {
-    :is(.canvas, .appearancePreview) {
+    :is(.canvas > *, .appearancePreview) {
       --added-fill: var(--stock-added);
       --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
     }
   }
   @container style(--added: var(--stock-red)) {
-    :is(.canvas, .appearancePreview) {
+    :is(.canvas > *, .appearancePreview) {
       --added-fill: var(--stock-deleted);
       --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
     }
   }
   @container style(--deleted: var(--stock-red)) {
-    :is(.canvas, .appearancePreview) {
+    :is(.canvas > *, .appearancePreview) {
       --deleted-fill: var(--stock-deleted);
       --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
     }
   }
   @container style(--deleted: var(--stock-green)) {
-    :is(.canvas, .appearancePreview) {
+    :is(.canvas > *, .appearancePreview) {
       --deleted-fill: var(--stock-added);
       --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
     }
@@ -1400,7 +1400,7 @@ main {
   @container style(
     --current-line: color-mix(in srgb, var(--stock-blue) 15%, transparent)
   ) {
-    :is(.canvas, .appearancePreview) {
+    :is(.canvas > *, .appearancePreview) {
       --current-fill: var(--stock-current);
     }
   }
