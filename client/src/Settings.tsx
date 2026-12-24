@@ -170,7 +170,13 @@ export function settingsWindow(
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
   const [selected, setSelected] = createSignal("Appearance");
-  const fail = (e: unknown) => setError(message(e));
+  // What Retry beside the error does.
+  let again: () => unknown = refresh;
+  function tell(text: string, retry: () => unknown = refresh) {
+    again = retry;
+    setError(text);
+  }
+  const fail = (e: unknown) => tell(message(e));
   let open = false;
   let version = 0;
   let latest = Promise.resolve(false);
@@ -211,11 +217,11 @@ export function settingsWindow(
       takeDown(
         (keys) => keys.length === 1 || !keys.some((key) => changed.has(key)),
       );
-      setError(data.file_error ?? "");
+      tell(data.file_error ?? "");
       return true;
     } catch (e) {
       if (id !== version) return open && latest;
-      setError(`Cannot refresh settings. ${message(e)}`);
+      tell(`Cannot refresh settings. ${message(e)}`);
       return false;
     }
   }
@@ -283,9 +289,9 @@ export function settingsWindow(
   }
   // Consecutive edits share their starting revision. Only a change that this
   // window asked for advances it, never another one from outside.
-  // What another row gives is not a change to send again from this one: the
-  // clash there still offers it, with the keys as they are by then.
   let writes = Promise.resolve();
+  // What another row gives cannot be sent again from this one. The clash there
+  // still offers it, with the keys as they are by then.
   function save(
     changes: Change[],
     draft?: Draft,
@@ -340,12 +346,14 @@ export function settingsWindow(
           // Nothing is left to save.
         } else if (changes.length > 1) {
           const text = `Settings were not reset. ${message(e)}`;
-          setError(text);
-          if (!all.length)
+          if (all.length) tell(text, () => save(changes));
+          else {
+            tell(text);
             notSaved(
               text,
               changes.map((c) => c.key),
             );
+          }
         } else
           failure = {
             base: submitted[first.key].base,
@@ -985,7 +993,7 @@ export function settingsWindow(
                     </button>
                   )}
                 </For>
-                <button type="button" class="link" onClick={refresh}>
+                <button type="button" class="link" onClick={() => again()}>
                   Retry
                 </button>
               </div>

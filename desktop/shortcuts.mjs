@@ -318,8 +318,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await settle("x", "Remove it there").click();
   answer.resolve();
   await row("Check off").getByRole("button", { name: "Reset Check off" }).waitFor();
+  const discard = previous.getByRole("button", { name: "Use current" });
+  await discard.waitFor();
   assert.deepEqual(read("previous_item"), ["k", "j", "F8"]);
-  await previous.getByRole("button", { name: "Use current" }).click();
+  await discard.click();
   await live(() => settle("k", "Remove it there").click());
   assert.equal(await clash.count(), 0);
   assert.deepEqual([read("previous_item"), read("check_off")], [["j", "F8"], []]);

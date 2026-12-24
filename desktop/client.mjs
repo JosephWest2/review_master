@@ -437,7 +437,11 @@ async function generatedSettings(page) {
     // No row shows this one, so its notice stays until they are reset.
     await button("Reset examples").click({ trial: true });
     assert.equal(await notSaved.count(), 1);
+    refuse = 400;
     await button("Reset examples").click();
+    await dialog.getByRole("alert").filter({ hasText: "Settings were not reset." }).waitFor();
+    refuse = 0;
+    await button("Retry").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
     await notSaved.waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");
