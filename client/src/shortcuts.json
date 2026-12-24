@@ -39,7 +39,7 @@
     "add_item": ["Add item", "code", [], "new"]
   },
   "Files": {
-    "find_file": ["Find a file", "code", ["Ctrl-p"], "open quick"],
+    "find_file": ["Find a file", "code", ["Ctrl-p"], "open quick finder"],
     "reveal_file": ["Reveal file", "code", ["e"], "explorer tree"],
     "filter_files": ["Filter files", "code", ["Shift-e"], "explorer tree include exclude"],
     "open_editor": ["Open in editor", "code", ["o"], "external"],

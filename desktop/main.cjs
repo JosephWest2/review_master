@@ -101,11 +101,16 @@ function zoom(contents, way) {
 }
 ipcMain.on("zoom", ({ sender }, way) => zoom(sender, way));
 
-// The page says which keys zoom. They work whatever it is doing, and also on a
-// page that failed to load.
-let zoomKeys = new Map();
+// The page says which keys zoom, once it has the settings. They work whatever it
+// is doing, and also on a page that failed to load.
+const { zoom_in, zoom_out, zoom_reset } = require("./shortcuts.json").General;
+let zoomKeys = new Map(
+  Object.entries({ in: zoom_in, out: zoom_out, reset: zoom_reset }).flatMap(([way, [, , keys]]) =>
+    keys.map((key) => [key, way]),
+  ),
+);
 ipcMain.on("zoom-keys", (_event, keys) => {
-  zoomKeys = new Map(JSON.parse(keys));
+  zoomKeys = keys;
 });
 
 // The name of a key, as `pressed` in the client writes it.

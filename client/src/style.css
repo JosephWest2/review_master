@@ -604,7 +604,7 @@ main {
   max-height: var(--list-max, 49%);
   flex: 0 1 auto;
   min-height: 6rem;
-  padding-bottom: 0.5rem;
+  padding-bottom: max(0.5rem, 8px);
   --row: color-mix(in srgb, var(--paper) 55%, var(--panel));
   background: var(--row);
 }
@@ -650,12 +650,20 @@ main {
   /* End where the counts in the tree end. */
   padding-right: 1rem;
 }
+/* In a narrow panel a count goes below the title instead of cutting it off. */
+.cap > .heading {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+}
+.heading > .cut {
+  white-space: normal;
+}
 .heading > svg {
   width: 0.8rem;
   height: 0.8rem;
 }
 .progress {
-  /* In a narrow panel, wrap before the heading is cut. */
   flex: 1 1 min-content;
   white-space: normal;
   text-align: right;
@@ -1058,8 +1066,10 @@ main {
   inset: auto;
   flex: 0 0 8px;
   width: auto;
-  margin-block: -4px;
+  /* Over the empty end of the list, so that the bar below keeps its height. */
+  margin-block: -8px 0;
   cursor: row-resize;
+  background-position: bottom;
   background-size: 100% 1px;
 }
 .divider:where(:active) {
@@ -1079,19 +1089,26 @@ main {
   inherits: true;
   initial-value: 0px;
 }
+/* From the left edge of the marks to the longest line number. */
+@property --mark-room {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 28px;
+}
 .canvas {
   background: var(--code-paper);
   font: calc(0.86 * var(--code-unit)) var(--mono);
   --split-handle: 8px;
   /* A comment and an agent note side by side end before the plus or minus,
      which is in the middle of a column two units wide. */
-  --mark-gutter: max(1.7rem, 2.41rem - 0.7 * var(--code-unit));
+  --mark-gutter: max(1.7rem, 2.4rem - 0.7 * var(--code-unit));
   --first-gutter: max(
     var(--mark-gutter),
     (var(--digits, 3) + 1.5) *
     1ch +
     1.2rem
   );
+  --mark-room: calc(var(--first-gutter) - var(--digits, 3) * 1ch - 0.59rem);
   --split-min: calc(
     var(--first-gutter) +
     2 *
@@ -1739,6 +1756,9 @@ dialog {
 .reviewPolicy {
   margin-top: 1.6rem;
 }
+.reviewPolicy h2 {
+  scroll-margin-top: 1rem;
+}
 dialog::backdrop {
   background: var(--scrim);
 }
@@ -2047,6 +2067,10 @@ textarea {
   .repos {
     padding: 1rem;
     overflow: visible;
+  }
+  /* They come below the reviews, which would push them down on arrival. */
+  .queue[aria-busy="true"] + .repos {
+    display: none;
   }
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;

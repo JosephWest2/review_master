@@ -109,6 +109,9 @@ impl Snapshot {
     }
 }
 
+// Looks for installed editors. A test replaces it with a slow search.
+type Editors = Arc<dyn Fn() -> Vec<crate::editors::Suggestion> + Send + Sync>;
+
 pub struct Manager {
     dir: PathBuf,
     current: Arc<RwLock<Snapshot>>,
@@ -116,6 +119,7 @@ pub struct Manager {
     writer: tokio::sync::Mutex<Pending>,
     audit: tokio::sync::watch::Sender<()>,
     keyring: Arc<dyn Vault>,
+    editors: Editors,
     pub(crate) store: Store,
     code: Arc<Code>,
     // Retired settings the user file named at its last read.
@@ -268,7 +272,14 @@ fn brief(d: &Declaration, value: Value, layer: &str, rejected: Option<&Vec<Value
         row["layer"] = json!(layer);
     }
     if let Some(problems) = rejected {
-        row["rejected"] = problems.iter().map(|p| p["reason"].clone()).collect();
+        let reason = |p: &Value| {
+            let reason = p["reason"].as_str().unwrap();
+            match p["scope"].as_str().unwrap_or_default() {
+                "" => json!(reason),
+                repo => json!(format!("For the repository {repo}: {reason}")),
+            }
+        };
+        row["rejected"] = problems.iter().map(reason).collect();
     }
     row
 }
@@ -283,7 +294,8 @@ impl Manager {
         let keyring = Arc::new(Keyring(
             blake3::hash(dir.as_os_str().as_encoded_bytes()).to_string(),
         ));
-        Self::open_with_vault(dir, database, code, current, keyring).await
+        let editors = Arc::new(crate::editors::suggestions);
+        Self::open_with(dir, database, code, current, keyring, editors).await
     }
 
     fn restore(events: Vec<Value>) -> (Snapshot, Pending) {
@@ -304,12 +316,13 @@ impl Manager {
         (saved, pending)
     }
 
-    async fn open_with_vault(
+    async fn open_with(
         dir: PathBuf,
         database: PathBuf,
         code: Arc<Code>,
         current: Arc<RwLock<Snapshot>>,
         keyring: Arc<dyn Vault>,
+        editors: Editors,
     ) -> Result<Arc<Self>> {
         let live = current.clone();
         let (store, (pending, resume)) =
@@ -330,6 +343,7 @@ impl Manager {
             current,
             writer: tokio::sync::Mutex::new(pending),
             keyring,
+            editors,
             retired: Default::default(),
             diagnostics: Default::default(),
         });
@@ -891,6 +905,9 @@ impl Manager {
         use Action::*;
         let error = self.reload().await.err();
         let snapshot = self.snapshot();
+        // Taken with the values, because the file can change during the answer.
+        let rejected = self.diagnostics.lock().unwrap().1.clone();
+        let retired = self.retired.lock().unwrap().clone();
         let project = if let Some(reader) = reader.clone() {
             let copy = snapshot.0.clone();
             Some(
@@ -1043,7 +1060,6 @@ impl Manager {
                 // The settings window draws its fields from the declarations.
                 let full = named || by.starts_with("browser:");
                 let overview = !full && query.is_empty() && input["modified"] != true;
-                let rejected = self.diagnostics.lock().unwrap().1.clone();
                 let mut keys = view.searchable_keys();
                 keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
@@ -1074,7 +1090,7 @@ impl Manager {
                         continue;
                     }
                     let modified = current != d.default;
-                    if input["modified"] == true && !modified {
+                    if input["modified"] == true && !modified && !rejected.contains_key(key) {
                         continue;
                     }
                     if overview {
@@ -1085,6 +1101,7 @@ impl Manager {
                         continue;
                     }
                     let (value, layer) = view.public_value(key);
+                    let withheld = layers::withheld(key, layer);
                     let overridden = user
                         .0
                         .iter()
@@ -1092,6 +1109,10 @@ impl Manager {
                         .count();
                     if !full {
                         let mut row = brief(&d, value, layer, rejected.get(key));
+                        if withheld {
+                            row.as_object_mut().unwrap().remove("value");
+                            row["withheld"] = json!(layers::WITHHELD);
+                        }
                         // A change to the global value does not reach these.
                         if scope.is_empty() && overridden > 0 {
                             row["overrides"] = json!(overridden);
@@ -1105,7 +1126,10 @@ impl Manager {
                     }
                     if key == EDITOR {
                         // PATH can be long or on a slow disk.
-                        let found = tokio::task::spawn_blocking(crate::editors::suggestions);
+                        let found = tokio::task::spawn_blocking({
+                            let search = self.editors.clone();
+                            move || search()
+                        });
                         row["suggestions"] = json!(found.await.map_err(|_| Error::Panic)?);
                     }
                     if scope.is_empty() {
@@ -1115,6 +1139,9 @@ impl Manager {
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {
                         row["rejected"] = Value::Array(problems.clone());
+                    }
+                    if withheld {
+                        row["withheld"] = json!(layers::WITHHELD);
                     }
                     row["value"] = value;
                     row["layer"] = json!(layer);
@@ -1138,7 +1165,6 @@ impl Manager {
         {
             result["warnings"] = json!(p.warnings);
         }
-        let retired = self.retired.lock().unwrap().clone();
         if !retired.is_empty() && action != Guidance {
             let warnings = result["warnings"].as_array_mut();
             let mut list = warnings.map(std::mem::take).unwrap_or_default();
