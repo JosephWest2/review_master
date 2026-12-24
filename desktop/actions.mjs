@@ -2248,7 +2248,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const short = page.url();
   await page.getByRole("button", { name: "Reload", exact: true }).click();
   await page.waitForURL((next) => next.href !== short);
-  await page.locator(".code .range").first().waitFor();
+  await page.locator("footer").getByText("head line").waitFor();
   await page.locator(".banner").filter({ hasText: "Range" }).waitFor({ state: "detached" });
   await page.keyboard.press("Shift+X");
   await count(page, "0/3");
