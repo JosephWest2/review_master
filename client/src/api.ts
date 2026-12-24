@@ -54,7 +54,6 @@ export interface Target {
   // Each checked stop has its own identity, even on a repeated visit to
   // the same lines. Browser history clones the target.
   checked?: { id: string; side: Side };
-  symbol?: string;
   missing?: boolean;
 }
 export interface Item {

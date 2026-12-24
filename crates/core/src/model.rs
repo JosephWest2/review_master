@@ -108,11 +108,50 @@ pub struct Choice {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum Options {
     Named(String),
     Inline(Vec<Offer>),
+}
+
+// Written out, because serde does not say why no variant of an enum matched.
+impl<'de> Deserialize<'de> for Options {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error;
+        let list = match Value::deserialize(d)? {
+            Value::String(name) => return Ok(Self::Named(name)),
+            Value::Array(list) => list,
+            _ => return Err(Error::custom("Expected a list of options or a set's name")),
+        };
+        let offer = |(i, value): (usize, Value)| {
+            let problem = if !value.is_object() {
+                Some("is not an object".into())
+            } else {
+                ["id", "label", "detail"].into_iter().find_map(|name| {
+                    let field = value.get(name);
+                    match field {
+                        None if name != "detail" => Some(format!("has no {name}")),
+                        None | Some(Value::String(_)) => None,
+                        Some(Value::Null) if name == "detail" => None,
+                        Some(_) => Some(format!("has a {name} that is not a string")),
+                    }
+                })
+            };
+            if let Some(problem) = problem {
+                return Err(Error::custom(format!(
+                    "Option {} {problem}. An option takes id, label and detail.",
+                    i + 1
+                )));
+            }
+            serde_json::from_value(value).map_err(Error::custom)
+        };
+        list.into_iter()
+            .enumerate()
+            .map(offer)
+            .collect::<std::result::Result<_, _>>()
+            .map(Self::Inline)
+    }
 }
 
 /// An answer as a caller gives it.
