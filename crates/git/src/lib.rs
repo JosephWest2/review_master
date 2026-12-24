@@ -393,11 +393,9 @@ impl Reader {
         };
         // Read the index, as above: a sparse checkout may lack the file.
         let args = ["config", "--blob", ":.gitmodules", "--list", "-z"];
-        let modules = match op.git(&args, &[], MAX_FILE) {
-            Ok(modules) => modules,
-            Err(e) if exhausted(&e) => return Err(e),
+        let Ok(modules) = op.git(&args, &[], MAX_FILE) else {
             // In a conflict, or damaged. It may well list this one.
-            Err(_) => return Ok(true),
+            return Ok(true);
         };
         let path = [b".path\n", &link[..]].concat();
         Ok(modules

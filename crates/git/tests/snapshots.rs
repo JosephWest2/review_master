@@ -1556,14 +1556,16 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     fs::write(other.join("file"), "").unwrap();
     git(&other, &["add", "file"]);
     fs::remove_file(other.join("file")).unwrap();
-    for name in ["new", ":(top)odd", "embedded"] {
+    for name in ["deps/new", ":(top)odd", "embedded"] {
         link(name);
     }
-    modules(&["new", ":(top)odd"]);
-    conflict("new");
+    git(&other, &["rm", "-q", "--cached", ".gitmodules"]);
+    assert!(!unfilled("embedded"));
+    modules(&["deps/new", ":(top)odd"]);
+    conflict("deps/new");
     for (name, expected) in [
-        ("new/below", true),
-        ("newer", false),
+        ("deps/new/below", true),
+        ("deps/newer", false),
         (":(top)odd", true),
         // Nothing can fill it, and its files belong to the outer repository.
         ("embedded/below", false),
@@ -1573,7 +1575,7 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     }
     // A conflict in .gitmodules may hide any of them.
     conflict(".gitmodules");
-    for (name, expected) in [("new", true), ("embedded", true), ("file", false)] {
+    for (name, expected) in [("deps/new", true), ("embedded", true), ("file", false)] {
         assert_eq!(unfilled(name), expected, "{name} in a conflict");
     }
     git(&other, &["reset", "-q"]);
