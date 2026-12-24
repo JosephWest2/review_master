@@ -116,6 +116,13 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
             !p["source"].is_null() || names.contains(&["name", "version"].map(|k| p[k].to_string()))
         })
     });
+    // Cargo reads what a link leads to, which can be in any other directory.
+    // It also looks for a workspace in the directories above a package.
+    let mut read = found.directories.iter().flat_map(|d| d.ancestors());
+    complete &= !read.any(|directory| {
+        let files = ["Cargo.toml", "Cargo.lock"].map(|file| directory.join(file));
+        files.iter().any(|file| file.is_symlink())
+    });
     found.complete = complete;
     found
 }
