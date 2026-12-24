@@ -1,6 +1,7 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
 import { owner } from "../public/session.js";
 import type { Thread } from "./comments/model";
+import type { MarkdownEvent } from "./Markdown";
 
 export class OwnerError extends Error {
   constructor(
@@ -53,7 +54,6 @@ export interface Target {
   // Each checked stop has its own identity, even on a repeated visit to
   // the same lines. Browser history clones the target.
   checked?: { id: string; side: Side };
-  symbol?: string;
   missing?: boolean;
 }
 export interface Item {
@@ -61,6 +61,8 @@ export interface Item {
   section?: string;
   added_by?: { by: "agent" | "human"; session?: string };
   note: string;
+  // The note's document without code colours. Absent past the list's allowance.
+  note_events?: MarkdownEvent[];
   target: Target;
 }
 export interface Choice {
@@ -76,6 +78,7 @@ export interface Answer {
   answered_at: number;
 }
 export interface Entry {
+  flagged: boolean;
   review: {
     id: string;
     scope: string;
@@ -99,6 +102,8 @@ export interface Inbox {
   repositories: string[];
 }
 interface Snapshot {
+  compare?: "direct" | "merge_base";
+  requested_commit?: string;
   live?: boolean;
   requested: string;
   requested_ref?: string;
@@ -111,7 +116,9 @@ export type Rubric = string | Record<string, string>;
 export interface Revision {
   revision: number;
   title: string;
+  why: string;
   summary: string;
+  notes_why: string;
   notes: string;
   items: Item[];
   changed: string[];
@@ -133,11 +140,16 @@ export interface Revision {
   };
 }
 export type Checks = Record<string, { at: number; carried: boolean }>;
+// The ticked ranges of items that are only partly read, by their position in
+// the target's lines (head) or base_lines (base).
+export type RangeRef = { side: Side; index: number };
+export type Ticks = Record<string, RangeRef[]>;
 export interface View {
   held_comments: number;
   entry: Entry;
   revision: Revision;
   checks: Checks;
+  partial?: Ticks;
   response: Answer | null;
   threads: Thread[];
   pin_pending: boolean;
@@ -158,13 +170,42 @@ export function checkItem(
   destination: ListDestination,
   item: Item,
   read: boolean,
+  range?: RangeRef,
 ) {
-  return request("check_item", {
+  // An older daemon refuses the range action instead of checking the item.
+  return request(range ? "check_range" : "check_item", {
     ...destination,
     item: item.id,
     target: item.target,
+    range,
     read,
   });
+}
+export interface ItemRange extends RangeRef {
+  first: number;
+  last: number;
+  read: boolean;
+}
+// The ranges to tick one by one. An item with fewer than two has none.
+export function itemRanges(
+  item: Item,
+  checks: Checks,
+  partial: Ticks = {},
+): ItemRange[] {
+  const { lines = [], base_lines = [], missing } = item.target;
+  if (missing || lines.length + base_lines.length < 2) return [];
+  const all = checked(checks, item);
+  // An id can be the name of something every object inherits.
+  const ticks = Object.hasOwn(partial, item.id) ? partial[item.id] : [];
+  const rows = (side: Side, ranges: Interval[]) =>
+    ranges.map(([first, last], index) => ({
+      side,
+      index,
+      first,
+      last,
+      read: all || ticks.some((r) => r.side === side && r.index === index),
+    }));
+  return [...rows("head", lines), ...rows("base", base_lines)];
 }
 export function removeItem(destination: ListDestination, item: Item) {
   return request("remove_own_item", {

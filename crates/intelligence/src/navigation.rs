@@ -8,6 +8,7 @@ mod includes;
 mod jvm;
 mod python;
 mod resolve;
+mod unread;
 use crate::Grammar;
 pub use includes::{RustIncludes, RustModulePath};
 use serde::Serialize;
@@ -66,6 +67,13 @@ pub struct Span {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OccurrenceKind {
     Definition,
+    TypeQualifier,
+    // The last name of `import X = N.T`: a type, a value or a namespace.
+    Alias,
+    // A name in a TypeScript type that no type parameter or namespace around
+    // it declares: a package's member, an index signature's key, a property a
+    // signature takes apart, or a name the grammar misread.
+    Unbound,
     Reference,
     // A property key or import can still have a syntactic match in the
     // snapshot, but isn't eligible for a bundled reference.
@@ -149,8 +157,16 @@ struct Documentation {
     lines: Option<Box<str>>,
 }
 
+#[derive(Clone, Copy)]
+enum JavaAccess {
+    Private,
+    Package,
+    PublicOrProtected,
+}
+
 #[derive(Clone)]
 struct Definition {
+    java_access: JavaAccess,
     pos: u32,
     kind: Kind,
     scope: std::ops::Range<u32>,
@@ -162,6 +178,8 @@ struct Definition {
     exception_alias: bool,
     // Only Python has the closure rule in hidden_at.
     closure: bool,
+    // A Python module suite can skip this declaration.
+    conditional: bool,
     // A Java guard may exit without establishing a definite binding.
     uncertain_from: u32,
     // Only class bindings participate in class-body lookup.
@@ -174,6 +192,8 @@ struct Definition {
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
+    js_inline_object: bool,
+    js_abstract_class: bool,
     // A Java record component, and whether its call names an implicit accessor.
     java_component: bool,
     java_accessor: bool,
@@ -246,6 +266,11 @@ impl Import {
                 .class
                 .is_none_or(|class| n.python_class == class.depth && self.byte <= n.byte)
     }
+
+    /// Whether the statement, as far as its text is kept, holds `n`.
+    fn statement_has(&self, n: &Occurrence) -> bool {
+        (self.byte..self.byte + self.statement.len() as u32).contains(&n.byte)
+    }
 }
 
 /// A top-level JavaScript or TypeScript export that no export keyword on a
@@ -271,9 +296,19 @@ struct JsThis {
     is_static: bool,
 }
 
+enum CommonJs {
+    Local(Box<str>),
+    Property(u32),
+    Anonymous,
+    Forward(Box<str>),
+}
+
 pub struct Symbols {
     grammar: Grammar,
     parse_error: bool,
+    // With replacement characters, the text may read differently from the
+    // original: a character beyond ASCII is code or part of a path.
+    misread: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
@@ -282,10 +317,19 @@ pub struct Symbols {
     cpp: CppScopes,
     imports: Vec<Import>,
     js_exports: Vec<JsExport>,
+    js_ambient: Vec<(Name, u32)>,
     // A limit dropped part of the module's exports when it was read.
     js_exports_cut: bool,
+    commonjs: HashMap<Box<str>, CommonJs>,
+    unsafe_loader: bool,
+    member_writes: Vec<(Name, u32)>,
     // Python imports under `global` or `nonlocal`, which bind the outer name.
     declared_imports: Vec<Import>,
+    // Python `from M import *`, which binds the names M exports.
+    python_stars: Vec<Import>,
+    python_all: Option<Box<python::All>>,
+    // Names a module-level `del` statement removes.
+    python_deleted: Vec<Box<str>>,
     // Python parameter defaults of a function with type parameters, and the
     // function's start: they are evaluated outside its type parameters.
     python_defaults: Vec<(std::ops::Range<u32>, u32)>,
@@ -308,9 +352,11 @@ pub struct Symbols {
     // Java classes, including anonymous ones, with the supertypes they name
     // (`Outer.Inner` without type arguments): an inherited member can hide
     // a static import there.
-    java_derived: Vec<(std::ops::Range<u32>, Vec<Name>)>,
+    // And where each one's body starts.
+    java_derived: Vec<(std::ops::Range<u32>, u32, Vec<Name>)>,
     // Where a Java `case` label is a name, which can be an enum constant.
     java_cases: Vec<u32>,
+    java_excluded: Vec<std::ops::Range<u32>>,
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
@@ -320,6 +366,8 @@ pub struct Symbols {
 // a name can belong to.
 #[derive(Default)]
 struct CppScopes {
+    directives: HashSet<Name>,
+    directive_bytes: HashSet<u32>,
     // The qualifiers of each out-of-line function body, outermost first.
     bodies: Vec<(std::ops::Range<u32>, Name)>,
     // Each with the index of the namespace around it.
@@ -330,11 +378,49 @@ struct CppScopes {
     friends: Vec<std::ops::Range<u32>>,
     // The names of calls with arguments.
     calls: HashSet<u32>,
+    // Each `using` from its start to the end of the scope around it: the
+    // namespace a directive names, or the last part of a declared name.
+    usings: Vec<(std::ops::Range<u32>, Name, bool)>,
+    // Qualified names whose qualifier is not one plain name, as in
+    // `a::b::f` or `::f`.
+    nested: HashSet<u32>,
+    // The qualifier of each inner name of a qualified name, `a` for `b` in
+    // `a::b::f`.
+    inner: HashMap<u32, Name>,
+    // `#include <path>`, in C too. Quoted ones are imports.
+    angled: Vec<Box<str>>,
+    // In a file with a parse error, the names in the items the parser
+    // misread, with the namespace around them.
+    misread: HashSet<(Name, Name)>,
+    // The names of forward and friend class declarations, such as
+    // `struct S;`, and whether each declares its name in the namespace
+    // around it rather than in a class.
+    forward: HashMap<u32, bool>,
+    // Each branch of a conditional, with the conditional's number and the
+    // branch's.
+    branches: Vec<(std::ops::Range<u32>, u32, u32)>,
 }
 
 impl Symbols {
+    fn directive(&self, d: &Definition) -> bool {
+        self.cpp
+            .directive_bytes
+            .contains(&self.names[d.pos as usize].byte)
+    }
     pub fn len(&self) -> usize {
         self.names.len()
+    }
+    /// Every path of a module or a file that the source names in a string.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        let forwards = self.commonjs.values().filter_map(|c| match c {
+            CommonJs::Forward(module) => Some(&**module),
+            _ => None,
+        });
+        let includes = (self.rust_methods.iter()).flat_map(|m| m.includes.iter().map(|i| &*i.1));
+        (self.imports.iter().map(|i| &*i.module))
+            .chain(self.js_exports.iter().filter_map(|e| e.module.as_deref()))
+            .chain(forwards)
+            .chain(includes)
     }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -364,7 +450,17 @@ impl Symbols {
             + self
                 .imports
                 .iter()
+                .chain(&self.python_stars)
                 .map(|i| 128 + i.module.len() + i.alias.len() + i.name.len() + i.statement.len())
+                .sum::<usize>()
+            + self
+                .python_all
+                .as_ref()
+                .map_or(0, |all| all.estimated_bytes())
+            + self
+                .python_deleted
+                .iter()
+                .map(|d| 16 + d.len())
                 .sum::<usize>()
             + self
                 .js_exports
@@ -376,6 +472,19 @@ impl Symbols {
                         + e.module.as_deref().map_or(0, str::len)
                 })
                 .sum::<usize>()
+            + self.commonjs.capacity() * 48
+            + self
+                .commonjs
+                .iter()
+                .map(|(k, v)| {
+                    k.len()
+                        + match v {
+                            CommonJs::Local(n) | CommonJs::Forward(n) => n.len(),
+                            _ => 0,
+                        }
+                })
+                .sum::<usize>()
+            + self.member_writes.capacity() * size_of::<(Name, u32)>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
             + self.rust_unread.capacity() * 48
@@ -404,9 +513,10 @@ impl Symbols {
             + self
                 .java_derived
                 .iter()
-                .map(|(_, s)| 32 + s.capacity() * 16)
+                .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
+            + self.java_excluded.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
             + self.csharp.estimated_bytes()
@@ -419,7 +529,13 @@ impl Symbols {
             + (self.containers.capacity() + self.cpp.bodies.capacity()) * 64
             + (self.cpp.namespaces.capacity() + self.cpp.scopes.capacity()) * 64
             + self.cpp.friends.capacity() * 8
-            + self.cpp.calls.capacity() * 8
+            + self.cpp.directives.capacity() * 24
+            + (self.cpp.calls.capacity() + self.cpp.directive_bytes.capacity()) * 8
+            + self.cpp.usings.capacity() * 48
+            + self.cpp.angled.iter().map(|p| 16 + p.len()).sum::<usize>()
+            + self.cpp.misread.capacity() * 40
+            + self.cpp.inner.capacity() * 24
+            + (self.cpp.nested.capacity() + self.cpp.forward.capacity()) * 8
     }
 }
 
@@ -434,8 +550,10 @@ pub enum Badge {
     ScipUses,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Location<'a> {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     pub path: &'a str,
     #[serde(flatten)]
     pub span: Span,
@@ -499,15 +617,50 @@ struct RankKey<'a> {
     scope: Option<u32>,
 }
 
+// Each with whether an unread file may change it.
+type JavaMembers<'a> =
+    HashMap<(&'a str, u32, &'a str), (Option<Vec<(&'a File, &'a Definition)>>, bool)>;
+
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
 pub struct Candidates<'a> {
+    java_members: JavaMembers<'a>,
     ids: HashMap<RankKey<'a>, usize>,
     answers: Vec<Answer<'a>>,
+    ordered: HashMap<(usize, Vec<bool>), usize>,
 }
 impl<'a> Candidates<'a> {
     pub fn answers(&self) -> &[Answer<'a>] {
         &self.answers
+    }
+    /// The list with these targets first. Other names can share the list as
+    /// it is, so another order is a list of its own.
+    pub fn with_first(&mut self, id: usize, first: impl Fn(&Location<'a>) -> bool) -> usize {
+        let Answer::Matches {
+            badge,
+            targets,
+            truncated,
+        } = &self.answers[id]
+        else {
+            return id;
+        };
+        let (badge, truncated) = (*badge, *truncated);
+        let chosen: Vec<_> = targets.iter().map(&first).collect();
+        if chosen.is_sorted_by(|a, b| a >= b) {
+            return id;
+        }
+        let new = self.answers.len();
+        let id = *self.ordered.entry((id, chosen)).or_insert(new);
+        if id == new {
+            let mut targets = targets.clone();
+            targets.sort_by_cached_key(|target| !first(target));
+            self.answers.push(Answer::Matches {
+                badge,
+                targets,
+                truncated,
+            });
+        }
+        id
     }
 }
 
@@ -515,6 +668,7 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
+    Batch(&'b mut JavaMembers<'a>),
 }
 
 #[derive(Debug, Serialize)]
@@ -524,6 +678,9 @@ pub struct Link<'a> {
     pub answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<usize>,
+    /// A file the index could not read may change this definition.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// A source name whose parser lookup can be skipped when another index
@@ -548,20 +705,28 @@ impl<'a> Identifier<'a> {
     }
 
     fn link(self, expansion: Expansion<'a, '_>) -> Link<'a> {
+        let (answer, unsure) =
+            unread::noting(|| self.index.resolve(self.file, self.occurrence, expansion));
         Link {
             span: self.span(),
-            answer: self.index.resolve(self.file, self.occurrence, expansion),
+            answer,
             doc: None,
+            incomplete: unsure || self.index.unsure_spelled(self.file, &self.occurrence.name),
         }
     }
 }
 
 struct File {
+    cppm: bool,
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
     rust: RustScope,
     rust_blocks: Vec<(u32, RustScope)>,
+    scopes: resolve::Scopes,
+    // The C and C++ files this one includes, directly or not, as far as
+    // the include paths resolve in the snapshot.
+    included: std::sync::OnceLock<(HashSet<usize>, bool)>,
 }
 
 // These bindings depend on the file's place in a snapshot. A literal
@@ -587,7 +752,13 @@ fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
 pub struct Index {
     files: Vec<File>,
     paths: HashMap<String, usize>,
+    // Non-source files can win Node's search before an indexed module.
+    require_blockers: HashSet<String>,
+    // A single write can be the export itself. Two writes always conflict.
+    member_writes: HashMap<Name, Option<(usize, u32)>>,
     definitions: HashMap<Grammar, HashMap<Name, Vec<usize>>>,
+    // Go, Java and PHP files by their package name.
+    package_files: HashMap<Grammar, HashMap<String, Vec<usize>>>,
     go_module: Option<String>,
     go_directories: HashSet<String>,
     // The package names declared in each directory, outside `_test.go` files,
@@ -624,19 +795,34 @@ pub struct Index {
     rust_module_paths: bool,
     rust_unseen_root: bool,
     rust_packages: HashSet<String>,
+    // What Python modules bind through imports, filled in by lookups.
+    python_exports: std::sync::Mutex<resolve::PythonExports>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    unread: HashMap<Grammar, unread::Unread>,
+    unread_paths: HashSet<Box<str>>,
+    // The files by name, for an include path no directory above resolves.
+    by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
+    // The names of the TypeScript enums that have members.
+    ts_enums: HashSet<Name>,
+    // Direct exports of TypeScript ambient modules by package name.
+    js_ambient: HashMap<Name, resolve::ExportMap>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
+    // A forwarding module shares the final module's entries. Each with
+    // whether an unread file may change it.
+    forwarded: std::sync::Mutex<HashMap<usize, (Option<usize>, bool)>>,
+    /// The whole side may be missing files, such as when the build stopped.
     pub incomplete: bool,
-    /// A C# file may be unread and unknown: the index is being built, files
-    /// were omitted, or a skipped C# file could not be read.
-    pub cs_unread: bool,
-    /// The words of the C# files that were read but skipped.
-    pub cs_unread_words: HashSet<Box<str>>,
 }
 
 impl Index {
+    pub fn add_require_blocker(&mut self, path: &str) {
+        self.js_exports.get_mut().unwrap().clear();
+        self.forwarded.get_mut().unwrap().clear();
+        self.require_blockers.insert(path.to_owned());
+    }
+
     /// A module path from the root go.mod in the same snapshot.
     pub fn set_go_module(&mut self, module: &str) {
         if !module.is_empty() && module.len() <= 512 {
@@ -687,7 +873,8 @@ impl Index {
     }
 
     /// Records the package that the Kotlin, Groovy or Scala source at `path`
-    /// declares. Without `text`, the file went unread.
+    /// declares. Without `text`, the file went unread. Its other names are
+    /// never indexed, so nothing else depends on it.
     pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
         let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
         match text.and_then(|text| jvm::packages(text, nested)) {
@@ -794,12 +981,15 @@ impl Index {
 
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
+        *self
+            .python_exports
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = Default::default();
         self.js_exports.get_mut().unwrap().clear();
+        self.forwarded.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
-        self.local_statistics |= path
-            .split('/')
-            .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
+        self.local_statistics |= unread::names_statistics(&path);
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
             let name = &symbols.package;
@@ -850,7 +1040,30 @@ impl Index {
             }
         }
         let id = self.files.len();
+        for (name, byte) in &symbols.member_writes {
+            self.member_writes
+                .entry(name.clone())
+                .and_modify(|v| *v = None)
+                .or_insert(Some((id, *byte)));
+        }
         assert!(self.paths.insert(path.clone(), id).is_none());
+        for (module, pos) in &symbols.js_ambient {
+            self.js_ambient
+                .entry(module.clone())
+                .or_default()
+                .add_ambient(&symbols.names[*pos as usize].name, id, *pos);
+        }
+        if matches!(symbols.grammar, Grammar::Go | Grammar::Java | Grammar::Php) {
+            let packages = self.package_files.entry(symbols.grammar).or_default();
+            packages
+                .entry(symbols.package.clone())
+                .or_default()
+                .push(id);
+        }
+        // Identical blobs can be indexed under both .cpp and .cppm paths.
+        let cppm = path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cppm"));
         for (name, defs) in &symbols.definitions {
             if symbols.grammar == Grammar::CSharp {
                 for (j, d) in defs.iter().enumerate().filter(|(_, d)| !d.local) {
@@ -859,6 +1072,9 @@ impl Index {
                     let place = (id as u32, j as u32);
                     scopes.entry(Self::cs_key(scope)).or_default().push(place);
                 }
+            }
+            for d in defs.iter().filter(|d| resolve::ts_enum_member(d)) {
+                self.ts_enums.extend(d.owner.clone());
             }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {
@@ -871,7 +1087,10 @@ impl Index {
             {
                 self.js_instance_properties.insert(Some(name.clone()));
             }
-            if defs.iter().any(|d| !d.local) {
+            if defs
+                .iter()
+                .any(|d| !(d.local || cppm && symbols.directive(d)))
+            {
                 self.definitions
                     .entry(resolve::family(symbols.grammar))
                     .or_default()
@@ -880,12 +1099,10 @@ impl Index {
                     .push(id);
             }
         }
-        for (i, n) in symbols
-            .names
-            .iter()
-            .enumerate()
-            .filter(|(_, n)| n.kind != OccurrenceKind::Definition)
-        {
+        for (i, n) in symbols.names.iter().enumerate().filter(|(_, n)| {
+            n.kind != OccurrenceKind::Definition
+                && !(cppm && symbols.cpp.directive_bytes.contains(&n.byte))
+        }) {
             self.references
                 .entry(n.name.clone())
                 .or_default()
@@ -900,12 +1117,16 @@ impl Index {
                     .push((id, i));
             }
         }
+        let scopes = resolve::Scopes::new(&symbols);
         self.files.push(File {
+            cppm,
             path,
             symbols,
             changed,
             rust: RustScope::default(),
             rust_blocks: Vec::new(),
+            scopes,
+            included: Default::default(),
         });
     }
     fn cs_key(scope: &csharp::Scope) -> u64 {
@@ -936,6 +1157,23 @@ impl Index {
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
     }
+    /// An import alias can hide every spelling of the declaration in a
+    /// file that uses it. Any unread file in the family can hold uses.
+    pub fn unsure_references(&self, path: &str) -> bool {
+        self.incomplete
+            || self
+                .paths
+                .get(path)
+                .is_some_and(|&id| self.unread_family(self.files[id].symbols.grammar))
+    }
+    /// The definition mark follows the same checks as a streamed link.
+    pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
+        self.at(path, line, column)
+            .map_or(self.incomplete, |(f, n)| {
+                self.unsure_spelled(f, &n.name)
+                    || unread::noting(|| self.resolve(f, n, Expansion::Full)).1
+            })
+    }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
             .map_or(Answer::None, |(file, n)| {
@@ -960,6 +1198,13 @@ impl Index {
         self.links_from(path, 0)
     }
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        self.identifiers(path, offset).map(Identifier::basic)
+        let mut members = JavaMembers::default();
+        self.identifiers(path, offset).map(move |id| {
+            if id.file.symbols.grammar == Grammar::Java {
+                id.link(Expansion::Batch(&mut members))
+            } else {
+                id.basic()
+            }
+        })
     }
 }

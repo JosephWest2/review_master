@@ -1,3 +1,23 @@
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
+// println! and eprintln! panic when a stream cannot be written, such as on a
+// full disk. By then the command may have saved something, and its exit status
+// has to say so, or a script that retries does it twice.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        if let Err(error) = writeln!(std::io::stdout(), $($text)*) {
+            crate::lost(error);
+        }
+    }};
+}
+macro_rules! note {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 mod client;
 mod control;
 mod daemon;
@@ -12,37 +32,63 @@ use rvw_server::operations::{Action, OPERATIONS, Operation, RequestJson};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     process::ExitCode,
+    sync::Once,
 };
+
+/// The most a call can send. The daemon refuses more.
+const INPUT_LIMIT: usize = 2 << 20;
+
+/// Prints a command's result. Losing it fails a command that only reads. A
+/// change was still made, so it succeeds and standard error says what was lost.
+fn reply(text: impl std::fmt::Display, changed: bool) -> Result<()> {
+    match writeln!(io::stdout(), "{text}") {
+        Err(error) if changed => {
+            note!("rvw: The command succeeded, but its reply could not be written: {error}");
+            Ok(())
+        }
+        written => written.context("Cannot write the reply"),
+    }
+}
+
+static LOST: Once = Once::new();
+
+/// Says once that lines of a command's output are missing. Such a command
+/// goes on, because what it does matters more than what it prints.
+fn lost(error: io::Error) {
+    LOST.call_once(|| note!("rvw: The output could not be written: {error}"));
+}
 
 // Keep agent credentials out of the detached daemon.
 fn daemon_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     let mut command = std::process::Command::new(program);
-    command.env_clear();
-    for key in [
-        "HOME",
-        "PATH",
-        "RVW_PORT",
-        "LANG",
-        "LC_ALL",
-        "TMPDIR",
-        "USER",
-        "LOGNAME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "DBUS_SESSION_BUS_ADDRESS",
-        "XDG_RUNTIME_DIR",
-    ] {
-        if let Some(value) = env::var_os(key) {
-            command.env(key, value);
-        }
+    rvw_server::desktop_environment(&mut command);
+    if let Some(port) = env::var_os("RVW_PORT") {
+        command.env("RVW_PORT", port);
     }
     command
 }
 
 fn flag(name: &'static str) -> Arg {
     Arg::new(name).long(name).action(ArgAction::SetTrue)
+}
+
+/// The schema's own descriptions, so that help and MCP name the same fields.
+fn items_help(schema: &Value) -> String {
+    let mut help =
+        "Items in reading order: a JSON array, file path or - for stdin. Fields of an item:"
+            .to_owned();
+    for (name, field) in schema["items"]["properties"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        if let Some(text) = field["description"].as_str() {
+            help += &format!("\n  {name}: {text}");
+        }
+    }
+    help
 }
 
 fn operation(
@@ -73,6 +119,12 @@ fn operation(
             }));
             continue;
         }
+        if matches!(op.action, Action::InstallIndexer | Action::RemoveIndexer)
+            && field == "language"
+        {
+            cmd = cmd.arg(Arg::new(field).help("Language, such as rust"));
+            continue;
+        }
         let long = match field {
             "session" if op.action == Action::Wait => "watch-session".into(),
             "session" => "session-label".into(),
@@ -97,6 +149,15 @@ fn operation(
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
         }
+        if field == "wait" {
+            arg = arg
+                .value_name("SECONDS")
+                .num_args(0..=1)
+                .default_missing_value("true");
+        }
+        if field == "until" {
+            arg = arg.value_name("actionable|push|response|any");
+        }
         if field == "state" {
             arg = arg.help("Set the state to addressed, declined, resolved or open (reopen)");
         }
@@ -107,7 +168,19 @@ fn operation(
             arg = arg.value_name("blocking|non_blocking");
         }
         if field == "items" {
-            arg = arg.help("Items in reading order, each with a path and optional section title. JSON array, file path or - for stdin");
+            arg = arg.help(items_help(&schema["properties"][field]));
+        }
+        if field == "repo" && op.checks_repo() {
+            arg = arg.help("Repository path. With a review or thread, the one it belongs to");
+        }
+        if op.action == Action::Amend
+            && matches!(
+                field,
+                "head" | "base" | "compare" | "agent" | "session" | "follows" | "options"
+            )
+        {
+            // They come with a submission file, which the description explains.
+            arg = arg.hide(true);
         }
         if field == "anchor" {
             arg = arg.help("JSON object with path and optional side, lines and columns, or path and the selection from rvw context");
@@ -153,7 +226,7 @@ fn operation(
             ]));
     }
     if op.action == Action::Wait {
-        cmd = cmd.arg(flag("response"));
+        cmd = cmd.arg(flag("response").conflicts_with("until"));
     }
     cmd
 }
@@ -230,6 +303,7 @@ fn cli() -> Command {
             Command::new("open")
                 .about("Open the queue or a review in the running window or browser")
                 .arg(flag("browser").help("Always pair and open the browser"))
+                .arg(flag("without-stylesheet").help("Leave out your own CSS in this window"))
                 .arg(Arg::new("review")),
         );
     let mut list = Command::new("reading-list")
@@ -237,7 +311,8 @@ fn cli() -> Command {
         .about("Manage the repository reading list");
     let mut index = Command::new("index")
         .subcommand_required(true)
-        .about("Attach or remove prebuilt SCIP navigation data");
+        .about("Build, attach or remove precise navigation indexes")
+        .after_help(settings.instructions());
     let mut config = Command::new("config")
         .subcommand_required(true)
         .about("Find and change settings");
@@ -276,14 +351,22 @@ fn read(path: &str) -> Result<Vec<u8>> {
     } else {
         Box::new(fs::File::open(path)?)
     };
-    reader.take((2 << 20) + 1).read_to_end(&mut data)?;
-    ensure!(data.len() <= 2 << 20, "Input exceeds 2 MiB");
+    reader.take(INPUT_LIMIT as u64 + 1).read_to_end(&mut data)?;
+    ensure!(data.len() <= INPUT_LIMIT, "Input exceeds 2 MiB");
     Ok(data)
 }
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
-        let data = read(path)?;
+        let data = read(path).map_err(|error| {
+            if path.trim_start().starts_with(['{', '[']) {
+                anyhow::anyhow!(
+                    "--input takes a file name, or - to read standard input, not the JSON itself"
+                )
+            } else {
+                error.context(format!("Cannot read --input {path}"))
+            }
+        })?;
         if op.requires_unique_fields() {
             RequestJson::unique(&data)?
         } else {
@@ -315,13 +398,21 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
             Action::Gate | Action::Reply | Action::StartThread | Action::Status
         ) || matches!(op.action, Action::AttachIndex | Action::DetachIndex)
             || (op.action == Action::List && matches!(name, "repo" | "all_repositories"))
-            || (op.action == Action::Amend
-                && matches!(name, "review_id" | "revision" | "mode" | "caller" | "key"))
+            || op.action == Action::Amend
+            || (name == "repo" && op.checks_repo())
         {
+            // Two spellings of one path agree.
+            let path = |value: &Value| fs::canonicalize(value.as_str()?).ok();
             ensure!(
-                fields.get(name).is_none_or(|prior| prior == &value),
-                "Conflicting {name} values for {}",
-                op.command
+                fields.get(name).is_none_or(|prior| prior == &value
+                    || name == "repo" && path(prior).is_some() && path(prior) == path(&value)),
+                "Conflicting {name} values for {}{}",
+                op.command,
+                if op.action == Action::Gate && name == "commit" {
+                    ". Its argument is the commit, and --review names the review"
+                } else {
+                    ""
+                }
             );
         }
         fields.insert(name.into(), value);
@@ -363,6 +454,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     json!(revision)
                 }
                 "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
+                "wait" => serde_json::from_str(s)
+                    .ok()
+                    .filter(|v: &Value| v == true || v.is_u64())
+                    .context("Expected whole seconds after --wait")?,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -386,8 +481,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     let (key, raw) = pair.split_once('=').context("Expected key=value")?;
                     let value = if raw == "-" {
                         let mut text = String::new();
-                        io::stdin().take((2 << 20) + 1).read_to_string(&mut text)?;
-                        ensure!(text.len() <= 2 << 20, "Input exceeds 2 MiB");
+                        io::stdin()
+                            .take(INPUT_LIMIT as u64 + 1)
+                            .read_to_string(&mut text)?;
+                        ensure!(text.len() <= INPUT_LIMIT, "Input exceeds 2 MiB");
                         json!(text.trim_end_matches(['\r', '\n']))
                     } else {
                         serde_json::from_str(raw).unwrap_or_else(|_| json!(raw))
@@ -515,6 +612,7 @@ async fn run() -> Result<ExitCode> {
                 "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
             }),
             None,
+            Some("1"),
         )
         .await?;
         let id = value["exploration_id"].as_str().context(
@@ -523,7 +621,68 @@ async fn run() -> Result<ExitCode> {
                 .unwrap_or("Cannot open this path")
                 .to_owned(),
         )?;
-        install::open(&format!("explore={id}"), matches.get_flag("browser")).await?;
+        // Agents have overlooked the person's instructions above other text, so
+        // they end the output. The browser starts after that, because its opener
+        // can fail or wait for the browser to close.
+        let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
+        match &page {
+            Ok(Some(path)) => say!(
+                "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
+                path.display()
+            ),
+            Ok(None) => say!("Opened in the Review Master window."),
+            Err(_) => {}
+        }
+        for entry in value["navigation"].as_array().into_iter().flatten() {
+            let language = entry["language"].as_str().unwrap_or_default();
+            // These can quote a file name. On one line, that cannot pass for
+            // text of ours or the person's.
+            let one_line = |text: &str| {
+                text.replace(
+                    |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                    " ",
+                )
+            };
+            let [project, reason] =
+                ["project", "reason"].map(|key| entry[key].as_str().map(one_line));
+            let place = match project.as_deref() {
+                None | Some(".") => String::new(),
+                Some(project) => format!(" in {project}"),
+            };
+            say!(
+                "{language} navigation{place}: {}",
+                entry["guidance"]
+                    .as_str()
+                    .or(reason.as_deref())
+                    .unwrap_or("Precise index attached.")
+            );
+            if let Some(tree) = entry["tree"].as_str() {
+                say!("Tree {tree}");
+            }
+            if let Some(settings) = entry["settings"].as_object() {
+                say!("Built with {}", json!(settings));
+            }
+            if entry["guidance"].is_string()
+                && let Some(reason) = reason
+            {
+                say!("{reason}");
+            }
+            if let Some(missing) = entry["missing"].as_str() {
+                say!(
+                    "Missing {missing}. {}",
+                    entry["supply"].as_str().unwrap_or_default()
+                );
+            }
+            for warning in entry["warnings"].as_array().into_iter().flatten() {
+                say!("{}", one_line(warning.as_str().unwrap_or_default()));
+            }
+        }
+        if let Some(text) = value["standing_instructions"].as_str() {
+            say!("\n{text}");
+        }
+        if let Some(path) = page? {
+            install::browse(&path)?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
     match matches.subcommand() {
@@ -545,10 +704,8 @@ async fn run() -> Result<ExitCode> {
                 "sessions".into()
             };
             daemon::ensure_running().await?;
-            println!(
-                "{}",
-                control::endpoint(&data::directory()?, &command).await?
-            );
+            let text = control::endpoint(&data::directory()?, &command).await?;
+            reply(text, command.starts_with("revoke"))?;
         }
         Some(("stop", _)) => daemon::stop().await?,
         Some(("serve", m)) => daemon::serve(m.get_flag("detached")).await?,
@@ -569,7 +726,7 @@ async fn run() -> Result<ExitCode> {
                 }
             }
             daemon::ensure_running().await?;
-            println!("{}", json!(data::directory()?));
+            reply(json!(data::directory()?), false)?;
         }
         Some(("open", m)) => {
             let review = m
@@ -583,7 +740,11 @@ async fn run() -> Result<ExitCode> {
                         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit())),
                 "Expected a review id such as rv_1"
             );
-            install::open(review, m.get_flag("browser")).await?;
+            let mut target = review.to_owned();
+            if m.get_flag("without-stylesheet") {
+                target += rvw_server::WITHOUT_STYLESHEET;
+            }
+            install::open(&target, m.get_flag("browser")).await?;
         }
         Some((name, m)) => {
             let (name, m) = if matches!(
@@ -597,18 +758,25 @@ async fn run() -> Result<ExitCode> {
             };
             let op = OPERATIONS.iter().find(|o| o.command == name).unwrap();
             if m.get_flag("schema") {
-                println!("{}", data::settings().tool(op));
+                reply(data::settings().tool(op), false)?;
                 return Ok(ExitCode::SUCCESS);
             }
             let args = arguments(op, m)?;
             let value = if op.settings() && session.is_none() && args.get("caller").is_none() {
                 client::command_line(op, args).await?
             } else {
-                client::call(op, args, session.as_deref()).await?
+                client::call(op, args, session.as_deref(), client::Interface::Cli).await?
             };
-            println!("{value}");
-            if value.get("error").is_some() {
+            let failed = value.get("error").is_some();
+            reply(&value, op.changes() && !failed)?;
+            if failed {
                 return Ok(ExitCode::from(2));
+            }
+            // Agents overlook it inside the JSON, and read the end.
+            if matches!(op.action, Action::Submit | Action::Amend | Action::Revise)
+                && let Some(next) = value["next"].as_str()
+            {
+                note!("{next}");
             }
             if value["allowed"] == false {
                 return Ok(ExitCode::FAILURE);
@@ -623,7 +791,7 @@ async fn main() -> ExitCode {
     match run().await {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("rvw: {error:#}");
+            note!("rvw: {error:#}");
             ExitCode::from(2)
         }
     }

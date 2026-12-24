@@ -519,3 +519,39 @@ fn large_file_touched_between_stat_and_open_can_still_be_verified() {
     assert_eq!(id, hash(&vec![0; size], Kind::Sha1).unwrap());
     assert_eq!(op.file_bytes, size);
 }
+
+#[test]
+fn unreadable_tracked_directory_names_the_index_path() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("repo");
+    let config = root.join("config");
+    fs::create_dir_all(&config)?;
+    git(&root, &["init", "-q"]);
+    fs::write(
+        root.join("tsconfig.json"),
+        r#"{"extends":"./config/base.json"}"#,
+    )?;
+    fs::write(config.join("base.json"), "{}")?;
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "tracked config"]);
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store"))?);
+    let reader = Reader::new(&root, store)?;
+    let permissions = config.metadata()?.permissions();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o000))?;
+    let denied = fs::File::open(&config).is_err();
+    let result = reader.snapshot("WORKTREE");
+    fs::set_permissions(&config, permissions)?;
+    if denied {
+        let error = result.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("config/base.json"),
+            "{error:#}"
+        );
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+    Ok(())
+}

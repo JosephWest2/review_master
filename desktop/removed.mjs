@@ -1,0 +1,559 @@
+import assert from "node:assert/strict";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// The marks in New only for removed lines: the card, opening and folding by
+// pointer and keyboard, and the open lines as ordinary code.
+export async function removedLines(page, { dir, git, agent, config, copied }) {
+  const put = (name, lines) =>
+    writeFileSync(join(dir, name), lines.map((line) => `${line}\n`).join(""));
+  const some = (name, from, to) =>
+    Array.from(
+      { length: to - from + 1 },
+      (_, i) => `const ${name}${from + i} = pick(${from + i});`,
+    );
+  const pick = "function pick(n) { return n; }";
+  mkdirSync(dir);
+  const before = [
+    ...some("start", 1, 2),
+    "pick(0);",
+    pick,
+    ...some("keep", 1, 19),
+    ...some("old", 1, 15),
+    ...some("keep", 20, 60),
+    ...some("end", 1, 1),
+  ];
+  put("runs.js", before);
+  put("emptied.js", some("empty", 1, 2));
+  put("long.js", [...some("keep", 1, 380), ...some("old", 1, 10), ...some("keep", 381, 600)]);
+  put("tail.js", [...some("keep", 1, 200), ...some("cut", 1, 20)]);
+  put("only.js", [...some("cut", 1, 2), "keep();", ...some("cut", 3, 3)]);
+  const wide = `const wide1 = "${"wide ".repeat(90)}";`;
+  put("wide.js", [...some("keep", 1, 3), wide, ...some("keep", 4, 60)]);
+  git("-C", dir, "init", "-q", "-b", "main");
+  git("-C", dir, "add", ".");
+  git("-C", dir, "commit", "-qm", "Before");
+  put("runs.js", ["pick(0);", pick, ...some("keep", 1, 60)]);
+  put("emptied.js", []);
+  put("long.js", some("keep", 1, 600));
+  put("tail.js", some("keep", 1, 200));
+  put("only.js", ["keep();"]);
+  put("wide.js", some("keep", 1, 60));
+  const review = agent("submit", {
+    repo: dir,
+    head: "WORKTREE",
+    base: "HEAD",
+    mode: "non_blocking",
+    items: [{ path: "runs.js" }],
+  });
+
+  const code = page.locator(".code");
+  const press = (key) => page.keyboard.press(key);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
+  const mark = (count) => code.locator(".removed").filter({ hasText: new RegExp(`^−${count}$`) });
+  // The count itself. The rule beside it runs under an open list.
+  const count = (n) => mark(n).click({ position: { x: 4, y: 6 } });
+  const y = async (name) => (await row(name).boundingBox()).y;
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1, `${what}: ${a} and ${b}`);
+  const shown = (name) => row(name).waitFor();
+  const gone = (name) => row(name).waitFor({ state: "detached" });
+  await page.goto(review.url);
+  await shown("keep1");
+  await button("New only").click();
+  await gone("old1");
+  const wrapped = await code.evaluate((el) => el.classList.contains("wrap"));
+
+  // The card lists the first lines and counts the rest.
+  const card = page.locator(".removedCard");
+  await mark(15).hover();
+  await card.waitFor();
+  assert.equal(await card.locator(".base").count(), 12);
+  assert.equal(await card.locator(".number").first().textContent(), "24");
+  assert.match(await card.locator(".hint").textContent(), /^3 more/);
+  await row("keep10").locator(".source").hover();
+  await card.waitFor({ state: "detached" });
+  // It goes with its line when the code moves under a still pointer.
+  await mark(15).hover();
+  await card.waitFor();
+  await code.evaluate((el) => {
+    el.scrollTop = 3;
+  });
+  await card.waitFor({ state: "detached" });
+  await press("Home");
+
+  // Answers that arrive late show nothing.
+  const opens = (request) =>
+    request.url().endsWith("/owner/file_rows") && request.postDataJSON().expanded;
+  const held = [];
+  const hold = (route) => (opens(route.request()) ? held.push(route) : route.continue());
+  async function ask(act) {
+    const asked = page.waitForRequest(opens);
+    await act();
+    await asked;
+  }
+  // Answer a held request, and let the page paint what came of it.
+  async function answer(route) {
+    await page.evaluate(() => performance.clearResourceTimings());
+    await route.continue();
+    await page.waitForFunction(() =>
+      performance.getEntriesByType("resource").some((e) => e.name.endsWith("/owner/file_rows")),
+    );
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+  }
+  async function late(act, leave) {
+    await ask(act);
+    await leave();
+    for (const route of held.splice(0)) await answer(route);
+  }
+  await row("keep10").locator(".source").hover();
+  await page.route("**/owner/file_rows", hold);
+  await late(
+    () => mark(15).hover(),
+    () => row("keep10").locator(".source").hover(),
+  );
+  assert.equal(await card.count(), 0);
+  const show = button("Show 2 removed lines");
+  await late(
+    () => mark(15).click(),
+    async () => {
+      await page.locator('.file[data-path="emptied.js"]').click();
+      await show.evaluate((el) => {
+        window.offered = el;
+      });
+    },
+  );
+  assert.ok(await page.evaluate(() => window.offered.isConnected));
+  await page.locator('.file[data-path="runs.js"]').click();
+  await shown("keep1");
+  // Quick clicks all count, whichever answer comes first.
+  await ask(() => mark(2).click());
+  await ask(() => mark(15).click());
+  for (const route of held.splice(0).reverse()) await answer(route);
+  await shown("start1");
+  await shown("old1");
+  await page.unroute("**/owner/file_rows", hold);
+  await mark(15).click();
+  await gone("old1");
+  await mark(2).click();
+  await gone("start1");
+
+  // Open and fold with clicks at one spot, in each way of reading the file.
+  async function toggle(what) {
+    const [above, below] = [await y("keep19"), await y("keep20")];
+    const box = await mark(15).boundingBox();
+    const click = () => page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await click();
+    await shown("old1");
+    near(await y("keep19"), above, `${what}, line above the open lines`);
+    near(await y("old1"), below, `${what}, first open line`);
+    assert.equal(await row("old1").locator(".base .number").textContent(), "24");
+    await click();
+    await gone("old1");
+    near(await y("keep20"), below, `${what}, folded`);
+  }
+  await toggle("whole file");
+  await press("y");
+  await page.waitForFunction(
+    (was) => document.querySelector(".code").classList.contains("wrap") !== was,
+    wrapped,
+  );
+  await toggle("other wrap");
+  await page.evaluate(() => {
+    document.documentElement.dataset.hide = "added_sign deleted_sign";
+  });
+  await button("Changes only").click();
+  await gone("keep10");
+  await toggle("changes only, signs off");
+  await page.evaluate(() => {
+    document.documentElement.dataset.hide = "";
+  });
+  await button("Whole file").click();
+  await shown("keep10");
+
+  // A name just under the rule keeps its own click.
+  const name = await row("keep20").locator(".source").boundingBox();
+  const letter = await row("keep20").evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el.querySelector(".source"));
+    return range.getBoundingClientRect().width / el.querySelector(".source").textContent.length;
+  });
+  await page.mouse.click(name.x + 10 + 8 * letter, name.y + name.height / 3);
+  await page.waitForFunction(
+    () => String(CSS.highlights.get("selection")?.values().next().value) === "keep20",
+  );
+  assert.equal(await row("old1").count(), 0);
+
+  // A list open at a name below the rule moves with the name.
+  await press("w");
+  const list = page.locator(".usagePanel");
+  await list.waitFor();
+  const aimed = () =>
+    page.waitForFunction(() => {
+      const panel = document.querySelector(".usagePanel");
+      const line = [...document.querySelectorAll(".code .row")]
+        .find((el) => el.textContent.includes("const keep20 ="))
+        ?.getBoundingClientRect();
+      if (panel.dataset.arrow !== "left" || !line) return;
+      const tip =
+        panel.getBoundingClientRect().top + parseFloat(panel.style.getPropertyValue("--tip"));
+      return tip > line.top && tip < line.bottom;
+    });
+  await aimed();
+  await count(15);
+  await shown("old1");
+  await aimed();
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
+
+  // A list keeps its distance from its line, and what it shows, also when
+  // the open lines push its name out of view.
+  async function uses(name) {
+    const at = [...`const ${name} = p`].length;
+    await row(name)
+      .locator(".source")
+      .hover({ position: { x: 10 + at * letter, y: 8 } });
+    await press("w");
+    await list.locator(".results button").first().waitFor();
+    await list.locator(".results").evaluate((el) => {
+      el.scrollTop = 60;
+    });
+  }
+  async function stays(name, act) {
+    const at = async () => {
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      const box = await list.boundingBox();
+      const top = await list.locator(".results").evaluate((el) => el.scrollTop);
+      return [box.x, box.y - (await y(name)), box.height, top];
+    };
+    const before = await at();
+    await act();
+    const after = await at();
+    assert.ok(
+      after.every((v, i) => Math.abs(v - before[i]) < 1),
+      JSON.stringify({ before, after }),
+    );
+  }
+  await count(15);
+  await gone("old1");
+  await uses("keep30");
+  await stays("keep20", async () => {
+    await count(15);
+    await shown("old1");
+  });
+  // Another layout moves the name sideways, and the list with it.
+  const beside = async () =>
+    (await list.boundingBox()).x - (await row("keep30").locator(".source").boundingBox()).x;
+  const gap = await beside();
+  for (const layout of ["Unified", "New only"]) {
+    await page.getByRole("button", { name: layout, exact: true }).click();
+    await page.getByRole("button", { name: layout, exact: true, pressed: true }).waitFor();
+    await page.waitForTimeout(100);
+    assert.ok(Math.abs((await beside()) - gap) < 1, `${layout}: not beside its name`);
+  }
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
+  // A list at an old name goes when its line folds, and comes back with it.
+  await uses("old5");
+  await stays("old5", async () => {
+    await count(15);
+    await list.waitFor({ state: "hidden" });
+    await count(15);
+    await list.waitFor();
+  });
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
+
+  // Pointing at an open mark asks for no card.
+  await row("keep10").locator(".source").hover();
+  await page.evaluate(() => {
+    const set = window.setTimeout;
+    window.setTimeout = (run, delay) =>
+      set(() => {
+        run();
+        if (delay !== 120) return;
+        window.setTimeout = set;
+        window.pointed = true;
+      }, delay);
+  });
+  let previews = 0;
+  const preview = (request) => opens(request) && previews++;
+  page.on("request", preview);
+  await mark(15).hover();
+  await page.waitForFunction(() => window.pointed);
+  page.off("request", preview);
+  assert.equal(previews, 0);
+
+  // What is open stays open in other layouts and while scrolling.
+  await button("Split").click();
+  await code.locator(".base .source").first().waitFor();
+  await button("New only").click();
+  await shown("old1");
+  await press("End");
+  await shown("keep60");
+  await press("Home");
+  await shown("old1");
+
+  // Open lines are code: copy, find and comment.
+  await row("old2")
+    .locator(".source")
+    .click({ position: { x: 11, y: 5 } });
+  await press("Shift+ArrowDown");
+  await copied("const old2 = pick(2);\nconst old3 = pick(3);\n");
+  await press("Control+f");
+  // One match in new lines, one in open lines and one in folded lines.
+  await page.getByLabel("Search in the file").fill("(2);");
+  await page
+    .locator(".findBar")
+    .getByText(/^\d \/ 2$/)
+    .waitFor();
+  await press("Escape");
+  await row("old3").locator(".source").hover();
+  await press("c");
+  await page.locator(".blurbTitle").filter({ hasText: "base line 26" }).waitFor();
+  const field = page.locator(".blurb textarea");
+  await field.fill("Why did this go?");
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
+  await row("old3").locator(".marker.comment").waitFor();
+
+  // A reference copied from the Peek of an old name has its text too.
+  const old = row("old4").locator(".source");
+  await old.hover({ position: { x: 10 + 14 * letter, y: 8 } });
+  await press("v");
+  await page.locator(".peek[data-side=base] .excerpt code").filter({ hasText: pick }).hover();
+  const commit = git("-C", dir, "rev-parse", "HEAD");
+  config("set", "viewer.reference_format=with_text");
+  await copied(`${join(dir, "runs.js")}:4 @ ${commit}\n${pick}`, "l");
+  config("unset", "viewer.reference_format");
+  await press("Escape");
+  await page.locator(".peek").waitFor({ state: "detached" });
+
+  // Folding from inside a run that starts above the screen puts the next
+  // line where the reader was.
+  await code.evaluate((el) => {
+    const line = parseFloat(getComputedStyle(el).lineHeight);
+    el.scrollTop = 24 * line;
+  });
+  await row("old8").locator(".source").click();
+  const inside = await y("old8");
+  await press("Shift+U");
+  await gone("old8");
+  near(await y("keep20"), inside, "folded from inside");
+
+  // The keyboard reaches the same action, and stays on the mark.
+  await press("Home");
+  const line = await y("keep19");
+  const active = (name) => code.locator(".row.active").filter({ hasText: `const ${name} =` });
+  await row("keep20").locator(".source").click();
+  assert.match(await row("keep20").getAttribute("aria-label"), /15 lines removed.*Shift-u to show/);
+  await page.mouse.move(0, 0);
+  await press("Shift+U");
+  await active("old1").waitFor();
+  near(await y("keep19"), line, "opened with a key");
+  assert.match(await row("old1").getAttribute("aria-label"), /Shift-u to fold/);
+  await press("Shift+U");
+  await active("keep20").waitFor();
+  assert.equal(await row("old1").count(), 0);
+
+  // It acts on the line under the pointer, and never on one off the screen.
+  await mark(2).hover();
+  await press("Shift+U");
+  await shown("start1");
+  assert.equal(await row("old1").count(), 0);
+  await press("Shift+U");
+  await gone("start1");
+  await row("keep20").locator(".source").click();
+  await code.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await press("Shift+U");
+  await press("Home");
+  await shown("keep19");
+
+  // Runs at both ends of the file.
+  await mark(2).click();
+  await shown("start1");
+  assert.equal(await code.evaluate((el) => el.scrollTop), 0);
+  await code.locator("#row-0").filter({ hasText: "start1" }).waitFor();
+  assert.equal(await row("old1").count(), 0);
+  await press("End");
+  await mark(1).click();
+  await press("End");
+  await shown("end1");
+
+  // Copying across two open runs takes the lines that are highlighted, not
+  // the kept and folded ones between them.
+  await press("Home");
+  await row("start2")
+    .locator(".source")
+    .click({ position: { x: 11, y: 5 } });
+  await press("Shift+ArrowDown");
+  await copied("const start2 = pick(2);\nconst end1 = pick(1);\n");
+  // A reference names the whole range, so its text has every line of it.
+  config("set", "viewer.reference_format=with_text");
+  const range = `${join(dir, "runs.js")}:2-${before.length} @ ${commit}`;
+  await copied(`${range}\n${before.slice(1).join("\n")}`, "l");
+  config("unset", "viewer.reference_format");
+
+  // Another file folds them. A file with no lines left opens the same way.
+  await page.locator('.file[data-path="emptied.js"]').click();
+  await show.click();
+  await shown("empty2");
+  await press("Shift+U");
+  await show.waitFor();
+  assert.ok(await show.evaluate((el) => el === document.activeElement));
+  await page.locator('.file[data-path="runs.js"]').click();
+  await shown("keep1");
+  assert.equal(await code.locator(".base").count(), 0);
+
+  // The code stays on screen in every frame while more of it loads.
+  await page.locator('.file[data-path="long.js"]').click();
+  await shown("keep1");
+  await code.evaluate((el) => {
+    el.scrollTop = 370 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await mark(10).waitFor();
+  const slow = (route) => setTimeout(() => route.continue(), 50);
+  await page.route("**/owner/file_rows", slow);
+  const blank = await mark(10).evaluate(
+    (el) =>
+      new Promise((done) => {
+        el.click();
+        let frames = 0;
+        const step = () => {
+          const text = document.querySelector(".code").textContent;
+          if (!text.includes("const keep380 =")) frames++;
+          if (text.includes("const old10 =")) done(frames);
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+  assert.equal(blank, 0);
+  await page.unroute("**/owner/file_rows", slow);
+
+  // At the bottom of the screen the code moves up to show what opened.
+  await page.locator('.file[data-path="tail.js"]').click();
+  await shown("keep1");
+  await press("End");
+  await mark(20).click();
+  await shown("cut5");
+  const { y: top, height } = await code.boundingBox();
+  assert.ok((await y("cut5")) + 10 < top + height, "the open lines are on screen");
+  await press("Shift+U");
+  await gone("cut1");
+  // The card counts the lines that a low window leaves out.
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 920, height: 340 });
+  await press("End");
+  await mark(20).hover();
+  await card.waitFor();
+  const [seen, more] = await card.evaluate((el) => {
+    const { bottom } = el.querySelector(".removedLines").getBoundingClientRect();
+    const rows = [...el.querySelectorAll(".row")];
+    return [
+      rows.filter((row) => row.getBoundingClientRect().bottom < bottom + 1).length,
+      parseInt(el.querySelector(".hint").textContent, 10),
+    ];
+  });
+  assert.ok(seen < 12, `a low window shows ${seen} lines`);
+  assert.equal(seen + more, 20);
+  await page.setViewportSize(size);
+
+  // The runs around the only line left open and fold together.
+  await page.locator('.file[data-path="only.js"]').click();
+  await code.locator(".source").filter({ hasText: "keep();" }).waitFor();
+  const spot = await mark(3).boundingBox();
+  const click = () => page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+  await click();
+  await shown("cut1");
+  await shown("cut3");
+  // A selection up to the second run ends with the first run's last line.
+  const start = { position: { x: 11, y: 5 } };
+  await row("cut2").locator(".source").click(start);
+  const told = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.request().postDataJSON().context?.selection?.end.line > 2,
+  );
+  await row("cut3")
+    .locator(".source")
+    .click({ ...start, modifiers: ["Shift"] });
+  assert.deepEqual((await told).request().postDataJSON().context.selection.end, {
+    line: 3,
+    column: 1,
+  });
+  await copied("const cut2 = pick(2);\n");
+  await click();
+  await gone("cut1");
+  assert.equal(await row("cut3").count(), 0);
+
+  // The code moves sideways as far as an open line needs, and no further.
+  await page.locator('.file[data-path="wide.js"]').click();
+  await shown("keep1");
+  if (await code.evaluate((el) => el.classList.contains("wrap"))) await press("y");
+  const reach = (test) =>
+    page.waitForFunction(
+      `(() => { const max = Number(document.querySelector(".panBar").ariaValueMax); return ${test}; })()`,
+    );
+  await page.locator(".code:not(.wrap)").waitFor();
+  await reach("max === 0");
+  // The scroll bar takes some height, and leaves an open list where it is.
+  await uses("keep30");
+  await stays("keep4", async () => {
+    await count(1);
+    await shown("wide1");
+    await reach("max > 0");
+  });
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
+  await row("wide1").hover();
+  await page.mouse.wheel(1e5, 0);
+  await page.waitForFunction(() => {
+    const source = [...document.querySelectorAll(".code .base .source")].find((el) =>
+      el.textContent.includes("wide1"),
+    );
+    const { right } = source.getBoundingClientRect();
+    const end = source.querySelector(".ink").getBoundingClientRect().right;
+    const room = right - end - parseFloat(getComputedStyle(source).paddingRight);
+    return room > -1 && room < 16;
+  });
+  await press("Shift+U");
+  await gone("wide1");
+  await reach("max === 0");
+
+  // An old line of a deleted file is not carried to another old file.
+  put("gone.js", some("cut", 1, 60));
+  const { review_id, url } = agent("submit", {
+    repo: dir,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path: "gone.js" }],
+  });
+  put("gone.js", [...some("more", 1, 20), ...some("cut", 1, 60)]);
+  agent("revise", { review_id, head: "WORKTREE" });
+  unlinkSync(join(dir, "gone.js"));
+  agent("revise", { review_id, head: "WORKTREE" });
+  await page.goto(url);
+  const open = async (revision, count) => {
+    await button("Compare with").click();
+    await page.locator(".picker button").filter({ hasText: revision }).first().click();
+    if (count === 60) {
+      await page.locator('.file[data-path="gone.js"]').click();
+      await button("New only").click();
+    }
+    await button(`Show ${count} removed lines`).click();
+    await shown("cut1");
+  };
+  await open("Revision 1", 60);
+  await row("cut7").locator(".source").click();
+  await active("cut7").waitFor();
+  await open("Revision 2", 80);
+  await active("more1").waitFor();
+  if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
+}

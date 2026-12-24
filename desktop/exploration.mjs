@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 
@@ -128,7 +128,214 @@ async function branchMenus(page, repo, env) {
   }
 }
 
-export async function exploration(page, root, env, rvw, pair, { agent, path }, phase) {
+export async function testEditor(page, root, env, run, repo, path) {
+  const launch = join(env.HOME, "launch");
+  async function opened(expected) {
+    const until = Date.now() + 3000;
+    while (readFileSync(launch, "utf8") !== expected && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(readFileSync(launch, "utf8"), expected);
+  }
+  const button = page.getByRole("button", { name: "Open in editor" });
+  const opening = page.waitForRequest((r) => r.url().endsWith("/owner/open_editor"));
+  await button.click();
+  const request = await opening;
+  assert.equal(request.method(), "POST");
+  await opened(join(repo, path));
+  const command = [join(root, "open"), "{path}:{line}"];
+  run("config", "set", `editor.command=${JSON.stringify(command)}`);
+  try {
+    await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
+    await page.keyboard.press("o");
+    await opened(`${join(repo, path)}:3`);
+    await page.getByText(/^Opening .* in open$/).waitFor();
+    // A command that fails leads to Settings, where a found editor is one choice.
+    writeFileSync(join(root, "code"), '#!/bin/sh\nprintf "%s" "$*" > "$HOME/launch"\n', {
+      mode: 0o700,
+    });
+    run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", "exit 3"])}`);
+    await page.keyboard.press("o");
+    const failed = (status) =>
+      page
+        .locator(".messages > div")
+        .filter({ hasText: `sh did not open ${path.split("/").at(-1)} (${status}).` });
+    await failed("exit status: 3").waitFor();
+    await page.getByRole("button", { name: "Choose an editor" }).click();
+    const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+    const field = dialog.getByRole("group", { name: "Editor command", exact: true });
+    const choice = field.getByRole("combobox");
+    assert.equal(await choice.inputValue(), "Typed command");
+    assert.equal(await field.getByRole("textbox").count(), 3);
+    await choice.selectOption("VS Code");
+    await field.getByRole("textbox").first().waitFor({ state: "detached" });
+    await field.getByText("Modified").waitFor();
+    await dialog.getByRole("button", { name: /Close/ }).click();
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
+    await page.keyboard.press("o");
+    await page.getByText(/^Opening .* in VS Code$/).waitFor();
+    await opened(`--goto ${join(repo, path)}:3`);
+    // Opening again does not hide an earlier failure.
+    const shell = (script) =>
+      run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", script])}`);
+    shell("sleep 0.7; exit 13");
+    await page.keyboard.press("o");
+    await page.getByText(/^Opening .* in sh$/).waitFor();
+    shell("exit 0");
+    await page.keyboard.press("o");
+    await failed("exit status: 13").waitFor();
+    // A new message shows even when the notices are scrolled away from it.
+    shell("exit 4");
+    await page.locator(".messages").evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      if (!el.scrollTop) throw Error("The notices do not scroll");
+    });
+    await page.keyboard.press("o");
+    await failed("exit status: 4").waitFor();
+    assert.ok(
+      await failed("exit status: 4").evaluate((el) => {
+        const box = el.parentElement.getBoundingClientRect();
+        const row = el.getBoundingClientRect();
+        return row.top >= box.top && row.bottom <= box.bottom;
+      }),
+    );
+    for (const status of ["exit status: 13", "exit status: 4"])
+      await failed(status).getByRole("button", { name: "Dismiss" }).click();
+  } finally {
+    run("config", "unset", "editor.command");
+  }
+  // The live file can disappear after the snapshot was captured. Its new
+  // name on disk is not a file the page can open from that snapshot.
+  const moved = "after-capture.txt";
+  renameSync(join(repo, path), join(repo, moved));
+  try {
+    const status = await page.evaluate(
+      async (input) => {
+        window.dispatchEvent(new Event("focus"));
+        const { owner } = await import("/session.js");
+        return (await owner("open_editor", input)).status;
+      },
+      { ...request.postDataJSON(), path: moved },
+    );
+    assert.equal(status, 400);
+    await page.locator('[aria-label="Open in editor"]:disabled[title*="regular file"]').waitFor();
+  } finally {
+    renameSync(join(repo, moved), join(repo, path));
+  }
+}
+
+export async function explorationPush(page, repo, agent, listens) {
+  const line = page.locator(".code .source").filter({ hasText: "second line" }).first();
+  await line.dblclick({ position: { x: 8, y: 8 } });
+  await page.keyboard.press("p");
+  const push = page.getByRole("checkbox", { name: "Push" });
+  assert.equal(await push.isChecked(), true);
+  await listens(
+    page,
+    [
+      ["--watch-session", "nobody"],
+      ["--repo", ".."],
+    ],
+    ["--repo", repo],
+  );
+  await page.locator(".blurb textarea").press("Control+Enter");
+  await page.getByText("You · Push").waitFor();
+  const { events } = agent("wait", { repo, until: "push" });
+  const thread = events.at(-1).thread;
+  assert.equal(thread.original.quote, "second");
+  const { lines, columns, commit, content_id } = thread.original.source;
+  assert.deepEqual(lines, [2, 2]);
+  assert.deepEqual(columns, [1, 6]);
+  assert.equal(commit, null);
+  assert.match(content_id, /^[0-9a-f]{40,64}$/);
+  agent("reply", { thread_id: thread.id, claim: true, body: "From the saved file" });
+  await page.locator(".reply .markdown").filter({ hasText: "From the saved file" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("t");
+  const row = page.getByRole("option").filter({ hasText: "second" });
+  await row.filter({ hasText: "Answered" }).click();
+  await page
+    .locator(".reply")
+    .filter({ hasText: "Answer" })
+    .filter({ hasText: "From the saved file" })
+    .waitFor();
+  await page.keyboard.press("Escape");
+}
+
+// Enter in Find a file while the files from one position on are held back. The
+// first three hold no match for "peek".
+async function earlyEnter(page, tree) {
+  const press = (key) => page.keyboard.press(key);
+  const field = page.getByRole("combobox", { name: "Find a file" });
+  const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+  const enter = async (from, query, then) => {
+    const files = Promise.withResolvers();
+    const hold = async (route) => {
+      const input = route.request().postDataJSON();
+      const limit = input.offset ? input.limit : 3;
+      const lost = input.offset >= from && (await files.promise);
+      // The window can be closed by now, and its request with it.
+      await (lost ? route.abort() : route.continue({ postData: { ...input, limit } })).catch(
+        () => {},
+      );
+    };
+    await page.route(tree, hold);
+    try {
+      await press("Control+p");
+      if (from) await options.nth(2).waitFor();
+      await field.fill(query);
+      await press("Enter");
+      await then(files.resolve);
+    } finally {
+      files.resolve();
+      await page.unroute(tree, hold);
+    }
+  };
+  const opens = async (text) => {
+    await page.locator(".code .source").filter({ hasText: text }).first().waitFor();
+    assert.equal(await field.count(), 0);
+  };
+  // A match opens in the same turn as it is listed, so the window would be gone.
+  const stays = async () => {
+    await options.first().waitFor();
+    assert.ok(await field.isVisible());
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  await enter(3, "peek", async (release) => {
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+    release();
+  });
+  for (const act of [() => field.fill("pee"), () => press("ArrowDown")])
+    await enter(3, "peek", async (release) => {
+      await act();
+      release();
+      await stays();
+    });
+  for (const lost of [false, true])
+    await enter(3, "no such file", async (release) => {
+      release(lost);
+      await page.locator(".finder .hint").filter({ hasNotText: "Loading" }).waitFor();
+      await field.fill("labels");
+      await stays();
+    });
+  await opens("Changed on disk");
+  await enter(0, "peek", async (release) => {
+    release();
+    await opens("function twice");
+  });
+  // The best match so far does not wait for the rest.
+  await enter(3, "labels", () => opens("new value"));
+  await enter(3, "peek", async (release) => {
+    release();
+    await opens("function twice");
+  });
+}
+
+export async function exploration(page, root, env, rvw, pair, { agent, path, listens }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
   const errors = [];
@@ -146,6 +353,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await source("new value").waitFor();
   assert.equal(await button("Summary").count(), 0);
   assert.equal(await button("Respond").count(), 0);
+  await explorationPush(page, repo, agent, listens);
   await button("Settings").click();
   await page.getByRole("combobox", { name: "Code font", exact: true }).waitFor();
   assert.equal(await page.locator(".reviewPolicy").count(), 0);
@@ -167,7 +375,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   };
   await post("old column", "Explore base");
   await post("new value", "Explore head");
-  const threads = agent("list", { repo, open_threads: true }).threads.filter((t) => !t.review);
+  const threads = agent("list", { repo, open_threads: true }).threads.filter(
+    (t) => !t.review && !t.comments[0].push,
+  );
   assert.equal(threads.length, 2);
   for (const t of threads) {
     const side = t.comments[0].body.split(" ")[1];
@@ -228,14 +438,86 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await press("Shift+F8");
   await source("new value").waitFor();
   await button("Close locations").click();
-  await press("Control+p");
-  await page
-    .getByLabel("Find a file", { exact: true })
-    .filter({ visible: true })
-    .last()
-    .fill("ntck");
-  await page.locator(".finder .option").first().click();
-  await source("Changed on disk").waitFor();
+  // Hold back the files after the first three.
+  const tree = "**/owner/file_tree";
+  const rest = Promise.withResolvers();
+  const paged = async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.offset) await rest.promise;
+    const limit = input.offset ? input.limit : 3;
+    // A failed check below removes the route first. Report that failure instead.
+    await route.continue({ postData: { ...input, limit } }).catch(() => {});
+  };
+  await page.route(tree, paged);
+  try {
+    await press("Control+p");
+    const field = page.getByRole("combobox", { name: "Find a file" });
+    const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+    // The field names the row that Enter opens, and only that row is selected.
+    const active = async (path, position) => {
+      assert.equal(await field.evaluate((el) => el.ariaActiveDescendantElement?.title), path);
+      assert.deepEqual(
+        await options.evaluateAll((rows) =>
+          rows.flatMap((row, i) => (row.ariaSelected === "true" ? [i] : [])),
+        ),
+        [position],
+      );
+    };
+    // An id names one element, so it cannot hold a space.
+    const rowId = () => field.getAttribute("aria-activedescendant");
+    await field.fill("labels");
+    // The files can arrive after the text on a slow machine.
+    await options.filter({ hasText: "labels" }).first().waitFor();
+    await active(path, 0);
+    assert.doesNotMatch(await rowId(), /\s/);
+    await field.fill("untr nested");
+    await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
+    await active("nested/untracked.txt", 0);
+    await field.fill("se");
+    await active("selection-additions.txt", 0);
+    await press("ArrowDown");
+    await active("nested/untracked.txt", 1);
+    const id = await rowId();
+    rest.resolve();
+    await options.nth(5).waitFor();
+    await active("nested/untracked.txt", 5);
+    // The id goes with the file, not with the position.
+    assert.equal(await rowId(), id);
+    // A press on a row that is released elsewhere leaves the keyboard in the field.
+    await options.first().hover();
+    await page.mouse.down();
+    await field.hover();
+    await page.mouse.up();
+    assert.ok(await field.evaluate((el) => el === document.activeElement));
+    await press("ArrowUp");
+    await press("ArrowDown");
+    await active("nested/untracked.txt", 5);
+    const list = await field.getAttribute("aria-controls");
+    // A list that scrolls ignores the keyboard, so Tab must not stop on it.
+    const size = page.viewportSize();
+    await page.setViewportSize({ ...size, height: 300 });
+    await page.waitForFunction(() => {
+      const list = document.querySelector(".finder");
+      return list.scrollHeight > list.clientHeight;
+    });
+    await press("Tab");
+    assert.equal(await page.locator(".finder:focus, .finder :focus").count(), 0);
+    await page.setViewportSize(size);
+    await field.focus();
+    await press("Enter");
+    await source("Changed on disk").waitFor();
+    // Two windows can be in the page while one fades.
+    await press("Control+p");
+    assert.notEqual(await field.getAttribute("aria-controls"), list);
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+    // The route above stays meanwhile. Right after the first route is set, Chrome
+    // can still send a request past it.
+    await earlyEnter(page, tree);
+  } finally {
+    rest.resolve();
+    await page.unroute(tree, paged);
+  }
   await page.locator(".filter").click();
   await page.getByLabel("Include", { exact: true }).fill("^nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");
@@ -393,16 +675,79 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await page.locator(".reading .items").getByText(path, { exact: true }).first().waitFor();
   writeFileSync(join(repo, "extra.txt"), "automatic update");
   await row("extra.txt").waitFor({ timeout: 12000 });
-  writeFileSync(join(repo, path), "new working contents\n");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const reading = button("At");
+  const capturedHead = git("rev-parse", "HEAD").slice(0, 8);
+  const atTip = (text) => page.locator(`[aria-label="At"][aria-description*="${text}"]`);
+  // The file on screen stays at the captured checkout until Reload.
+  git("switch", "-q", "--detach", "HEAD~1");
   await button("Reload").waitFor({ timeout: 12000 });
   await source("new value").waitFor();
+  await reading.hover();
+  await atTip("has moved").waitFor();
+  assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
+  assert.match(await button("Open in editor").getAttribute("aria-description"), /may differ/);
   await button("Reload").click();
-  await source("new working contents").waitFor();
+  await source("old column").waitFor();
+  git("switch", "-q", "main");
   run(`${path}:3`, "--at", "HEAD", "--compare", "HEAD~1");
   await pair();
   await source("new value").waitFor();
   await source("old column").waitFor();
-  await button("At").click();
+  const against = button("Compare with");
+  const border = (el) => el.evaluate((b) => parseFloat(getComputedStyle(b).borderLeftWidth));
+  assert.ok((await border(reading)) > (await border(against)));
+  for (const [el, ref, role] of [
+    [reading, "HEAD", "Reading (new side)"],
+    [against, "HEAD~1", "Compared against (old side)"],
+  ]) {
+    if (el === reading) await el.hover();
+    else await el.focus();
+    const summary = execFileSync("git", ["show", "-s", "--format=%cs · %s", ref], {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+    }).trim();
+    await page.waitForFunction(
+      ([role, summary]) =>
+        [...document.querySelectorAll(".selector")].some((b) => {
+          const tip = getComputedStyle(b, "::after").content;
+          return tip.includes(role) && tip.includes(summary) && b.ariaDescription.includes(summary);
+        }),
+      [role, summary],
+    );
+    assert.equal(
+      (await el.getAttribute("aria-description")).includes("checked out"),
+      el === reading,
+    );
+  }
+  assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
+  // Hover must check HEAD again even if the same picker still has focus.
+  await against.hover();
+  await reading.focus();
+  await atTip("checked out").waitFor();
+  git("switch", "-q", "--detach", "HEAD~1");
+  await reading.hover();
+  await atTip("Update labels")
+    .and(page.locator(':not([aria-description*="checked out"])'))
+    .waitFor();
+  assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
+  git("switch", "-q", "main");
+  writeFileSync(join(repo, path), "new working contents\n");
+  await testEditor(page, root, env, run, repo, path);
+  const fill = () => reading.evaluate((b) => getComputedStyle(b).backgroundColor);
+  await against.hover();
+  const idle = await fill();
+  await reading.hover();
+  const hovered = await fill();
+  assert.notEqual(hovered, idle);
+  await page.mouse.down();
+  const pressed = await fill();
+  await page.mouse.up();
+  assert.notEqual(pressed, hovered);
+  await picker.waitFor();
+  assert.ok(![idle, hovered].includes(await fill()));
+  assert.ok((await border(reading)) > (await border(against)));
   await picker.fill("HEAD~1");
   await picker.press("Enter");
   await source("new value").waitFor({ state: "hidden" });
@@ -411,7 +756,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   phase("exploration review comparison");
   await reviewComparison(page, repo, agent, path);
   phase("exploration reference names");
-  const git = (...args) => execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
   const base = git("rev-parse", "HEAD~1");
   git("branch", "shared");
   const original = agent("submit", {
@@ -603,6 +947,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await page.locator("dialog .option").filter({ hasText: label }).click();
   await page.locator("dialog button[type=submit]").click();
   const header = page.locator(".top");
+  const title = page.locator(".toolbar h1");
   await header.locator(".hold button").waitFor();
   await header.locator(".answerDivider").waitFor();
   for (const width of [620, 640]) {
@@ -610,10 +955,16 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     assert.ok(
       await header.evaluate((bar) => {
         const undo = bar.querySelector(".hold button");
+        return bar.scrollWidth === bar.clientWidth && undo.scrollWidth <= undo.clientWidth;
+      }),
+    );
+    assert.ok(
+      await title.evaluate((name) => {
+        const rect = name.getBoundingClientRect();
         return (
-          bar.scrollWidth === bar.clientWidth &&
-          bar.querySelector("h1").clientWidth > 0 &&
-          undo.scrollWidth <= undo.clientWidth
+          name.clientWidth > 0 &&
+          name.scrollWidth <= name.clientWidth &&
+          name.contains(document.elementFromPoint(rect.right - 1, rect.top + rect.height / 2))
         );
       }),
     );
@@ -625,7 +976,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
   await latest.click();
   await latest.waitFor({ state: "hidden" });
   const held = header.locator(".hold .cut");
-  assert.equal(await held.textContent(), label + " · r2");
+  assert.equal(await held.textContent(), label + " · Revision 2");
   assert.ok(
     await held.evaluate((text) => {
       const range = document.createRange();
@@ -651,14 +1002,14 @@ export async function exploration(page, root, env, rvw, pair, { agent, path }, p
     await page.keyboard.press("1");
     await page.locator("dialog button[type=submit]").click();
     await header.locator(".response").filter({ hasText: label }).waitFor();
+    assert.ok(await title.evaluate((name) => name.clientWidth > 32));
+    assert.equal(await page.locator(".launcher").count(), 0);
     await back.waitFor();
     await newer.waitFor();
     assert.ok(
       await header.evaluate(
         (bar) =>
-          bar.scrollWidth <= bar.clientWidth + 1 &&
-          bar.querySelector("h1").clientWidth > 32 &&
-          bar.querySelector(".response").clientWidth > 52,
+          bar.scrollWidth <= bar.clientWidth + 1 && bar.querySelector(".response").clientWidth > 52,
       ),
     );
   } finally {

@@ -87,7 +87,7 @@ export async function browserSelections(page, { agent, review }, phase) {
       await check("collapsed", side, [98, 1103], large(side).slice(97, 1103).join("\n"));
 
       await open(side === "base" ? "selection-deletions.txt" : "selection-additions.txt");
-      const source = code.locator(".source").filter({ hasText: bidi });
+      const source = code.locator(".ink").filter({ hasText: bidi });
       for (const [word, column] of [
         ["עולם", 12],
         ["שלום", 7],
@@ -109,7 +109,7 @@ export async function browserSelections(page, { agent, review }, phase) {
         // Check the anchor delivered to the agent after each gesture.
         const at = (text, offset) =>
           code
-            .locator(".source")
+            .locator(".ink")
             .filter({ hasText: text })
             .first()
             .evaluate((node, i) => {

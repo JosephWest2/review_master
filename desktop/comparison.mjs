@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { saved } from "./installation.mjs";
 
 export async function reviewComparison(page, repo, agent, path) {
   const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
@@ -75,23 +76,41 @@ export async function reviewComparison(page, repo, agent, path) {
   await button("Reload").click({ timeout: 12000 });
   await source("later edit").waitFor();
   assert.ok(await source("second snapshot").isVisible());
+  const title = page.locator(".blurbTitle b");
   for (const text of ["second snapshot", "later edit"]) {
     await source(text).hover();
     await page.keyboard.press("c");
     const field = page.locator(".blurb textarea");
+    const side = text === "later edit" ? "head" : "base";
+    assert.equal(await title.textContent(), `${path} · ${side} line 1`);
     await field.fill(text);
     await field.press("Control+Enter");
     await field.waitFor({ state: "detached" });
   }
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
-    .map((e) => [e.thread.revision, e.thread.original.quote]);
-  assert.deepEqual(threads, [
-    [2, "second snapshot"],
-    [3, "later edit"],
-  ]);
+    .map((e) => e.thread);
+  assert.deepEqual(
+    threads.map((t) => [t.revision, t.original.quote]),
+    [
+      [2, "second snapshot"],
+      [3, "later edit"],
+    ],
+  );
+  // The live text is outside the review. Its discussion and the agent name
+  // the place the editor did.
+  const { data, source: written } = threads[1].original;
+  assert.equal(data, null);
+  assert.deepEqual([written.path, written.side, written.lines], [path, "head", [1, 1]]);
+  await page.getByRole("button", { name: /^Feedback/ }).click();
+  await page.getByRole("option").filter({ hasText: "Outside the review" }).click();
+  await page.locator(".threadState").getByText("Outside the review · Working tree").waitFor();
+  assert.equal(await title.textContent(), `${path} · head line 1`);
+  await page.locator(".threadLog pre").getByText("later edit").waitFor();
+  await page.keyboard.press("Escape");
   await page.locator(".items input").click();
-  await page.locator(".progress").filter({ hasText: "1 of 1" }).waitFor();
+  await page.locator(".progress").filter({ hasText: "1/1" }).waitFor();
+  await saved(() => agent("status", { review_id }).review.items.read, 1);
   await pick("At", "main");
   await source("new value").waitFor();
   assert.ok(await source("second snapshot").isVisible());

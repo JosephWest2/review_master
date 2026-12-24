@@ -1,0 +1,3 @@
+class Typed:
+#     ^ def typed-pyi
+    ...

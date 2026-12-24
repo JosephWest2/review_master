@@ -13,6 +13,7 @@ enum Layout {
     #[default]
     Unified,
     Split,
+    New,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +37,10 @@ pub(super) struct Request {
     base_lines: Vec<[usize; 2]>,
     #[serde(default)]
     marks: bool,
+    // Runs of removed lines to show in the new-only layout. Each is named
+    // by the new line before it, or 0 at the start of the file.
+    #[serde(default)]
+    expanded: Vec<usize>,
     offset: Option<usize>,
     limit: Option<usize>,
 }
@@ -155,6 +160,15 @@ impl Cache {
         f(&self.file(reader, revision, path)?.data.rows)
     }
 
+    pub(super) fn file_path(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+    ) -> Result<String> {
+        Ok(self.file(reader, revision, path)?.path.clone())
+    }
+
     fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
         let key = FileKey::new(reader, revision, path)?;
         if let Some(file) = self.files.get(&key) {
@@ -266,7 +280,7 @@ impl Cache {
         let before = selection(base.lines, req.base_lines)?;
         let after = selection(head.lines, req.lines)?;
         let mut layout = match req.layout {
-            Layout::Split if file.comparison => data.split(),
+            Layout::Split | Layout::New if file.comparison => data.split(),
             _ => data
                 .rows
                 .iter()
@@ -292,10 +306,48 @@ impl Cache {
             let mut flags = keep.into_iter();
             layout.retain(|_| flags.next().unwrap());
         }
+        // Keep the split pairs for word marks. Count each run of unpaired
+        // deletions on the row below it, before slicing out a page. A run
+        // at the end of the file is counted on the last new line instead.
+        let new_only = matches!(req.layout, Layout::New) && file.comparison;
+        let mut removed_before = HashMap::new();
+        let mut removed_after = None;
+        let mut shown = Vec::new();
+        if new_only {
+            let (mut kept, mut line, mut run) = (0, 0, 0);
+            let mut last = None;
+            layout.retain(|row| {
+                if let Some(head) = row.right.and_then(|v| v.head) {
+                    if run > 0 && !req.expanded.contains(&line) {
+                        removed_before.insert(kept, run);
+                    }
+                    (line, run, last) = (head, 0, Some(kept));
+                    kept += 1;
+                    return true;
+                }
+                run += 1;
+                let open = req.expanded.contains(&line);
+                if open {
+                    // The count stays where it was, now on the first line
+                    // of the open run.
+                    removed_before.insert(kept + 1 - run, run);
+                    mark(&mut shown, row.left.and_then(|v| v.base).unwrap());
+                    kept += 1;
+                }
+                open
+            });
+            if run > 0
+                && let Some(row) = last
+            {
+                removed_before.remove(&(row + 1));
+                removed_after = Some((row, run));
+            }
+        }
         let total = layout.len();
         let selected = |r: &SplitRow| {
             (
-                r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
+                !(new_only && r.right.is_some())
+                    && r.left.and_then(|v| v.base).is_some_and(|n| before[n]),
                 r.right.and_then(|v| v.head).is_some_and(|n| after[n]),
             )
         };
@@ -312,13 +364,30 @@ impl Cache {
             let mut marks = Marks::default();
             for (i, row) in layout.iter().enumerate() {
                 let (a, b) = selected(row);
+                // New only shows old lines in open runs.
+                if let Some(v) = row.left.filter(|_| !new_only || row.right.is_none()) {
+                    widen(&mut marks.columns.base, &v.text);
+                }
+                if let Some(v) = row.right {
+                    widen(&mut marks.columns.head, &v.text);
+                }
+                let count = removed_before.get(&i).copied().unwrap_or(0)
+                    + removed_after.map_or(0, |(row, run)| if row == i { run } else { 0 });
+                if count > 0 {
+                    let added = row.right.is_some() && changed(row);
+                    let sign = format!("{}−{count}", if added { "+" } else { "" });
+                    marks.sign = marks.sign.max(sign.chars().count());
+                }
                 if a {
                     mark(&mut marks.base, i);
                 }
                 if b {
                     mark(&mut marks.head, i);
                 }
-                if changed(row) {
+                if changed(row)
+                    || removed_before.contains_key(&i)
+                    || removed_after.is_some_and(|(row, _)| row == i)
+                {
                     mark(&mut marks.changes, i);
                 }
             }
@@ -332,7 +401,7 @@ impl Cache {
             .rev()
             .find_map(|r| r.right?.head)
             .unwrap_or(0);
-        for r in layout.iter().skip(offset).take(limit) {
+        for (i, r) in layout.iter().enumerate().skip(offset).take(limit) {
             if bytes >= 256 * 1024 {
                 break;
             }
@@ -340,19 +409,29 @@ impl Cache {
             if let Some(line) = r.right.and_then(|v| v.head) {
                 last_head = line;
             }
-            bytes += r.left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
+            let left = if new_only && r.right.is_some() {
+                None
+            } else {
+                r.left
+            };
+            bytes += left.map_or(0, |v| v.text.len()) + r.right.map_or(0, |v| v.text.len());
             rows.push(DisplayRow {
                 changed: changed(r),
                 head_anchor: (r.right.is_none() && head.lines > 0)
                     .then_some((last_head + 1).min(head.lines)),
-                base: r.left.map(|v| base.cell(v, v.base.unwrap(), a)),
+                run: (new_only && r.right.is_none()).then_some(last_head),
+                removed_before: removed_before.get(&i).copied(),
+                removed_after: removed_after
+                    .filter(|(row, _)| *row == i)
+                    .map(|(_, count)| count),
+                base: left.map(|v| base.cell(v, v.base.unwrap(), a)),
                 head: r.right.map(|v| head.cell(v, v.head.unwrap(), b)),
             });
         }
         let next = offset + rows.len();
         if file.comparison && base.lines > 0 && head.lines > 0 && rows.iter().any(|r| r.changed) {
             match req.layout {
-                Layout::Split => mark_words(&mut rows, &layout[offset..next]),
+                Layout::Split | Layout::New => mark_words(&mut rows, &layout[offset..next]),
                 Layout::Unified => mark_words(&mut rows, &data.split()),
             }
         }
@@ -371,6 +450,7 @@ impl Cache {
             next: (next < total).then_some(next),
             rows,
             marks,
+            removed: shown,
         })?;
         Ok((
             bytes,
@@ -457,6 +537,62 @@ struct Marks {
     changes: Vec<[usize; 2]>,
     base: Vec<[usize; 2]>,
     head: Vec<[usize; 2]>,
+    /// The widest line of each side, so that the viewer knows how far the
+    /// file scrolls before it has the rows.
+    columns: Columns,
+    /// The longest sign that counts removed lines, in characters.
+    sign: usize,
+}
+
+// For each tab width a person can choose, from 1.
+type Widths = [usize; 16];
+
+#[derive(Serialize, Default)]
+struct Columns {
+    base: Widths,
+    head: Widths,
+}
+
+/// The width of a line in a fixed-width font. The viewer measures the text
+/// that this can only estimate when it shows the line.
+fn columns(text: &str) -> Widths {
+    let mut widths = Widths::default();
+    for (i, part) in text.split('\t').enumerate() {
+        let part = part_columns(part);
+        for (tab, n) in (1..).zip(&mut widths) {
+            if i > 0 {
+                *n += tab - *n % tab;
+            }
+            *n += part;
+        }
+    }
+    widths
+}
+
+fn widen(widest: &mut Widths, text: &str) {
+    for (n, width) in widest.iter_mut().zip(columns(text)) {
+        *n = width.max(*n);
+    }
+}
+
+// The width of text without tabs.
+fn part_columns(text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
+    text.chars().fold(0, |n, c| match c as u32 {
+        0x300..=0x36f => n,
+        0x1100..=0x115f
+        | 0x2e80..=0xa4cf
+        | 0xac00..=0xd7a3
+        | 0xf900..=0xfaff
+        | 0xfe30..=0xfe6f
+        | 0xff00..=0xff60
+        | 0xffe0..=0xffe6
+        | 0x1f300..=0x1faff
+        | 0x20000.. => n + 2,
+        _ => n + 1,
+    })
 }
 
 #[derive(Serialize, Default)]
@@ -498,6 +634,13 @@ struct DisplayRow<'a> {
     changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_anchor: Option<usize>,
+    // The open run a removed line belongs to, named as in the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed_before: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed_after: Option<usize>,
     base: Option<Cell<'a>>,
     head: Option<Cell<'a>>,
 }
@@ -518,4 +661,26 @@ struct Page<'a> {
     rows: Vec<DisplayRow<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     marks: Option<Marks>,
+    // Old line numbers of the open runs in the new-only layout.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<[usize; 2]>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn columns_count_tabs_and_wide_text() {
+        // The same line at each tab width from 1.
+        let widths = super::columns("a\tbc\td");
+        assert_eq!(widths[..5], [6, 7, 7, 9, 11]);
+        for (text, width) in [
+            ("plain", 5),
+            ("\ta\tb", 9),
+            ("漢字\t🍐", 10),
+            ("e\u{301}é", 2),
+            ("", 0),
+        ] {
+            assert_eq!(super::columns(text)[3], width, "{text:?}");
+        }
+    }
 }
