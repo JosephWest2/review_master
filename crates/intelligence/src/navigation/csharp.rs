@@ -145,6 +145,9 @@ pub(super) struct Facts {
     bases: HashMap<u32, Option<String>>,
     // A join source and its right key run outside the preceding range variables.
     join_gaps: Vec<(Range<u32>, Range<u32>)>,
+    // `Owner.Name` in `{ Owner.Name: "x" }`, in source order. It starts from
+    // the matched value's members, never from a type.
+    pattern_paths: Vec<Range<u32>>,
     // Uses of implicit accessor bindings in source order.
     pub(super) implicit_accessors: Vec<u32>,
     // Uses that cannot name a primary-constructor parameter, in source order.
@@ -284,6 +287,7 @@ impl Facts {
         (self.arities.capacity() + self.statics.capacity() + self.this_calls.capacity()) * 16
             + self.methods.capacity() * 24
             + self.join_gaps.capacity() * 16
+            + self.pattern_paths.capacity() * 8
             + (self.bases.values().flatten())
                 .map(|b| 40 + b.len())
                 .sum::<usize>()
@@ -370,6 +374,13 @@ impl Facts {
         }
     }
 
+    pub fn in_pattern_path(&self, byte: u32) -> bool {
+        let end = self.pattern_paths.partition_point(|r| r.start <= byte);
+        self.pattern_paths[..end]
+            .last()
+            .is_some_and(|r| r.contains(&byte))
+    }
+
     pub fn excluded_by_join(&self, declaration: u32, usage: u32) -> bool {
         self.join_gaps
             .iter()
@@ -451,6 +462,14 @@ impl Facts {
         let kind = node.kind();
         if kind == "using_directive" {
             self.directives.insert(start, node.end_byte() as u32);
+        }
+        if kind == "subpattern"
+            && let Some(path) = node.named_child(0)
+            && path.kind() == "member_access_expression"
+        {
+            let range = path.byte_range();
+            self.pattern_paths
+                .push(range.start as u32..range.end as u32);
         }
         if kind == "generic_name" {
             self.arities.insert(start, arity(node));

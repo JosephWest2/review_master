@@ -205,7 +205,7 @@ impl Index {
         n: &'a Occurrence,
     ) -> Option<Answer<'a>> {
         let path = n.receiver.as_deref()?;
-        if f.symbols.parse_error {
+        if f.symbols.parse_error || f.symbols.csharp.in_pattern_path(n.byte) {
             return None;
         }
         let head = path.split('.').next()?;
