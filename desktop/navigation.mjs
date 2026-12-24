@@ -3275,6 +3275,81 @@ export async function autoscroll(page) {
   await moving(file, "y");
   await page.mouse.up(middle);
   await ended(file, "letting go");
+  // So does another button during the hold.
+  await page.mouse.move(x, y);
+  await page.mouse.down(middle);
+  await mark.waitFor();
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.up(middle);
+  await ended(file, "another button");
+
+  // The two directions can belong to two elements, either one inside the other.
+  const nested = page.locator("#nested");
+  await page.evaluate(() => {
+    const outer = document.createElement("div");
+    outer.id = "nested";
+    outer.style.cssText =
+      "position: fixed; inset: 0 auto auto 0; z-index: 9; width: 200px; overflow: auto hidden";
+    const inner = document.createElement("div");
+    inner.style.cssText = "width: 2000px; height: 200px; overflow: hidden auto";
+    const tall = document.createElement("div");
+    tall.style.height = "2000px";
+    inner.append(tall);
+    outer.append(inner);
+    document.body.append(outer);
+  });
+  await start(nested, 60, 60);
+  await moving(nested, "x");
+  await moving(nested.locator("> div"), "y");
+  // It ends with either of them.
+  await nested.evaluate((el) => el.firstElementChild.remove());
+  await mark.waitFor({ state: "detached" });
+  await nested.evaluate((el) => el.remove());
+
+  // A dialog that opens or closes by itself ends it.
+  await start(file, 0, 60);
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.id = "nested";
+    dialog.style.cssText = "width: 200px; height: 200px; overflow: auto";
+    const tall = document.createElement("div");
+    tall.style.height = "2000px";
+    dialog.append(tall);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await ended(file, "an opening dialog");
+  await start(nested, 0, 60);
+  await nested.evaluate((el) => el.close());
+  await ended(file, "a closing dialog");
+  await nested.evaluate((el) => el.remove());
+
+  // The mark stays whole in a corner of the window.
+  await page.evaluate(() => {
+    const corner = document.createElement("div");
+    corner.id = "nested";
+    corner.style.cssText =
+      "position: fixed; inset: 0; z-index: 999; overflow: auto; scrollbar-width: none";
+    const tall = document.createElement("div");
+    tall.style.height = "5000px";
+    corner.append(tall);
+    document.body.append(corner);
+  });
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  for (const [cx, cy] of [
+    [1, 1],
+    [size[0] - 1, size[1] - 1],
+  ]) {
+    await page.mouse.click(cx, cy, middle);
+    const box = await mark.boundingBox();
+    assert.ok(
+      box.x >= 0 && box.y >= 0 && box.x + box.width <= size[0] && box.y + box.height <= size[1],
+      `the mark is cut off at ${cx}, ${cy}`,
+    );
+    await page.keyboard.press("Shift");
+  }
+  await nested.evaluate((el) => el.remove());
 
   // A side panel and Peek scroll by themselves.
   await file.evaluate((el) => {
@@ -3289,6 +3364,19 @@ export async function autoscroll(page) {
   await page.keyboard.press("Escape");
   await ended(peek.locator(".excerpt"), "Escape");
   assert.ok(await peek.isVisible(), "Escape closed Peek as well");
+  // A list pinned in the code does not carry the code sideways with it.
+  await page.keyboard.press("Escape");
+  await peek.waitFor({ state: "detached" });
+  await point(page, "tally(2)", "tally");
+  await page.keyboard.press("w");
+  const uses = page.locator(".code .navigationResults .results");
+  await uses.locator("button").first().waitFor();
+  const behind = await place(file);
+  await start(uses, 90, 60);
+  await moving(uses, "y");
+  assert.deepEqual(await place(file), behind, "the code moved behind the list");
+  await page.keyboard.press("Escape");
+  await ended(uses, "Escape");
   const name = await file.getAttribute("aria-label");
   const tree = page.locator(".files .tree");
   await start(tree, 0, 40);
