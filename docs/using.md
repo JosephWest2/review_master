@@ -63,7 +63,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   first unticked range if you have read part of it. If every item is checked, or nothing is
   ticked yet, you start at the top. A link to a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
-  Scroll inside it to read a long note, or use *Collapse* to give the code more room.
+  Scroll inside it to read a long note, or use *Collapse* to give the code more room. While
+  *Collapse* has the focus, the arrow, page, `Home` and `End` keys scroll the note.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
