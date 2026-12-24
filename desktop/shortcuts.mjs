@@ -211,6 +211,22 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.equal(await clash.count(), 0);
   await live(() => button("Remove x from Next item").click());
   // Replacing a key offers the old one to the command that had the new one.
+  // Also when the list has the new key before the save has answered.
+  const write = "**/owner/change_settings";
+  await page.route(
+    write,
+    async (route) => {
+      const list = page.waitForResponse(
+        (r) =>
+          r.url().endsWith("/owner/find_settings") &&
+          !Object.keys(r.request().postDataJSON()).length,
+      );
+      const response = await route.fetch();
+      await (await list).finished();
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
   await button("Change Alt-n for Next item").click();
   await live(() => press("x"));
   await live(() => clash.getByRole("button", { name: "Swap" }).click());
@@ -260,7 +276,6 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
   assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
   // After a refused swap the old key is still there to give.
-  const write = "**/owner/change_settings";
   const settle = (key, name) => clash.filter({ hasText: `${key} is also` }).getByText(name);
   await page.route(
     write,
