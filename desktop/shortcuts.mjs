@@ -749,7 +749,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await button("Change x for Answer 10", other).waitFor();
   await other.unroute("**/owner/find_settings");
   await live(() => change([{ key: "shortcuts.add_item" }]));
+  await other.keyboard.press("Escape");
   // Long shortcuts in large text do not fit in one row at the bottom.
+  const size = other.viewportSize();
+  await other.setViewportSize({ width: 1400, height: 900 });
   const long = ["commands", "feedback", "next_item", "check_off", "reveal_file"];
   await live(() =>
     change([
@@ -757,22 +760,25 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       ...long.map((id, i) => ({ key: `shortcuts.${id}`, value: [`Alt-Ctrl-Shift-F${i + 1}`] })),
     ]),
   );
-  await page.locator("footer kbd").getByText("F5").waitFor();
+  await other.locator("footer kbd").getByText("F5").waitFor();
+  await other.locator(".messages > div").first().waitFor();
+  // The notices above it leave both rows in view.
   assert.deepEqual(
-    await page.locator("footer button").evaluateAll((all) =>
-      all
+    await other.locator("footer button").evaluateAll((all) => {
+      const notices = document.querySelector(".messages").getBoundingClientRect().bottom;
+      return all
         .filter((el) => {
           const box = el.getBoundingClientRect();
-          return box.right > innerWidth || box.bottom > innerHeight;
+          return box.right > innerWidth || box.bottom > innerHeight || box.top < notices - 1;
         })
-        .map((el) => el.textContent),
-    ),
+        .map((el) => el.textContent);
+    }),
     [],
   );
   await live(() =>
     change([{ key: "viewer.interface_scale" }, ...long.map((id) => ({ key: `shortcuts.${id}` }))]),
   );
-  await other.keyboard.press("Escape");
+  await other.setViewportSize(size);
   // Later phases start from the settings that this one found.
   change([{ key: "viewer.panel_width" }]);
   assert.deepEqual(modified(), untouched);
