@@ -111,8 +111,15 @@ impl<'a> Export<'a> {
 impl Index {
     /// The file of the module `path` names from file `from`, for a path such
     /// as `crate::a::b`, `super::a`, `self::a`, `dep::a` or a child `a::b`.
-    /// None where it is not a module in its own conventional file.
-    pub(super) fn rust_module<'a>(&'a self, from: &'a File, path: &str) -> Option<&'a File> {
+    /// None where it is not a module in its own conventional file. Also says
+    /// whether the path starts with a crate's name, which only another crate
+    /// uses: an integration test or a binary too, in the same package.
+    pub(super) fn rust_module<'a>(
+        &'a self,
+        from: &'a File,
+        path: &str,
+    ) -> Option<(&'a File, bool)> {
+        let mut other = false;
         let file = |p: &str| self.file_at(p).map(|id| &self.files[id]);
         let mut parts = path.trim_start_matches("::").split("::").peekable();
         let mut at = match *parts.peek()? {
@@ -139,6 +146,7 @@ impl Index {
                 }
                 None => {
                     parts.next();
+                    other = true;
                     file(self.rust_crate(&from.path, first)?)?
                 }
             },
@@ -149,7 +157,7 @@ impl Index {
                 _ => self.rust_child(at, part)?,
             };
         }
-        Some(at)
+        Some((at, other))
     }
 
     /// The directory a module's children are in.
@@ -222,16 +230,15 @@ impl Index {
         !file.symbols.rust_inline.iter().any(|r| r.contains(&byte))
     }
 
-    /// The least visibility an item of `module` needs to be named from `from`.
-    fn rust_reach(&self, from: &File, module: &File) -> Reach {
+    /// The least visibility an item of `module` needs to be named from `from`,
+    /// in the same crate.
+    fn rust_reach(from: &File, module: &File) -> Reach {
         let children = Self::rust_children(module);
         let under = |dir: &str| {
             let rest = from.path.strip_prefix(dir);
             dir.is_empty() || rest.is_some_and(|r| r.starts_with('/') || r == ".rs")
         };
-        if self.rust_package(&from.path) != self.rust_package(&module.path) {
-            Reach::Public
-        } else if from.path == module.path || under(children) {
+        if from.path == module.path || under(children) {
             Reach::Module
         } else if under(directory(children)) {
             Reach::Parent
@@ -243,7 +250,7 @@ impl Index {
     /// What `module` supplies for `name`, as seen from `from`.
     pub(super) fn rust_export<'a>(
         &'a self,
-        module: &'a File,
+        module: (&'a File, bool),
         name: &str,
         from: &File,
     ) -> Export<'a> {
@@ -255,7 +262,7 @@ impl Index {
     /// private `use` is not part of what its parent's glob supplies.
     fn rust_supply<'a>(
         &'a self,
-        m: &'a File,
+        (m, other): (&'a File, bool),
         name: &str,
         from: [&File; 2],
         hops: u8,
@@ -266,10 +273,10 @@ impl Index {
             return Export::UNKNOWN;
         }
         *visits -= 1;
-        let mut reach = self.rust_reach(from[0], m);
-        if !std::ptr::eq(from[0], from[1]) {
-            reach = reach.max(self.rust_reach(from[1], m));
-        }
+        let reach = match other {
+            true => Reach::Public,
+            false => Self::rust_reach(from[0], m).max(Self::rust_reach(from[1], m)),
+        };
         let top = |j: &&Import| j.reach >= reach && !j.local && Self::rust_outside(m, j.byte);
         let mut own = Export {
             hits: Vec::new(),
@@ -302,8 +309,8 @@ impl Index {
                     absent: 0,
                     open: 0,
                 },
-                _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
-                    self.rust_supply(t, &j.name, [from[0], m], hops - 1, visits)
+                _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |(t, o)| {
+                    self.rust_supply((t, other || o), &j.name, [from[0], m], hops - 1, visits)
                 }),
             };
             own.absent &= found.absent;
@@ -320,8 +327,8 @@ impl Index {
         own.open |= s.rust_open & ALL | if s.uncertain_bindings { ALL } else { 0 };
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
         let globs = globs.map(|j| {
-            (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
-                self.rust_supply(t, name, [from[0], m], hops - 1, visits)
+            (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |(t, o)| {
+                self.rust_supply((t, other || o), name, [from[0], m], hops - 1, visits)
             })
         });
         own.globs(globs.collect::<Vec<_>>())

@@ -474,14 +474,14 @@ impl Index {
                 // it settles the answer, or keeps the list when it cannot. An
                 // attribute names a macro.
                 let binds = |j: &Import| {
-                    Self::rust_outside(module, j.byte) && (j.alias == wanted || j.alias == "*")
+                    Self::rust_outside(module.0, j.byte) && (j.alias == wanted || j.alias == "*")
                 };
                 let export = self.rust_export(module, wanted, origin);
                 let spaces = rust_modules::spaces(f, n, statement.is_some());
                 // Code that compiles has the macro an attribute names.
                 let macros = !attribute || export.hits.iter().any(|(_, d)| d.kind == Kind::Macro);
-                reexported |=
-                    module.symbols.imports.iter().any(binds) && !(export.settles(spaces) && macros);
+                reexported |= module.0.symbols.imports.iter().any(binds)
+                    && !(export.settles(spaces) && macros);
                 let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
                 for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
                     found = true;

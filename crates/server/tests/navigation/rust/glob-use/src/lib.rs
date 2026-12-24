@@ -77,3 +77,7 @@ mod twin {
 }
 mod twin_use;
 mod io_glob;
+pub(crate) type Sum = u32;
+//              ^ def sum-alias
+pub fn total() {}
+//     ^ def total-fn
