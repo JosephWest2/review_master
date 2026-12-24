@@ -2163,13 +2163,6 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
     fs::remove_dir_all(root.join(".git"))?;
     fs::write(&outside, "later")?;
     assert!(db.changed(scope, &mut Default::default()).is_some());
-    // What the link leads to can also be made later.
-    fs::remove_file(&outside)?;
-    attach_at(&saved, "packages/lib/a.ts", &|| {})?;
-    let db = Database::open(f.dir.path(), scope, &saved, None).unwrap();
-    assert!(db.changed(scope, &mut Default::default()).is_none());
-    fs::write(&outside, "made")?;
-    assert!(db.changed(scope, &mut Default::default()).is_some());
     fs::remove_file(root.join(link))?;
     let add = || fs::write(root.join("generated/new\n.ts"), "new").unwrap();
     let error = attach("generated/new\n.ts", &add).unwrap_err().to_string();

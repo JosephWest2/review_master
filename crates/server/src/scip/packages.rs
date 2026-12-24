@@ -103,12 +103,10 @@ impl Directories {
             let copies = None;
             saved.insert((key, version), Package { directory, copies });
         })?;
+        // Without a name too.
         let manifests = snapshot.files().keys();
-        let directories = manifests.filter_map(|path| match path.rsplit_once('/') {
-            Some((directory, "package.json")) => Some(directory),
-            None if path == "package.json" => Some("."),
-            _ => None,
-        });
+        let manifests = manifests.filter(|path| path.rsplit('/').next() == Some("package.json"));
+        let directories = manifests.filter_map(|path| parent(path));
         let around = directories.filter(|d| inside(d, project) || inside(project, d));
         Ok(Self {
             root: root.to_owned(),

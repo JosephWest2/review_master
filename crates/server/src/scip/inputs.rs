@@ -237,8 +237,7 @@ fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
 }
 
 /// Saved links to a single file that nothing else here compares, such as one
-/// outside the repository or not there yet. The link itself stays the same
-/// when that changes.
+/// outside the repository. The link itself stays the same when that changes.
 fn unsaved_targets(
     root: &Path,
     saved: &Snapshot,
@@ -250,14 +249,13 @@ fn unsaved_targets(
         let name = file.strip_prefix(&base).ok().and_then(Path::to_str);
         name.is_some_and(|n| saved.files().contains_key(n) || ignored.contains_key(n))
     };
-    let missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let links = saved.files().iter();
     links
         .filter(|(name, entry)| entry.mode == 0o120000 && relevant(language, name))
         .map(|(name, _)| root.join(name))
         .filter(|link| {
             let target = link.canonicalize();
-            target.map_or_else(missing, |file| file.is_file() && !compared(&file))
+            target.is_ok_and(|file| file.is_file() && !compared(&file))
         })
         .collect()
 }
@@ -379,7 +377,7 @@ impl Inputs {
         // to the ones below it.
         let cargo = &self.built.resolution.cargo;
         let base = root.canonicalize().unwrap_or_default();
-        let here = |directories: &'_ BTreeSet<PathBuf>| -> BTreeSet<String> {
+        let here = |directories: &BTreeSet<PathBuf>| -> BTreeSet<String> {
             let here = directories
                 .iter()
                 .filter_map(|d| d.strip_prefix(&base).ok());
