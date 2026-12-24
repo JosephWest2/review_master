@@ -135,54 +135,21 @@ export async function fileNotes(page, review, window) {
     assert.equal(await code.evaluate((el) => el.scrollTop), before[1]);
     // A key that the note has no use for is left to its command. So are all of
     // them when only rounding makes the note too tall.
-    // Says what the page looked like at the key, before and after its command.
-    const errors = [];
-    const failed = (error) => errors.push(String(error));
-    page.on("pageerror", failed);
-    const left = async (key) => {
-      await page.evaluate(() => {
-        const look = (e) => {
-          const note = document.querySelector(".note");
-          const about = (el) => `${el?.tagName}.${el?.className}`;
-          return {
-            key: e.key,
-            prevented: e.defaultPrevented,
-            note: [note.scrollHeight, note.clientHeight, note.scrollTop, note.offsetHeight],
-            style: `${note.className} ${note.getAttribute("style")}`,
-            target: about(e.target),
-            active: about(document.activeElement),
-            focused: document.hasFocus(),
-            code: document.querySelector(".code")?.clientHeight,
-            rows: document.querySelectorAll(".code .row").length,
-            dialogs: document.querySelectorAll("dialog, .launcher, .blurb").length,
-            size: [innerWidth, innerHeight, devicePixelRatio],
-          };
-        };
-        window.left = [];
-        const once = { once: true };
-        window.addEventListener("keydown", (e) => window.left.push(look(e)), {
-          capture: true,
-          once: true,
-        });
-        window.addEventListener("keydown", (e) => window.left.push(look(e)), once);
-      });
-      await page.keyboard.press(key);
-      return page.evaluate(() => window.left);
+    const left = () => {
+      window.addEventListener("keydown", (e) => (window.left = e.defaultPrevented), { once: true });
     };
-    const seen = [await left("ArrowRight")];
-    assert.equal(seen[0].at(-1).prevented, true, JSON.stringify(seen));
+    await page.evaluate(left);
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.evaluate(() => window.left), true);
+    // Measure it while it scrolls. The text wraps less without a scroll bar.
     await bar.evaluate((note) => {
-      note.style.maxHeight = "none";
       note.style.height = `${note.scrollHeight - 2}px`;
+      note.style.maxHeight = "none";
     });
     await toggle.focus();
-    seen.push(await left("ArrowDown"));
-    if (!seen[1].at(-1)?.prevented) {
-      await toggle.focus();
-      seen.push(await left("ArrowDown"));
-    }
-    assert.equal(seen[1].at(-1)?.prevented, true, JSON.stringify({ seen, errors }));
-    page.off("pageerror", failed);
+    await page.evaluate(left);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => window.left), true);
     await bar.evaluate((note) => note.removeAttribute("style"));
     await code.evaluate((el, top) => {
       el.scrollTop = top;
