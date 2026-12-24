@@ -160,8 +160,16 @@ impl Index {
             }
         }
         if family == Grammar::Go {
-            let dir = resolve::directory(path).into();
-            unread.packages.entry(dir).or_default().extend(package);
+            let dir = resolve::directory(path);
+            // A vendored package is imported without its prefix.
+            if let Some(module) = dir.strip_prefix("vendor/") {
+                unread.packages.entry(module.into()).or_default();
+            }
+            unread
+                .packages
+                .entry(dir.into())
+                .or_default()
+                .extend(package);
         }
         unread.whole |= total + added > MAX_NAMES;
     }
@@ -178,12 +186,7 @@ impl Index {
     // directory. A conflicting clause can change its inferred name.
     pub(super) fn go_unread(&self, module: &str, dir: Option<&str>) {
         if let Some(u) = self.unread.get(&Grammar::Go) {
-            self.note(
-                u.whole
-                    || u.packages.contains_key(dir.unwrap_or(module))
-                    || dir.is_none()
-                        && u.packages.contains_key(format!("vendor/{module}").as_str()),
-            );
+            self.note(u.whole || u.packages.contains_key(dir.unwrap_or(module)));
         }
     }
 
