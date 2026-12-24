@@ -264,6 +264,77 @@ export async function explorationPush(page, repo, agent, listens) {
   await page.keyboard.press("Escape");
 }
 
+// Enter in Find a file while the files from one position on are held back. The
+// first three hold no match for "peek".
+async function earlyEnter(page, tree) {
+  const press = (key) => page.keyboard.press(key);
+  const field = page.getByRole("combobox", { name: "Find a file" });
+  const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+  const enter = async (from, query, then) => {
+    const files = Promise.withResolvers();
+    const hold = async (route) => {
+      const input = route.request().postDataJSON();
+      const limit = input.offset ? input.limit : 3;
+      const lost = input.offset >= from && (await files.promise);
+      // The window can be closed by now, and its request with it.
+      await (lost ? route.abort() : route.continue({ postData: { ...input, limit } })).catch(
+        () => {},
+      );
+    };
+    await page.route(tree, hold);
+    try {
+      await press("Control+p");
+      if (from) await options.nth(2).waitFor();
+      await field.fill(query);
+      await press("Enter");
+      await then(files.resolve);
+    } finally {
+      files.resolve();
+      await page.unroute(tree, hold);
+    }
+  };
+  const opens = async (text) => {
+    await page.locator(".code .source").filter({ hasText: text }).first().waitFor();
+    assert.equal(await field.count(), 0);
+  };
+  // A match opens in the same turn as it is listed, so the window would be gone.
+  const stays = async () => {
+    await options.first().waitFor();
+    assert.ok(await field.isVisible());
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  await enter(3, "peek", async (release) => {
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+    release();
+  });
+  for (const act of [() => field.fill("pee"), () => press("ArrowDown")])
+    await enter(3, "peek", async (release) => {
+      await act();
+      release();
+      await stays();
+    });
+  for (const lost of [false, true])
+    await enter(3, "no such file", async (release) => {
+      release(lost);
+      await page.locator(".finder .hint").filter({ hasNotText: "Loading" }).waitFor();
+      await field.fill("labels");
+      await stays();
+    });
+  await opens("Changed on disk");
+  await enter(0, "peek", async (release) => {
+    release();
+    await opens("function twice");
+  });
+  // The best match so far does not wait for the rest.
+  await enter(3, "labels", () => opens("new value"));
+  await enter(3, "peek", async (release) => {
+    release();
+    await opens("function twice");
+  });
+}
+
 export async function exploration(page, root, env, rvw, pair, { agent, path, listens }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });
@@ -440,6 +511,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     assert.notEqual(await field.getAttribute("aria-controls"), list);
     await press("Escape");
     await field.waitFor({ state: "detached" });
+    // The route above stays meanwhile. Right after the first route is set, Chrome
+    // can still send a request past it.
+    await earlyEnter(page, tree);
   } finally {
     rest.resolve();
     await page.unroute(tree, paged);
