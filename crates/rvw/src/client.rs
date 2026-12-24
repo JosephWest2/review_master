@@ -66,9 +66,12 @@ pub async fn call(
     interface: Interface,
 ) -> Result<Value> {
     // The daemon keeps a short environment. A build uses the caller's
-    // toolchain, the way a build in the caller's own shell would.
-    if matches!(op.action, Action::BuildIndex | Action::InstallIndexer)
-        && let Some(fields) = args.as_object_mut()
+    // toolchain, the way a build in the caller's own shell would, and the
+    // list says what that build would lack.
+    if matches!(
+        op.action,
+        Action::BuildIndex | Action::InstallIndexer | Action::ListIndexers
+    ) && let Some(fields) = args.as_object_mut()
         && !fields.contains_key("environment")
     {
         let mut found: serde_json::Map<_, _> = rvw_server::INDEXER_ENVIRONMENT
@@ -181,13 +184,11 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     })
     .await
     .context("Daemon request timed out")??;
-    let projects = match name {
-        "explore" | "get_context" | "show" | "annotate" => "navigation",
-        _ => "parser",
-    };
     let repo = value["repo"].as_str().unwrap_or_default().to_owned();
-    if let Some(status) = value.get_mut(projects) {
-        rvw_server::navigation_requirements(status, &repo);
+    if matches!(name, "explore" | "get_context" | "show" | "annotate")
+        && let Some(status) = value.get_mut("navigation")
+    {
+        rvw_server::navigation_requirements(status, &repo, |name| std::env::var_os(name));
     }
     Ok(value)
 }

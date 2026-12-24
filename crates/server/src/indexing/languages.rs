@@ -149,13 +149,41 @@ const fn embedded(text: &'static str) -> Cause {
     }
 }
 
+/// Whether a package.json here names a package to install. One that cannot
+/// be read might.
+fn declares_packages(directory: &Path) -> bool {
+    let Ok(text) = std::fs::read(directory.join("package.json")) else {
+        return false;
+    };
+    let Ok(package) = serde_json::from_slice::<Value>(&text) else {
+        return true;
+    };
+    [
+        "dependencies",
+        "devDependencies",
+        "peerDependencies",
+        "optionalDependencies",
+    ]
+    .iter()
+    .any(|k| package[k].as_object().is_some_and(|d| !d.is_empty()))
+}
+
 /// What an index of this project would lack, known before it is built.
-pub(super) fn lacking(language: &str, root: &Path, virtual_env: bool) -> Option<&'static str> {
+pub(super) fn lacking(
+    language: &str,
+    root: &Path,
+    repo: &Path,
+    virtual_env: bool,
+) -> Option<&'static str> {
     match language {
-        // A workspace can install at its root, above this project.
+        // A workspace can declare and install packages at its root, above
+        // this project.
         "typescript"
-            if root.join("package.json").is_file()
-                && !root.ancestors().any(|d| d.join("node_modules").is_dir()) =>
+            if !root.ancestors().any(|d| d.join("node_modules").is_dir())
+                && root
+                    .ancestors()
+                    .take_while(|d| d.starts_with(repo))
+                    .any(declares_packages) =>
         {
             Some(
                 "No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager, then build the index.",

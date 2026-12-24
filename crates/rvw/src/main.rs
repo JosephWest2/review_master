@@ -577,14 +577,14 @@ async fn run() -> Result<ExitCode> {
             let language = entry["language"].as_str().unwrap_or_default();
             // These can quote a file name. On one line, that cannot pass for
             // text of ours or the person's.
-            let [project, reason] = ["project", "reason"].map(|key| {
-                entry[key].as_str().map(|text| {
-                    text.replace(
-                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-                        " ",
-                    )
-                })
-            });
+            let one_line = |text: &str| {
+                text.replace(
+                    |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                    " ",
+                )
+            };
+            let [project, reason] =
+                ["project", "reason"].map(|key| entry[key].as_str().map(one_line));
             let place = match project.as_deref() {
                 None | Some(".") => String::new(),
                 Some(project) => format!(" in {project}"),
@@ -614,7 +614,7 @@ async fn run() -> Result<ExitCode> {
                 );
             }
             for warning in entry["warnings"].as_array().into_iter().flatten() {
-                println!("{}", warning.as_str().unwrap_or_default());
+                println!("{}", one_line(warning.as_str().unwrap_or_default()));
             }
         }
         if let Some(text) = value["standing_instructions"].as_str() {

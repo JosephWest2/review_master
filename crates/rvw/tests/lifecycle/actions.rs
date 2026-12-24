@@ -493,8 +493,10 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     fs::write(native.join("lib.rs"), "").unwrap();
     fs::write(repo.join("go.mod"), "module example\n").unwrap();
     fs::write(repo.join("main.go"), "package main\n").unwrap();
-    fs::write(repo.join("package.json"), "{}").unwrap();
+    fs::write(repo.join("package.json"), r#"{"dependencies":{"a":"1"}}"#).unwrap();
     fs::write(repo.join("main.js"), "").unwrap();
+    fs::write(repo.join("setup.py"), "").unwrap();
+    fs::write(repo.join("main.py"), "").unwrap();
     let text = open();
     for expected in [
         "rust navigation in native  code: ",
@@ -520,12 +522,44 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     // Whether to build is the person's choice.
     assert!(!text.contains("index now") && !text.contains("Standing instructions"));
     let mut command = h.agent();
-    command.env("PATH", h.root.path());
+    command
+        .env("PATH", h.root.path())
+        .env("VIRTUAL_ENV", h.root.path());
     let mut mcp = Agent {
         home: &h,
         mcp: Some(Mcp::spawn(command)),
         pending: None,
     };
+    // An environment in the call replaces the shell's, as for a build.
+    let tools = h.root.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(tools.join("go"), "").unwrap();
+    fs::set_permissions(tools.join("go"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut lacks = |input: Value| {
+        let list = mcp.call("list_indexers", input);
+        let row = |language: &str| {
+            let rows = list["parser"].as_array().unwrap().iter();
+            rows.clone()
+                .find(|r| r["language"] == language)
+                .unwrap()
+                .clone()
+        };
+        (
+            row("go")["missing"].is_string(),
+            row("python")["warnings"].is_array(),
+        )
+    };
+    assert_eq!(lacks(json!({"repo":repo})), (true, false));
+    let given = json!({"PATH":tools});
+    assert_eq!(
+        lacks(json!({"repo":repo,"environment":given})),
+        (false, true)
+    );
+    let given = json!({"PATH":h.root.path(),"VIRTUAL_ENV":tools});
+    assert_eq!(
+        lacks(json!({"repo":repo,"environment":given})),
+        (true, false)
+    );
     let context = mcp.call("get_context", json!({"repo":repo}));
     let entry = &context["navigation"][0];
     assert_eq!(entry["attached"], false);

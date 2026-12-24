@@ -515,6 +515,7 @@ impl Builds {
             b.warnings.extend(super::lacking(
                 recipe.language,
                 &place.directory,
+                &place.repo,
                 &environment,
             ));
             b.progress = format!("Starting {}", recipe.indexer);

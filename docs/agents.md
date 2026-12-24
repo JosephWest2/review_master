@@ -56,7 +56,7 @@ queued. `builds` reports each project and `build` gives the first. A request bui
 `index.max_projects`; `left_out` names the rest, and building again continues with them.
 `note` counts the projects inside those named. Each gets a build of its own if the outer index
 leaves it out. Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of
-seconds. Its `parser` names the projects without an index, as `not_built` if none was tried.
+seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried.
 Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and

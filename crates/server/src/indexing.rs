@@ -302,20 +302,26 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
     })
 }
 
-/// What the projects without an index lack for a build. The CLI and MCP
-/// server have the caller's toolchain path and Python environment, which may
-/// differ from the daemon's. Use the same checks as the build.
-pub fn navigation_requirements(status: &mut Value, repo: &str) {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let virtual_env = std::env::var_os("VIRTUAL_ENV").is_some_and(|v| !v.is_empty());
+/// What the projects without an index lack for a build with these variables.
+/// The CLI and MCP server have the caller's toolchain path and Python
+/// environment, which may differ from the daemon's. Use the same checks as
+/// the build.
+pub fn navigation_requirements(
+    status: &mut Value,
+    repo: &str,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) {
+    let path = get("PATH").unwrap_or_default();
+    let virtual_env = get("VIRTUAL_ENV").is_some_and(|v| !v.is_empty());
     for entry in status.as_array_mut().into_iter().flatten() {
         if entry["attached"] != true
             && let Some(language) = entry["language"].as_str()
             && let Some(project) = entry["project"].as_str()
         {
-            let root = Path::new(entry["repo"].as_str().unwrap_or(repo)).join(project);
+            let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
+            let root = repo.join(project);
             // The same words as the warning on the finished index.
-            if let Some(warning) = languages::lacking(language, &root, virtual_env) {
+            if let Some(warning) = languages::lacking(language, &root, repo, virtual_env) {
                 entry["warnings"] = json!([warning]);
             }
         }
@@ -339,8 +345,35 @@ fn python_environment(environment: &[(String, String)]) -> Option<String> {
         .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
 }
 
-fn lacking(language: &str, root: &Path, env: &[(String, String)]) -> Option<String> {
-    languages::lacking(language, root, python_environment(env).is_some()).map(Into::into)
+fn lacking(language: &str, root: &Path, repo: &Path, env: &[(String, String)]) -> Option<String> {
+    languages::lacking(language, root, repo, python_environment(env).is_some()).map(Into::into)
+}
+
+/// One line for the projects inside this one that lack packages. They can get
+/// indexes of their own. A warning about the outer project is enough for all,
+/// as is the one about the Python environment, which they share.
+fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<String> {
+    let repo = Path::new(repo);
+    let lacks = |p: &Project| {
+        let root = repo.join(&p.directory);
+        languages::lacking(p.recipe.language, &root, repo, true).is_some()
+    };
+    if inside.is_empty() || lacks(outer) {
+        return None;
+    }
+    let names: Vec<_> = inside
+        .iter()
+        .filter(|p| lacks(p))
+        .map(|p| p.directory.as_str())
+        .collect();
+    let more = match names.len() {
+        0 => return None,
+        n @ 1..=3 => format!("{n}: {}", names.join(", ")),
+        n => format!("{n}: {} and {} more", names[..3].join(", "), n - 3),
+    };
+    Some(format!(
+        "Projects inside this one without node_modules, {more}. Names from uninstalled packages may be missing there. Install their dependencies with the project's package manager, then build the index."
+    ))
 }
 
 /// A language and a directory name one index of a snapshot.
@@ -388,18 +421,19 @@ fn covered(
     })
 }
 
-/// How many projects without an index wait for this one's to hold them.
-fn inside_count(
+/// Projects without an index that wait for this one's to hold them.
+fn waiting_inside<'a>(
     outer: &Project,
-    found: &[Project],
+    found: &'a [Project],
     current: &[Option<&crate::scip::Database>],
     failed: &HashMap<Key, u64>,
-) -> usize {
+) -> Vec<&'a Project> {
     let missing = || found.iter().zip(current).filter(|(_, db)| db.is_none());
     if failed.contains_key(&outer.key()) || !missing().any(|(p, _)| p.key() == outer.key()) {
-        return 0;
+        return vec![];
     }
-    missing().filter(|(p, _)| outer.covers(p)).count()
+    let missing = missing().map(|(p, _)| p);
+    missing.filter(|p| outer.covers(p)).collect()
 }
 
 impl crate::Api {
@@ -421,6 +455,9 @@ impl crate::Api {
                 let attached = row["state"] == "attached";
                 let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":attached,"settings":row["settings"]});
                 if !attached {
+                    if row["inside_warning"].is_string() {
+                        entry["warnings"] = json!([row["inside_warning"]]);
+                    }
                     // One build request covers them all. Say it once.
                     if !std::mem::replace(&mut guided, true) {
                         entry["guidance"] = self.settings().value("guidance.navigation");
@@ -504,6 +541,9 @@ impl crate::Api {
                                 if row["projects_inside"].is_number() {
                                     entry["projects_inside"] = row["projects_inside"].clone();
                                 }
+                                if row["inside_warning"].is_string() {
+                                    entry["warnings"] = json!([row["inside_warning"]]);
+                                }
                                 parser.push(entry);
                             }
                             // A build keeps running after it attaches its index,
@@ -515,6 +555,14 @@ impl crate::Api {
                             }
                         }
                     }
+                    let mut parser = json!(parser);
+                    navigation_requirements(&mut parser, "", |name| {
+                        let given = environment.iter().find(|(k, _)| k == name);
+                        // As in a build, only the path can be the daemon's.
+                        given.map(|(_, v)| v.into()).or_else(|| {
+                            (name == "PATH").then(|| std::env::var_os(name)).flatten()
+                        })
+                    });
                     Ok::<_, Error>((entries, parser))
                 })
                 .await
@@ -559,7 +607,7 @@ impl crate::Api {
                     }
                 });
                 let request = Request {
-                    scope,
+                    scope: scope.clone(),
                     named,
                     project,
                     environment,
@@ -569,7 +617,8 @@ impl crate::Api {
                 let mut answer = json!({"build":builds[0],"builds":builds,"left_out":left_out});
                 if inside > 0 {
                     answer["note"] = json!(format!(
-                        "Projects inside these and not named here: {inside}. The outer index normally holds them too. Those it leaves out are built next, within index.max_projects. After that, parser in list_indexers (rvw index list) names every project still without an index."
+                        "Projects inside these and not named here: {inside}. The outer index normally holds them too. Those it leaves out are built next, within index.max_projects. After that, parser names every project still without an index in rvw index list --repo {}, or list_indexers with that repo.",
+                        quoted(&scope)
                     ));
                 }
                 answer
@@ -612,9 +661,12 @@ impl crate::Api {
             .map(|p| {
                 let mut entry =
                     json!({"language":p.recipe.language,"project":p.directory,"state":"parser"});
-                let inside = inside_count(p, &found, &current, &failed);
-                if inside > 0 {
-                    entry["projects_inside"] = json!(inside);
+                let inside = waiting_inside(p, &found, &current, &failed);
+                if !inside.is_empty() {
+                    entry["projects_inside"] = json!(inside.len());
+                }
+                if let Some(warning) = lacking_inside(repo, p, &inside) {
+                    entry["inside_warning"] = json!(warning);
                 }
                 entry
             })
@@ -710,14 +762,20 @@ impl crate::Api {
             {
                 continue;
             }
-            inside += inside_count(p, &found, &current, &failed);
+            let within = waiting_inside(p, &found, &current, &failed);
+            inside += within.len();
             let release = request.settings.value(&p.recipe.setting());
             let version = release["version"].as_str().unwrap_or_default().into();
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
             let root = Path::new(scope).join(&p.directory);
-            b.warnings
-                .extend(lacking(b.language, &root, &request.environment));
+            b.warnings.extend(lacking(
+                b.language,
+                &root,
+                Path::new(scope),
+                &request.environment,
+            ));
+            b.warnings.extend(lacking_inside(scope, p, &within));
             let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
@@ -840,6 +898,15 @@ impl crate::Api {
         });
         Ok((builds, left_out, inside))
     }
+}
+
+/// A path as one shell word.
+fn quoted(path: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
+    if path.chars().all(plain) {
+        return path.into();
+    }
+    format!("'{}'", path.replace('\'', r"'\''"))
 }
 
 fn reusable<'a>(

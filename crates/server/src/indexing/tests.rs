@@ -670,7 +670,7 @@ async fn a_script_build_uses_private_node_for_each_root_language() {
     let root = repo.path().canonicalize().unwrap();
     let scope = root.to_str().unwrap().to_owned();
     std::fs::write(root.join(".gitignore"), "base.json\n").unwrap();
-    std::fs::write(root.join("package.json"), "{}").unwrap();
+    std::fs::write(root.join("package.json"), PACKAGE).unwrap();
     std::fs::write(root.join("pyproject.toml"), "").unwrap();
     std::fs::write(root.join("a.py"), "").unwrap();
     std::fs::write(root.join("a.js"), "fn add() {}\nfn go() { add() }\n").unwrap();
@@ -733,9 +733,11 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
     let result = list().await;
     assert_eq!(result["builds"][0]["state"], "failed", "{result}");
     assert_eq!(result["builds"][1]["state"], "attached", "{result}");
+    let parser = result["parser"].as_array().unwrap();
+    assert_eq!(parser.len(), 1);
     assert_eq!(
-        result["parser"],
-        json!([{"repo":scope,"language":"typescript","project":".","state":"failed"}])
+        (&parser[0]["project"], &parser[0]["state"]),
+        (&json!("."), &json!("failed"))
     );
     std::fs::remove_dir(root.join("base.json")).unwrap();
     // Reused, and listed ahead of what failed.
@@ -1719,12 +1721,63 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// A project that needs a package installed.
+const PACKAGE: &str = r#"{"devDependencies":{"typescript":"5"}}"#;
+
+#[tokio::test]
+async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("tsconfig.json", r#"{"include":["root.ts"]}"#),
+        ("root.ts", "fn add() {}\n"),
+        // Nothing to install.
+        (
+            "none/package.json",
+            r#"{"name":"none","version":"1.0.0","dependencies":{}}"#,
+        ),
+        ("none/a.ts", ""),
+        ("a/tsconfig.json", "{}"),
+        ("a/package.json", PACKAGE),
+        ("a/a.ts", ""),
+        // Declared above.
+        ("a/in/tsconfig.json", "{}"),
+        ("a/in/a.ts", ""),
+        ("b/package.json", r#"{"peerDependencies":{"a":"1"}}"#),
+        ("b/a.ts", ""),
+        ("c/package.json", "unreadable"),
+        ("c/a.ts", ""),
+    ]);
+    fake_index(&root, ".", &["root.ts"])?;
+    let fake = Fake::new(&root).await?;
+    fake.limit(1).await;
+    let line = "Projects inside this one without node_modules, 4: a, a/in, b and 1 more. ";
+    let said = |row: &Value| {
+        let warnings = row["warnings"].as_array().unwrap();
+        assert!(
+            warnings.len() == 1 && warnings[0].as_str().unwrap().starts_with(line),
+            "{row}"
+        );
+    };
+    said(&fake.settled().await["parser"][0]);
+    said(&fake.api.explore(json!({"path":root})).await?["navigation"][0]);
+    said(&fake.build(json!({})).await?["build"]);
+    // The finished index holds the outer project, which lacks nothing.
+    let done = fake.settled().await;
+    let built = done["builds"][0]["warnings"].to_string();
+    assert!(!built.contains("node_modules"), "{done}");
+    for row in done["parser"].as_array().unwrap() {
+        let warned = row["warnings"].is_array();
+        assert_eq!(warned, row["project"] != "none", "{row}");
+    }
+    fake.api.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<()> {
     let add = "fn add() {}\n";
     let (_dir, root) = repository(&[
         (".gitignore", "wait\n"),
-        ("package.json", "{}"),
+        ("package.json", PACKAGE),
         ("a.js", add),
         ("b.js", add),
         ("c.js", add),
@@ -1733,7 +1786,7 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
         ("in/two/package.json", "{}"),
         ("in/two/a.js", add),
         ("web/tsconfig.json", "{}"),
-        ("web/package.json", "{}"),
+        ("web/package.json", PACKAGE),
         ("web/a.ts", add),
         ("wait", ""),
     ]);
@@ -1748,7 +1801,16 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
         let list = fake.api.indexing(action, fake.scope.clone(), json!({}));
         list.await.unwrap()
     };
-    let first = list().await["parser"].clone();
+    let mut first = list().await["parser"].clone();
+    for row in first.as_array_mut().unwrap() {
+        let warnings = row.as_object_mut().unwrap().remove("warnings");
+        assert!(
+            warnings.unwrap()[0]
+                .as_str()
+                .unwrap()
+                .starts_with("No node_modules")
+        );
+    }
     assert_eq!(
         first,
         json!([
@@ -1768,6 +1830,9 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
     assert_eq!(started["left_out"], json!([]));
     let note = started["note"].as_str().unwrap();
     assert!(note.contains("not named here: 2."), "{note}");
+    // Without a repository, the list would leave out one with no saved index.
+    let call = format!("rvw index list --repo {}, or", fake.scope);
+    assert!(note.contains(&call), "{note}");
     // Installed while its build was queued.
     std::fs::create_dir(root.join("web/node_modules"))?;
     std::fs::remove_file(root.join("wait"))?;
@@ -1781,9 +1846,11 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
         ["typescript .", "typescript in/one", "typescript web"]
     );
     assert!(warned(0) && warned(1) && !warned(2), "{done}");
+    let left = done["parser"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
     assert_eq!(
-        done["parser"],
-        json!([{"repo":fake.scope,"language":"typescript","project":"in/two","state":"not_built"}])
+        (&left[0]["project"], &left[0]["state"]),
+        (&json!("in/two"), &json!("not_built"))
     );
     let next = fake.build(json!({})).await?;
     assert_eq!(next["note"], Value::Null, "{next}");
