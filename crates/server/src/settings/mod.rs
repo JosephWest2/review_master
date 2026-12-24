@@ -109,6 +109,9 @@ impl Snapshot {
     }
 }
 
+// Looks for installed editors. A test replaces it with a slow search.
+type Editors = Arc<dyn Fn() -> Vec<crate::editors::Suggestion> + Send + Sync>;
+
 pub struct Manager {
     dir: PathBuf,
     current: Arc<RwLock<Snapshot>>,
@@ -116,6 +119,7 @@ pub struct Manager {
     writer: tokio::sync::Mutex<Pending>,
     audit: tokio::sync::watch::Sender<()>,
     keyring: Arc<dyn Vault>,
+    editors: Editors,
     pub(crate) store: Store,
     code: Arc<Code>,
     // Retired settings the user file named at its last read.
@@ -283,7 +287,8 @@ impl Manager {
         let keyring = Arc::new(Keyring(
             blake3::hash(dir.as_os_str().as_encoded_bytes()).to_string(),
         ));
-        Self::open_with_vault(dir, database, code, current, keyring).await
+        let editors = Arc::new(crate::editors::suggestions);
+        Self::open_with(dir, database, code, current, keyring, editors).await
     }
 
     fn restore(events: Vec<Value>) -> (Snapshot, Pending) {
@@ -304,12 +309,13 @@ impl Manager {
         (saved, pending)
     }
 
-    async fn open_with_vault(
+    async fn open_with(
         dir: PathBuf,
         database: PathBuf,
         code: Arc<Code>,
         current: Arc<RwLock<Snapshot>>,
         keyring: Arc<dyn Vault>,
+        editors: Editors,
     ) -> Result<Arc<Self>> {
         let live = current.clone();
         let (store, (pending, resume)) =
@@ -330,6 +336,7 @@ impl Manager {
             current,
             writer: tokio::sync::Mutex::new(pending),
             keyring,
+            editors,
             retired: Default::default(),
             diagnostics: Default::default(),
         });
@@ -891,6 +898,9 @@ impl Manager {
         use Action::*;
         let error = self.reload().await.err();
         let snapshot = self.snapshot();
+        // Taken with the values, because the file can change during the answer.
+        let rejected = self.diagnostics.lock().unwrap().1.clone();
+        let retired = self.retired.lock().unwrap().clone();
         let project = if let Some(reader) = reader.clone() {
             let copy = snapshot.0.clone();
             Some(
@@ -1043,7 +1053,6 @@ impl Manager {
                 // The settings window draws its fields from the declarations.
                 let full = named || by.starts_with("browser:");
                 let overview = !full && query.is_empty() && input["modified"] != true;
-                let rejected = self.diagnostics.lock().unwrap().1.clone();
                 let mut keys = view.searchable_keys();
                 keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
@@ -1105,7 +1114,10 @@ impl Manager {
                     }
                     if key == EDITOR {
                         // PATH can be long or on a slow disk.
-                        let found = tokio::task::spawn_blocking(crate::editors::suggestions);
+                        let found = tokio::task::spawn_blocking({
+                            let search = self.editors.clone();
+                            move || search()
+                        });
                         row["suggestions"] = json!(found.await.map_err(|_| Error::Panic)?);
                     }
                     if scope.is_empty() {
@@ -1138,7 +1150,6 @@ impl Manager {
         {
             result["warnings"] = json!(p.warnings);
         }
-        let retired = self.retired.lock().unwrap().clone();
         if !retired.is_empty() && action != Guidance {
             let warnings = result["warnings"].as_array_mut();
             let mut list = warnings.map(std::mem::take).unwrap_or_default();

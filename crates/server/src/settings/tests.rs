@@ -225,13 +225,18 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
 }
 
 async fn manager_with_vault(dir: &Path, vault: Arc<dyn Vault>) -> Arc<Manager> {
+    manager_with(dir, vault, Arc::new(Vec::new)).await
+}
+
+async fn manager_with(dir: &Path, vault: Arc<dyn Vault>, editors: Editors) -> Arc<Manager> {
     let objects = Arc::new(rvw_git::DirectoryStore::new(dir.join("objects")).unwrap());
-    Manager::open_with_vault(
+    Manager::open_with(
         dir.into(),
         dir.join("reviews.sqlite"),
         Arc::new(Code::new(objects)),
         Default::default(),
         vault,
+        editors,
     )
     .await
     .unwrap()
@@ -2447,4 +2452,49 @@ async fn a_key_finds_the_command_it_is_bound_to() {
             "{query}: {rows}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_slow_editor_search_holds_up_nothing_and_mixes_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "editor.command = ['old']\n").unwrap();
+    let (started, mut searching) = tokio::sync::mpsc::unbounded_channel();
+    let (finish, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let search = move || {
+        started.send(()).unwrap();
+        // This test has one thread, so a search on it is never told to finish.
+        let told = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        told.expect("the search ran on the daemon's own thread");
+        vec![]
+    };
+    let m = manager_with(
+        dir.path(),
+        Arc::new(MemoryVault::default()),
+        Arc::new(search),
+    )
+    .await;
+    let ask = || {
+        let input = json!({"keys":[EDITOR]});
+        m.execute(Action::Find, "agent:a".into(), None, input)
+    };
+    let during = async {
+        searching.recv().await.unwrap();
+        std::fs::write(
+            &config,
+            "editor.command = ['new']\nviewer.diff_signs = true\n",
+        )
+        .unwrap();
+        m.reload().await.unwrap();
+        finish.send(()).unwrap();
+    };
+    let (first, ()) = tokio::join!(ask(), during);
+    let first = first.unwrap();
+    assert_eq!(first["settings"][0]["value"], json!(["old"]));
+    assert!(first.get("warnings").is_none(), "{first}");
+    finish.send(()).unwrap();
+    let next = ask().await.unwrap();
+    assert_eq!(next["settings"][0]["value"], json!(["new"]));
+    assert_eq!(next["warnings"].as_array().unwrap().len(), 1);
 }
