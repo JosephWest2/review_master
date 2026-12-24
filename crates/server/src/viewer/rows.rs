@@ -733,9 +733,18 @@ mod tests {
         write("old.h", cpp);
         write("same.c", cpp);
         write("same.h", cpp);
+        let moved = "namespace b { template<class T> T moved(); }\n// Moved.\n";
+        write("moved.h", moved);
         let base = reader.capture("WORKTREE").unwrap();
         fs::remove_file(root.path().join("old.h")).unwrap();
         write("new.h", &format!("{cpp}int added;\n"));
+        fs::rename(root.path().join("moved.h"), root.path().join("moved.c")).unwrap();
+        write(
+            "added.h",
+            "namespace c { template<class T> class Added {}; }\n",
+        );
+        let latin = b"namespace d { template<class T> class E {}; } // \xe9\n";
+        fs::write(root.path().join("latin.h"), latin).unwrap();
         let head = reader.capture("WORKTREE").unwrap();
         let revision = Revision {
             payload: serde_json::json!({"head":head,"base":base}),
@@ -774,9 +783,6 @@ mod tests {
             }
         }
 
-        // With no time to see C++, a header is C until the index has it.
-        let cache = cache(Duration::ZERO);
-        assert_eq!(sides(&cache, None), (Grammar::C, Grammar::C));
         let background = navigation::Background::default();
         let job = background
             .schedule(
@@ -794,13 +800,25 @@ mod tests {
         {
             std::thread::yield_now();
         }
-        let request = decode(serde_json::json!({"path":"new.h"})).unwrap();
-        let (page, ..) = cache.page(&reader, &revision, request, &job).unwrap();
-        let page: Value = serde_json::from_slice(&page).unwrap();
-        assert_eq!(
-            [&page["base"]["language"], &page["head"]["language"]],
-            ["cpp"; 2]
-        );
+        // With no time to see C++, a header is C until the index has it.
+        let cache = cache(Duration::ZERO);
+        let languages = |path: &str, index| {
+            let file = cache.file(&reader, &revision, path, index).unwrap();
+            [file.base.language, file.head.language]
+        };
+        let (c, cpp) = (Some(Grammar::C), Some(Grammar::Cpp));
+        for (path, before, after) in [
+            ("new.h", [c, c], [cpp, cpp]),
+            ("moved.c", [c, c], [cpp, c]),
+            ("added.h", [None, c], [None, cpp]),
+            // Shown without colour, and named all the same.
+            ("latin.h", [None, c], [None, cpp]),
+        ] {
+            assert_eq!(languages(path, None), before, "{path}");
+            let request = decode(serde_json::json!({"path":path})).unwrap();
+            cache.page(&reader, &revision, request, &job).unwrap();
+            assert_eq!(languages(path, None), after, "{path}");
+        }
         assert_eq!(sides(&cache, None), cpp_sides);
     }
 
