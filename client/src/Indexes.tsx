@@ -24,7 +24,7 @@ interface Index {
   state: string;
   error?: string;
   warnings?: string[];
-  attached?: { skipped: number; skipped_files: string[] };
+  attached?: { skipped: number; skipped_files: string[]; misplaced?: string[] };
 }
 
 interface Report {
@@ -249,6 +249,14 @@ export function Indexes(props: {
               <For each={index()?.attached?.skipped_files}>
                 {(file) => <div>{file}</div>}
               </For>
+            </div>
+          )}
+        </Show>
+        <Show when={index()?.attached?.misplaced}>
+          {(lines) => (
+            <div class="warning">
+              Some names left to the parser
+              <For each={lines()}>{(line) => <div>{line}</div>}</For>
             </div>
           )}
         </Show>
