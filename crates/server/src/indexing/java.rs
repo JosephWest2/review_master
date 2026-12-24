@@ -68,6 +68,12 @@ pub(super) const JAVA: Recipe = Recipe {
     ],
     needs: &[],
     causes: &[
+        // javac reports it as an error in the source it was compiling.
+        Cause {
+            text: "no space left on device",
+            missing: "disk space for a copy of the repository and its build",
+            supply: "Free some, then build again.",
+        },
         Cause {
             text: "unsupported class file major version",
             missing: "a JDK that this project's Gradle runs on",
@@ -185,7 +191,7 @@ pub(super) fn home(usual: PathBuf, get: impl Fn(&str) -> Option<OsString>) -> Re
         }
     }
     bail!(
-        "scip-java cannot build in a directory with a space in its path, and both {usual:?} and {caches:?} have one. Start Review Master with XDG_CACHE_HOME set to a directory without one, then build again."
+        "scip-java cannot build in a directory with a space in its path, and both {usual:?} and {caches:?} have one. Set XDG_CACHE_HOME to a directory without one, then build again."
     )
 }
 

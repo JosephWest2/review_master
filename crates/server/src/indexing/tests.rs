@@ -2167,9 +2167,14 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
             "failed: timeout",
         ),
         (
-            "echo '[WARNING] A.java:[1,1] deprecated'; echo '[ERROR] No space left on device'; exit 1",
+            "echo '[ERROR] A.java:[2,8] error while writing A: No space left on device'; exit 1",
+            "disk space",
+            "No space left",
+        ),
+        (
+            "echo '[WARNING] A.java:[1,1] deprecated'; echo '[ERROR] killed'; exit 1",
             "",
-            "[ERROR] No space left on device",
+            "[ERROR] killed",
         ),
     ] {
         script(says)?;

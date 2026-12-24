@@ -61,6 +61,7 @@ pub const ENVIRONMENT: &[&str] = &[
     "GRADLE_USER_HOME",
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
+    "XDG_CACHE_HOME",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
