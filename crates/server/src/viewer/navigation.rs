@@ -3,6 +3,7 @@
 use super::*;
 use crate::navigation::Blobs;
 use crate::scip;
+use rvw_intelligence::Grammar;
 use rvw_intelligence::navigation::{
     Answer, Badge, Candidates, Identifier, Index, Link, Location, Span,
 };
@@ -256,6 +257,13 @@ impl Subject {
                 self.cancelled.load(Ordering::Relaxed)
             })
             .map(|_| ())
+    }
+
+    /// The grammar one side's index reads a file with, if it has it already.
+    /// Never waits for the index.
+    pub(super) fn grammar(&self, base: bool, path: &str) -> Option<Grammar> {
+        let side = if base { &self.base } else { &self.head };
+        Some(side.index.try_read().ok()?.symbols(path)?.grammar())
     }
 
     pub(super) fn request(&self, req: Request) -> Result<Vec<u8>> {

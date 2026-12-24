@@ -67,6 +67,16 @@ impl Grammar {
             source
         };
         let tree = self.parse(source, deadline)?;
+        self.highlight_tree(source, &tree, deadline)
+    }
+
+    /// The tree must be the parse of this exact source and grammar.
+    pub fn highlight_tree(
+        self,
+        source: &str,
+        tree: &Tree,
+        deadline: Instant,
+    ) -> Result<Styles, Limit> {
         let query = self.highlights();
         let names = query.capture_names();
         let mut classes = vec![0; source.len()];
@@ -104,7 +114,7 @@ impl Grammar {
                 // lazily, after the query's text predicates have matched.
                 let bindings = match &locals {
                     Some(bindings) => bindings,
-                    None => locals.insert(locals::Locals::collect(&tree, source, deadline)?),
+                    None => locals.insert(locals::Locals::collect(tree, source, deadline)?),
                 };
                 if bindings.contains(&source[range.clone()], range.start) {
                     continue;
@@ -472,6 +482,36 @@ mod tests {
                     .any(|&(s, e, c)| s <= col && col <= e && c.starts_with(class)),
                 "{path} {word} {tokens:?}"
             );
+        }
+    }
+
+    // Once for each way the choice can end. Navigation reads each the same.
+    #[test]
+    fn a_header_has_one_grammar_and_its_own_parse() {
+        let long = Duration::from_secs(60);
+        for (source, expected) in [
+            ("int area(const struct point *p);\n", Grammar::C),
+            // Broken as C and as C++, with nothing only C++ writes.
+            ("API(x) struct { int a; } } ;\n", Grammar::C),
+            // Broken as C only, with no word in the text that suggests C++.
+            ("struct A { int f() const; };\n", Grammar::Cpp),
+            // Broken as both, and only C++ has the syntax.
+            ("namespace a { int x = ; }\n", Grammar::Cpp),
+            ("using namespace a;\nint x = ;\n", Grammar::Cpp),
+            // The text has the words, and the code is C.
+            ("int template_count; /* namespace */\n", Grammar::C),
+        ] {
+            let deadline = Instant::now() + long;
+            let symbols = Grammar::header_symbols(source, deadline).unwrap();
+            assert_eq!(symbols.grammar(), expected, "{source}");
+            let (grammar, tree) = Grammar::header(source, deadline, long).unwrap();
+            assert_eq!(grammar, expected, "{source}");
+            let from_tree = grammar.highlight_tree(source, &tree, deadline).unwrap();
+            let alone = grammar.highlight(source, deadline).unwrap();
+            assert_eq!(from_tree.classes, alone.classes, "{source}");
+            // With no time for the C++ parse, it is C.
+            let (grammar, _) = Grammar::header(source, deadline, Duration::ZERO).unwrap();
+            assert_eq!(grammar, Grammar::C, "{source}");
         }
     }
 

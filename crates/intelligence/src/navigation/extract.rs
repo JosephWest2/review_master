@@ -7,7 +7,7 @@ use crate::{
     Limit,
     tree_sitter::{Node, Tree},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Only the parameters of the definition itself extend into its body.
 // In `int run(int (*f)(int n))`, f belongs to run, but n belongs to
@@ -285,6 +285,43 @@ fn cpp_tokens<'a>(
     }
 }
 
+fn names_cpp(source: &str) -> bool {
+    ["template", "namespace", "decltype"]
+        .iter()
+        .any(|word| source.contains(word))
+}
+
+/// Whether a C++ parse holds syntax that only C++ has, and whether it uses a
+/// namespace in a way that could also be a C declaration.
+fn cpp_syntax(tree: &Tree, deadline: Instant) -> Result<(bool, bool), Limit> {
+    let mut cpp_only = false;
+    let mut namespace_use = false;
+    cpp_tokens(tree, deadline, |node, parents| {
+        let Some(parent) = parents.last() else { return };
+        match (node.kind(), parent.kind()) {
+            ("(", "condition_clause")
+                if !parent.has_error()
+                    && (parent.child_by_field_name("initializer").is_some()
+                        || parent
+                            .child_by_field_name("value")
+                            .is_some_and(|n| n.kind() == "declaration")) =>
+            {
+                cpp_only = true
+            }
+            ("namespace", "namespace_definition")
+            | ("template", "template_declaration")
+            | ("decltype", "decltype")
+            | ("[", "lambda_capture_specifier")
+            | (":", "for_range_loop") => cpp_only = true,
+            ("namespace", "namespace_alias_definition" | "using_declaration") => {
+                namespace_use = true;
+            }
+            _ => {}
+        }
+    })?;
+    Ok((cpp_only, namespace_use))
+}
+
 impl Grammar {
     pub fn navigable(self) -> bool {
         use Grammar::*;
@@ -313,10 +350,7 @@ impl Grammar {
     /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
     /// Text alone never selects C++: confirm syntax after capture recovery.
     pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
-        let c = if source.contains("template")
-            || source.contains("namespace")
-            || source.contains("decltype")
-        {
+        let c = if names_cpp(source) {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
@@ -344,31 +378,7 @@ impl Grammar {
         // When macros or other errors break both parses, check the syntax
         // around the binding itself. A namespace alias can also be a C
         // declaration with a typedef named namespace, so prefer a clean C tree in that case.
-        let mut cpp_only = false;
-        let mut namespace_use = false;
-        cpp_tokens(tree, deadline, |node, parents| {
-            let Some(parent) = parents.last() else { return };
-            match (node.kind(), parent.kind()) {
-                ("(", "condition_clause")
-                    if !parent.has_error()
-                        && (parent.child_by_field_name("initializer").is_some()
-                            || parent
-                                .child_by_field_name("value")
-                                .is_some_and(|n| n.kind() == "declaration")) =>
-                {
-                    cpp_only = true
-                }
-                ("namespace", "namespace_definition")
-                | ("template", "template_declaration")
-                | ("decltype", "decltype")
-                | ("[", "lambda_capture_specifier")
-                | (":", "for_range_loop") => cpp_only = true,
-                ("namespace", "namespace_alias_definition" | "using_declaration") => {
-                    namespace_use = true;
-                }
-                _ => {}
-            }
-        })?;
+        let (cpp_only, namespace_use) = cpp_syntax(tree, deadline)?;
         if cpp_only {
             return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
         }
@@ -381,6 +391,42 @@ impl Grammar {
         } else {
             Grammar::C.extract(source, &c, deadline)
         }
+    }
+
+    /// The grammar to colour a `.h` file with until the index has read it, and
+    /// its parse. This is the choice `header_symbols` makes, without its
+    /// repairs of misread C++, which cost a parse or more and seldom change
+    /// the answer. A header whose C++ parse takes longer than `extra` is C.
+    pub fn header(source: &str, deadline: Instant, extra: Duration) -> Result<(Self, Tree), Limit> {
+        let c = if names_cpp(source) {
+            None
+        } else {
+            let tree = Grammar::C.parse(source, deadline)?;
+            if !tree.root_node().has_error() {
+                return Ok((Grammar::C, tree));
+            }
+            Some(tree)
+        };
+        let limit = deadline.min(Instant::now() + extra);
+        let cpp = Grammar::Cpp
+            .parse(source, limit)
+            .and_then(|tree| Ok((cpp_syntax(&tree, limit)?, tree)))
+            .ok();
+        if let Some(((true, _), tree)) = cpp {
+            return Ok((Grammar::Cpp, tree));
+        }
+        let c = match c {
+            Some(c) => c,
+            None => Grammar::C.parse(source, deadline)?,
+        };
+        Ok(match cpp {
+            Some(((_, namespace_use), cpp))
+                if c.root_node().has_error() && (namespace_use || !cpp.root_node().has_error()) =>
+            {
+                (Grammar::Cpp, cpp)
+            }
+            _ => (Grammar::C, c),
+        })
     }
 
     /// The tree must be the parse of this exact source and grammar.

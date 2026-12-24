@@ -1,4 +1,5 @@
 use super::*;
+use crate::navigation::cache_language;
 use rvw_git::{Budgets, Entry, FileRows, Notice, Row, SplitRow, Status};
 use rvw_intelligence::{Grammar, Limit, QUERY_VERSION, Styles, Token};
 use std::{
@@ -111,10 +112,23 @@ impl<K: PartialEq, V> Lru<K, V> {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Cache {
     files: Lru<FileKey, File>,
-    tokens: Lru<(String, Grammar, u32), Styles>,
+    // By blob, and by the language its path fixes: a `.h` file has none.
+    tokens: Lru<(String, Option<Grammar>, u32), (Grammar, Styles)>,
+    // How much longer a first paint may take to see that a header the index
+    // does not have yet is C++. Past it the header is painted as C.
+    extra: Duration,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            files: Default::default(),
+            tokens: Default::default(),
+            extra: Duration::from_millis(75),
+        }
+    }
 }
 
 impl Cache {
@@ -126,7 +140,7 @@ impl Cache {
     ) -> Result<Vec<u8>> {
         // Use the same unfiltered rows as Source, including rename aliases,
         // omissions on either side and the original line endings.
-        let file = self.file(reader, revision, &req.path)?;
+        let file = self.file(reader, revision, &req.path, None)?;
         let data = &file.data;
         let entry = match req.side {
             Which::Base => &data.before,
@@ -157,7 +171,7 @@ impl Cache {
         path: &str,
         f: impl FnOnce(&[Row]) -> Result<T>,
     ) -> Result<T> {
-        f(&self.file(reader, revision, path)?.data.rows)
+        f(&self.file(reader, revision, path, None)?.data.rows)
     }
 
     pub(super) fn file_path(
@@ -166,13 +180,30 @@ impl Cache {
         revision: &Revision,
         path: &str,
     ) -> Result<String> {
-        Ok(self.file(reader, revision, path)?.path.clone())
+        Ok(self.file(reader, revision, path, None)?.path.clone())
     }
 
-    fn file(&self, reader: &Reader, revision: &Revision, path: &str) -> Result<Arc<File>> {
+    fn file(
+        &self,
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+        index: Option<&navigation::Subject>,
+    ) -> Result<Arc<File>> {
         let key = FileKey::new(reader, revision, path)?;
+        let known = |base, path: &str| index?.grammar(base, path);
         if let Some(file) = self.files.get(&key) {
-            return Ok(file);
+            // The index has the last word on a header painted before it was ready.
+            // Other files keep their language, which left-out rows can hide.
+            let stale = |side: &Side, base, path| {
+                known(base, path).is_some_and(|grammar| {
+                    cache_language(path, grammar).is_none() && side.language != Some(grammar)
+                })
+            };
+            let previous = file.previous.as_deref().unwrap_or(&file.path);
+            if !stale(&file.base, true, previous) && !stale(&file.head, false, &file.path) {
+                return Ok(file);
+            }
         }
         let file = with_view(reader, revision, |view| {
             let path = view.canonical(path);
@@ -188,11 +219,10 @@ impl Cache {
             let previous = change.and_then(|c| c.previous.clone());
             let data = view.rows(path).map_err(read_error)?;
             let left = || {
-                self.side(previous.as_deref().unwrap_or(path), before, &data, |r| {
-                    r.base
-                })
+                let path = previous.as_deref().unwrap_or(path);
+                self.side(path, before, &data, |r| r.base, known(true, path))
             };
-            let right = || self.side(path, after, &data, |r| r.head);
+            let right = || self.side(path, after, &data, |r| r.head, known(false, path));
             // A large comparison needs two independent parses. Join before
             // publishing the page so the two viewer permits bound all work.
             let (base, head) = if data.rows.len() >= 2000
@@ -218,8 +248,8 @@ impl Cache {
             })
         })?;
         let rows = &file.data.rows;
-        let size = file.base.styles.as_ref().map_or(0, |s| s.bytes())
-            + file.head.styles.as_ref().map_or(0, |s| s.bytes())
+        let size = file.base.styles.as_ref().map_or(0, |s| s.1.bytes())
+            + file.head.styles.as_ref().map_or(0, |s| s.1.bytes())
             + rows.capacity() * size_of::<Row>()
             + rows
                 .iter()
@@ -234,6 +264,7 @@ impl Cache {
         entry: Option<&Entry>,
         file: &FileRows,
         number: fn(&Row) -> Option<usize>,
+        known: Option<Grammar>,
     ) -> Side {
         let mut side = Side::default();
         let Some(entry) = entry else {
@@ -245,18 +276,35 @@ impl Cache {
         let Some(grammar) = side.language else {
             return side;
         };
+        let fixed = cache_language(path, grammar);
+        let known = fixed.or(known);
+        side.language = Some(known.unwrap_or(grammar));
         if side.lines == 0 || file.notices.contains(&Notice::InvalidUtf8) {
             return side;
         }
-        let key = (entry.id.clone(), grammar, QUERY_VERSION);
-        if let Some(styles) = self.tokens.get(&key) {
+        let key = (entry.id.clone(), fixed, QUERY_VERSION);
+        if let Some(styles) = self.tokens.get(&key)
+            && known.is_none_or(|grammar| grammar == styles.0)
+        {
+            side.language = Some(styles.0);
             side.styles = Some(styles);
             return side;
         }
         let source = source(rows());
-        match grammar.highlight(&source, Instant::now() + HIGHLIGHT_TIME) {
+        let deadline = Instant::now() + HIGHLIGHT_TIME;
+        let painted = if let Some(grammar) = known {
+            grammar.highlight(&source, deadline).map(|s| (grammar, s))
+        } else {
+            let deadline = deadline + self.extra;
+            Grammar::header(&source, deadline, self.extra).and_then(|(grammar, tree)| {
+                let styles = grammar.highlight_tree(&source, &tree, deadline)?;
+                Ok((grammar, styles))
+            })
+        };
+        match painted {
             Ok(styles) => {
-                let cost = styles.bytes();
+                side.language = Some(styles.0);
+                let cost = styles.1.bytes();
                 side.styles = Some(self.tokens.insert(key, styles, cost, 4 << 20));
             }
             Err(reason) => side.limit = Some(reason),
@@ -269,12 +317,13 @@ impl Cache {
         reader: &Reader,
         revision: &Revision,
         req: Request,
+        index: &navigation::Subject,
     ) -> Result<(Vec<u8>, String, String)> {
         let limit = req.limit.unwrap_or(128);
         if !(1..=512).contains(&limit) || req.lines.len() + req.base_lines.len() > 256 {
             return Err(invalid("Use 1 to 512 rows and at most 256 ranges"));
         }
-        let file = self.file(reader, revision, &req.path)?;
+        let file = self.file(reader, revision, &req.path, Some(index))?;
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
         let before = selection(base.lines, req.base_lines)?;
@@ -601,7 +650,7 @@ struct Side {
     lines: usize,
     limit: Option<Limit>,
     #[serde(skip)]
-    styles: Option<Arc<Styles>>,
+    styles: Option<Arc<(Grammar, Styles)>>,
 }
 impl Side {
     fn cell<'a>(&self, r: &'a Row, line: usize, selected: bool) -> Cell<'a> {
@@ -614,7 +663,7 @@ impl Side {
             tokens: self
                 .styles
                 .as_ref()
-                .map_or_else(Vec::new, |s| s.tokens(line, &r.text)),
+                .map_or_else(Vec::new, |s| s.1.tokens(line, &r.text)),
         }
     }
 }
@@ -671,6 +720,120 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{fs, path::Path};
+
+    // c.hl.header-uses-c-query
+    #[test]
+    fn a_header_is_coloured_as_navigation_reads_it() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(rvw_git::DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        let write = |path: &str, text: &str| fs::write(root.path().join(path), text).unwrap();
+        // Long enough for the renamed header to match its old version.
+        let cpp = "namespace a { template<class T> class B {}; }\n// Same.\n// Same.\n";
+        write("old.h", cpp);
+        write("same.c", cpp);
+        write("same.h", cpp);
+        let moved = "namespace b { template<class T> T moved(); }\n// Moved.\n";
+        write("moved.h", moved);
+        write("tool", "#!/usr/bin/env python3\n");
+        let base = reader.capture("WORKTREE").unwrap();
+        fs::remove_file(root.path().join("old.h")).unwrap();
+        write("new.h", &format!("{cpp}int added;\n"));
+        fs::rename(root.path().join("moved.h"), root.path().join("moved.c")).unwrap();
+        write(
+            "added.h",
+            "namespace c { template<class T> class Added {}; }\n",
+        );
+        let latin = b"namespace d { template<class T> class E {}; } // \xe9\n";
+        fs::write(root.path().join("latin.h"), latin).unwrap();
+        write("tool", "binary\0");
+        let head = reader.capture("WORKTREE").unwrap();
+        let revision = Revision {
+            payload: serde_json::json!({"head":head,"base":base}),
+            ..Default::default()
+        };
+        let read = |side: &Side| {
+            let line = cpp.lines().next().unwrap();
+            let tokens = side.styles.as_ref().unwrap().1.tokens(1, line);
+            assert_eq!(
+                tokens.contains(&(1, 9, "keyword")),
+                side.language == Some(Grammar::Cpp)
+            );
+            side.language.unwrap()
+        };
+        let sides = |cache: &Cache, index| {
+            let file = cache.file(&reader, &revision, "new.h", index).unwrap();
+            assert_eq!(file.previous.as_deref(), Some("old.h"));
+            (read(&file.base), read(&file.head))
+        };
+        let cache = |extra| Cache {
+            extra,
+            ..Default::default()
+        };
+
+        let cpp_sides = (Grammar::Cpp, Grammar::Cpp);
+        let slow = Duration::from_secs(3600);
+        assert_eq!(sides(&cache(slow), None), cpp_sides);
+        // The same bytes under .c are C, whichever is opened first.
+        for order in [["same.h", "same.c"], ["same.c", "same.h"]] {
+            let cache = cache(slow);
+            for path in order {
+                let file = cache.file(&reader, &revision, path, None).unwrap();
+                let header = path.ends_with(".h");
+                let grammar = if header { Grammar::Cpp } else { Grammar::C };
+                assert_eq!(read(&file.head), grammar, "{path} in {order:?}");
+            }
+        }
+
+        let background = navigation::Background::default();
+        let job = background
+            .schedule(
+                "test".into(),
+                &reader,
+                &revision,
+                true,
+                objects.path().into(),
+                Default::default(),
+            )
+            .unwrap();
+        while String::from_utf8(job.both("new.h", "old.h").unwrap())
+            .unwrap()
+            .contains("\"pending\":true")
+        {
+            std::thread::yield_now();
+        }
+        // With no time to see C++, a header is C until the index has it.
+        let cache = cache(Duration::ZERO);
+        let languages = |path: &str, index| {
+            let file = cache.file(&reader, &revision, path, index).unwrap();
+            [file.base.language, file.head.language]
+        };
+        let (c, cpp) = (Some(Grammar::C), Some(Grammar::Cpp));
+        for (path, before, after) in [
+            ("new.h", [c, c], [cpp, cpp]),
+            ("moved.c", [c, c], [cpp, c]),
+            ("added.h", [None, c], [None, cpp]),
+            // Shown without colour, and named all the same.
+            ("latin.h", [None, c], [None, cpp]),
+        ] {
+            assert_eq!(languages(path, None), before, "{path}");
+            let request = decode(serde_json::json!({"path":path})).unwrap();
+            cache.page(&reader, &revision, request, &job).unwrap();
+            assert_eq!(languages(path, None), after, "{path}");
+        }
+        assert_eq!(sides(&cache, None), cpp_sides);
+
+        // Without rows the script has no language here, though the index has
+        // one. That is no reason to prepare the file again.
+        assert_eq!(job.grammar(true, "tool"), Some(Grammar::Python));
+        assert_eq!(languages("tool", Some(&job)), [None, None]);
+        let tool = || cache.file(&reader, &revision, "tool", Some(&job)).unwrap();
+        assert!(Arc::ptr_eq(&tool(), &tool()));
+    }
 
     async fn read(api: &Api, name: &str, input: Value) -> Value {
         let reply = api.viewer_request(name, input).await.unwrap();
