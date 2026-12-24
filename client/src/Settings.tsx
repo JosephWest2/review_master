@@ -180,6 +180,9 @@ export function settingsWindow(
       }
       if (id !== version) return open && latest;
       setAll(reconcile(rows, { key: "key" }));
+      // The other writer can choose the same value after the conflict too.
+      for (const [key, { conflict, refused }] of Object.entries(edits()))
+        if (conflict && refused && isSaved(refused, rows)) discard(key);
       setError(data.file_error ?? "");
       return true;
     } catch (e) {
@@ -202,12 +205,27 @@ export function settingsWindow(
     delete next[key];
     setEdits(next);
   }
-  // Another writer can have made the same change.
-  function isSaved({ key, value }: Change) {
-    const s = byKey().get(key);
+  function isSaved({ key, value }: Change, rows: Setting[]) {
+    const s = rows.find((s) => s.key === key);
     return (
       !!s && JSON.stringify(s.value) === JSON.stringify(value ?? s.default)
     );
+  }
+  // Another writer can have made the same changes. A closed window has no list
+  // to compare with, so the settings are read for it.
+  async function areSaved(changes: Change[]) {
+    try {
+      const rows = (await refresh())
+        ? all
+        : (
+            await request<{ settings: Setting[] }>("find_settings", {
+              keys: changes.map((c) => c.key),
+            })
+          ).settings;
+      return changes.every((c) => isSaved(c, rows));
+    } catch {
+      return false;
+    }
   }
   // Consecutive edits share their starting revision. Only a successful
   // write from this window advances it, never a refresh from outside.
@@ -252,11 +270,12 @@ export function settingsWindow(
         await refresh();
       } catch (e) {
         const conflict = e instanceof OwnerError && e.status === 409;
-        const current = conflict && (await refresh());
-        if (changes.length > 1) {
+        if (conflict && (await areSaved(changes))) {
+          // Nothing is left to save.
+        } else if (changes.length > 1) {
           fail(e);
           if (!open) notSaved(`Settings were not reset. ${message(e)}`, "");
-        } else if (!(current && isSaved(first)))
+        } else
           failure = {
             base: submitted[first.key].base,
             draft,
