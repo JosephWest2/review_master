@@ -116,7 +116,14 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
     assert.deepEqual(thread.original.data, data);
     assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
   }
-  assert.deepEqual(labels, Array(3).fill(`${path} · base line 1 · 1–8`));
+  // The marker in the left pane opens the discussion as it was written.
+  await button("Split").click();
+  await page.locator(".code.split .marker").first().click();
+  await page.getByText("You · Push").waitFor();
+  labels.push(await page.locator(".blurbTitle b").textContent());
+  assert.doesNotMatch(await page.locator(".threadState").textContent(), /Outdated|Moved/);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(labels, Array(4).fill(`${path} · base line 1 · 1–8`));
   const ordinary = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
     .at(-1).thread;

@@ -180,7 +180,9 @@ impl Store {
                 CommentAnchor::Quoted(quoted) => quoted,
             };
             if !push {
-                original.source = None;
+                if !original.data.is_null() {
+                    original.source = None;
+                }
             } else if original.quote.is_none() {
                 return Err(Error::Invalid(
                     "Point at a line or select code to push".into(),

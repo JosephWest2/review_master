@@ -523,6 +523,18 @@ export async function browserComments(
     .locator(".peek .excerpt code")
     .filter({ hasText: "function twice" })
     .getByText("twice", { exact: true });
+  // Ending at the start of a line leaves that line out.
+  const call = page.locator('.peek .excerpt [data-line="3"] > code > *').first();
+  await page.mouse.move(...(await boundary(twice, 0)));
+  await page.mouse.down();
+  await page.mouse.move(...(await boundary(call, 0)), { steps: 5 });
+  await page.mouse.up();
+  await press("c");
+  assert.equal(
+    await page.locator(".blurbTitle b").textContent(),
+    "selection-peek.js · head lines 1–2 · 10–1",
+  );
+  await field.press("Escape");
   for (const key of ["c", "p"]) {
     await page.mouse.move(...(await boundary(twice, 0)));
     await page.mouse.down();

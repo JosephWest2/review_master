@@ -684,26 +684,24 @@ impl Operation<'_> {
         };
         let previous = loc.previous;
         let mut anchor = loc.anchor(quote)?;
-        // Use the saved side that supplied the quote. A renamed file has
+        // Name the saved side the reader saw. A renamed file has
         // one display path, but a different source path on the base.
-        if anchor.quote.is_some() {
-            let mut source = anchor.data.clone();
-            let path = view.canonical(&target.path);
-            let (snapshot, path, side) = if base {
-                (
-                    view.base.context("missing base")?,
-                    view.base_path(path),
-                    "base",
-                )
-            } else {
-                (view.at, path, if previous { "base" } else { "head" })
-            };
-            source["path"] = json!(path);
-            source["side"] = json!(side);
-            source["commit"] = json!(snapshot.commit());
-            source["content_id"] = json!(entry.id);
-            anchor.source = Some(source);
-        }
+        let mut source = anchor.data.clone();
+        let path = view.canonical(&target.path);
+        let (snapshot, path, side) = if base {
+            (
+                view.base.context("missing base")?,
+                view.base_path(path),
+                "base",
+            )
+        } else {
+            (view.at, path, if previous { "base" } else { "head" })
+        };
+        source["path"] = json!(path);
+        source["side"] = json!(side);
+        source["commit"] = json!(snapshot.commit());
+        source["content_id"] = json!(entry.id);
+        anchor.source = Some(source);
         if let Some(id) = revision.and_then(|r| r.payload.get("exploration_id")) {
             anchor.data["content_id"] = json!(entry.id);
             anchor.data["exploration_id"] = id.clone();

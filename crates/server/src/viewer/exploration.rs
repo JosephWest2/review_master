@@ -441,10 +441,10 @@ impl Api {
                         "Push lines from the submitted review. This selection is outside it.",
                     ));
                 }
-                // An excursion may show text outside both submitted sides.
-                anchor.data["lines"] = Value::Null;
-                anchor.data["columns"] = Value::Null;
-                anchor.summary = anchor.data["path"].as_str().unwrap_or_default().into();
+                // Keep the comment on the review as a whole. Its source says
+                // where the reader wrote it, without a place the review lacks.
+                anchor.data = Value::Null;
+                anchor.summary = "Outside the review".into();
             }
             Ok::<_, Error>(anchor)
         })

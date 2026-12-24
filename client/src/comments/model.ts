@@ -20,6 +20,7 @@ interface Location {
   data: Anchor;
   summary: string;
   quote?: string;
+  source?: NonNullable<Anchor> & { commit: string | null };
 }
 export interface Thread {
   id: string;
@@ -39,12 +40,22 @@ export function answer(t: Thread) {
   return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
 }
 
+// A comment on code the review does not hold has only its source.
+export function outsideReview(t: Thread) {
+  return t.original.data ? undefined : t.original.source;
+}
+
+export function place(t: Thread): Anchor {
+  return outsideReview(t) ?? (t.outdated ? t.original : t.anchor).data;
+}
+
 export function moved(t: Thread) {
   return !t.outdated && describe(t.anchor.data) !== describe(t.original.data);
 }
 
 // Peek uses a browser selection over syntax spans, separate from the viewer.
-// Read both ends in source columns, excluding the line numbers.
+// Read both ends in source columns. Chrome puts the start of a line in its
+// number, so a point there has no code before it.
 export function peekAnchor(range?: Range): Anchor {
   if (!range) return null;
   const peek = document.querySelector<HTMLElement>(".peek");
@@ -52,18 +63,26 @@ export function peekAnchor(range?: Range): Anchor {
   const { path, side } = peek.dataset;
   function edge(node: Node, offset: number) {
     const element = node instanceof Element ? node : node.parentElement;
-    const code = element?.closest(".excerpt > [data-line] > code");
-    if (!code || !peek?.contains(code)) return;
+    const row = element?.closest<HTMLElement>(".excerpt > [data-line]");
+    const code = row?.querySelector("code");
+    if (!row || !code || !peek?.contains(row)) return;
     const prefix = document.createRange();
     prefix.setStart(code, 0);
     prefix.setEnd(node, offset);
     return {
-      line: Number(code.parentElement?.dataset.line),
+      row,
+      line: Number(row.dataset.line),
       length: [...prefix.toString()].length,
     };
   }
   const first = edge(range.startContainer, range.startOffset);
-  const last = edge(range.endContainer, range.endOffset);
+  let last = edge(range.endContainer, range.endOffset);
+  // The start of a line leaves that line out, but includes the ending before it.
+  if (first && last && !last.length && last.line > first.line) {
+    const row = last.row.previousElementSibling;
+    last = row ? edge(row, row.childNodes.length) : undefined;
+    if (last) last.length++;
+  }
   if (
     !path ||
     (side !== "base" && side !== "head") ||
@@ -71,9 +90,7 @@ export function peekAnchor(range?: Range): Anchor {
     !last?.line ||
     !last.length
   )
-    throw Error(
-      "Start and end the selection inside Peek’s code, away from the line numbers.",
-    );
+    throw Error("Start and end the selection inside Peek’s code.");
   return {
     path,
     side,
