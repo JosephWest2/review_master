@@ -836,7 +836,7 @@ impl Grammar {
                     || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
                     || (self == Grammar::Rust && kind == "shorthand_field_identifier")
-                    || (self == Grammar::Php && php_defined_name(node, source)))
+                    || (self == Grammar::Php && php_defined_name(node, &stack, source)))
                 && node.end_byte() > node.start_byte();
             if symbol && node.end_byte() - node.start_byte() <= 512 {
                 let token = &source[node.byte_range()];
@@ -2325,27 +2325,24 @@ fn written_label(name: Node<'_>) -> bool {
 }
 /// The quoted name in PHP's `define('NAME', …)`, which declares a global
 /// constant wherever the call is.
-fn php_defined_name(node: Node<'_>, source: &str) -> bool {
-    fn up<'t>(n: Node<'t>, kind: &str) -> Option<Node<'t>> {
-        n.parent().filter(|p| p.kind() == kind)
-    }
-    let text = &source[node.byte_range()];
+fn php_defined_name(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
+    let [.., call, _, argument, string] = stack else {
+        return false;
+    };
+    let text = |n: Node<'_>| &source[n.byte_range()];
     node.kind() == "string_content"
-        && text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && node.parent().is_some_and(|s| {
-            matches!(s.kind(), "string" | "encapsed_string") && s.named_child_count() == 1
+        && matches!(string.node.kind(), "string" | "encapsed_string")
+        && argument.node.kind() == "argument"
+        && call.node.kind() == "function_call_expression"
+        && (call.node.child_by_field_name("function")).is_some_and(|f| {
+            text(f)
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("define")
         })
-        && (node.parent())
-            .and_then(|s| up(s, "argument"))
-            .filter(|a| a.prev_named_sibling().is_none())
-            .and_then(|a| up(a, "arguments"))
-            .and_then(|a| up(a, "function_call_expression"))
-            .and_then(|c| c.child_by_field_name("function"))
-            .is_some_and(|f| {
-                let f = &source[f.byte_range()];
-                f.trim_start_matches('\\').eq_ignore_ascii_case("define")
-            })
+        && text(node).starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && (text(node).chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && string.node.named_child_count() == 1
+        && argument.node.prev_named_sibling().is_none()
 }
 /// Whether the name is a variable's or property's, `$x`. In a string, so is
 /// `x` in `"${x}"`, and `"$a[x]"` has a plain key: neither names a constant.
