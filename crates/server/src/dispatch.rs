@@ -767,13 +767,12 @@ impl Api {
         }
         let reader = if let Some(path) = input["repo"].as_str() {
             let scope = self.scope(path, op.action).await?;
-            Some(self.code.reader(&scope).map_err(|e| {
-                if rvw_git::exhausted(&e) {
-                    Error::Descriptors
-                } else {
-                    invalid("Cannot open repository")
-                }
-            })?)
+            let code = self.code.clone();
+            // Opening a submodule waits for Git.
+            let reader = tokio::task::spawn_blocking(move || code.reader(&scope))
+                .await
+                .map_err(|_| Error::Panic)?;
+            Some(reader.map_err(|e| unusable(e, "Cannot open repository"))?)
         } else {
             None
         };
