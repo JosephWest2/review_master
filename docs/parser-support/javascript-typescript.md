@@ -16,8 +16,8 @@ Where used includes both occurrences of `Red` in `let c: Color.Red = Color.Red`.
 default and namespace imports from relative paths jump, through export lists and chains of
 re-exports. A package import can reach a direct export of a local `declare module "pkg"`. Any
 other gives an outside answer, or a list when the repository declares the name. For a package
-the reader cannot locate, `ns.T` in a type uses ordinary lookup for `T`. `tsconfig` path aliases
-give a list, the name only or nothing.
+the reader cannot locate, `ns.T` in a type uses ordinary lookup for `T`, but never finds a type
+parameter or another package's import. `tsconfig` path aliases give a list, the name only or nothing.
 
 A relative `require` uses `..`, `.`, `../` or `./`. The reader checks the exact file, then
 `.js`, `.json` and `.node` before a directory's `index.js`. A directory with a `package.json`
