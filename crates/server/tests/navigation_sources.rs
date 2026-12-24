@@ -40,6 +40,50 @@ fn build_with(blobs: &mut Blobs, files: &[(&str, &[u8])], budgets: Budgets) -> (
     (index.into_inner().unwrap(), stats)
 }
 
+// In Shift-JIS, GBK and Big5 the second byte of a character can be a
+// backslash or a brace, which changes how the parser reads later lines.
+#[test]
+fn a_file_the_parser_may_misread_counts_as_unread() {
+    let user = "using Lib;\nnamespace App { class U { void M() { Panel p; } } }";
+    let other = b"namespace Lib { public class Panel {} }";
+    let answers = |text: &[u8]| {
+        let a = [
+            b"namespace App {\nclass T { ".as_slice(),
+            text,
+            b" }\nclass Panel {}\n}",
+        ]
+        .concat();
+        let files = [("A.cs", &*a), ("B.cs", other), ("U.cs", user.as_bytes())];
+        let (index, stats) = build(&files, Budgets::default());
+        assert_eq!(stats.skipped, 0);
+        let at = user.lines().nth(1).unwrap().find("Panel").unwrap() as u32 + 1;
+        let jumps = match index.lookup("U.cs", 2, at) {
+            Answer::Jump { target, .. } => Some(target.path == "A.cs"),
+            _ => None,
+        };
+        (jumps, index.unsure_at("U.cs", 2, at))
+    };
+    for text in [
+        // The last one lines up as a UTF-8 character before the backslash.
+        b"string s = \"\x95\\\";".as_slice(),
+        b"string s = $\"\x83\x7b\";",
+        b"string s = \"\xb1\xc3\xa9\\\";",
+        // Big5 letters of a name, in code.
+        b"int \xa4\xa4\xa4\xe5 = 1;",
+    ] {
+        assert_eq!(answers(text), (None, true), "{text:?}");
+    }
+    // Latin-1 marks only its own line.
+    for text in [
+        b"string s = \"caf\xe9\";".as_slice(),
+        b"/* d\xe9j\xe0 vu, \xe9t\xe9. */",
+        // An error elsewhere in the file changes nothing.
+        b"int a = ; // \xe9t\xe9",
+    ] {
+        assert_eq!(answers(text), (Some(true), false), "{text:?}");
+    }
+}
+
 #[test]
 fn global_partial_type_overloads_span_directories() {
     let panel = "partial class Panel {

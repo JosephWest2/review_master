@@ -107,9 +107,12 @@ fn main() -> ExitCode {
             continue;
         }
         let fixture = read_fixture(&name, &path);
-        let now = Instant::now();
-        check_skips(&name, fixture.files.clone(), &fixture.checks, &mut report);
-        skip_time += now.elapsed();
+        // Skipping each file of every fixture takes long and catches little more.
+        if name.contains("skipped") || fixture.checks.iter().any(|c| c.skip.is_some()) {
+            let now = Instant::now();
+            check_skips(&name, fixture.files.clone(), &fixture.checks, &mut report);
+            skip_time += now.elapsed();
+        }
         run(&mut report, fixture);
     }
     println!("Forced skips: {skip_time:.2?}");

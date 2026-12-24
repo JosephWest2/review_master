@@ -71,11 +71,21 @@ impl Index {
     }
 
     /// A file indexed after replacing bytes that are not UTF-8. Only the
-    /// lines holding them may spell a name the index did not see.
-    pub fn add_replaced(&mut self, path: &str, grammar: Grammar, text: &[u8]) {
-        self.unread_lines(path, grammar, Some(text), |line| {
-            std::str::from_utf8(line).is_err()
-        });
+    /// lines holding them may spell a name the index did not see, unless the
+    /// text can be Shift-JIS, GBK or Big5. There the second byte of a
+    /// character can be ASCII: a backslash that leaves a string open, or a
+    /// brace or backquote. The parser then misreads lines anywhere, so the
+    /// file counts as unread too. So it does where the caller found it
+    /// `misread`.
+    pub fn add_replaced(&mut self, path: &str, grammar: Grammar, text: &[u8], misread: bool) {
+        let second = |b: u8| matches!(b, b'@' | b'['..=b'`' | b'{'..=b'~');
+        if misread || text.windows(2).any(|w| w[0] >= 0x80 && second(w[1])) {
+            self.add_unread(path, grammar, Some(text));
+        } else {
+            self.unread_lines(path, grammar, Some(text), |line| {
+                std::str::from_utf8(line).is_err()
+            });
+        }
         self.unread
             .entry(resolve::family(grammar))
             .or_default()

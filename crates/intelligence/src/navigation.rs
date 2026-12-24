@@ -407,6 +407,13 @@ impl Symbols {
     pub fn len(&self) -> usize {
         self.names.len()
     }
+    pub fn parse_error(&self) -> bool {
+        self.parse_error
+    }
+    /// Whether both hold the same names in the same order.
+    pub fn same_names(&self, other: &Symbols) -> bool {
+        (self.names.iter().map(|n| &n.name)).eq(other.names.iter().map(|n| &n.name))
+    }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
@@ -828,11 +835,9 @@ impl Index {
     }
 
     /// Records the package that the Kotlin, Groovy or Scala source at `path`
-    /// declares. Without `text`, the file went unread.
+    /// declares. Without `text`, the file went unread. Its other names are
+    /// never indexed, so nothing else depends on it.
     pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
-        if text.is_none() {
-            self.add_unread(path, Grammar::Java, None);
-        }
         let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
         match text.and_then(|text| jvm::packages(text, nested)) {
             Some(packages) => self.packages.extend(packages),

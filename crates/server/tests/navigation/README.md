@@ -21,8 +21,8 @@ names in another. A file whose text says `skip: <limit>` must be skipped
 for that limit; no other file may be. To add a fixture, add a file or a directory. No Rust code
 changes.
 
-The runner also compares each multi-file fixture with each file skipped in
-turn, including package metadata. At every identifier, even without a caret,
+The runner also rebuilds a fixture with `skipped` in its name with each of its
+files skipped in turn, including package metadata. At every identifier, even without a caret,
 a changed definition or use list must carry its own incomplete mark. A changed
 jump or a marked outside answer fails. Append `; marked without part.cs` or
 `; clear without part.cs` to a use marker to check the mark even if the answer

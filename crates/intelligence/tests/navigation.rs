@@ -6698,3 +6698,22 @@ fn references_cross_files_for_members_of_a_dotted_namespace() {
     add(&mut index, "app.ts", app, false);
     assert_eq!(uses(&index, "lib.ts", lib, "deep"), ["app.ts:2:5"]);
 }
+
+#[test]
+fn an_unread_kotlin_file_marks_only_java_imports() {
+    let mut index = Index::default();
+    let source = "package app; import ext.lib.Remote; class Use { Remote field; Use next; }";
+    add(&mut index, "Use.java", source, false);
+    index.add_jvm_packages("Big.kt", None);
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::None
+    ));
+    assert!(index.unsure_at("Use.java", 1, 49));
+    let next = source.find("Use next").unwrap() as u32 + 1;
+    assert!(matches!(
+        index.lookup("Use.java", 1, next),
+        Answer::Jump { .. }
+    ));
+    assert!(!index.unsure_at("Use.java", 1, next));
+}

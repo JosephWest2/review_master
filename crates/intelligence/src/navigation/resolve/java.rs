@@ -92,7 +92,7 @@ impl Index {
     /// annotation type or a Kotlin class. Java gives an outside answer only
     /// where this is false.
     pub(super) fn java_known(&self, path: &str) -> bool {
-        self.jvm_unread
+        self.note(self.jvm_unread)
             || (path
                 .match_indices('.')
                 .map(|(i, _)| &path[..i])

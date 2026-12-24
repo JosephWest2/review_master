@@ -63,6 +63,8 @@ impl Index {
             None => {
                 i.alias == name
                     || go_assumed(&i.module) == Some(name)
+                        // An unread file of the package can declare it.
+                        && !self.unsure_in_package(directory(&f.path), name)
                         && !f.symbols.imports.iter().any(|o| {
                             !std::ptr::eq(o, i)
                                 && (o.alias == name

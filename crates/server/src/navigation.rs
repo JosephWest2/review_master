@@ -1069,7 +1069,7 @@ impl Blobs {
                         index.write().unwrap().add_unread(path, grammar, None);
                     }
                     if regular && jvm_source(path) {
-                        index.write().unwrap().add_jvm_packages(path, None);
+                        large.push((path.as_str(), None, e.unavailable()));
                     }
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
@@ -1088,7 +1088,7 @@ impl Blobs {
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
                     if regular && let Some(grammar) = navigable(path, None) {
-                        large.push((path.as_str(), grammar, e.unavailable()));
+                        large.push((path.as_str(), Some(grammar), e.unavailable()));
                         stats.skipped += 1;
                         let reason = if e.unavailable() {
                             "unavailable"
@@ -1181,8 +1181,17 @@ impl Blobs {
                 if let Some(bytes) = data[i].as_deref()
                     && std::str::from_utf8(bytes).is_err()
                 {
+                    // A replaced byte in code, not in a string or a comment,
+                    // is a parse error that can hide declarations anywhere. A
+                    // letter in its place then gives other names.
+                    let misread = symbols.parse_error() && {
+                        let text = String::from_utf8_lossy(bytes).replace('\u{fffd}', "x");
+                        let letters = Some(text.as_bytes());
+                        let again = parse(path, letters, &HashMap::new(), "", self.parse_time);
+                        !matches!(again, Ok(Some(s)) if s.same_names(&symbols))
+                    };
                     let grammar = symbols.grammar();
-                    index.write().unwrap().add_replaced(path, grammar, bytes);
+                    (index.write().unwrap()).add_replaced(path, grammar, bytes, misread);
                 }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
@@ -1222,10 +1231,14 @@ impl Blobs {
                 .then(|| scan.contents(snapshot, &[path]).ok()?.pop().flatten())
                 .flatten();
             budget -= bytes.as_ref().map_or(0, |b| b.len());
-            index
-                .write()
-                .unwrap()
-                .add_unread(path, grammar, bytes.as_deref());
+            let mut index = index.write().unwrap();
+            if let Some(grammar) = grammar {
+                index.add_unread(path, grammar, bytes.as_deref());
+            } else {
+                // Only the packages of a Kotlin, Groovy or Scala file count.
+                let text = bytes.as_deref().map(String::from_utf8_lossy);
+                index.add_jvm_packages(path, text.as_deref());
+            }
         }
         // A skipped source may be the only caller of an included file.
         // It has no parsed edges to put it on the normal work list.
@@ -1349,18 +1362,23 @@ mod tests {
         }
     }
 
-    // A Kotlin file the index skips for its size could declare any package,
-    // so an import from a package no Java file declares is not outside.
+    // A large Kotlin file is read for its packages like any other, and says
+    // nothing about the names Java files declare.
     #[test]
-    fn an_unread_kotlin_file_keeps_java_imports_from_outside() {
-        let java = "package app;\nimport greet.Greeter;\nclass Uses { Greeter g; }\n";
+    fn a_large_kotlin_file_affects_only_imports_from_its_packages() {
+        let java = "package app;\nimport greet.Greeter;\nclass Uses { Greeter g; Uses u; }\n";
         let namesake = "package other;\npublic class Greeter {}\n";
-        for (size, outside) in [(64, true), ((1 << 20) + 1, false)] {
+        let pad = "/".repeat((1 << 20) + 1);
+        for (kotlin, outside) in [
+            ("////".to_owned(), true),
+            (pad.clone(), true),
+            (format!("package greet\nclass Uses\n{pad}"), false),
+        ] {
             let root = tempfile::tempdir().unwrap();
             fs::create_dir_all(root.path().join("app")).unwrap();
             fs::write(root.path().join("app/Uses.java"), java).unwrap();
             fs::write(root.path().join("Greeter.java"), namesake).unwrap();
-            fs::write(root.path().join("Big.kt"), "/".repeat(size)).unwrap();
+            fs::write(root.path().join("Big.kt"), &kotlin).unwrap();
             // A link is not a source the index skips.
             std::os::unix::fs::symlink("Big.kt", root.path().join("Link.kt")).unwrap();
             let objects = tempfile::tempdir().unwrap();
@@ -1376,7 +1394,14 @@ mod tests {
                 .unwrap();
             let index = index.into_inner().unwrap();
             let answer = index.lookup("app/Uses.java", 3, 14);
+            let size = kotlin.len();
             assert_eq!(matches!(answer, Answer::Outside { .. }), outside, "{size}");
+            assert!(!index.unsure_at("app/Uses.java", 3, 14), "{size}");
+            assert!(matches!(
+                index.lookup("app/Uses.java", 3, 25),
+                Answer::Jump { .. }
+            ));
+            assert!(!index.unsure_at("app/Uses.java", 3, 25), "{size}");
         }
     }
 
