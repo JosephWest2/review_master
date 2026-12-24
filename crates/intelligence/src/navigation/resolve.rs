@@ -804,11 +804,15 @@ impl Index {
         }
         let shared = matches!(g, Go | Java | Php);
         if family(g) == Typescript
-            && scoped.len() == 1
-            && let Some(i) = f.require_binding(scoped[0].1, name, n)
-            && !i.module.starts_with('.')
+            && let [(_, d)] = scoped[..]
+            && let Some(i) = f.require_binding(d, name, n)
         {
-            return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+            if !i.module.starts_with('.') {
+                return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+            }
+            if let Some(result) = self.required(f, i, i.required_name()) {
+                return Some(result);
+            }
         }
         let conditional = scoped
             .iter()
@@ -1359,20 +1363,25 @@ impl Index {
     }
 
     /// The uses of the declaration `t`, named `name`, through a renamed import
-    /// in the files whose `changed` matches. A Python import can list the
-    /// declaration alongside a competing submodule.
+    /// in the files whose `changed` matches. Include unresolved CommonJS
+    /// members under an exported key in the syntactic list. A Python import
+    /// can list the declaration alongside a competing submodule.
     fn aliases(&self, from: &File, name: &str, t: &Location, changed: bool) -> Vec<(u32, u32)> {
-        // A JavaScript default import names the default export, whatever its
-        // local name, when its module exports this declaration as `default`.
+        // An exported object key is also a spelling of its declaration.
+        // Like the declaration name, keep syntactic member uses where the
+        // receiver is unknown, but exclude jumps to a different declaration.
+        let mut keys = HashSet::new();
+        for (id, f) in self.files.iter().enumerate() {
+            for key in f.symbols.commonjs.keys().filter(|k| k.as_ref() != name) {
+                if let Some(target) = self.commonjs_target(id, key, exports::JS_DEPTH)
+                    && target.path == t.path
+                    && target.span == t.span
+                {
+                    keys.insert(&**key);
+                }
+            }
+        }
         let js = family(from.symbols.grammar) == Grammar::Typescript;
-        let default = |f: &File, i: &Import| {
-            js && i.name == "default"
-                && (self.js_imported(f, &i.module, "default").decls.iter())
-                    .filter_map(|&d| self.js_declaration(d))
-                    .any(|(file, d)| {
-                        file.path == t.path && file.symbols.names[d.pos as usize].span == t.span
-                    })
-        };
         let mut bound = Vec::new();
         for (id, f) in self.files.iter().enumerate() {
             if f.changed != changed || !compatible(from, f) {
@@ -1382,32 +1391,41 @@ impl Index {
                 if i.name == name
                     // C# `using Alias = N.Work;`
                     || i.name == "alias" && i.module.rsplit('.').next() == Some(name)
-                    || default(f, i)
+                    || i.commonjs
+                    || i.name == "default" && family(f.symbols.grammar) == Grammar::Typescript
+                    || keys.contains(&*i.name)
                 {
                     bound.push((&*i.alias, id as u32));
                 }
             }
         }
         bound.sort_unstable();
-        bound.dedup();
-        let mut spellings = bound.iter().map(|&(alias, _)| alias).collect::<Vec<_>>();
+        let mut spellings = keys.iter().copied().collect::<Vec<_>>();
+        spellings.extend(bound.iter().map(|&(alias, _)| alias));
+        spellings.sort_unstable();
         spellings.dedup();
         let mut sites = Vec::new();
         for alias in spellings {
             for &(id, pos) in self.references.get(alias).into_iter().flatten() {
                 let f = &self.files[id as usize];
-                if bound.binary_search(&(alias, id)).is_err() {
+                // Only JavaScript follows an alias past the file that binds it.
+                if !js && bound.binary_search(&(alias, id)).is_err() {
                     continue;
                 }
+                let site = &f.symbols.names[pos as usize];
+                let member = keys.contains(alias)
+                    && f.symbols
+                        .imports
+                        .iter()
+                        .any(|i| Some(i.alias.as_str()) == site.receiver.as_deref());
                 let same = |u: &Location| u.path == t.path && u.span == t.span;
-                if match self.resolve(f, &f.symbols.names[pos as usize], Expansion::Names) {
+                if match self.resolve(f, site, Expansion::Names) {
                     Answer::Jump { target, .. } => same(&target),
                     Answer::Matches { targets, .. } if f.symbols.grammar == Grammar::Python => {
                         // A name another import takes is not a use of this alias.
-                        reexports::python_import_at(f, &f.symbols.names[pos as usize]).is_none()
-                            && targets.iter().any(same)
+                        reexports::python_import_at(f, site).is_none() && targets.iter().any(same)
                     }
-                    _ => false,
+                    _ => member,
                 } {
                     sites.push((id, pos));
                 }

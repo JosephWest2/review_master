@@ -357,6 +357,9 @@ impl Grammar {
             imports: vec![],
             js_exports: vec![],
             js_exports_cut: false,
+            commonjs: HashMap::new(),
+            member_writes: Vec::new(),
+            unsafe_loader: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
@@ -417,7 +420,7 @@ impl Grammar {
         let mut stack = Vec::new();
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
-        let mut call_writes = HashMap::new();
+        let mut call_writes: CallWrites<'_> = HashMap::new();
         let mut aliases = JavascriptAliases::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
@@ -625,6 +628,47 @@ impl Grammar {
                 c_cpp,
             };
             if js {
+                // The Node wrapper exposes its loader as arguments[1].
+                // Escaped identifiers can also spell any wrapper binding.
+                if is_name(kind)
+                    && (source[node.byte_range()].contains('\\')
+                        || &source[node.byte_range()] == "arguments"
+                            && !stack.iter().any(|e| {
+                                function(e.node.kind()) && e.node.kind() != "arrow_function"
+                            }))
+                {
+                    out.unsafe_loader = true;
+                }
+                if matches!(kind, "member_expression" | "subscript_expression")
+                    && (matches!(site.javascript_write(), Some(JavascriptWrite::Binding))
+                        || stack.last().is_some_and(|p| {
+                            p.node.kind() == "unary_expression"
+                                && p.node
+                                    .child_by_field_name("operator")
+                                    .is_some_and(|op| op.kind() == "delete")
+                        }))
+                    && let Some(key) = node.child_by_field_name("property").or_else(|| {
+                        node.child_by_field_name("index")
+                            .map(javascript_ungroup)
+                            .filter(|k| matches!(k.kind(), "string" | "template_string"))
+                    })
+                {
+                    let text = source[key.byte_range()].trim_matches(['\'', '"', '`']);
+                    out.member_writes
+                        .push((javascript_identifier(text).into(), key.start_byte() as u32));
+                }
+                if let Some((_, pending)) = call_writes.get(&node.id()) {
+                    for write in pending {
+                        if let JavascriptWrite::Members { keys, .. } = write {
+                            for key in keys.iter().flatten() {
+                                out.member_writes.push((
+                                    intern(&mut pool, &source[key.byte_range()]),
+                                    key.start_byte() as u32,
+                                ));
+                            }
+                        }
+                    }
+                }
                 if kind == "class_heritage"
                     && let Some(class) = stack.last()
                     && let Some(name) = class.node.child_by_field_name("name")
@@ -1098,6 +1142,32 @@ fn javascript_ungroup(mut node: Node<'_>) -> Node<'_> {
         node = inner;
     }
     node
+}
+
+// Compare a write with the exported key even when the writer escaped it.
+fn javascript_identifier(text: &str) -> String {
+    let mut value = String::new();
+    let mut rest = text;
+    while let Some((prefix, escape)) = rest.split_once('\\') {
+        let Some((hex, suffix)) = (if let Some(escaped) = escape.strip_prefix('u') {
+            escaped
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+                .or_else(|| escaped.split_at_checked(4))
+        } else {
+            escape.strip_prefix('x').and_then(|s| s.split_at_checked(2))
+        }) else {
+            break;
+        };
+        let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) else {
+            break;
+        };
+        value.push_str(prefix);
+        value.push(c);
+        rest = suffix;
+    }
+    value.push_str(rest);
+    value
 }
 
 fn javascript_property<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -1696,6 +1766,10 @@ fn javascript_write_targets<'t>(
                     && let Some(object) = node.child_by_field_name("object")
                 {
                     pending.push((object, true));
+                } else {
+                    // No binding to blame, but `module.exports` or `a.b` can
+                    // be an exported object, so its keys count as written.
+                    targets.push((node, false));
                 }
             }
             _ => {
@@ -1999,6 +2073,8 @@ impl Symbols {
                 _ => {}
             }
         }
+        self.unsafe_loader |=
+            shadowed_loader || definitions("require").any(|d| !d.local && !d.js_member);
         self.imports.retain(|i| {
             if !i.commonjs {
                 return true;
