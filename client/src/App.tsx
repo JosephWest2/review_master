@@ -613,7 +613,8 @@ export function App() {
       shown?.revision === place()?.revision
     ) {
       const old = current();
-      const at = rangeHere();
+      // A file that is still opening has not shown its range yet.
+      const at = rangeHere() ?? place()?.range;
       const options = rev()?.options;
       if (
         options &&

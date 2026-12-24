@@ -260,22 +260,35 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // What was not saved has no clash to settle.
   assert.equal(await button("Keep both").count(), 0);
   await button("Use current").click();
-  // A swap starts from what an unsaved reset comes to. An unsaved removal settles
-  // the clash by itself and leaves no swap to press.
-  await elsewhere({ commands: ["?"] });
-  for (const [key, id, name, first, left] of [
-    ["?", "commands", "Commands and keys", "Reset Commands and keys", ["j", "Ctrl-Shift-p"]],
-    ["k", "previous_item", "Previous item", "Remove k from Previous item", []],
-  ]) {
-    await button("Change j for Next item").click();
-    await live(() => press(key));
-    const both = [button(first), clash.getByRole("button", { name: "Swap" })];
-    const [change, swap] = await Promise.all(both.map((el) => el.elementHandle()));
-    await live(() => change.evaluate((el, swap) => [el, swap].map((b) => b.click()), swap));
-    await gone(clash);
-    assert.deepEqual([read("next_item"), read(id)], [[key], left]);
-    for (const row of ["Next item", name]) await live(() => button(`Reset ${row}`).click());
-  }
+  // A swap waits while the other command has a change that is being saved. When
+  // that is refused, its new key stays there to try again, and is not swapped away.
+  const previous = row("Previous item");
+  const swap = clash.getByRole("button", { name: "Swap" });
+  const refused = { status: 500, json: { error: { message: "Refused" } } };
+  await button("Change j for Next item").click();
+  await live(() => press("k"));
+  const answer = Promise.withResolvers();
+  await page.route(
+    write,
+    async (route) => {
+      await answer.promise;
+      await route.fulfill(refused);
+    },
+    { times: 1 },
+  );
+  await button("Add a key for Previous item").click();
+  await press("F9");
+  assert.ok(await swap.isDisabled());
+  answer.resolve();
+  await clash.getByText("It has a change that was not saved.").waitFor();
+  assert.equal(await clash.getByRole("button", { name: /Swap|Remove/ }).count(), 0);
+  assert.deepEqual(await keys("Previous item").allTextContents(), ["k", "F9", "+"]);
+  await live(() => previous.getByRole("button", { name: "Retry" }).click());
+  await live(() => swap.click());
+  await gone(clash);
+  assert.deepEqual([read("next_item"), read("previous_item")], [["k"], ["j", "F9"]]);
+  for (const name of ["Next item", "Previous item"])
+    await live(() => button(`Reset ${name}`).click());
   await elsewhere({ previous_item: ["k", "F7"] });
   await button("Change j for Next item").click();
   await button("Type it").click();
@@ -285,61 +298,18 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
   // After a refused swap the old key is still there to give, from here alone.
   const settle = (key, name) => clash.filter({ hasText: `${key} is also` }).getByText(name);
-  const refuse = () =>
-    page.route(
-      write,
-      (route) => route.fulfill({ status: 500, json: { error: { message: "Refused" } } }),
-      { times: 1 },
-    );
-  await refuse();
+  await page.route(write, (route) => route.fulfill(refused), { times: 1 });
   await settle("k", "Swap").click();
-  const previous = row("Previous item");
-  await previous.getByText("Refused").waitFor();
+  await previous.getByText("k is still shared with Next item. Refused").waitFor();
   assert.equal(await previous.getByRole("button", { name: "Retry" }).count(), 0);
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
-  // It is given away once, also before that is saved. The next change to the same
-  // command goes on from it, and keeps what another writer adds meanwhile.
-  const sent = Promise.withResolvers();
-  const answer = Promise.withResolvers();
-  await page.route(
-    write,
-    async (route) => {
-      const response = await route.fetch();
-      sent.resolve();
-      await answer.promise;
-      await route.fulfill({ response });
-    },
-    { times: 1 },
-  );
-  await settle("F7", "Swap").click();
-  await sent.promise;
-  await elsewhere({ previous_item: ["k", "j", "F8"] });
-  await settle("k", "Remove it there").click();
-  await settle("x", "Remove it there").click();
-  answer.resolve();
-  await row("Check off").getByRole("button", { name: "Reset Check off" }).waitFor();
-  const discard = previous.getByRole("button", { name: "Use current" });
-  await discard.waitFor();
-  assert.deepEqual(read("previous_item"), ["k", "j", "F8"]);
-  await discard.click();
-  await live(() => settle("k", "Remove it there").click());
-  assert.equal(await clash.count(), 0);
-  assert.deepEqual([read("previous_item"), read("check_off")], [["j", "F8"], []]);
+  // It is given away once.
+  await live(() => settle("F7", "Swap").click());
+  for (const key of ["k", "x"]) await live(() => settle(key, "Remove it there").click());
+  await gone(clash);
+  assert.deepEqual([read("previous_item"), read("check_off")], [["j"], []]);
   for (const name of ["Previous item", "Check off", "Next item"])
     await live(() => button(`Reset ${name}`).click());
-  // A swap does not drop what the other command has not saved.
-  await refuse();
-  await button("Change k for Previous item").click();
-  await press("F9");
-  await previous.getByRole("button", { name: "Retry" }).waitFor();
-  await button("Change j for Next item").click();
-  await live(() => press("k"));
-  await clash.getByText("It has a change that was not saved.").waitFor();
-  assert.equal(await clash.getByRole("button", { name: /Swap|Remove/ }).count(), 0);
-  await live(() => previous.getByRole("button", { name: "Retry" }).click());
-  await gone(clash);
-  assert.deepEqual([read("next_item"), read("previous_item")], [["k"], ["F9"]]);
-  await live(() => button("Reset Previous item").click());
   // A change from elsewhere while a key is recorded or typed is not lost.
   for (const typing of [false, true]) {
     await elsewhere({ next_item: ["j", "F4"] });

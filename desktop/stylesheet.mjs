@@ -115,6 +115,10 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
         cursor: url("${away}/cursor.png"), auto; filter: url("${away}/filter.svg#f"); }`;
     write(outside);
     await drawn(":root", "background-color", "rgb(1, 2, 3)");
+    // The window's frame follows, also when no setting changed with it.
+    await page.locator('meta[name="theme-color"][content="rgb(1, 2, 3)"]').waitFor({
+      state: "attached",
+    });
     await drawn(bar, "color", "rgb(4, 5, 6)");
     await drawn(":root", "--line-spacing", "1");
     await spacing(31);

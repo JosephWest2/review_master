@@ -2004,8 +2004,24 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
 
-  // Before any move the key ticks the first range, and pressing it again changes nothing.
+  const marked = (name) =>
+    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
+
   await page.locator(".code:focus .source").first().waitFor();
+  await marked("1");
+  // The key's default gives way to a command that the person gave it.
+  const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
+  config("set", 'shortcuts.new_side=["Shift-x"]');
+  await page.getByTitle("New only (Shift-x)").waitFor();
+  await page.keyboard.press("Shift+X");
+  await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+  config("unset", "shortcuts.new_side");
+  await page.getByTitle("New only (u)").waitFor();
+  await page.keyboard.press("u");
+  await page.locator('[title^="New only"][aria-pressed="false"]').waitFor();
+  await marked("1");
+  await count(page, "0/3");
+  // Before any move the key ticks the first range, and pressing it again changes nothing.
   for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
   await count(page, "1/3");
   await box(page, "1").click();
@@ -2013,8 +2029,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
   await at(page, "Range 2 of 3");
-  const marked = (name) =>
-    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
   await marked("100–101");
   await count(page, "0/3");
   // Without the comparison the reader is still at that range, and the key ticks it.
@@ -2111,6 +2125,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.mouse.down();
     amend([9, 9]);
     await row(page, "9").waitFor();
+    // The reader's own range is still there, and with it the place in the list.
+    await marked("100–101");
     await page.mouse.up();
     assert.equal(await box(page, "9").isChecked(), false);
     await box(page, "9").focus();
@@ -2120,6 +2136,27 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.down("Space");
     await page.keyboard.up("Space");
     assert.equal(await box(page, "1").isChecked(), false);
+    await count(page, "0/3");
+    // Nor does it clear what another window ticked meanwhile.
+    await box(page, "1").hover();
+    await page.mouse.down();
+    await box(second, "1").click();
+    await count(page, "1/3");
+    await page.mouse.up();
+    assert.equal(await box(page, "1").isChecked(), true);
+    await box(page, "1").click();
+    await count(page, "0/3");
+    // Of two ranges on the same lines, the key ticks the one on the reader's side.
+    const same = { ...item, lines: [item.lines[0], ...item.base_lines] };
+    agent("amend", { review_id, revision: 1, items: [same, items[1]] });
+    await row(page, "700").nth(1).getByRole("button").click();
+    await at(page, "Range 3 of 3 · base line 700");
+    await marked("700Base");
+    await page.keyboard.press("Shift+X");
+    await count(page, "1/3");
+    assert.equal(await box(page, "700").last().isChecked(), true);
+    agent("amend", { review_id, revision: 1, items });
+    await row(page, "100–101").waitFor();
     await count(page, "0/3");
     // The list read after a check can arrive once a later tick is already saved.
     const late = Promise.withResolvers();

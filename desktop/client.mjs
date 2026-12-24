@@ -1028,13 +1028,12 @@ async function schemeColors(page, config) {
     ["scrim"],
   );
   // A small window shows all of it too.
-  await page.setViewportSize({ width: 360, height: 780 });
-  assert.deepEqual(
-    await preview
+  const cutOff = () =>
+    preview
       .locator("pre")
-      .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]),
-    [0, 0],
-  );
+      .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]);
+  await page.setViewportSize({ width: 360, height: 780 });
+  assert.deepEqual(await cutOff(), [0, 0]);
   // It never covers the control that the keyboard is on, nor one typed in,
   // even where a larger interface leaves less room than it takes.
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
@@ -1052,7 +1051,13 @@ async function schemeColors(page, config) {
       const visible = top >= Math.max(list.top, sample.bottom) - 1 && bottom <= list.bottom + 1;
       return visible ? "" : control.closest(".setting").textContent;
     });
+  // Nothing is painted again while the colours stay the same.
+  await page.evaluate(() => {
+    window.repaints = 0;
+    document.addEventListener("rvw-theme", () => window.repaints++);
+  });
   for (const [scale, width, height] of [
+    [75, 480, 900],
     [150, 720, 800],
     [125, 360, 780],
   ]) {
@@ -1063,6 +1068,11 @@ async function schemeColors(page, config) {
         getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") === scale,
       String(scale / 100),
     );
+    // Code keeps its size in a smaller interface.
+    if (scale < 100) {
+      assert.deepEqual(await cutOff(), [0, 0]);
+      continue;
+    }
     await query.fill("appearance");
     let visits = 0;
     for (const key of ["Tab", "Shift+Tab"]) {
@@ -1081,6 +1091,7 @@ async function schemeColors(page, config) {
     assert.equal(await covered(), "", `Typing at ${scale}%, ${width} px`);
     await size.press("Backspace");
   }
+  assert.equal(await page.evaluate(() => window.repaints), 0);
   config("unset", "viewer.interface_scale");
   await query.fill("");
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -2234,6 +2245,8 @@ Count all three.`,
   // Drop a live poll with a settings change in flight, verify the cursor
   // and the actor survive reconnection, and undo it from the notice.
   let interrupted, resumed;
+  const unreached = find(".messages > div").filter({ hasText: "Failed to fetch" });
+  const told = Promise.withResolvers();
   await page.route(
     "**/owner/events",
     async (route) => {
@@ -2244,6 +2257,7 @@ Count all three.`,
         await route.abort();
       } else {
         resumed = body;
+        await told.promise;
         await route.continue();
       }
     },
@@ -2251,6 +2265,13 @@ Count all three.`,
   );
   agent("amend", { review_id, revision: 1, summary: "Another pass" });
   await find(".messages").filter({ hasText: "Reconnecting" }).waitFor();
+  // What failed meanwhile says so until the daemon answers again.
+  await page.route("**/owner/check_item", (route) => route.abort(), { times: 1 });
+  await find(".item input").first().click();
+  await unreached.waitFor();
+  told.resolve();
+  await unreached.waitFor({ state: "detached" });
+  await find(".code").focus();
   const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });
   await setting.waitFor();
   assert.equal(typeof interrupted.after, "number");
@@ -3049,6 +3070,25 @@ export async function filesPanel(page, repo, agent) {
       return list.scrollWidth > list.clientWidth && right <= end + 1 && over === el;
     }),
   );
+  // Nothing of the name shows through, whatever the colours are.
+  const over = await page.evaluateHandle(() => {
+    const { style } = document.documentElement;
+    for (const name of ["highlight", "panel", "paper"])
+      style.setProperty(`--${name}`, "rgb(90 120 150 / 20%)");
+    return style;
+  });
+  const name = page.locator(".itemLink > .cut").first();
+  const drawn = await fold.screenshot();
+  await name.evaluate((el) => {
+    el.style.visibility = "hidden";
+  });
+  assert.ok(drawn.equals(await fold.screenshot()));
+  await name.evaluate((el) => {
+    el.style.visibility = "";
+  });
+  await over.evaluate((style) => {
+    style.cssText = "";
+  });
   for (const panel of [tree, page.locator(".items")]) {
     const tip = async (name) => {
       const label = panel.getByText(name, { exact: true });

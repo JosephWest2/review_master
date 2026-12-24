@@ -69,8 +69,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
-  them. Tick each range as you read it: `Shift-x` ticks the one you are at, and a box ticks or
-  clears its own. The last one checks the item off, and the item's own box ticks or clears them
+  them and marks the one you are at. Tick each range as you read it: `Shift-x` ticks the marked
+  one, and a box ticks or clears its own. The last one checks the item off, and the item's own box ticks or clears them
   all. Going to a range does not tick it.
 - `x` checks the item off and moves to the next (`review.after_check` can make the boxes do so
   too, or stay), and the eye hides checked items. A check means
