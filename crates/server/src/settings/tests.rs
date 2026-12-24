@@ -2090,6 +2090,10 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
         assert_eq!(rejected[0]["value"], value);
         assert!(rejected[0]["reason"].as_str().unwrap().contains(reason));
     }
+    // By itself, and with a good path.
+    std::fs::write(dir.path().join("config.toml"), "repo.\"/one\" = false").unwrap();
+    let rows = m.execute(Action::Find, "browser:1".into(), None, json!({}));
+    assert!(rows.await.unwrap()["file_error"].is_string());
 }
 
 #[tokio::test]
@@ -2508,6 +2512,10 @@ async fn a_key_finds_the_command_it_is_bound_to() {
     }
     let larger = find("larger code text").await;
     assert!(larger.contains(&"viewer.code_scale".into()), "{larger:?}");
+    for words in ["dark", "dark mode", "light mode"] {
+        let found = find(words).await;
+        assert!(found.contains(&"viewer.color_scheme".into()), "{found:?}");
+    }
 }
 
 #[tokio::test]

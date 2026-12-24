@@ -110,9 +110,8 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
-  // The setting whose change was not saved, or empty for several at once.
-  // Settings takes it down.
-  unsaved?: string;
+  // The settings whose change was not saved. Settings takes it down.
+  unsaved?: string[];
   action?: string;
   run?: () => void;
 }
@@ -226,6 +225,8 @@ export function App() {
   }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
+  // Whether the reviews have been read at all.
+  const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
@@ -233,7 +234,6 @@ export function App() {
   let started: Promise<void> | undefined;
   let navigation = 0,
     refreshId = 0,
-    initialized = false,
     checking = false,
     focusNext = false;
   const entry = () => view()?.entry;
@@ -338,6 +338,8 @@ export function App() {
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
+  // Every read fails for the same reason in a browser that is not paired.
+  const repeats = (text: string) => !!offline() && text.endsWith(offline());
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const fail = (e: unknown) => notify(reason(e));
   // A new toast replaces the one on screen. A kept one stays until dismissed.
@@ -366,19 +368,19 @@ export function App() {
   // The key and the button choose for this browser, until the setting changes.
   let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
   const look = appearance(
-    (text, key) => {
+    (text, keys) => {
       const run = () => {
-        look.find(key);
+        look.find(keys.length === 1 ? keys[0] : "");
         modal("settings");
       };
       setMessages((messages) => [
-        ...messages.filter((m) => m.unsaved !== key),
-        { text, unsaved: key, action: "Show", run },
+        ...messages.filter((m) => m.unsaved?.join() !== keys.join()),
+        { text, unsaved: keys, action: "Show", run },
       ]);
     },
     (settled) =>
       setMessages((messages) =>
-        messages.filter((m) => m.unsaved === undefined || !settled(m.unsaved)),
+        messages.filter((m) => !m.unsaved || !settled(m.unsaved)),
       ),
     scope,
     (on) => {
@@ -549,7 +551,7 @@ export function App() {
   async function afterAnswer() {
     const place = behaviour("review.after_answer");
     if (place === "stay") return;
-    if (place === "next_review" && !initialized) {
+    if (place === "next_review" && !initialized()) {
       // After a reload the review can arrive before the queue.
       const here = navigation;
       await refresh().catch(fail);
@@ -578,7 +580,7 @@ export function App() {
     cursor = next.cursor;
     if (!next.arrivals && cursor !== seen) rememberSeen(cursor);
     setArrivals(next.arrivals);
-    if (initialized)
+    if (initialized())
       for (const item of next.queue) {
         const r = item.review;
         if (
@@ -595,8 +597,8 @@ export function App() {
         )
           void announce(item);
       }
-    initialized = true;
     setInbox(next);
+    setInitialized(true);
     seenLauncher();
     if (
       updated &&
@@ -2561,6 +2563,8 @@ export function App() {
         <Launcher
           settings={() => modal("settings")}
           inbox={inbox()}
+          loaded={initialized()}
+          failed={!initialized() && !!offline()}
           active={review()?.id ?? shot()?.repo}
           explore={explore}
           close={() => setLauncher(false)}
@@ -2597,12 +2601,12 @@ export function App() {
             <span>{offline()}</span>
           </div>
         </Show>
-        <Show when={unread()}>
+        <Show when={!repeats(unread()) && unread()}>
           <div class="bar" ref={fades}>
             <span>{unread()}</span>
           </div>
         </Show>
-        <For each={messages()}>
+        <For each={messages().filter((m) => m.text !== offline())}>
           {(message) => {
             const dismiss = () =>
               setMessages((items) => items.filter((m) => m !== message));
@@ -2622,7 +2626,7 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      if (message.unsaved === undefined) dismiss();
+                      if (!message.unsaved) dismiss();
                     }}
                   >
                     {message.action}

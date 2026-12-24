@@ -13,8 +13,8 @@ const systemFonts = new Map([
 const parts = "viewer.show.";
 
 export function appearance(
-  notSaved: (text: string, key: string) => void,
-  takeDown: (settled: (key: string) => boolean) => void,
+  notSaved: (text: string, keys: string[]) => void,
+  takeDown: (settled: (keys: string[]) => boolean) => void,
   repo: () => string,
   wrap: (on: boolean) => void,
 ) {

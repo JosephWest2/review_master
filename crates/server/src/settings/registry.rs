@@ -964,7 +964,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Solarized Light"
         ]),
         "Color scheme for the reader and syntax highlighting in all windows. Colors changes single colors of it.",
-        "theme colours palette appearance light dark",
+        "theme colours palette appearance light dark mode",
         "global",
         false,
         false,

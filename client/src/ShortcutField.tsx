@@ -20,11 +20,16 @@ export function ShortcutField(props: {
   description: string;
   value: string[];
   base: Base;
+  // What was saved before the last change here.
+  before?: string[];
+  setBefore: (keys: string[]) => void;
   save: (value: string[], base: Base) => void;
   // The keys of any command, with a change that is still being saved.
   keys: (id: Shortcut) => string[];
   // Saves the keys of another command.
   give: (id: Shortcut, keys: string[]) => void;
+  // Whether another command has a change that failed, which giving would drop.
+  unsaved: (id: Shortcut) => boolean;
 }) {
   const name = props.setting.label;
   let box!: HTMLDivElement;
@@ -40,13 +45,11 @@ export function ShortcutField(props: {
   const value = () => edit()?.value ?? props.value;
   const [held, setHeld] = createSignal("");
   const saved = () => props.setting.value as string[];
-  // What was saved before the last change here, until its clashes are settled.
-  const [before, setBefore] = createSignal<string[]>();
-  const isNew = (key: string) => !!before() && !before()?.includes(key);
+  const isNew = (key: string) => !!props.before && !props.before.includes(key);
   const others = (key: string) => clashes(props.id, key, props.keys);
   // A key that this command gave up and nothing else has taken.
   const spare = () =>
-    before()?.find((key) => !saved().includes(key) && !others(key).length);
+    props.before?.find((key) => !saved().includes(key) && !others(key).length);
   let listening: AbortController | undefined;
 
   function stop() {
@@ -105,7 +108,6 @@ export function ShortcutField(props: {
     const base = edit()?.base ?? props.base;
     stop();
     if (next.join() !== (old[at] ?? "")) {
-      setBefore([...saved()]);
       props.save([...old.slice(0, at), ...next, ...old.slice(at + 1)], base);
     }
     focus(next.length ? at : value().length);
@@ -207,22 +209,29 @@ export function ShortcutField(props: {
                 >
                   <div class="warning" role="alert">
                     {shown(key)} is also {label(other)}.
-                    <Show when={spare()}>
-                      {(old) => ` Swapping gives it ${shown(old())}.`}
+                    <Show
+                      when={!props.unsaved(other)}
+                      fallback=" It has a change that was not saved."
+                    >
+                      <Show when={spare()}>
+                        {(old) => ` Swapping gives it ${shown(old())}.`}
+                      </Show>
                     </Show>
                     <div class="flex">
-                      <button
-                        type="button"
-                        class="btn"
-                        onClick={() => settle(other, key)}
-                      >
-                        {spare() ? "Swap" : "Remove it there"}
-                      </button>
+                      <Show when={!props.unsaved(other)}>
+                        <button
+                          type="button"
+                          class="btn"
+                          onClick={() => settle(other, key)}
+                        >
+                          {spare() ? "Swap" : "Remove it there"}
+                        </button>
+                      </Show>
                       <button
                         type="button"
                         class="btn"
                         onClick={() =>
-                          setBefore((keys) => [...(keys ?? []), key])
+                          props.setBefore([...(props.before ?? []), key])
                         }
                       >
                         Keep both

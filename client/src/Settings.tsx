@@ -125,7 +125,8 @@ function leave(from: HTMLElement) {
     from
       .closest(area)
       ?.querySelector<HTMLElement>("input, select, textarea, .shortcut button");
-  (field("fieldset") ?? field("dialog"))?.focus();
+  // The reader can have scrolled on since.
+  (field("fieldset") ?? field("dialog"))?.focus({ preventScroll: true });
 }
 
 // What has the focus can go away, such as a button that did its work or a row
@@ -161,8 +162,8 @@ export const line = {
 export function settingsWindow(
   Preview: Component,
   // Tells outside this window what is not saved, until the list here shows it.
-  notSaved: (text: string, key: string) => void,
-  takeDown: (settled: (key: string) => boolean) => void,
+  notSaved: (text: string, keys: string[]) => void,
+  takeDown: (settled: (keys: string[]) => boolean) => void,
 ) {
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
@@ -171,9 +172,10 @@ export function settingsWindow(
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
   const [selected, setSelected] = createSignal("Appearance");
+  // The error of a refused reset. Its Retry would only read the settings, and to
+  // reset them then could undo a later change. The reset button is still there.
+  const [notReset, setNotReset] = createSignal("");
   const fail = (e: unknown) => setError(message(e));
-  // What a refused reset of several settings left, which no row here shows.
-  let notReset: string[] = [];
   let open = false;
   let version = 0;
   let latest = Promise.resolve(false);
@@ -207,10 +209,13 @@ export function settingsWindow(
       // The other writer can choose the same value after the conflict too.
       for (const [key, { conflict, refused }] of Object.entries(edits()))
         if (conflict && refused && isSaved([refused], rows)) discard(key);
-      notReset = notReset.filter((key) =>
-        rows.some((s) => s.key === key && s.layer !== "default"),
+      // No row shows that several settings were not reset.
+      const changed = new Set(
+        rows.filter((s) => s.layer !== "default").map((s) => s.key),
       );
-      takeDown((key) => !!key || !notReset.length);
+      takeDown(
+        (keys) => keys.length === 1 || !keys.some((key) => changed.has(key)),
+      );
       setError(data.file_error ?? "");
       return true;
     } catch (e) {
@@ -239,7 +244,7 @@ export function settingsWindow(
   );
   const failed = () => shown().filter((s) => edits()[s.key]?.error);
   function report(key: string, label: string, error: string) {
-    notSaved(`${label} was not saved. ${error}`, key);
+    notSaved(`${label} was not saved. ${error}`, [key]);
   }
   function discard(key: string) {
     const next = { ...edits() };
@@ -284,7 +289,14 @@ export function settingsWindow(
   // Consecutive edits share their starting revision. Only a change that this
   // window asked for advances it, never another one from outside.
   let writes = Promise.resolve();
-  function save(changes: Change[], draft?: Draft, base?: Base) {
+  // What another row gives cannot be sent again from this one. The clash there
+  // still offers it, with the keys as they are by then.
+  function save(
+    changes: Change[],
+    draft?: Draft,
+    base?: Base,
+    given?: boolean,
+  ) {
     const submitted = { ...edits() };
     let label = "";
     for (const change of changes) {
@@ -332,17 +344,20 @@ export function settingsWindow(
         if (conflict && (await areSaved(changes))) {
           // Nothing is left to save.
         } else if (changes.length > 1) {
-          fail(e);
-          if (!all.length) {
-            notReset = [...notReset, ...changes.map((c) => c.key)];
-            notSaved(`Settings were not reset. ${message(e)}`, "");
-          }
+          const text = `Settings were not reset. ${message(e)}`;
+          setError(text);
+          setNotReset(all.length ? text : "");
+          if (!all.length)
+            notSaved(
+              text,
+              changes.map((c) => c.key),
+            );
         } else
           failure = {
             base: submitted[first.key].base,
             draft,
             error: message(e),
-            refused: first,
+            refused: given ? undefined : first,
             conflict,
           };
       }
@@ -364,6 +379,7 @@ export function settingsWindow(
     // Names the setting, for a label that repeats on every row.
     name?: string;
     always?: boolean;
+    before?: () => void;
   }) {
     const rows = () =>
       props.rows.filter((s) => props.name || !s.separate_reset);
@@ -373,6 +389,7 @@ export function settingsWindow(
     const needed = () =>
       rows().some((s) => s.layer !== "default" || edits()[s.key]?.error);
     function reset(button: HTMLElement) {
+      props.before?.();
       const next = { ...edits() };
       for (const s of rows()) delete next[s.key];
       setEdits(next);
@@ -411,6 +428,13 @@ export function settingsWindow(
       const pending = edit()?.pending ?? edit()?.refused;
       return pending ? (pending.value ?? s.default) : s.value;
     });
+    // The keys of a command before the last change made in this row, until its
+    // clashes are settled.
+    const [before, setBefore] = createSignal<string[]>();
+    function remember() {
+      // The settings store changes its arrays in place.
+      if (shortcutOf(s.key)) setBefore([...(s.value as string[])]);
+    }
     const colors = s.accepted as Colors;
     const follow =
       s.control === "color" &&
@@ -513,6 +537,12 @@ export function settingsWindow(
       const n = whole(e.currentTarget.value);
       if (!by || e.isComposing || Number.isNaN(n)) return;
       e.preventDefault();
+      // Submit what was typed first. The browser would otherwise compare the
+      // next text with what the field held before it, and report no change.
+      if (typing()) {
+        e.currentTarget.blur();
+        e.currentTarget.focus();
+      }
       const next = Math.min(range.maximum, Math.max(range.minimum, n + by));
       change(next, String(next));
     }
@@ -537,6 +567,7 @@ export function settingsWindow(
               rows={[s]}
               label={follow || "Reset"}
               name={follow ? `${follow} for ${s.label}` : `Reset ${s.label}`}
+              before={remember}
             />
           </div>
           <div id={description}>
@@ -764,13 +795,19 @@ export function settingsWindow(
                 description={description}
                 value={list()}
                 base={base()}
-                save={(value, base) => change(value, undefined, base)}
+                before={before()}
+                setBefore={setBefore}
+                save={(value, base) => {
+                  remember();
+                  change(value, undefined, base);
+                }}
                 keys={(id) => bound().get(id) ?? []}
                 give={(id, value) => {
                   const key = `shortcuts.${id}`;
                   const { pending, base } = edits()[key] ?? {};
-                  save([{ key, value }], undefined, pending && base);
+                  save([{ key, value }], undefined, pending && base, true);
                 }}
+                unsaved={(id) => !!edits()[`shortcuts.${id}`]?.refused}
               />
             )}
           </Match>
@@ -954,9 +991,11 @@ export function settingsWindow(
                     </button>
                   )}
                 </For>
-                <button type="button" class="link" onClick={refresh}>
-                  Retry
-                </button>
+                <Show when={error() !== notReset()}>
+                  <button type="button" class="link" onClick={refresh}>
+                    Retry
+                  </button>
+                </Show>
               </div>
             </Show>
             <div role="status">
