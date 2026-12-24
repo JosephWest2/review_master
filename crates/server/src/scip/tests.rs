@@ -1005,7 +1005,7 @@ fn link(page: &Value, line: u32, start: u32) -> &Value {
         .unwrap()
         .iter()
         .find(|l| l["line"] == line && l["columns"][0] == start)
-        .unwrap()
+        .unwrap_or_else(|| panic!("no link at {line}:{start} in {page}"))
 }
 
 #[tokio::test]
