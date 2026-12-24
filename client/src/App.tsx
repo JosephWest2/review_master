@@ -313,7 +313,12 @@ export function App() {
           next.position?.side === "base");
     // A place that was shown before comes back as it was.
     setBaseVisit(next.baseVisit ?? base);
-    if (next.baseVisit === undefined && base && (newOnly() || next.item))
+    if (
+      next.baseVisit === undefined &&
+      !next.changes &&
+      base &&
+      (newOnly() || next.item)
+    )
       setChanges(false);
     session.leave();
     setPlace(next);
@@ -728,12 +733,55 @@ export function App() {
     const here = place();
     if (here) update(from ?? state(here));
   }
+  // The last layout or comparison that a person chose wins over a load that
+  // is still running. The load takes the layout with it when it lands.
+  type Shown = Pick<Place, "newOnly" | "split" | "changes" | "baseVisit">;
+  let loading: { id: number; layout: Shown } | undefined;
+  // Whether they want a comparison, until the one on screen agrees. `asked`
+  // once it has been requested.
+  let wanted: { on: boolean; asked?: boolean } | undefined;
+  function show({ newOnly, split, changes, baseVisit }: Shown) {
+    if (newOnly !== undefined) setNewOnly(newOnly);
+    if (split !== undefined) setSplit(split);
+    if (changes !== undefined) setChanges(changes);
+    if (baseVisit !== undefined) setBaseVisit(baseVisit);
+  }
+  function setLayout(layout: Shown) {
+    if (loading) Object.assign(loading.layout, layout);
+    preserve(() => show(layout));
+  }
+  const isLoading = () => loading?.id === navigation;
+  function toggleComparison() {
+    wanted = { on: !(wanted?.on ?? compared()), asked: wanted?.asked };
+    if (!isLoading()) settle();
+  }
+  // Nothing is loading. Another load lands here again.
+  function settle() {
+    loading = undefined;
+    if (launcher() || wanted?.on === compared()) wanted = undefined;
+    const next = wanted;
+    if (!next) return;
+    swapComparison();
+    wanted = { ...next, asked: true };
+  }
+  function failed(id: number, error: unknown) {
+    fail(error);
+    if (navigation !== id) return;
+    // Do not ask for the same thing again.
+    if (wanted?.asked) wanted = undefined;
+    settle();
+  }
+  // Going elsewhere drops a load, but not the comparison it was for.
+  function moveOn() {
+    const id = ++navigation;
+    if (wanted) queueMicrotask(() => id === navigation && settle());
+  }
   function move(next: Place, initial = false, from?: Place) {
     const item = selectedItem();
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
-      navigation++;
+      moveOn();
       session.cancelOpeningJump();
       save(from);
       dismissSidebar();
@@ -744,8 +792,7 @@ export function App() {
       setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
-      if (next.changes !== undefined) setChanges(next.changes);
-      if (next.newOnly !== undefined) setNewOnly(next.newOnly);
+      show(next);
       arrive(next);
     });
     if (initial) update(next);
@@ -753,6 +800,8 @@ export function App() {
   }
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     const { review_id, revision, base_revision } = snapshot();
+    // Its old lines bring the review's own comparison.
+    if (item.target.base_lines?.length && review_id) wanted = undefined;
     if (
       item.target.base_lines?.length &&
       review_id &&
@@ -795,16 +844,10 @@ export function App() {
     move({ ...snapshot(), target: { path } });
   }
   function showLayout(splitView: boolean) {
-    preserve(() => {
-      setNewOnly(false);
-      setSplit(splitView);
-    });
+    setLayout({ newOnly: false, split: splitView });
   }
   function showNew(value: boolean) {
-    preserve(() => {
-      setBaseVisit(false);
-      setNewOnly(value);
-    });
+    setLayout({ newOnly: value, baseVisit: false });
   }
   function preserve(
     action: () => void,
@@ -871,6 +914,7 @@ export function App() {
     return take;
   }
   function comparison(base_revision?: number | null) {
+    wanted = undefined;
     const { review_id, revision } = snapshot();
     const submitted = { review_id, revision, base_revision };
     // Only Submitted resets both sides. Copy an earlier head as the base
@@ -894,7 +938,12 @@ export function App() {
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     follow.close();
+    // What was wanted is about this review. Back returns to an entry as it was.
+    if (restore || launcher() || route.review_id !== review()?.id)
+      wanted = undefined;
     const id = ++navigation;
+    const load = { id, layout: {} as Shown };
+    loading = load;
     // Before registration there is no show for the event stream to replay.
     // Retry only the failed read, keeping the same navigation and snapshot.
     async function read<T>(load: () => Promise<T>): Promise<T> {
@@ -925,6 +974,7 @@ export function App() {
       }
       if (!route.review_id && !route.exploration_id) {
         setLauncher(true);
+        settle();
         return;
       }
       let observed = refreshId;
@@ -1008,7 +1058,7 @@ export function App() {
       const resume = parts.some((r) => r.read) && parts.find((r) => !r.read);
       const initial =
         route.target ?? (!route.review_id ? exploration?.target : undefined);
-      const next: Place =
+      const named: Place =
         keepFile ??
         (initial
           ? {
@@ -1035,6 +1085,7 @@ export function App() {
                 }),
               }
             : snapshot);
+      const next = { ...named, ...load.layout };
       if (enteringReview)
         setReturnTo({
           ...here,
@@ -1061,9 +1112,7 @@ export function App() {
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
         }
-        if (next.changes !== undefined) setChanges(next.changes);
-        if (next.newOnly !== undefined) setNewOnly(next.newOnly);
-        if (next.split !== undefined) setSplit(next.split);
+        show(next);
         setShot(exploration);
         setPending();
         setWatchError("");
@@ -1089,6 +1138,7 @@ export function App() {
         closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
+      settle();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
@@ -1114,8 +1164,8 @@ export function App() {
           throw error;
         }
         if (startup && session.requested) session.abandon();
-        fail(error);
         if (!view()) setLauncher(true);
+        failed(id, error);
       }
     }
   }
@@ -1161,8 +1211,10 @@ export function App() {
     restore?: Comparison;
   }) {
     follow.close();
+    if (selection.at === undefined) wanted = undefined;
     const from = snapshot(),
       id = ++navigation;
+    loading = { id, layout: {} };
     try {
       const result = await capture({ from, ...selection });
       if (id !== navigation || snapshot() !== from) return;
@@ -1178,10 +1230,10 @@ export function App() {
           : selection.restore?.base_revision,
       });
     } catch (e) {
-      fail(e);
+      failed(id, e);
     }
   }
-  function toggleComparison() {
+  function swapComparison() {
     if (compared()) {
       lastScope = scope();
       lastComparison = snapshot();
@@ -1285,7 +1337,7 @@ export function App() {
     ) {
       const row = v.rows.loaded(side, line);
       if (row !== undefined) {
-        navigation++;
+        moveOn();
         save(from);
         session.leave();
         // The first arrival banner takes height from the code viewport.
@@ -1686,7 +1738,8 @@ export function App() {
       ? "Check off"
       : "Check off and next";
   function commands(): Command[] {
-    const compareOn = compared();
+    // A load can bring the comparison that a layout is chosen for.
+    const compareOn = compared() || isLoading();
     return [
       ...comments.commands(),
       ...follow.commands(search.peekWord),
@@ -1809,7 +1862,7 @@ export function App() {
       },
       {
         id: "changes_only",
-        run: () => preserve(() => setChanges(!changes())),
+        run: () => setLayout({ changes: !changes() }),
         enabled: compareOn,
       },
       {
@@ -2347,14 +2400,14 @@ export function App() {
                         <button
                           type="button"
                           aria-pressed={!changes()}
-                          onClick={() => preserve(() => setChanges(false))}
+                          onClick={() => setLayout({ changes: false })}
                         >
                           Whole file
                         </button>
                         <button
                           type="button"
                           aria-pressed={changes()}
-                          onClick={() => preserve(() => setChanges(true))}
+                          onClick={() => setLayout({ changes: true })}
                         >
                           Changes only
                         </button>
