@@ -2020,26 +2020,35 @@ export async function visibleDestinations(page, review, phase, window) {
     await press("Shift+F8");
     await visible(16);
     await placed("locations.ts", "tally(2)");
-    // The list can have another height, or none, for less than a frame while a
-    // row is chosen. No resize is reported when it ends as it was, so it always
-    // has room for its heading and one row here.
-    for (const [height, display, back] of [
-      ["200px", "", false],
-      ["10px", "", true],
-      ["56px", "none", false],
+    // The list can have another height while a row is chosen, or be hidden, or
+    // still be scrolling. For less than a frame that is not reported as a
+    // resize, as long as it ends as it was: here with its heading and one row.
+    for (const [passing, back] of [
+      [{ height: "200px" }],
+      [{ height: "10px", frames: 2 }, true],
+      [{ height: "56px", display: "none" }],
+      [{ height: "56px", scrolled: true }, true],
     ]) {
       await results.evaluate(
-        async (list, [height, display, shiftKey]) => {
+        async (list, [{ height, display = "", frames, scrolled }, shiftKey]) => {
           const box = (height, display) =>
             Object.assign(list.style, { minHeight: height, maxHeight: height, display });
+          const painted = async (frames) => {
+            for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(r));
+          };
           box("56px", "");
-          for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+          await painted(2);
+          // Between two frames, as a real key arrives.
+          await new Promise((r) => setTimeout(r));
           box(height, display);
           const press = { key: "F8", code: "F8", shiftKey, bubbles: true, cancelable: true };
           document.activeElement.dispatchEvent(new KeyboardEvent("keydown", press));
+          // Otherwise in one task, before the panel is placed again.
+          if (frames) await painted(frames);
           box("56px", "");
+          if (scrolled) list.scrollTop = 0;
         },
-        [height, display, back],
+        [passing, !!back],
       );
       await visible(back ? 16 : 17);
     }
@@ -2049,7 +2058,7 @@ export async function visibleDestinations(page, review, phase, window) {
     });
     await painted();
     await results.locator(".chosen").click({ position: { x: 60, y: 4 } });
-    await visible(17);
+    await visible(16);
     await press("Escape");
     // Whatever moves the pane after a destination leaves it clear: the Find
     // bar opening and closing, a resize and the file tree.
