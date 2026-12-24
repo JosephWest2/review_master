@@ -22,6 +22,9 @@ pub(crate) struct Resolution {
     /// Files in those directories that another configuration was used for.
     #[serde(default)]
     pub elsewhere: BTreeSet<PathBuf>,
+    /// When rust-analyzer had run the build scripts, or else when it started.
+    #[serde(skip)]
+    pub loaded: Option<std::time::SystemTime>,
 }
 
 /// What configs.cjs reports.
@@ -102,7 +105,7 @@ fn tool(env: &Env) -> Option<PathBuf> {
 }
 
 impl Resolution {
-    pub(super) fn record(&mut self, path: PathBuf) -> Result<()> {
+    pub(crate) fn record(&mut self, path: PathBuf) -> Result<()> {
         self.files.insert(path.clone(), fingerprint(&path)?);
         Ok(())
     }

@@ -4,7 +4,12 @@ use super::*;
 use crate::indexing::{Seen, Transfer};
 use anyhow::Context;
 use rvw_git::diagnostic;
-use std::{collections::BTreeMap, io::Read};
+use std::{
+    collections::BTreeMap,
+    io::Read,
+    os::unix::fs::MetadataExt,
+    time::{Duration, SystemTime},
+};
 
 const CHANGED: &str = "Files changed while the index was building.";
 type Hashes = HashMap<String, String>;
@@ -76,6 +81,9 @@ pub(crate) struct Built {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub resolution: crate::indexing::Resolution,
+    /// It has a record of the Rust code that build scripts wrote.
+    #[serde(default)]
+    pub generated: bool,
 }
 
 pub(crate) struct Inputs {
@@ -105,6 +113,12 @@ fn relevant(language: &str, name: &str) -> bool {
     }
 }
 
+/// Whether this is another worktree of a repository, as agents keep inside
+/// it. Its manifests are copies that no build here reads.
+fn worktree(directory: &Path) -> bool {
+    fs::read_to_string(directory.join(".git")).is_ok_and(|link| link.contains("/worktrees/"))
+}
+
 fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes> {
     let mut ignored = Hashes::new();
     let mut dirs = vec![root.to_owned()];
@@ -116,7 +130,9 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
             let context = || format!("Cannot read index input {path:?}");
             let kind = entry.file_type().with_context(context)?;
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                dirs.push(path);
+                if language != "rust" || !worktree(&path) {
+                    dirs.push(path);
+                }
             } else if kind.is_file()
                 && let Some(name) = path.strip_prefix(root)?.to_str()
                 && !saved.files().contains_key(name)
@@ -129,10 +145,32 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
     Ok(ignored)
 }
 
-/// Whether a build script wrote this Rust source for Cargo.
+/// The directory a build script wrote this to for Cargo.
+fn output(name: &str) -> Option<&str> {
+    let builds = name.find("/build/")? + "/build".len();
+    let out = name[builds..].find("/out/")? + "/out".len();
+    Some(&name[..builds + out])
+}
+
 fn generated(name: &str) -> bool {
-    let outputs = name.split_once("/build/").map(|(_, rest)| rest);
-    name.ends_with(".rs") && outputs.is_some_and(|rest| rest.contains("/out/"))
+    name.ends_with(".rs") && output(name).is_some()
+}
+
+/// Whether this was written once rust-analyzer had finished running build
+/// scripts. It loads their code next. A new output directory belongs to a
+/// build of someone else's, such as one for release.
+fn rewritten(root: &Path, name: &str, loaded: SystemTime) -> bool {
+    let later = |time: SystemTime| time > loaded;
+    let Ok(file) = fs::metadata(root.join(name)) else {
+        return false;
+    };
+    // A copy can bring an old modification time along.
+    let changed = Duration::new(file.ctime().max(0) as u64, file.ctime_nsec() as u32);
+    let new = || {
+        let directory = output(name).map(|out| fs::metadata(root.join(out)));
+        directory.is_some_and(|d| d.and_then(|d| d.created()).is_ok_and(later))
+    };
+    later(SystemTime::UNIX_EPOCH + changed) && !new()
 }
 
 /// rust-analyzer reads these for its answers and leaves them out of its export.
@@ -146,10 +184,16 @@ fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
+            let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
+                continue;
+            };
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                dirs.push(path);
+                // A checkout inside this one builds for itself. A build script
+                // can still fetch one.
+                if output(&format!("{name}/")).is_some() || !path.join(".git").exists() {
+                    dirs.push(path);
+                }
             } else if kind.is_file()
-                && let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str)
                 && generated(name)
                 && !saved.files().contains_key(name)
                 && let Ok(hash) = digest(root, name)
@@ -161,6 +205,30 @@ fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
     found
 }
 
+/// Saved links to a single file that nothing else here compares, such as one
+/// outside the repository. The link itself stays the same when that changes.
+fn unsaved_targets(
+    root: &Path,
+    saved: &Snapshot,
+    ignored: &Hashes,
+    language: &str,
+) -> Vec<PathBuf> {
+    let base = root.canonicalize().unwrap_or_default();
+    let compared = |file: &Path| {
+        let name = file.strip_prefix(&base).ok().and_then(Path::to_str);
+        name.is_some_and(|n| saved.files().contains_key(n) || ignored.contains_key(n))
+    };
+    let links = saved.files().iter();
+    links
+        .filter(|(name, entry)| entry.mode == 0o120000 && relevant(language, name))
+        .map(|(name, _)| root.join(name))
+        .filter(|link| {
+            let target = link.canonicalize();
+            target.is_ok_and(|file| file.is_file() && !compared(&file))
+        })
+        .collect()
+}
+
 impl Inputs {
     pub(crate) fn capture(
         root: &Path,
@@ -170,6 +238,10 @@ impl Inputs {
     ) -> Result<Self> {
         let ignored = ignored_files(root, &saved, language)?;
         let stamps = Reader::index_stamps(root, &saved)?;
+        let mut resolution = crate::indexing::Resolution::default();
+        for link in unsaved_targets(root, &saved, &ignored, language) {
+            resolution.record(link)?;
+        }
         Ok(Self {
             saved,
             stamps,
@@ -178,6 +250,8 @@ impl Inputs {
             built: Built {
                 language: language.to_owned(),
                 project: ".".into(),
+                generated: true,
+                resolution,
                 ..Default::default()
             },
         })
@@ -286,7 +360,21 @@ impl Inputs {
             }
         }
         if self.built.language == "rust" {
-            extra.extend(generated_sources(root, snapshot));
+            // Build scripts can have written these after the capture. The
+            // code itself must not change once it is loaded.
+            let now = generated_sources(root, snapshot);
+            let loaded = self.built.resolution.loaded;
+            let changes = |(name, hash): &(&String, &String)| {
+                let before = self.ignored.get(*name);
+                before != Some(hash) && loaded.is_some_and(|at| rewritten(root, name, at))
+            };
+            if let Some((name, _)) = now.iter().find(changes) {
+                return Err(changed(name, "changed"));
+            }
+            // What cargo clean removed meanwhile was read all the same.
+            let before = self.ignored.iter().filter(|(name, _)| generated(name));
+            extra.extend(before.map(|(name, hash)| (name.clone(), hash.clone())));
+            extra.extend(now);
         }
         let stamps = Reader::index_stamps(root, &self.saved)?;
         if let Some(name) = stamps.difference(&self.stamps, &self.saved) {
@@ -346,7 +434,7 @@ impl Database {
         }
         let root = Path::new(scope);
         // cargo clean removes generated sources without changing any.
-        let cleaned = |name: &str| generated(name) && !root.join(name).exists();
+        let cleaned = |name: &str| generated(name) && root.join(name).symlink_metadata().is_err();
         self.extra
             .as_ref()?
             .iter()
@@ -366,7 +454,7 @@ impl Database {
             .map(|b| b.language.as_str())
             .filter(|l| *l != "rust")
         else {
-            return true;
+            return self.built.as_ref().is_none_or(|b| b.generated);
         };
         // Recheck the complete dependency tree on a build request. Reading
         // it on every hover would cost more than the navigation itself.

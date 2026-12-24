@@ -1378,15 +1378,95 @@ fn what_cargo_writes_during_a_build_is_allowed_but_then_part_of_the_index() {
         &Default::default(),
     )
     .unwrap();
-    let db = Database::open(f.dir.path(), scope, &after, None).unwrap();
+    let mut db = Database::open(f.dir.path(), scope, &after, None).unwrap();
     assert!(db.reusable(scope, &f.snapshot));
+    // An index from before generated code was recorded is built again.
+    db.built.as_mut().unwrap().generated = false;
+    assert!(!db.reusable(scope, &f.snapshot));
+    db.built.as_mut().unwrap().generated = true;
     fs::write(out.join("generated.rs"), "fn choose() {}").unwrap();
     let reason = db.changed(scope, &mut Default::default()).unwrap();
     assert!(reason.contains("fruit-1/out/generated.rs"), "{reason}");
+    fs::remove_file(out.join("generated.rs")).unwrap();
+    std::os::unix::fs::symlink("missing", out.join("generated.rs")).unwrap();
+    assert!(!db.reusable(scope, &f.snapshot));
     fs::remove_dir_all(root.join("custom")).unwrap();
     assert!(db.reusable(scope, &f.snapshot));
     fs::write(root.join("Cargo.lock"), "updated").unwrap();
     assert!(!db.reusable(scope, &f.snapshot));
+}
+
+// rust-analyzer runs the build scripts and then loads what they wrote.
+#[test]
+fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<()> {
+    let f = Fixture::new(&[("a.rs", "pick();"), (".gitignore", "target/\nwt/\n")]);
+    let root = f.dir.path().join("source");
+    let scope = root.to_str().unwrap();
+    let a = doc("a.rs", vec![record("local 1", true, &[0, 0, 4])]);
+    let file = f.write_index(&[a], None, &[])?;
+    let write = |build: &str, text: &str| -> Result<()> {
+        let out = root.join(format!("target/{build}/build/fruit-1/out"));
+        fs::create_dir_all(&out)?;
+        Ok(fs::write(out.join("generated.rs"), text)?)
+    };
+    let clean = || Ok(fs::remove_dir_all(root.join("target"))?);
+    let idle = || Ok(());
+    type Step<'a> = &'a dyn Fn() -> Result<()>;
+    let build = |scripts: Step, meanwhile: Step| {
+        // Linux stamps files with the time of its last tick.
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(12));
+        let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "rust")?;
+        scripts()?;
+        tick();
+        inputs.built.resolution.loaded = Some(std::time::SystemTime::now());
+        tick();
+        meanwhile()?;
+        change(
+            f.dir.path(),
+            scope,
+            &f.reader,
+            &f.snapshot,
+            Some(&file),
+            Some(&inputs),
+            (None, None),
+            &Default::default(),
+        )
+    };
+    let open = || Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
+    // A first run of the script, then a later one with another result.
+    for before in ["one", "three"] {
+        build(&|| write("debug", before), &idle)?;
+    }
+    for first in [false, true] {
+        if first {
+            clean()?;
+        }
+        let error = build(&|| write("debug", "one"), &|| write("debug", "two"));
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("out/generated.rs changed"), "{error}");
+    }
+    // Writing the same again is no change.
+    build(&idle, &|| write("debug", "two"))?;
+    // Another build has a directory of its own.
+    build(&idle, &|| write("release", "one"))?;
+    // cargo clean leaves nothing to compare, until the code returns.
+    build(&idle, &clean)?;
+    assert!(open().reusable(scope, &f.snapshot));
+    write("debug", "one")?;
+    assert!(!open().reusable(scope, &f.snapshot));
+    // A worktree inside the repository builds for itself.
+    let worktree = root.join("wt/a");
+    let out = worktree.join("target/debug/build/fruit-1/out");
+    fs::create_dir_all(&out)?;
+    fs::write(out.join("generated.rs"), "")?;
+    fs::write(worktree.join("Cargo.toml"), "")?;
+    fs::write(worktree.join(".git"), "gitdir: /r/.git/worktrees/a\n")?;
+    build(&idle, &idle)?;
+    fs::write(out.join("generated.rs"), "one")?;
+    assert!(open().reusable(scope, &f.snapshot));
+    fs::write(worktree.join("Cargo.toml"), "[package]")?;
+    assert!(open().reusable(scope, &f.snapshot));
+    Ok(())
 }
 
 fn git_at(root: &Path) -> impl Fn(&[&str]) {
@@ -1624,7 +1704,7 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
     }
     let saved = f.reader.snapshot("WORKTREE")?;
     let scope = root.to_str().unwrap();
-    let attach = |path: &str, during: &dyn Fn()| {
+    let attach_at = |saved: &Snapshot, path: &str, during: &dyn Fn()| {
         let main = doc("main.ts", vec![record("local 1", true, &[0, 0, 4])]);
         let file = f.write_index(&[main, doc(path, vec![])], None, &[])?;
         let mut inputs = Inputs::capture(&root, saved.clone(), Default::default(), "typescript")?;
@@ -1645,6 +1725,7 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
             &settings,
         )
     };
+    let attach = |path: &str, during: &dyn Fn()| attach_at(&saved, path, during);
     for (path, real) in [
         ("linked/lib/a.ts", "packages/lib/a.ts"),
         ("linked/made/b.ts", "generated/b.ts"),
@@ -1673,6 +1754,20 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
         );
         assert!(!error.contains("Files changed"), "{error}");
     }
+    // A link to a single file can also be the name that the indexer lists.
+    let link = "linked/one.ts";
+    let outside = f.dir.path().join("outside/c.ts");
+    std::os::unix::fs::symlink("../../outside/c.ts", root.join(link))?;
+    let saved = f.reader.snapshot("WORKTREE")?;
+    let edit = || fs::write(&outside, "edited").unwrap();
+    let error = attach_at(&saved, link, &edit).unwrap_err().to_string();
+    assert!(error.contains("linked/one.ts changed"), "{error}");
+    attach_at(&saved, link, &|| {})?;
+    let db = Database::open(f.dir.path(), scope, &saved, None).unwrap();
+    assert!(db.changed(scope, &mut Default::default()).is_none());
+    fs::write(&outside, "later")?;
+    assert!(db.changed(scope, &mut Default::default()).is_some());
+    fs::remove_file(root.join(link))?;
     let add = || fs::write(root.join("generated/new\n.ts"), "new").unwrap();
     let error = attach("generated/new\n.ts", &add).unwrap_err().to_string();
     assert!(error.contains("generated/new .ts was added"), "{error}");
