@@ -78,6 +78,8 @@ interface Batch {
   next: number | null;
   pending: boolean;
   incomplete: boolean;
+  /** Why the parser's index has no names for this file. */
+  left_out: string | null;
 }
 // Indices are local to this page. Resolve them before merging pages.
 type Encoded = Omit<Batch, "links"> & {
@@ -107,6 +109,7 @@ function attach(batch: Encoded): Batch {
     attachment: batch.attachment,
     pending: batch.pending,
     incomplete: batch.incomplete,
+    left_out: batch.left_out,
     next: batch.next,
     scip: batch.scip,
   };
@@ -409,7 +412,15 @@ export class FileLinks {
             (!!batch?.incomplete || !!link.incomplete) &&
             !attachedDefinition(link.answer),
         };
-      if (batch && !batch.pending && batch.next === null) return;
+      if (batch && !batch.pending && batch.next === null)
+        return this.leftOut(side)
+          ? {
+              answer: { kind: "none" },
+              attachment: batch.attachment,
+              pending: false,
+              incomplete: true,
+            }
+          : undefined;
       if (this.failed.has(side)) throw this.failed.get(side);
       this.prioritize();
       await new Promise<void>((resolve) => {
@@ -438,7 +449,8 @@ export class FileLinks {
     const link = this.at(side, cell.line, column);
     if (link) return link;
     const batch = this.answers?.[side];
-    if (batch && !batch.pending && batch.next === null) return;
+    const complete = !!batch && !batch.pending && batch.next === null;
+    if (complete && !batch.left_out) return;
     // The row can paint before the index has reached the file. Only use
     // identifier tokens here, never infer a destination from their spelling.
     const token = cell.tokens.find(
@@ -453,9 +465,15 @@ export class FileLinks {
     return {
       line: cell.line,
       columns: [token[0], token[1]],
-      answer: { kind: "name_only" },
-      provisional: true,
+      answer: { kind: complete ? "none" : "name_only" },
+      provisional: !complete,
+      incomplete: complete,
     };
+  }
+
+  /** The limit that kept the names of this file out of the index. */
+  leftOut(side: Side) {
+    return this.answers?.[side]?.left_out;
   }
 
   attached(side: Side) {

@@ -350,7 +350,7 @@ export function followCode(
       ? v.rows.links.name(point)
       : { link: undefined, column: excerpt?.columns[0] ?? 1, complete: false };
     const preview = point && v.takePreview(column);
-    if (complete && !link) {
+    if (complete && !link && !(point && v.rows.links.leftOut(side))) {
       close();
       setMessage("Point at a name or use the arrow keys to select one.");
       return;
