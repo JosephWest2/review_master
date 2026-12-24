@@ -837,16 +837,17 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await other.keyboard.press("Escape");
   // Long shortcuts in large text do not fit in one row at the bottom.
   const size = other.viewportSize();
-  const needed = await other
-    .locator("footer button")
-    .evaluateAll((all) => all.reduce((sum, el) => sum + el.offsetWidth, 0));
-  // The status does not take a row for itself.
   const footer = other.locator("footer");
+  // The status does not take a row for itself where the hints fit.
+  await other.setViewportSize({ width: 600, height: 900 });
   const { height } = await footer.boundingBox();
-  await other.setViewportSize({ width: Math.ceil(needed) + 60, height: 900 });
+  const hints = await footer
+    .locator("button")
+    .evaluateAll((all) => all.reduce((sum, el) => sum + el.getBoundingClientRect().width, 0));
+  await other.setViewportSize({ width: Math.ceil(hints) + 40, height: 900 });
   assert.equal((await footer.boundingBox()).height, height);
   await other.setViewportSize({ width: 1400, height: 900 });
-  const long = ["commands", "feedback", "next_item", "check_off", "reveal_file"];
+  const long = ["commands", "comment", "next_item", "check_off", "reveal_file"];
   await live(() =>
     change([
       { key: "viewer.interface_scale", value: 150 },
@@ -856,12 +857,15 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await other.locator(".messages > div").first().waitFor();
   // Any notices above it leave both rows in view, also in a narrow window and under
   // the desktop title bar.
-  for (const [at, width] of [
-    [other, 1400],
-    [other, 900],
-    [page, 0],
+  const bounds = window && (await window.evaluate((w) => w.getBounds()));
+  const resize = (width) => other.setViewportSize({ width, height: 900 });
+  for (const [at, narrow] of [
+    [other],
+    [other, () => resize(700)],
+    ...(window ? [[page, () => window.evaluate((w) => w.setSize(700, 900))]] : []),
   ]) {
-    if (width) await at.setViewportSize({ width, height: 900 });
+    await narrow?.();
+    if (narrow) await at.waitForFunction(() => innerWidth === 700);
     await at.locator("footer kbd").getByText("F1").waitFor();
     assert.deepEqual(
       await at.locator("footer button").evaluateAll((all) => {
@@ -882,6 +886,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     change([{ key: "viewer.interface_scale" }, ...long.map((id) => ({ key: `shortcuts.${id}` }))]),
   );
   await other.setViewportSize(size);
+  await window?.evaluate((w, bounds) => w.setBounds(bounds), bounds);
   // Later phases start from the settings that this one found.
   change([{ key: "viewer.panel_width" }]);
   assert.deepEqual(modified(), untouched);
