@@ -1885,6 +1885,7 @@ async fn amendments_track_moved_and_removed_items_and_refuse_stale_edits() {
         mode: None,
         title: Some("Changed".into()),
         why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![moved]),
     };
@@ -2640,6 +2641,7 @@ async fn mixed_mode_amendment_rolls_back_on_event_failure_and_retries_once() {
         mode: Some(Mode::NonBlocking),
         title: Some("For reference".into()),
         why: None,
+        notes_why: None,
         summary: Some("Read later".into()),
         items: Some(vec![]),
         ..amendment(id)
@@ -2907,6 +2909,7 @@ async fn json_for_each_event_and_stored_document() {
         mode: None,
         title: Some("New title".into()),
         why: None,
+        notes_why: None,
         summary: None,
         items: None,
     };
@@ -3087,6 +3090,7 @@ fn amendment(review: Id) -> Amendment {
         mode: None,
         title: None,
         why: None,
+        notes_why: None,
         summary: None,
         items: None,
     }
@@ -5294,6 +5298,12 @@ async fn reviews_from_before_reasons_open_as_they_were() {
     let id = submit(&db, "before").await;
     let key = || Some("fix".to_owned());
     db.revise("s".into(), key(), next(id)).await.unwrap();
+    let retitle = || Amendment {
+        revision: 2,
+        title: Some("Order".into()),
+        ..amendment(id)
+    };
+    db.amend("s".into(), key(), retitle()).await.unwrap();
     let before = db.view(id, None).await.unwrap();
     drop(db);
     let sql = rusqlite::Connection::open(file.path()).unwrap();
@@ -5305,7 +5315,7 @@ async fn reviews_from_before_reasons_open_as_they_were() {
         .unwrap();
     assert_eq!(changed, 2);
     sql.execute(
-        "UPDATE calls SET input=json_remove(input,'$.why'),
+        "UPDATE calls SET input=json_remove(input,'$.why','$.notes_why'),
          result=json_remove(result,'$.revision.why','$.revision.notes_why',
              '$.why','$.notes_why')",
         [],
@@ -5318,6 +5328,7 @@ async fn reviews_from_before_reasons_open_as_they_were() {
     assert_eq!(json!(after.revision), json!(before.revision));
     // A call made before the upgrade is still recognized.
     db.revise("s".into(), key(), next(id)).await.unwrap();
+    db.amend("s".into(), key(), retitle()).await.unwrap();
     assert_eq!(submit(&db, "before").await, id);
     let edit = Amendment {
         revision: 2,

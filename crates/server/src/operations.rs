@@ -174,8 +174,8 @@ operations! {
         &["repo"], &[], &["rubric","suggested_note_words","policy","option_sets","guidance"];
     Submit, "submit_review", "submit", "Ask for a reading of a snapshot or comparison. Offer answers that explain what happens next.",
         &["repo","head"], &["base","compare","mode","title","why","summary","agent","session","follows","items","options","key"], RECEIPT;
-    Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its title, summary or reading list. A whole submission works as input too: its code, author and answers stay as they are, and a value that differs from the review's is refused.",
-        &["review_id","revision"], &["mode","title","why","summary","items","repo","head","base","compare","agent","session","follows","options","key"], RECEIPT;
+    Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its title, reasons, summary or reading list. A whole submission works as input too: its code, author and answers stay as they are, and a value that differs from the review's is refused.",
+        &["review_id","revision"], &["mode","title","why","notes_why","summary","items","repo","head","base","compare","agent","session","follows","options","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
         &["review_id","head"], &["base","compare","why","notes","items","options","addresses","repo","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. An item with several ranges has progress: what the reader has ticked. Omit revision for the latest.",
@@ -365,6 +365,26 @@ impl Operation {
                 | Action::Guidance
         )
     }
+    /// Whether a call that succeeded may have changed something.
+    pub fn changes(&self) -> bool {
+        !matches!(
+            self.action,
+            Action::ListIndexers
+                | Action::Find
+                | Action::GetSetting
+                | Action::SettingsList
+                | Action::Schema
+                | Action::Log
+                | Action::Guidance
+                | Action::Guidelines
+                | Action::Status
+                | Action::Wait
+                | Action::List
+                | Action::GetList
+                | Action::Context
+                | Action::Gate
+        )
+    }
     pub fn settings(&self) -> bool {
         self.command.starts_with("config ") || self.action == Action::Guidance
     }
@@ -405,8 +425,16 @@ impl Operation {
                     .unwrap()
                     .remove("description");
             }
+            schema["properties"]["why"]["description"] = json!(
+                "Why the whole change is needed, as on submit_review. The reason for this revision alone is notes_why. Markdown."
+            );
+            schema["properties"]["notes_why"]["description"] =
+                json!("Why this revision was needed, given as why on submit_revision. Markdown.");
         }
         if self.action == Action::Revise {
+            schema["properties"]["why"]["description"] = json!(
+                "Why this revision is needed, such as the comment or failure it answers. The reader sees it under this revision, after the reason for the whole change, which amend_review can edit. Markdown."
+            );
             schema["properties"]["base"]["description"] = json!(
                 "Commit, branch or tag to compare head against. Omit to keep the previous revision's base; null removes the comparison."
             );
@@ -490,6 +518,11 @@ impl Operation {
         }
         if self.viewer() || self.action == Action::Submit {
             schema["properties"]["standing_instructions"] = json!({"type":"string"});
+        }
+        if self.action == Action::Amend {
+            for name in ["why", "notes_why"] {
+                schema["properties"][name] = json!({"type":"string"});
+            }
         }
         if self.action == Action::BuildIndex {
             schema["properties"]["note"] = json!({"type":"string"});
@@ -650,6 +683,9 @@ mod tests {
         assert!(revise.contains("Omit to keep the previous revision's base"));
         assert!(revise.contains("null removes"));
         assert!(description(Action::Submit, "head").contains("uncommitted changes included"));
+        assert!(description(Action::Revise, "why").starts_with("Why this revision"));
+        assert!(description(Action::Amend, "why").contains("whole change"));
+        assert!(description(Action::Amend, "notes_why").contains("this revision"));
         let until = description(Action::Wait, "until");
         for meaning in [
             "actionable (default)",

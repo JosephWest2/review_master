@@ -374,6 +374,7 @@ impl Store {
             mode: Some(mode),
             title: None,
             why: None,
+            notes_why: None,
             summary: None,
             items: None,
         };
@@ -478,6 +479,15 @@ impl Store {
                 fields["why"] = json!(why);
                 revision.why = why;
             }
+            if let Some(why) = input.notes_why.filter(|w| *w != revision.notes_why) {
+                if n == 1 {
+                    return Err(Error::Invalid(
+                        "Revision 1 has no reason of its own. Give the reason for the change as why".into(),
+                    ));
+                }
+                fields["notes_why"] = json!(why);
+                revision.notes_why = why;
+            }
             if let Some(summary) = input.summary.filter(|s| *s != revision.summary) {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
@@ -487,7 +497,7 @@ impl Store {
                 .as_ref()
                 .map(|(_, changes)| changes.warnings.clone());
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
-            let description = ["title", "why", "summary"]
+            let description = ["title", "why", "notes_why", "summary"]
                 .iter()
                 .any(|name| fields.get(name).is_some());
             let changed_revision = description || prepared.is_some();
