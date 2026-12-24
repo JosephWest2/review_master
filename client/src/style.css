@@ -1739,6 +1739,9 @@ dialog {
 .reviewPolicy {
   margin-top: 1.6rem;
 }
+.reviewPolicy h2 {
+  scroll-margin-top: 1rem;
+}
 dialog::backdrop {
   background: var(--scrim);
 }
