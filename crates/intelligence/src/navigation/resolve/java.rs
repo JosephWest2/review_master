@@ -186,6 +186,7 @@ impl Index {
             receiver: None,
             kind: OccurrenceKind::Reference,
             qualified: false,
+            php_variable: false,
         };
         let (path, span) = match self.resolve(f, &first, Expansion::Names) {
             Answer::Jump { target, .. } => (target.path.to_owned(), target.span),

@@ -1,7 +1,8 @@
 <?php
 // entry: php.def.constants-not-indexed
-// Outside `App` only the global `define`s can be in force.
-namespace Other;
-
-echo LIMIT;
-//   ^ list g1-limit, g2-limit
+// This `define` runs before the use, but the `const` in `lib/common.php` may
+// come first.
+define('SAVED', 1);
+//      ^ def outside-saved
+echo SAVED;
+//   ^ list common-saved, block-saved, a-saved, b-saved, outside-saved

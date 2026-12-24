@@ -5,6 +5,9 @@ define('ONCE', 1);
 //      ^ def once
 class Retry {
     const ONCE = 2;
+    const SAVED = 2;
+//        ^ def retry-saved
+//        ^ list retry-saved
 }
 echo ONCE;
 //   ^ jump once

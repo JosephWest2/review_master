@@ -96,6 +96,8 @@ struct Occurrence {
     receiver: Option<Name>,
     kind: OccurrenceKind,
     qualified: bool,
+    // PHP writes a variable or property `$x`, and a constant without the `$`.
+    php_variable: bool,
 }
 
 // A class suite runs immediately inside its enclosing closure. After a
@@ -361,15 +363,9 @@ pub struct Symbols {
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
     // Each PHP `define('NAME', …)` name and the innermost block around it.
-    php_defines: Vec<(u32, std::ops::Range<u32>)>,
-    // Each PHP closure's body and where each by-value `use ($x)` name is.
-    php_closures: Vec<(std::ops::Range<u32>, Vec<u32>)>,
-    // The names those `use ($x)` capture.
-    php_captured_names: HashSet<Box<str>>,
-    // Each PHP namespace with the bytes it covers.
-    php_namespaces: Vec<(std::ops::Range<u32>, Box<str>)>,
-    // The name each PHP `use const` binds and the path it names.
-    php_const_imports: Vec<(Box<str>, Box<str>)>,
+    php_defines: HashMap<u32, std::ops::Range<u32>>,
+    // The start of a PHP closure's scope and each name its `use ($x)` copies.
+    php_captures: HashSet<(u32, Name)>,
 }
 
 // What a C++ file that parsed cleanly says about the classes and namespaces
@@ -781,8 +777,6 @@ pub struct Index {
     go_renamed: HashMap<String, Vec<String>>,
     go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
-    // Every name a PHP `define` declares, kept after its file goes.
-    php_defined: HashSet<Name>,
     // The Java packages that files declare, each also as the path its line
     // spells, and the packages of Kotlin, Groovy and Scala files. A file of
     // those that went unread or whose package could not be read can declare
@@ -1025,11 +1019,6 @@ impl Index {
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());
-            for (byte, _) in &symbols.php_defines {
-                if let Ok(i) = symbols.names.binary_search_by_key(byte, |n| n.byte) {
-                    self.php_defined.insert(symbols.names[i].name.clone());
-                }
-            }
         }
         if symbols.grammar == Grammar::Java {
             self.packages.extend(jvm::path(&symbols.package, false));

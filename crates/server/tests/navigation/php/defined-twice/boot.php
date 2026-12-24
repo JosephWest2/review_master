@@ -28,3 +28,18 @@ define('LATE', 1);
 // Only the first argument names the constant.
 define('LABEL', 'MODE');
 //               ^ plain text
+
+if ($argc > 1) define('SHORT', 1);
+//                     ^ def boot-short
+echo SHORT;
+//   ^ list boot-short, cli-short
+
+// `$ROOT` is a variable and never the constant, and the other way round.
+function paths($ROOT) {
+//              ^ def var-root
+    echo $LATE;
+//        ^ nothing
+    return $ROOT . ROOT;
+//          ^ jump var-root
+//                 ^ jump boot-root
+}

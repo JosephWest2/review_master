@@ -453,11 +453,8 @@ impl Grammar {
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
-            php_defines: vec![],
-            php_closures: vec![],
-            php_namespaces: vec![],
-            php_const_imports: vec![],
-            php_captured_names: Default::default(),
+            php_defines: HashMap::new(),
+            php_captures: HashSet::new(),
             declared_imports: Vec::new(),
             python_stars: Vec::new(),
             python_all: None,
@@ -508,7 +505,7 @@ impl Grammar {
         let mut namespaces = Namespaces::default();
         let mut external = false;
         let mut loop_writes = Vec::new();
-        let mut php_loop_values = Vec::new();
+        let mut php_block_variables = Vec::new();
         let mut oversized_rust_names = Vec::new();
         let mut rust_modules = rust::Modules::default();
         let mut count = 0;
@@ -547,41 +544,6 @@ impl Grammar {
                     methods.includes.push((rust::scope(&stack), path));
                 }
                 rust::record_root(&mut out, node, &stack, source);
-            }
-            // A namespace runs to the next one: PHP allows no code between
-            // or after braced blocks.
-            if self == Grammar::Php && kind == "namespace_definition" {
-                let name = node.child_by_field_name("name");
-                let name = name.map_or("", |name| &source[name.byte_range()]).into();
-                let start = node.start_byte() as u32;
-                if let Some((open, _)) = out.php_namespaces.last_mut() {
-                    open.end = start;
-                }
-                out.php_namespaces.push((start..u32::MAX, name));
-            }
-            if self == Grammar::Php
-                && matches!(
-                    kind,
-                    "anonymous_function" | "anonymous_function_creation_expression"
-                )
-                && let Some(body) = node.child_by_field_name("body")
-            {
-                let mut cursor = node.walk();
-                let clause = (node.children(&mut cursor))
-                    .find(|c| c.kind() == "anonymous_function_use_clause");
-                let captured = clause.map_or(vec![], |clause| {
-                    let mut cursor = clause.walk();
-                    (clause.named_children(&mut cursor))
-                        .filter(|v| v.kind() == "variable_name")
-                        .filter_map(|v| v.named_child(0))
-                        .map(|name| {
-                            let text = &source[name.byte_range()];
-                            out.php_captured_names.insert(text.into());
-                            name.start_byte() as u32
-                        })
-                        .collect()
-                });
-                out.php_closures.push((range(body), captured));
             }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
@@ -910,6 +872,10 @@ impl Grammar {
                         receiver: None,
                         kind: OccurrenceKind::Reference,
                         qualified: false,
+                        php_variable: self == Grammar::Php
+                            && stack
+                                .last()
+                                .is_some_and(|e| e.node.kind() == "variable_name"),
                     };
                     site.usage(&mut n, &mut pool);
                     if let Some(methods) = &mut out.rust_methods {
@@ -920,6 +886,18 @@ impl Grammar {
                         if let Some(receiver) = site.rust_receiver(&n, &out.names) {
                             methods.calls.insert(n.byte, receiver);
                         }
+                    }
+                    // A closure's `use ($x)` names the enclosing `$x`, even
+                    // where the closure assigns `$x`. With `use (&$x)` it
+                    // assigns that same `$x`.
+                    if self == Grammar::Php
+                        && let [.., closure, clause, variable] = &stack[..]
+                        && clause.node.kind() == "anonymous_function_use_clause"
+                        && variable.node.kind() == "variable_name"
+                        && let Some(scope) = closure.node.child_by_field_name("parameters")
+                    {
+                        n.body_start = closure.node.start_byte() as u32;
+                        (out.php_captures).insert((scope.start_byte() as u32, n.name.clone()));
                     }
                     site.reference_context(
                         &mut n,
@@ -984,13 +962,17 @@ impl Grammar {
                             }
                         }
                         if self == Grammar::Php && node.kind() == "string_content" {
+                            // What runs the statement the call is in.
                             let block = (stack.iter().rev())
-                                .find(|e| php_block(e.node.kind()))
+                                .skip_while(|e| !e.node.kind().ends_with("_statement"))
+                                .nth(1)
                                 .map_or(0..u32::MAX, |e| range(e.node));
-                            out.php_defines.push((n.byte, block));
+                            out.php_defines.insert(n.byte, block);
                         }
-                        if self == Grammar::Php && php_reference_or_list_loop_value(&stack) {
-                            php_loop_values.push((n.name.clone(), def.pos));
+                        if self == Grammar::Php
+                            && let Some(catch) = php_block_variable(&stack)
+                        {
+                            php_block_variables.push((n.name.clone(), def.pos, catch));
                         }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
@@ -1072,17 +1054,22 @@ impl Grammar {
                     {
                         methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
                     }
-                    // `foreach ($xs as &$x)` and `foreach ($xs as [$a, $b])`
-                    // declare `$x` for the loop where nothing else declares
-                    // it. Elsewhere, such as where the loop body assigns it,
-                    // the loop is one more assignment of the function's `$x`.
-                    for (name, pos) in php_loop_values {
+                    // `foreach ($xs as &$x)`, `foreach ($xs as [$a, $b])` and
+                    // `catch (E $e)` declare the variable for their block.
+                    // Where the function assigns it elsewhere too (for a catch
+                    // variable, inside its clause), the block is one more
+                    // assignment of the function's variable.
+                    for (name, pos, catch) in php_block_variables {
                         let byte = out.names[pos as usize].byte;
                         let Some(defs) = out.definitions.get_mut(&name) else {
                             continue;
                         };
                         let outer = (defs.iter())
                             .filter(|d| d.pos != pos && d.scope.contains(&byte))
+                            .filter(|d| {
+                                let at = out.names[d.pos as usize].byte;
+                                catch.as_ref().is_none_or(|clause| clause.contains(&at))
+                            })
                             .map(|d| d.scope.clone())
                             .min_by_key(|s| s.end - s.start);
                         if let Some(scope) = outer
@@ -2363,44 +2350,20 @@ fn php_defined_name(node: Node<'_>, source: &str) -> bool {
                 f.trim_start_matches('\\').eq_ignore_ascii_case("define")
             })
 }
-/// A PHP block whose statements may not run, or not before the code after it.
-fn php_block(kind: &str) -> bool {
-    matches!(
-        kind,
-        "compound_statement"
-            | "colon_block"
-            | "if_statement"
-            | "else_clause"
-            | "else_if_clause"
-            | "switch_statement"
-            | "case_statement"
-            | "default_statement"
-            | "while_statement"
-            | "do_statement"
-            | "for_statement"
-            | "foreach_statement"
-            | "try_statement"
-            | "catch_clause"
-            | "finally_clause"
-            | "function_definition"
-            | "method_declaration"
-            | "anonymous_function"
-            | "arrow_function"
-    )
-}
-/// Whether the name is a `foreach` value written `&$x` or inside `[$a, $b]`
-/// or `list($a, $b)`.
-fn php_reference_or_list_loop_value(stack: &[Edge<'_>]) -> bool {
+/// For a `foreach` value written `&$x` or inside `[$a, $b]` or `list($a, $b)`,
+/// `None`. For a catch variable, its clause.
+fn php_block_variable(stack: &[Edge<'_>]) -> Option<Option<std::ops::Range<u32>>> {
     let mut nested = false;
     for edge in stack.iter().rev() {
         match edge.node.kind() {
             "variable_name" | "pair" | "array_element_initializer" => {}
             "by_ref" | "list_literal" => nested = true,
-            "foreach_statement" => return nested,
-            _ => return false,
+            "foreach_statement" => return nested.then_some(None),
+            "catch_clause" => return Some(Some(range(edge.node))),
+            _ => return None,
         }
     }
-    false
+    None
 }
 /// The grammar can wrap the keyword in an ERROR or a declarator.
 /// Read the first token after export and attributes in the parsed statement.
@@ -3405,14 +3368,6 @@ impl<'t, 's> Site<'_, 't, 's> {
                 })
                 .last()
                 .map_or(0, |node| node.start_byte() as u32);
-        }
-        // A closure's `use ($x)` names the enclosing `$x`, even where the
-        // closure assigns `$x`. With `use (&$x)` it assigns that same `$x`.
-        if let [.., closure, clause, _] = self.ancestors
-            && self.grammar == Grammar::Php
-            && clause.node.kind() == "anonymous_function_use_clause"
-        {
-            n.body_start = closure.node.start_byte() as u32;
         }
         // A namespace in a PHP name, `App` in `App\User` or in
         // `namespace App\Models;`, has an empty receiver. The first one of a

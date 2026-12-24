@@ -8,3 +8,5 @@ define('LATE', 2);
 //      ^ def cli-late
 echo ROOT;
 //   ^ jump cli-root
+define('SHORT', 2);
+//      ^ def cli-short

@@ -333,16 +333,22 @@ fn go_bare_field(f: &File, n: &Occurrence, d: &Definition) -> bool {
 /// A Java call through a receiver other than `this` may name a method that
 /// is generated from a field (a Lombok builder setter, a record accessor),
 /// so the field stays a candidate there.
-/// A PHP constant is named bare or after `::`, never after `->`.
+/// A PHP constant is named without `$`, bare or after `::`, never after `->`.
+/// A variable is always named with it.
 fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
     (accepts(g, n.role, kind)
         || g == Grammar::Java
             && n.role == Role::Call
             && kind == Kind::Field
             && n.receiver.as_deref().is_some_and(|r| r != "this"))
-        && !(g == Grammar::Php
-            && kind == Kind::Constant
-            && n.receiver.as_deref().is_some_and(|r| !r.ends_with("::")))
+        && (g != Grammar::Php
+            || match kind {
+                Kind::Constant => {
+                    !n.php_variable && n.receiver.as_deref().is_none_or(|r| r.ends_with("::"))
+                }
+                Kind::Variable | Kind::Parameter => n.php_variable || n.role != Role::Read,
+                _ => true,
+            })
 }
 
 impl Index {
@@ -705,12 +711,7 @@ impl Index {
             }
         } else {
             if g == Php
-                && let Some(result) = self.php_defined(f, n)
-            {
-                return result;
-            }
-            if g == Php
-                && let Some(result) = self.php_captured(f, n, known)
+                && let Some(result) = self.php_constant(f, n)
             {
                 return result;
             }
@@ -740,69 +741,6 @@ impl Index {
             return result;
         }
         self.ranked(f, n, known, expand, hint)
-    }
-
-    /// Inside a closure that captures `$x` with `use ($x)` and also assigns
-    /// it, a read can mean either value, so it lists what the capture names
-    /// and the closure's assignments. Where the closure does not assign it,
-    /// both are the same answer.
-    fn php_captured<'a>(
-        &'a self,
-        f: &'a File,
-        n: &'a Occurrence,
-        known: bool,
-    ) -> Option<Answer<'a>> {
-        if !f.symbols.php_captured_names.contains(&*n.name) {
-            return None;
-        }
-        // An arrow function is part of the closure around it.
-        let (_, captured) = (f.symbols.php_closures.iter())
-            .filter(|(body, _)| body.contains(&n.byte))
-            .min_by_key(|(body, _)| body.end - body.start)?;
-        let capture = captured.iter().find_map(|byte| {
-            (f.symbols.names.binary_search_by_key(byte, |o| o.byte))
-                .ok()
-                .map(|i| &f.symbols.names[i])
-                .filter(|o| o.name == n.name)
-        })?;
-        // A declaration, a parameter of a closure inside too, names itself.
-        let declares = (f.named(&n.name)).any(|d| f.symbols.names[d.pos as usize].byte == n.byte);
-        if declares || !accepts_use(Grammar::Php, n, Kind::Variable) {
-            return None;
-        }
-        let outer = self
-            .php_captured(f, capture, known)
-            .or_else(|| self.lexical(f, capture, known))?;
-        let inner = self.lexical(f, n, known)?;
-        let targets = |a: Answer<'a>| match a {
-            Answer::Jump { badge, target } => Some((badge, vec![target])),
-            Answer::Matches {
-                badge,
-                targets,
-                truncated: false,
-            } => Some((badge, targets)),
-            _ => None,
-        };
-        let (badge, mut all) = targets(outer)?;
-        let (inner_badge, inner) = targets(inner)?;
-        for t in inner {
-            if !all.iter().any(|a| a.path == t.path && a.span == t.span) {
-                all.push(t);
-            }
-        }
-        if all.len() < 2 {
-            return None;
-        }
-        let badge = if badge == Badge::BestMatches || inner_badge == Badge::BestMatches {
-            Badge::BestMatches
-        } else {
-            Badge::Scoped
-        };
-        Some(Answer::Matches {
-            badge,
-            targets: all,
-            truncated: false,
-        })
     }
 
     /// `self::RATE`, `Tax::RATE` and `Suit::Hearts` name a constant or enum
@@ -852,67 +790,40 @@ impl Index {
         (hits.len() == 1).then(|| answer(hits, badge))
     }
 
-    /// A global constant declared in more than one place, by `define` or by
-    /// `const`, is a list of them, unless the use's own file has the only one
-    /// that reaches it: a `define` before the use, in a block the use is in
-    /// too, or the `define` itself. A `const` in the use's own namespace comes
-    /// first in PHP's lookup, so there the answer is the usual one.
-    fn php_defined<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
-        if !self.php_defined.contains(&n.name) || !accepts_use(Grammar::Php, n, Kind::Constant) {
+    /// A global constant that a `define` and another `define` or `const`
+    /// declare is a list of them, a `const` of any namespace included. It is
+    /// a jump where all are `define`s and one of them, the only one in the
+    /// use's file, runs before the use whenever the use does.
+    fn php_constant<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
+        if n.role != Role::Read
+            || !accepts_use(Grammar::Php, n, Kind::Constant)
+            || own_declaration(f, n).is_some_and(|d| d.kind != Kind::Constant || d.owner.is_some())
+        {
             return None;
         }
-        let block = |o: &File, d: &Definition| {
+        let define = |(o, d): &Hit<'a>| {
             let byte = o.symbols.names[d.pos as usize].byte;
-            (o.symbols.php_defines.iter())
-                .find_map(|(b, r)| (*b == byte).then(|| (byte, r.clone())))
+            Some((byte, o.symbols.php_defines.get(&byte)?))
         };
-        let namespace_at = |o: &'a File, byte: u32| {
-            (o.symbols.php_namespaces.iter())
-                .find(|(r, _)| r.contains(&byte))
-                .map_or("", |(_, name)| &**name)
-        };
-        // A `define` is global. A `const` is in the namespace around it.
-        let found = (self.candidates(f, &n.name))
+        let hits = (self.candidates(f, &n.name))
             .filter(|(_, d)| d.kind == Kind::Constant && d.owner.is_none())
-            .map(|(o, d)| match block(o, d) {
-                Some(_) => (o, d, ""),
-                None => (o, d, namespace_at(o, o.symbols.names[d.pos as usize].byte)),
-            })
             .collect::<Vec<_>>();
-        // A `use const`, then a `const` in the use's own namespace, come
-        // before the global lookup.
-        let imported = (f.symbols.php_const_imports.iter()).find(|(a, _)| **a == *n.name);
-        let imported = imported.map(|(_, path)| path.rsplit_once('\\').map_or("", |(ns, _)| ns));
-        let first = imported.unwrap_or(namespace_at(f, n.byte));
-        let hits = |namespace: &str| {
-            (found.iter())
-                .filter(|(_, _, ns)| *ns == namespace)
-                .map(|&(o, d, _)| (o, d))
-                .collect::<Vec<_>>()
-        };
-        let badge = match self.incomplete {
-            true => Badge::BestMatches,
-            false => Badge::Resolved,
-        };
-        let named = hits(first);
-        if !first.is_empty() && (imported.is_some() || !named.is_empty()) {
-            return Some(match named.is_empty() {
-                true => Answer::None,
-                false => answer(named, badge),
-            });
-        }
-        let hits = hits("");
-        if hits.len() < 2 {
+        if hits.len() < 2 || !hits.iter().any(|hit| define(hit).is_some()) {
             return None;
         }
         let mut here = hits.iter().filter(|(o, _)| std::ptr::eq(*o, f));
-        if let (Some(&(o, d)), None) = (here.next(), here.next())
-            && let Some((byte, block)) = block(o, d)
+        if let (Some(&hit), None) = (here.next(), here.next())
+            && hits.iter().all(|hit| define(hit).is_some())
+            && let Some((byte, block)) = define(&hit)
             && byte <= n.byte
             && block.contains(&n.byte)
         {
-            return Some(answer(vec![(o, d)], Badge::Scoped));
+            return Some(answer(vec![hit], Badge::Scoped));
         }
+        let badge = match self.unsure(Grammar::Php, &n.name) {
+            true => Badge::BestMatches,
+            false => Badge::Resolved,
+        };
         Some(answer(hits, badge))
     }
 
@@ -983,6 +894,10 @@ impl Index {
         // What a namespace of this name can be merged with.
         let mut others = None;
         let mut depth = usize::MAX;
+        // Inside a closure that captures `$x` with `use ($x)` and also assigns
+        // it, a read can mean either value. So its assignments add to what
+        // the capture names instead of hiding it.
+        let mut recaptured = Vec::new();
         // Every other declaration of the name is skipped below.
         for d in f.named_at(name, n.byte) {
             let byte = f.symbols.names[d.pos as usize].byte;
@@ -1066,6 +981,14 @@ impl Index {
                 possible.push((f, d));
                 continue;
             }
+            if g == Php
+                && own_declaration.is_none()
+                && !f.symbols.php_captures.is_empty()
+                && (f.symbols.php_captures).contains(&(d.scope.start, n.name.clone()))
+            {
+                recaptured.push((f, d));
+                continue;
+            }
             if d.scope.len() < depth {
                 // A conditional class assignment can still fall back to a global.
                 if !class.conditional(d.class, byte, n) {
@@ -1080,6 +1003,8 @@ impl Index {
                 scoped.push((f, d))
             }
         }
+        recaptured.retain(|(_, d)| d.scope.len() < depth);
+        scoped.extend(recaptured);
         // Alone, a class's type parameter is no answer for a value.
         if family(g) == Typescript
             && n.role != Role::Type
