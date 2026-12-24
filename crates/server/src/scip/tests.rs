@@ -1403,6 +1403,7 @@ installed();
 linked();
 function one(svc) { svc.run(); }
 function two(svc) { svc.run(); }
+function six(svc) { svc.run(); }
 ";
     let helper = "export function findAssetFile() {}\n";
     let f = Fixture::new(&[
@@ -1413,18 +1414,13 @@ function two(svc) { svc.run(); }
         ("playground/wasm/main.ts", main),
         ("playground/lib/a.ts", "export class A { run() {} }\n"),
         ("playground/lib/b.ts", "export class B { run() {} }\n"),
+        ("playground/lib/c.ts", "export class C { run() {} }\n"),
         // The parser takes this for the closest one.
         ("playground/wasm/other.ts", helper),
         ("copied/package.json", &package("copied")),
         ("copied/a.ts", "export function installed() {}\n"),
         ("linked/package.json", &package("linked")),
         ("linked/a.ts", "export function linked() {}\n"),
-        // An older version is no copy of the saved one.
-        (
-            "playground/node_modules/linked/package.json",
-            r#"{"name":"linked","version":"0.9.0"}"#,
-        ),
-        ("playground/node_modules/linked/a.ts", ""),
         (
             "playground/wasm/node_modules/copied/package.json",
             &package("copied"),
@@ -1455,7 +1451,7 @@ function two(svc) { svc.run(); }
     });
     // A build names files from the project.
     let mut main = doc("main.ts", calls.to_vec());
-    for (line, name) in [(5, "`a.ts`/A"), (6, "`b.ts`/B")] {
+    for (line, name) in [(5, "`a.ts`/A"), (6, "`b.ts`/B"), (7, "`c.ts`/C")] {
         let id = format!("scip-typescript npm @vitejs/playground 1.0.0 lib/{name}#run().");
         main.occurrences.push(record(&id, false, &[line, 24, 27]));
     }
@@ -1485,10 +1481,11 @@ function two(svc) { svc.run(); }
     assert_eq!(targets[1]["path"], "playground/wasm/other.ts", "{helper}");
     let id = link(&page, 2, 1)["answer"]["id"].as_u64().unwrap();
     assert_eq!(page["candidates"][id as usize], helper["answer"]);
-    // The parser has one list for both. Each name starts with its own.
-    for (line, first) in [(6, "playground/lib/a.ts"), (7, "playground/lib/b.ts")] {
+    // The parser has one list for all three. Each name starts with its own.
+    for (line, first) in [(6, "a.ts"), (7, "b.ts"), (8, "c.ts")] {
         let point = nav.point("head", "definition", line, 25).await?;
-        assert_eq!(point["answer"]["targets"][0]["path"], first, "{point}");
+        let path = format!("playground/lib/{first}");
+        assert_eq!(point["answer"]["targets"][0]["path"], path, "{point}");
         let id = link(&page, line, 25)["answer"]["id"].as_u64().unwrap();
         assert_eq!(page["candidates"][id as usize], point["answer"]);
     }
@@ -1549,6 +1546,80 @@ async fn a_list_keeps_its_order_unless_the_index_knows_better() -> Result<()> {
         assert_eq!(paths, order, "{point}");
     }
     nav.api.shutdown().await;
+    Ok(())
+}
+
+// Going up from the project, the closest node_modules with the name decides.
+#[test]
+fn an_installed_copy_hides_the_saved_file_only_where_the_import_reads_it() -> Result<()> {
+    let manifest = |name, version| format!(r#"{{"name":"{name}","version":"{version}"}}"#);
+    let f = Fixture::new(&[
+        ("packages/nanoid/package.json", &manifest("nanoid", "5.1.5")),
+        ("packages/nanoid/a.ts", ""),
+        ("packages/nanoid/src.ts", ""),
+        ("packages/scoped/package.json", &manifest("@a/b", "5.1.5")),
+        ("packages/scoped/a.ts", ""),
+        ("packages/app/package.json", "{}"),
+    ]);
+    let root = f.dir.path().canonicalize()?.join("source");
+    let (link, copy, old) = ("", "5.1.5", "5.1.4");
+    // The project, what is installed where, and the name and file in use.
+    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str, bool);
+    let rows: [Row; 8] = [
+        // npm, with an example that is installed on its own.
+        (
+            ".",
+            &[("", link), ("examples/demo/", copy)],
+            "nanoid",
+            "a.ts",
+            false,
+        ),
+        // pnpm, with the published version in the root.
+        (
+            "packages/app",
+            &[("packages/app/", link), ("", copy)],
+            "nanoid",
+            "a.ts",
+            false,
+        ),
+        (
+            "packages/app",
+            &[("packages/app/", copy), ("", link)],
+            "nanoid",
+            "a.ts",
+            true,
+        ),
+        (".", &[("packages/app/", copy)], "nanoid", "a.ts", false),
+        ("packages/app", &[("", copy)], "nanoid", "a.ts", true),
+        ("packages/app", &[("", copy)], "@a/b", "a.ts", true),
+        // The import cannot have read these from the copy.
+        ("packages/app", &[("", old)], "nanoid", "a.ts", false),
+        ("packages/app", &[("", copy)], "nanoid", "src.ts", false),
+    ];
+    for (project, places, name, file, hidden) in rows {
+        for (place, version) in places {
+            let at = root.join(place).join("node_modules").join(name);
+            fs::create_dir_all(at.parent().unwrap())?;
+            if *version == link {
+                std::os::unix::fs::symlink(root.join("packages/nanoid"), at)?;
+                continue;
+            }
+            fs::create_dir(&at)?;
+            fs::write(at.join("package.json"), manifest(name, version))?;
+            fs::write(at.join("a.ts"), "")?;
+        }
+        let packages = packages::Directories::new(&f.reader, &f.snapshot, &root, project)?;
+        let symbol = format!("scip-typescript npm {name} 5.1.5 `{file}`/pick().");
+        let found = packages.file(&f.snapshot, &symbol, &format!("{file}/"));
+        assert_eq!(
+            found.is_none(),
+            hidden,
+            "{project} {places:?} {name} {file}"
+        );
+        for (place, _) in places {
+            fs::remove_dir_all(root.join(place).join("node_modules"))?;
+        }
+    }
     Ok(())
 }
 
