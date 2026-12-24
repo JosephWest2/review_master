@@ -58,7 +58,8 @@ after another, Rust first and then the largest first. One failure leaves the oth
 queued. `builds` reports each project and `build` gives the first. A request builds up to
 `index.max_projects`; `left_out` names the rest, and building again continues with them.
 `note` counts the projects inside those named. Each gets a build of its own if the outer index
-leaves it out. Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of
+leaves it out. `partly_covered` in `list_indexers` names those an index answers for with fewer
+than nine in ten of their files. Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of
 seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried.
 Cancelling stops the remaining work for the repository.
 

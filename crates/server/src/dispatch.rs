@@ -393,7 +393,8 @@ impl Api {
                             .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
                     })
                     .transpose()?;
-                let project = v["project"].as_str().map(str::to_owned);
+                let project = v["project"].as_str();
+                let project = project.map(crate::indexing::spelled).transpose()?;
                 self.change_index(
                     scope,
                     decode(v["commit"].take())?,

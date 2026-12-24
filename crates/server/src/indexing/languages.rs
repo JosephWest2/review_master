@@ -168,29 +168,63 @@ fn declares_packages(directory: &Path) -> bool {
     .any(|k| package[k].as_object().is_some_and(|d| !d.is_empty()))
 }
 
+/// Whether packages are installed for this directory or one above it.
+pub(super) fn installed(root: &Path) -> bool {
+    root.ancestors().any(|d| d.join("node_modules").is_dir())
+}
+
+/// How many packages the closest package.json names, and how many of them
+/// Node would not find. A project can install its own below a directory with
+/// a node_modules for others. Peers and optional packages can be left out.
+fn uninstalled(root: &Path, repo: &Path) -> Option<(usize, usize)> {
+    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
+    let text = above.find_map(|d| std::fs::read(d.join("package.json")).ok())?;
+    let package: Value = serde_json::from_slice(&text).ok()?;
+    let named: HashSet<_> = ["dependencies", "devDependencies"]
+        .iter()
+        .filter_map(|k| package[k].as_object())
+        .flat_map(|d| d.keys())
+        .collect();
+    let found = |name: &str| {
+        let mut above = root.ancestors();
+        above.any(|d| d.join("node_modules").join(name).exists())
+    };
+    let missing = named.iter().filter(|name| !found(name)).count();
+    (missing > 0).then_some((missing, named.len()))
+}
+
 /// What an index of this project would lack, known before it is built.
 pub(super) fn lacking(
     language: &str,
     root: &Path,
     repo: &Path,
     virtual_env: bool,
-) -> Option<&'static str> {
+) -> Option<String> {
+    let install = "Install dependencies with the project's package manager, then build the index.";
+    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
     match language {
-        // A workspace can declare and install packages at its root, above
-        // this project.
-        "typescript"
-            if !root.ancestors().any(|d| d.join("node_modules").is_dir())
-                && root
-                    .ancestors()
-                    .take_while(|d| d.starts_with(repo))
-                    .any(declares_packages) =>
-        {
-            Some(
-                "No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager, then build the index.",
-            )
+        "typescript" => {
+            let warning = if installed(root) {
+                let (missing, all) = uninstalled(root, repo)?;
+                format!(
+                    "Packages named in package.json that are not installed: {missing} of {all}. Names from them may be missing. {install}"
+                )
+            } else {
+                // A workspace can declare and install packages at its root,
+                // above this project.
+                above.clone().find(|d| declares_packages(d))?;
+                format!(
+                    "No node_modules. Names from uninstalled packages may be missing. {install}"
+                )
+            };
+            // Packages stay in archives that the indexer's compiler does not open.
+            if above.any(|d| d.join(".pnp.cjs").is_file()) {
+                return Some("Packages are installed with Yarn Plug'n'Play, which the indexer cannot read. Names from them may be missing.".into());
+            }
+            Some(warning)
         }
         "python" if !virtual_env => Some(
-            "No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies, then build the index.",
+            "No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies, then build the index.".into(),
         ),
         _ => None,
     }

@@ -1588,7 +1588,7 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     use std::fs;
     let add = "fn add() {}\n";
     let (_dir, root) = repository(&[
-        // The root index holds lib but not tools.
+        // The root index holds half of lib and nothing of tools.
         ("pyproject.toml", ""),
         ("a.py", add),
         ("lib/setup.py", ""),
@@ -1666,18 +1666,29 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         ["typescript web failed", "typescript web/app/site"]
     );
     assert!(!list.to_string().contains("No node_modules"), "{list}");
+    let partly = |list: &Value| {
+        let mut rows = list["builds"].as_array().unwrap().iter();
+        let outer = rows.find(|r| r["language"] == "python" && r["project"] == ".");
+        outer.unwrap()["partly_covered"].clone()
+    };
+    assert_eq!(partly(&list), json!([{"project":"lib","files":1,"of":2}]));
 
     // A named project is built where another index already holds it.
     let named = build(json!({"project":"./lib/"})).await?;
     assert_eq!(names(&named["builds"]), ["python lib"]);
-    assert!(names(&settled().await["builds"]).contains(&"python lib".into()));
-    let only = (Some("python"), Some("lib".to_owned()));
-    api.change_index(scope.clone(), "WORKTREE".into(), None, only)
-        .await?;
+    let list = settled().await;
+    assert!(names(&list["builds"]).contains(&"python lib".into()));
+    assert_eq!(partly(&list), Value::Null);
+    let detach = json!({"repo":scope,"commit":"WORKTREE","language":"python","project":"./lib/"});
+    let mut operations = crate::operations::OPERATIONS.iter();
+    let op = operations.find(|o| o.name == "detach_index").unwrap();
+    let caller = rvw_core::AgentSession::new("test".into())?;
+    let detached = api.dispatch(op, caller, detach).await?;
+    assert_eq!(detached["removed"], true);
     let list = settled().await;
     assert!(names(&list["builds"]).contains(&"python .".into()));
     assert!(!names(&list["builds"]).contains(&"python lib".into()));
-    for project in ["..", "web/../lib", "a.py", "missing"] {
+    for project in ["..", "web/../lib", "a.py", "missing", "/", "/lib"] {
         assert!(
             build(json!({"language":"python","project":project}))
                 .await
@@ -1758,7 +1769,8 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
     fake_index(&root, ".", &["root.ts"])?;
     let fake = Fake::new(&root).await?;
     fake.limit(1).await;
-    let line = "Projects inside this one without node_modules, 4: a, a/in, b and 1 more. ";
+    let line =
+        "Projects inside this one with packages that are not installed, 4: a, a/in, b and 1 more. ";
     let said = |row: &Value| {
         let warnings = row["warnings"].as_array().unwrap();
         assert!(
@@ -1777,7 +1789,41 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
         let warned = row["warnings"].is_array();
         assert_eq!(warned, row["project"] != "none", "{row}");
     }
+    // The outer project's own packages are installed now. Its next build
+    // would still leave those of a and a/in missing.
+    std::fs::create_dir(root.join("node_modules"))?;
+    std::fs::write(root.join("root.ts"), "fn add() {}\n\n")?;
+    let stale = fake.settled().await["parser"][0].clone();
+    assert_eq!(
+        (
+            &stale["project"],
+            &stale["state"],
+            &stale["projects_inside"]
+        ),
+        (&json!("."), &json!("not_built"), &json!(5))
+    );
+    let warning = stale["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("not installed, 2: a, a/in. "), "{stale}");
     fake.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn packages_count_as_installed_where_node_finds_them() -> anyhow::Result<()> {
+    let own = r#"{"dependencies":{"@a/b":"1","c":"1"},"peerDependencies":{"d":"1"}}"#;
+    let (_dir, root) = repository(&[("package.json", PACKAGE), ("app/package.json", own)]);
+    let said = || languages::lacking("typescript", &root.join("app"), &root, false);
+    let starts = |text: &str| assert!(said().unwrap().starts_with(text), "{:?}", said());
+    let install = |at: &str| std::fs::create_dir_all(root.join(at));
+    starts("No node_modules.");
+    // Those of the root say nothing about an app that installs its own.
+    install("node_modules/@a/b")?;
+    starts("Packages named in package.json that are not installed: 1 of 2.");
+    install("app/node_modules/c")?;
+    assert_eq!(said(), None);
+    std::fs::remove_dir_all(root.join("node_modules"))?;
+    std::fs::write(root.join(".pnp.cjs"), "")?;
+    starts("Packages are installed with Yarn Plug'n'Play");
     Ok(())
 }
 
@@ -1843,13 +1889,10 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
     let call = format!("rvw index list --repo {}, or", fake.scope);
     assert!(note.contains(&call), "{note}");
     // Installed while its build was queued.
-    std::fs::create_dir(root.join("web/node_modules"))?;
+    std::fs::create_dir_all(root.join("web/node_modules/typescript"))?;
     std::fs::remove_file(root.join("wait"))?;
     let done = fake.settled().await;
-    let warned = |i: usize| {
-        let warnings = done["builds"][i]["warnings"].to_string();
-        warnings.contains("No node_modules")
-    };
+    let warned = |i: usize| done["builds"][i]["warnings"].is_array();
     assert_eq!(
         names(&done["builds"]),
         ["typescript .", "typescript in/one", "typescript web"]

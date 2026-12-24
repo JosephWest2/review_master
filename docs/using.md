@@ -233,8 +233,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - If the checkout or an input differs at the end, the build discards the result, names a file
   that differs and asks you to build again. A file the indexer reached through a link to a
   directory is checked where it really is, and the parser answers for it. A project that reads
-  sources through a link out of the repository gets no index, because nothing can show whether
-  those stayed the same. An edit to an ignored source that is undone during indexing can still leave
+  sources through a link to a directory outside the repository gets no index, because nothing can
+  show whether those stayed the same. A link to a single file there is followed and compared. An edit to an ignored source that is undone during indexing can still leave
   a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
   later, or Rust code that a build script wrote to a target directory in the repository, the
   reader falls back to the parser. A target directory elsewhere is not checked.
@@ -476,8 +476,8 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 ### Precise index projects
 
 A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
-`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` and `go.mod` in the saved tree and
-builds the directories that also hold source of that language.
+`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `Pipfile`, `pyrightconfig.json`
+and `go.mod` in the saved tree and builds the directories that also hold source of that language.
 
 - Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
   `tests`, `__tests__`, `testdata`, `fixtures`, `example`, `examples` or `templates` are passed

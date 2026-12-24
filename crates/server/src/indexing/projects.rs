@@ -42,6 +42,22 @@ pub(crate) fn inside(path: &str, directory: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// The name indexes are stored under, however a caller wrote it.
+pub(crate) fn spelled(project: &str) -> rvw_core::Result<String> {
+    if project.starts_with('/') {
+        return Err(rvw_core::Error::Invalid(format!(
+            "{project:?} is an absolute path. Give the project's path relative to the repository, or . for its root."
+        )));
+    }
+    let parts = project.split('/').filter(|p| !matches!(*p, "" | "."));
+    let parts: Vec<_> = parts.collect();
+    Ok(if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    })
+}
+
 pub(crate) fn parent(path: &str) -> Option<&str> {
     (path != ".").then(|| path.rsplit_once('/').map_or(".", |(dir, _)| dir))
 }

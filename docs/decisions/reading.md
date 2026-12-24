@@ -204,6 +204,8 @@ A new `Cargo.lock` is allowed. Attach to the final snapshot, checking it again a
 Compare file metadata too for paths in the starting snapshot, so a checkout and return that
 rewrites a file invalidates the export. Ignored sources use content alone because build
 scripts can rewrite identical generated code on every run.
+Rust code from build scripts can change until rust-analyzer has run them, because the first run
+writes it. A change after that discards the export: the code was loaded by then.
 Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
 created beside a manifest and the Rust code build scripts generated, which the export leaves
 out. Recheck them before reuse. On navigation, check exported files, Cargo metadata and that
