@@ -124,8 +124,11 @@ async function generatedSettings(page) {
   const find = "**/owner/find_settings";
   const change = "**/owner/change_settings";
   let unreadable = false;
-  const read = (route) => {
-    if (unreadable) return route.abort();
+  let slow;
+  let stopped = false;
+  const read = async (route) => {
+    await slow?.promise;
+    if (unreadable || stopped) return route.abort();
     return Object.keys(route.request().postDataJSON()).length
       ? route.continue()
       : route.fulfill({ json: { settings: [...settings, ...extra] } });
@@ -135,6 +138,7 @@ async function generatedSettings(page) {
   let id = 0;
   const write = async (route) => {
     await held?.promise;
+    if (stopped) return route.abort();
     if (refuse) return route.fulfill({ status: refuse, json: { error: { message: "Refused" } } });
     id++;
     const changes = [];
@@ -215,15 +219,35 @@ async function generatedSettings(page) {
     assert.ok(await group("More 0").isDisabled());
     // A save that fails after the window closed says so, with a way back.
     const text = dialog.getByLabel("Example 3", { exact: true });
-    refuse = 400;
+    const gear = page.locator(".top .settingsButton");
+    const close = async () => {
+      await dialog.getByRole("button", { name: /Close/ }).click();
+      await dialog.waitFor({ state: "detached" });
+    };
+    const notSaved = page.locator(".messages > div").filter({ hasText: /not saved|not reset/ });
+    stopped = true;
+    held = Promise.withResolvers();
+    slow = Promise.withResolvers();
     await text.fill("late");
-    await page.keyboard.press("Escape");
-    await page
-      .locator(".messages > div")
-      .filter({ hasText: "Example 3 was not saved. Refused" })
-      .getByRole("button", { name: "Show" })
-      .click();
-    await dialog.getByRole("alert").filter({ hasText: "Refused" }).waitFor();
+    await close();
+    // It says so also when Settings is open again without its list.
+    await gear.click();
+    held.resolve();
+    await notSaved.filter({ hasText: "Example 3 was not saved. Failed to fetch" }).waitFor();
+    // The notice stays when the list comes too late, or never.
+    await close();
+    await gear.click();
+    await close();
+    slow.resolve();
+    assert.equal(await notSaved.count(), 1);
+    await notSaved.getByRole("button", { name: "Show" }).click();
+    await dialog.getByText("Cannot refresh settings.").waitFor();
+    await close();
+    assert.equal(await notSaved.count(), 1);
+    stopped = false;
+    await notSaved.getByRole("button", { name: "Show" }).click();
+    await dialog.getByRole("alert").filter({ hasText: "Current value" }).waitFor();
+    assert.equal(await notSaved.count(), 0);
     assert.equal(await text.inputValue(), "late");
     await search.fill("future.0");
     const unsaved = dialog.getByRole("status").filter({ hasText: "Not saved: Example 3" });
@@ -232,11 +256,10 @@ async function generatedSettings(page) {
     await search.fill("special");
     await dialog.locator(".setting").nth(200).waitFor();
     await dialog.locator(".setting").last().scrollIntoViewIfNeeded();
-    const [frame, notice] = [await dialog.boundingBox(), await unsaved.boundingBox()];
-    assert.ok(notice.y > frame.y && notice.y + notice.height < frame.y + frame.height);
+    const [frame, strip] = [await dialog.boundingBox(), await unsaved.boundingBox()];
+    assert.ok(strip.y > frame.y && strip.y + strip.height < frame.y + frame.height);
     await unsaved.getByRole("button").click();
     assert.ok(await search.evaluate((el) => el === document.activeElement));
-    refuse = 0;
     await button("Retry").click();
     await dialog.getByText("Modified").waitFor();
     assert.equal(await dialog.getByRole("alert").count(), 0);
@@ -380,12 +403,16 @@ async function generatedSettings(page) {
     await dialog.getByRole("button", { name: /Close/ }).click();
     await dialog.waitFor({ state: "detached" });
     held.resolve();
-    await page.getByText("Settings were not reset. Refused").waitFor();
+    await notSaved.filter({ hasText: "Settings were not reset. Refused" }).waitFor();
     refuse = 0;
-    await page.locator(".top .settingsButton").click();
+    await gear.click();
     await search.fill("future.2");
+    // No row shows this one, so its notice stays until they are reset.
+    await button("Reset examples").click({ trial: true });
+    assert.equal(await notSaved.count(), 1);
     await button("Reset examples").click();
     await dialog.getByText("Modified").waitFor({ state: "detached" });
+    await notSaved.waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");
     await button("Reset all settings").click();
     await dialog.locator("button:disabled").filter({ hasText: "Reset all settings" }).waitFor();
@@ -401,8 +428,8 @@ async function generatedSettings(page) {
       declarations.map(([, value]) => value),
     );
     await search.fill("");
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "detached" });
+    await close();
+    assert.equal(await notSaved.count(), 0);
   } finally {
     await page.unroute(find, read);
     await page.unroute(change, write);

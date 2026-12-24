@@ -158,7 +158,9 @@ export const line = {
 
 export function settingsWindow(
   Preview: Component,
+  // Tells outside this window what is not saved, until the list here shows it.
   notSaved: (text: string, key: string) => void,
+  takeDown: (settled: (key: string) => boolean) => void,
 ) {
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
@@ -168,6 +170,8 @@ export function settingsWindow(
   const [typingIn, setTypingIn] = createSignal("");
   const [selected, setSelected] = createSignal("Appearance");
   const fail = (e: unknown) => setError(message(e));
+  // What a refused reset of several settings left, which no row here shows.
+  let notReset: string[] = [];
   let open = false;
   let version = 0;
   let latest = Promise.resolve(false);
@@ -201,6 +205,10 @@ export function settingsWindow(
       // The other writer can choose the same value after the conflict too.
       for (const [key, { conflict, refused }] of Object.entries(edits()))
         if (conflict && refused && isSaved([refused], rows)) discard(key);
+      notReset = notReset.filter((key) =>
+        rows.some((s) => s.key === key && s.layer !== "default"),
+      );
+      takeDown((key) => !!key || !notReset.length);
       setError(data.file_error ?? "");
       return true;
     } catch (e) {
@@ -310,7 +318,10 @@ export function settingsWindow(
           // Nothing is left to save.
         } else if (changes.length > 1) {
           fail(e);
-          if (!open) notSaved(`Settings were not reset. ${message(e)}`, "");
+          if (!all.length) {
+            notReset = [...notReset, ...changes.map((c) => c.key)];
+            notSaved(`Settings were not reset. ${message(e)}`, "");
+          }
         } else
           failure = {
             base: submitted[first.key].base,
@@ -325,7 +336,7 @@ export function settingsWindow(
         if (next[key] !== submitted[key]) continue;
         if (failure) {
           next[key] = failure;
-          if (!open) report(key, label, failure.error ?? "");
+          if (!all.length) report(key, label, failure.error ?? "");
         } else delete next[key];
       }
       setEdits(next);

@@ -14,10 +14,11 @@ const parts = "viewer.show.";
 
 export function appearance(
   notSaved: (text: string, key: string) => void,
+  takeDown: (settled: (key: string) => boolean) => void,
   repo: () => string,
   wrap: (on: boolean) => void,
 ) {
-  const settings = settingsWindow(Preview, notSaved);
+  const settings = settingsWindow(Preview, notSaved, takeDown);
   let current = new Map<string, Setting>();
   let version = 0;
   let loaded = "";

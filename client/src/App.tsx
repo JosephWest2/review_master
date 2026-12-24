@@ -108,8 +108,9 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
-  // Says that a change was not saved, which Settings shows itself.
-  unsaved?: boolean;
+  // The setting whose change was not saved, or empty for several at once.
+  // Settings takes it down.
+  unsaved?: string;
   action?: string;
   run?: () => void;
 }
@@ -369,10 +370,14 @@ export function App() {
         modal("settings");
       };
       setMessages((messages) => [
-        ...messages.filter((m) => m.text !== text),
-        { text, unsaved: true, action: "Show", run },
+        ...messages.filter((m) => m.unsaved !== key),
+        { text, unsaved: key, action: "Show", run },
       ]);
     },
+    (settled) =>
+      setMessages((messages) =>
+        messages.filter((m) => m.unsaved === undefined || !settled(m.unsaved)),
+      ),
     scope,
     (on) => {
       if (String(on) === wrapSetting) return;
@@ -626,8 +631,6 @@ export function App() {
   }
   function modal(name: Panel) {
     setSummary(false);
-    if (name === "settings" || name === "policy")
-      setMessages((messages) => messages.filter((m) => !m.unsaved));
     setPanel(name);
   }
   function answer(option?: Choice) {
@@ -2579,7 +2582,7 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      dismiss();
+                      if (message.unsaved === undefined) dismiss();
                     }}
                   >
                     {message.action}
