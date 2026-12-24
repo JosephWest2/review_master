@@ -604,7 +604,8 @@ main {
   flex: 0 1 auto;
   min-height: 6rem;
   padding-bottom: 0.5rem;
-  background: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  --row: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  background: var(--row);
 }
 .reading:has(.items[hidden]) {
   height: auto;
@@ -711,7 +712,14 @@ main {
 .rangeRow.read {
   color: var(--muted);
 }
+.item.current {
+  --row: var(--highlight);
+}
+/* A long name scrolls below it. */
 .fold {
+  --rest: var(--row);
+  position: sticky;
+  right: 0;
   padding: 0 0.4rem;
   font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
