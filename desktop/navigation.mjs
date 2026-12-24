@@ -3843,16 +3843,17 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.match(await dialog.locator(".refActive").textContent(), expected);
     if (key === "v") {
       // The buttons fill the header down to its line.
-      const gaps = await dialog.locator(".refHead").evaluate((head) => {
+      const buttons = await dialog.locator(".refHead").evaluate((head) => {
         const bar = head.getBoundingClientRect();
-        return [...head.querySelectorAll("button")].flatMap((button) => {
+        return [...head.querySelectorAll("button")].map((button) => {
           const { top, bottom, height } = button.getBoundingClientRect();
-          // A header that shrinks to small buttons has no gaps either.
-          return [top - bar.top, bar.bottom - bottom, 36 - height];
+          return { gap: Math.max(top - bar.top, bar.bottom - bottom), height };
         });
       });
-      assert.equal(gaps.length, 6);
-      assert.ok(Math.max(...gaps) < 1.5, `${gaps}`);
+      assert.equal(buttons.length, 2);
+      // A header that shrinks around small buttons leaves no gap either.
+      for (const { gap, height } of buttons)
+        assert.ok(gap < 1.5 && height > 35, `${gap} px beside a button of ${height} px`);
       await dialog.getByText("Open source").click();
       await page.locator(".reference:not(.quick)").waitFor();
       assert.match(await dialog.locator(".refActive").textContent(), expected);
