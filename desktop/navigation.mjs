@@ -3363,6 +3363,19 @@ export async function autoscroll(page) {
   await page.keyboard.press("Escape");
   await ended(peek.locator(".excerpt"), "Escape");
   assert.ok(await peek.isVisible(), "Escape closed Peek as well");
+  // A list pinned in the code does not carry the code sideways with it.
+  await page.keyboard.press("Escape");
+  await peek.waitFor({ state: "detached" });
+  await point(page, "tally(2)", "tally");
+  await page.keyboard.press("w");
+  const uses = page.locator(".code .navigationResults .results");
+  await uses.locator("button").first().waitFor();
+  const behind = await place(file);
+  await start(uses, 90, 60);
+  await moving(uses, "y");
+  assert.deepEqual(await place(file), behind, "the code moved behind the list");
+  await page.keyboard.press("Escape");
+  await ended(uses, "Escape");
   const name = await file.getAttribute("aria-label");
   const tree = page.locator(".files .tree");
   await start(tree, 0, 40);

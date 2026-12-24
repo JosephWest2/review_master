@@ -34,7 +34,7 @@ function scrollers(from: Element) {
     at && !(across && down);
     at = at.parentElement
   ) {
-    const { overflowX, overflowY } = getComputedStyle(at);
+    const { overflowX, overflowY, position } = getComputedStyle(at);
     if (
       paned(at) ||
       (/auto|scroll/.test(overflowX) && at.scrollWidth > at.clientWidth)
@@ -42,6 +42,8 @@ function scrollers(from: Element) {
       across ??= at;
     if (/auto|scroll/.test(overflowY) && at.scrollHeight > at.clientHeight)
       down ??= at;
+    // A list pinned in the code scrolls without moving the code behind it.
+    if (down && /absolute|fixed/.test(position)) break;
   }
   return { across, down };
 }
