@@ -176,28 +176,30 @@ export function rowsInView(
   covered = () => 0,
 ) {
   let at = 0;
-  let follow = false;
-  // Half of the chosen row counts as in view.
-  function inView(el: HTMLElement) {
-    const middle = chosen() + 0.5;
+  // How much of the chosen row was in view, up to 1.
+  let seen = 0;
+  function visible(el: HTMLElement) {
+    const row = chosen();
+    if (row < 0) return 0;
     const top = el.scrollTop / height();
-    return (
-      middle >= top + covered() && middle <= top + el.clientHeight / height()
-    );
+    const end = top + el.clientHeight / height();
+    return Math.min(row + 1, end) - Math.max(row, top + covered());
   }
   function scroll() {
     const el = list();
     // Without a box it has no scroll position to read.
     if (!el?.clientHeight) return;
     at = el.scrollTop / height();
-    follow = inView(el);
+    seen = visible(el);
     show(Math.floor(at));
   }
   // The list has its new size.
   function settle() {
     const el = list();
     if (!el?.clientHeight) return;
-    if (follow && !inView(el)) reveal();
+    // A row that was cut off may stay so while half of it shows. The 0.95 is
+    // for a position that was rounded to whole pixels.
+    if (seen >= 0.5 && visible(el) < (seen > 0.95 ? 0.95 : 0.5)) reveal();
     scroll();
   }
   function place(row = at) {
@@ -222,7 +224,7 @@ export function rowsInView(
   // Each list brings a row into view when it is chosen.
   createEffect(
     on(chosen, (row, before) => {
-      if (row !== before) follow = row >= 0;
+      if (row !== before) seen = Number(row >= 0);
     }),
   );
   return { scroll, place, settle };

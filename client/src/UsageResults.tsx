@@ -111,13 +111,14 @@ export function UsageResults(props: { locations: Locations }) {
     }
     const tall = scroller.clientHeight;
     const top = rows().offsets[index] * height();
-    if (
-      top < scroller.scrollTop + header() ||
-      top + height() > scroller.scrollTop + tall
-    ) {
-      scroller.scrollTop = top - (tall + header() - height()) / 2;
-      scroll();
-    }
+    const above = scroller.scrollTop + header() - top;
+    const below = top + height() - scroller.scrollTop - tall;
+    if (above <= 0 && below <= 0) return;
+    // A row that is only cut off needs no more than the rest of it.
+    if (Math.max(above, below) < height())
+      scroller.scrollTop += above > 0 ? -above : below;
+    else scroller.scrollTop = top - (tall + header() - height()) / 2;
+    scroll();
   }
   createEffect(
     on(origin, () => {
