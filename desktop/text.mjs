@@ -113,6 +113,12 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     .settings.map(({ key }) => key.replace("viewer.", ""))
     .filter((key) => key.startsWith("show."));
   assert.ok(parts.length > 9);
+  // The one setting that two of them replaced leads to both.
+  const signs = JSON.parse(cli("config", "search", "viewer.diff_signs", "--json")).settings;
+  assert.deepEqual(
+    signs.map(({ key }) => key),
+    ["viewer.show.added_sign", "viewer.show.deleted_sign"],
+  );
   looks.bare = Object.fromEntries(parts.map((part) => [part, false]));
   // Whether the rows of a list are as far apart as they are high.
   const rowsMeet = (rows) =>

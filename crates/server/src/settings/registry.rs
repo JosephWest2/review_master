@@ -170,10 +170,10 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
 // description and search words. parts.css hides it under [data-hide~=name].
 #[rustfmt::skip]
 const CODE_PARTS: &[[&str; 4]] = &[
-    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus diff signs"],
+    ["added_sign", "+ on added lines", "Sign beside added lines in comparisons.", "plus viewer.diff_signs"],
     ["current_line", "Current line fill", "Fill of the line the keyboard is on.", "active cursor row highlight"],
     ["current_line_mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
-    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus diff signs"],
+    ["deleted_sign", "− on deleted lines", "Sign beside deleted lines in comparisons.", "minus viewer.diff_signs"],
     ["italic_comments", "Italic comments", "Slant comments in code.", "italics slanted font style"],
     ["line_number_tint", "Tint behind changed line numbers", "Fill behind the numbers of added and deleted lines.", "gutter margin background"],
     ["line_numbers", "Line numbers", "Numbers beside the code. Lines can be selected and commented on without them.", "gutter margin"],
