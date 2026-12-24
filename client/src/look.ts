@@ -172,26 +172,44 @@ export function rowsInView(
   show: (first: number) => void,
   chosen = () => -1,
   reveal = () => {},
+  // How many rows a heading covers at the top.
+  covered = () => 0,
 ) {
   let at = 0;
   let follow = false;
+  // Half of the chosen row counts as in view.
+  function inView(el: HTMLElement) {
+    const middle = chosen() + 0.5;
+    const top = el.scrollTop / height();
+    return (
+      middle >= top + covered() && middle <= top + el.clientHeight / height()
+    );
+  }
   function scroll() {
     const el = list();
     // Without a box it has no scroll position to read.
     if (!el?.clientHeight) return;
     at = el.scrollTop / height();
-    // Half of the row counts as in view.
-    const middle = chosen() + 0.5;
-    follow = middle >= at && middle <= at + el.clientHeight / height();
+    follow = inView(el);
     show(Math.floor(at));
   }
-  function place() {
+  // The list has its new size.
+  function settle() {
     const el = list();
-    if (!el) return;
+    if (!el?.clientHeight) return;
+    if (follow && !inView(el)) reveal();
+    scroll();
+  }
+  function place(row = at) {
+    at = row;
+    const el = list();
+    if (!el?.isConnected) return;
     if (!el.clientHeight) return shown.observe(el);
     el.scrollTop = at * height();
-    if (follow && chosen() >= 0) reveal();
-    scroll();
+    show(Math.floor(at));
+    // What holds the list can take its own new size in a microtask that is
+    // queued after this. Until then the chosen row can seem out of view.
+    queueMicrotask(() => queueMicrotask(settle));
   }
   // A hidden list goes back to its place when it is shown.
   const shown = new ResizeObserver(() => {
@@ -200,12 +218,12 @@ export function rowsInView(
     place();
   });
   onCleanup(() => shown.disconnect());
-  createEffect(on(height, place, { defer: true }));
+  createEffect(on(height, () => place(), { defer: true }));
   // Each list brings a row into view when it is chosen.
   createEffect(
     on(chosen, (row, before) => {
-      if (row !== before) follow = true;
+      if (row !== before) follow = row >= 0;
     }),
   );
-  return scroll;
+  return { scroll, place, settle };
 }
