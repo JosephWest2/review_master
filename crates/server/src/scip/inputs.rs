@@ -3,13 +3,14 @@
 use super::*;
 use crate::indexing::{Seen, Transfer};
 use anyhow::Context;
+use rvw_git::diagnostic;
 use std::{collections::BTreeMap, io::Read};
 
 const CHANGED: &str = "Files changed while the index was building.";
 type Hashes = HashMap<String, String>;
 
 fn changed(name: &str, how: &str) -> anyhow::Error {
-    anyhow::anyhow!("{CHANGED} {name} {how}. Build again.")
+    anyhow::anyhow!("{CHANGED} {} {how}. Build again.", diagnostic(name))
 }
 
 /// Fails with the name of a file that only one side has, or that differs.
@@ -188,9 +189,10 @@ impl Inputs {
             return Err(changed(target, "was added"));
         }
         anyhow::bail!(
-            "Cannot check that {name} stayed the same while the index was building. It is \
+            "Cannot check that {} stayed the same while the index was building. It is \
              neither a saved file nor an ignored source, and no saved link leads from it to \
-             one. Leave it out in the project's configuration and build again."
+             one. Leave it out in the project's configuration and build again.",
+            diagnostic(name)
         );
     }
 
@@ -203,7 +205,7 @@ impl Inputs {
         conn: &Connection,
     ) -> Result<()> {
         if let Some(reason) = self.built.resolution.changed(&mut Seen::new()) {
-            anyhow::bail!("{CHANGED} {reason} Build again.");
+            anyhow::bail!("{CHANGED} {} Build again.", diagnostic(&reason));
         }
         if self.built.language != "rust" {
             same_checkout(&self.saved, snapshot)?;
@@ -253,7 +255,10 @@ impl Inputs {
         }
         let stamps = Reader::index_stamps(root, &self.saved)?;
         if let Some(name) = stamps.difference(&self.stamps, &self.saved) {
-            return Err(changed(name, "was written or replaced"));
+            return Err(changed(
+                name,
+                "was touched or replaced, so the indexer may have read other contents",
+            ));
         }
         conn.execute(
             "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT, repo TEXT, tree TEXT)",

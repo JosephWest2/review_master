@@ -1498,7 +1498,10 @@ fn restored_during_indexing(ignored: bool) {
         assert!(!db.reusable(scope, &f.snapshot));
     } else {
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("exports.rs was written"), "{error}");
+        assert!(
+            error.contains("exports.rs was touched or replaced"),
+            "{error}"
+        );
         assert!(open().is_none());
     }
 }
@@ -1551,16 +1554,21 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
         ("main.ts", "pick();"),
         ("packages/lib/a.ts", "a"),
         ("generated/b.ts", "b"),
-        (".gitignore", "generated\n"),
+        (".gitignore", "generated\nredirect\n"),
     ]);
     let root = f.dir.path().join("source");
-    fs::create_dir(f.dir.path().join("outside"))?;
+    fs::create_dir_all(f.dir.path().join("outside/packages/lib"))?;
+    fs::write(f.dir.path().join("outside/packages/lib/a.ts"), "other")?;
+    fs::create_dir(f.dir.path().join("outside/child"))?;
+    // On disk this makes linked/hop lead to outside/packages.
+    std::os::unix::fs::symlink("../outside/child", root.join("redirect"))?;
     fs::write(f.dir.path().join("outside/c.ts"), "c")?;
     fs::create_dir(root.join("linked"))?;
     for (link, target) in [
         ("lib", "../packages/lib"),
         ("made", "../generated"),
         ("outside", "../../outside"),
+        ("hop", "../redirect/../packages"),
     ] {
         std::os::unix::fs::symlink(target, root.join("linked").join(link))?;
     }
@@ -1607,7 +1615,7 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
     let reason = db.changed(scope, &mut Default::default()).unwrap();
     assert!(reason.contains("generated/b.ts"), "{reason}");
     // Nothing recorded can show whether these stayed the same.
-    for path in ["linked/outside/c.ts", "missing.ts"] {
+    for path in ["linked/outside/c.ts", "linked/hop/lib/a.ts", "missing.ts"] {
         let error = attach(path, &|| {}).unwrap_err().to_string();
         assert!(
             error.contains(&format!("Cannot check that {path}")),
@@ -1615,9 +1623,9 @@ fn sources_read_through_links_are_compared_where_they_are() -> Result<()> {
         );
         assert!(!error.contains("Files changed"), "{error}");
     }
-    let add = || fs::write(root.join("generated/new.ts"), "new").unwrap();
-    let error = attach("generated/new.ts", &add).unwrap_err().to_string();
-    assert!(error.contains("generated/new.ts was added"), "{error}");
+    let add = || fs::write(root.join("generated/new\n.ts"), "new").unwrap();
+    let error = attach("generated/new\n.ts", &add).unwrap_err().to_string();
+    assert!(error.contains("generated/new .ts was added"), "{error}");
     Ok(())
 }
 

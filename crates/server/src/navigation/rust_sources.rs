@@ -12,6 +12,20 @@ pub(super) struct Sources<'a> {
     pub(super) automatic: Vec<(&'a str, &'a str)>,
 }
 
+/// Which directories ".." may leave. An unsaved one can be a link on disk,
+/// and its parent is then somewhere else.
+#[derive(Clone, Copy, PartialEq)]
+enum Parents {
+    Any,
+    Saved,
+}
+
+fn saved_directory(snapshot: &Snapshot, path: &str) -> bool {
+    let prefix = format!("{path}/");
+    let mut below = snapshot.files().range(prefix.clone()..);
+    below.next().is_some_and(|(p, _)| p.starts_with(&prefix))
+}
+
 enum Saved<'a> {
     File(&'a str, &'a str),
     Directory,
@@ -27,6 +41,7 @@ fn source<'a>(
     literal: &str,
     budget: &mut usize,
     linked: &mut bool,
+    parents: Parents,
 ) -> Option<Saved<'a>> {
     *budget = budget.saturating_sub(path.len() + literal.len());
     if *budget == 0 || literal.starts_with('/') || literal.len() > 4096 {
@@ -39,6 +54,7 @@ fn source<'a>(
         match part {
             "" | "." => continue,
             ".." if path.is_empty() => return None,
+            ".." if parents == Parents::Saved && !saved_directory(snapshot, path) => return None,
             ".." => path.truncate(path.rfind('/').unwrap_or(0)),
             component => {
                 let base = path.len();
@@ -106,7 +122,16 @@ pub(crate) fn through_links(
     path: &str,
 ) -> Option<String> {
     let (mut target, mut budget) = (String::new(), PATH_BYTES);
-    match source(snapshot, links, &mut target, path, &mut budget, &mut false)? {
+    let parents = Parents::Saved;
+    match source(
+        snapshot,
+        links,
+        &mut target,
+        path,
+        &mut budget,
+        &mut false,
+        parents,
+    )? {
         Saved::File(_, saved) => Some(saved.to_owned()),
         Saved::Directory => Some(target),
     }
@@ -124,7 +149,15 @@ fn linked_targets<'a>(
     targets: &mut Vec<(&'a str, String)>,
 ) -> bool {
     let mut dir = owner.to_owned();
-    match source(snapshot, links, &mut dir, link, budget, &mut false) {
+    match source(
+        snapshot,
+        links,
+        &mut dir,
+        link,
+        budget,
+        &mut false,
+        Parents::Any,
+    ) {
         Some(Saved::File(..)) => return true, // File links are checked separately.
         None => return false,
         Some(Saved::Directory) => {}
@@ -335,6 +368,7 @@ impl<'a> Sources<'a> {
                 literal,
                 &mut path_bytes,
                 &mut linked,
+                Parents::Any,
             ) {
                 Some(Saved::File(name, saved)) => Ok((name, saved)),
                 _ => Err(Missing {
