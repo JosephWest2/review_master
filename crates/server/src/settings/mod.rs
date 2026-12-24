@@ -272,7 +272,14 @@ fn brief(d: &Declaration, value: Value, layer: &str, rejected: Option<&Vec<Value
         row["layer"] = json!(layer);
     }
     if let Some(problems) = rejected {
-        row["rejected"] = problems.iter().map(|p| p["reason"].clone()).collect();
+        let reason = |p: &Value| {
+            let reason = p["reason"].as_str().unwrap();
+            match p["scope"].as_str().unwrap_or_default() {
+                "" => json!(reason),
+                repo => json!(format!("For the repository {repo}: {reason}")),
+            }
+        };
+        row["rejected"] = problems.iter().map(reason).collect();
     }
     row
 }
@@ -1083,7 +1090,7 @@ impl Manager {
                         continue;
                     }
                     let modified = current != d.default;
-                    if input["modified"] == true && !modified {
+                    if input["modified"] == true && !modified && !rejected.contains_key(key) {
                         continue;
                     }
                     if overview {
@@ -1094,6 +1101,7 @@ impl Manager {
                         continue;
                     }
                     let (value, layer) = view.public_value(key);
+                    let withheld = layers::withheld(key, layer);
                     let overridden = user
                         .0
                         .iter()
@@ -1101,6 +1109,10 @@ impl Manager {
                         .count();
                     if !full {
                         let mut row = brief(&d, value, layer, rejected.get(key));
+                        if withheld {
+                            row.as_object_mut().unwrap().remove("value");
+                            row["withheld"] = json!(layers::WITHHELD);
+                        }
                         // A change to the global value does not reach these.
                         if scope.is_empty() && overridden > 0 {
                             row["overrides"] = json!(overridden);
@@ -1127,6 +1139,9 @@ impl Manager {
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {
                         row["rejected"] = Value::Array(problems.clone());
+                    }
+                    if withheld {
+                        row["withheld"] = json!(layers::WITHHELD);
                     }
                     row["value"] = value;
                     row["layer"] = json!(layer);

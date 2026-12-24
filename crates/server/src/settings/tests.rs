@@ -2420,6 +2420,28 @@ async fn an_agent_gets_short_settings_until_it_names_one() {
         json!([{"key":STANDING,"label":REGISTRY[STANDING].label,
             "value_start":"é".repeat(80),"layer":"user"}])
     );
+
+    // A refused value is named even where the setting keeps its default, and
+    // says when it is only for one repository.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "viewer.usage_rows = 99\n[repo.\"/one\"]\nviewer.tab_width = 99\n",
+    )
+    .unwrap();
+    let refused = ask("agent:a", json!({"modified":true})).await.unwrap();
+    let reason = |key: &str| {
+        let rows = refused["settings"].as_array().unwrap();
+        let row = rows.iter().find(|s| s["key"] == key).unwrap();
+        row["rejected"][0].as_str().unwrap()
+    };
+    let one = reason("viewer.tab_width");
+    assert!(one.starts_with("For the repository /one: viewer.tab_width accepts "));
+    assert!(reason("viewer.usage_rows").starts_with("viewer.usage_rows accepts "));
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions = '{long}'\n"),
+    )
+    .unwrap();
     let named = ask("agent:a", json!({"keys":[STANDING]})).await.unwrap();
     assert_eq!(named["settings"][0]["value"], json!(long));
     assert!(named["settings"][0]["accepted"].is_string());
