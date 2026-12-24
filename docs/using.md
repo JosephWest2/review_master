@@ -476,9 +476,10 @@ among them shows a `Large` notice and no diff. These limits you cannot change:
 ### Precise index projects
 
 A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
-`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `Pipfile`, `pyrightconfig.json`
-and `go.mod` in the saved tree and builds the directories that also hold source of that language.
+`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` and `go.mod` in the saved tree and
+builds the directories that also hold source of that language.
 
+- `Pipfile` and `pyrightconfig.json` mark a Python project too.
 - Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
   `tests`, `__tests__`, `testdata`, `fixtures`, `example`, `examples` or `templates` are passed
   over. Name one with `--project` to build it.
