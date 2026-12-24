@@ -93,33 +93,36 @@ export function UsageResults(props: { locations: Locations }) {
     (row) => setFirst(Math.max(0, row - overscan)),
     () => rows().offsets[locations.index()] ?? -1,
     reveal,
-    () => Number(scroller.clientHeight >= 2 * height()),
+    () => header() / height(),
   );
+  // Not from `room`, which learns of a new height only after the list has it.
+  function header() {
+    return scroller.clientHeight >= 2 * height() ? height() : 0;
+  }
   function reveal() {
     const index = locations.index();
-    // Not `room`, which learns of a new height only after the list has it.
-    const tall = scroller.clientHeight;
-    if (!tall) return;
+    // A new list is not yet in its place, and has no height to go by.
+    if (!room()) return;
     if (index < 0) {
       // In the shortest panes, leave a full first hit available to click.
-      const least = 2 * height() - tall;
-      if (scroller.scrollTop < least) scroller.scrollTop = least;
+      if (scroller.scrollTop <= height())
+        scroller.scrollTop = Math.max(0, 2 * height() - room());
       return;
     }
+    const tall = scroller.clientHeight;
     const top = rows().offsets[index] * height();
-    const header = tall >= 2 * height() ? height() : 0;
     if (
-      top < scroller.scrollTop + header ||
+      top < scroller.scrollTop + header() ||
       top + height() > scroller.scrollTop + tall
     ) {
-      scroller.scrollTop = top - (tall + header - height()) / 2;
+      scroller.scrollTop = top - (tall + header() - height()) / 2;
       scroll();
     }
   }
   createEffect(
     on(origin, () => {
       scroller.scrollTop = 0;
-      scroll();
+      if (room()) scroll();
       reveal();
     }),
   );
