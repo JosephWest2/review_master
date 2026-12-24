@@ -367,6 +367,16 @@ impl Store {
         .await
     }
 
+    pub async fn thread_scope(&self, id: Id) -> Result<String> {
+        self.run(move |db| {
+            db.sql
+                .query_row("SELECT scope FROM threads WHERE id=?", [id], |r| r.get(0))
+                .optional()?
+                .ok_or(Error::Missing(Missing::Thread))
+        })
+        .await
+    }
+
     pub async fn threads(&self, review: Id) -> Result<Vec<Thread>> {
         self.run(move |db| db.review_threads(review, db.summary(review)?.latest_revision, false))
             .await

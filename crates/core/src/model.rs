@@ -269,6 +269,22 @@ pub struct Amendment {
     pub items: Option<Vec<Item>>,
 }
 
+/// What an amendment repeats from a submission but cannot change.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Submitted {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(with = "optional_review", skip_serializing_if = "Option::is_none")]
+    pub follows: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Options>,
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub payload: Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewDecision {
     #[serde(rename = "review_id", with = "review_id")]

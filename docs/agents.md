@@ -96,6 +96,14 @@ always returns the current state. A failed call changes nothing it touched. A ca
 `revision` needs the latest one; an older revision, a withdrawn or closed review, or a list
 replaced in the meantime fails as a conflict and changes nothing.
 
+**Amending from a submission.** `amend_review` takes everything `submit_review` does, so one file
+serves both. An amendment changes the mode, title, summary and items. `repo`, `head`, `base`,
+`compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
+does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
+that has moved, leave it out to keep amending, or send the new code as a revision. `head` and
+`base` are resolved together, so the same head on another history can be refused for its merge
+base. On the command line, a flag and the file that give the same field have to agree.
+
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
 
@@ -107,7 +115,8 @@ not seen starts from its beginning. Cursors never expire. Push waits replay only
 directory. A directory inside a working tree selects that tree's root, and file paths are relative
 to it. Linked worktrees have their own reviews, lists and gates. Reviews, guidelines and the gate
 need a Git working tree; reading lists, open threads and repository waits also work in a plain
-directory. The filesystem root, the home directory and missing directories are refused.
+directory. A call that names a review or a thread can also give its repository. It is a check, and
+another repository is refused. The filesystem root, the home directory and missing directories are refused.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
@@ -153,7 +162,9 @@ seen at once.
 
 **The person's standing instructions** are the text in `guidance.custom_instructions`, empty by
 default and up to 1,000 characters. They come first in the MCP server instructions and in command
-help, as last saved when a client connects. `standing_instructions` in the result of
+help, as last saved when a client connects. Together with Review Master's default instructions
+they stay within 2,048 characters, where some clients stop reading; `get_guidelines` has the
+full guidance. `standing_instructions` in the result of
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
 current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build

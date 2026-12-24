@@ -1,5 +1,7 @@
 #[path = "actions.rs"]
 mod actions;
+#[path = "amend.rs"]
+mod amend;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "mode.rs"]
@@ -3113,7 +3115,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     let h = Home::repo();
     let defaults = h.rvw(&["guidance", "show"]);
     assert!(
-        defaults["instructions"]
+        defaults["guidelines"]["guidance"]
             .as_str()
             .unwrap()
             .contains("optional detail")

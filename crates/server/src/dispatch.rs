@@ -75,17 +75,20 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                 obj.contains_key("review_id"),
                 obj.contains_key("revision")
             ),
-            (true, false, false) | (false, true, true)
+            (true, false, false) | (_, true, true)
         )
     {
         return Err(invalid("Give repo or both review_id and revision"));
     }
     if op.action == Action::Wait
-        && ["repo", "reviews", "session"]
-            .iter()
-            .filter(|k| obj.contains_key(**k))
-            .count()
-            != 1
+        && !matches!(
+            (
+                obj.contains_key("reviews"),
+                obj.contains_key("session"),
+                obj.contains_key("repo")
+            ),
+            (true, false, _) | (false, true, false) | (false, false, true)
+        )
     {
         return Err(invalid("Watch one of reviews, session or repo"));
     }
@@ -246,12 +249,29 @@ impl Api {
     }
 
     pub(crate) async fn scope(&self, path: &str, action: Action) -> Result<String> {
+        let name = self.resolve_scope(path, action).await?;
+        if !matches!(
+            action,
+            Action::Gate
+                | Action::AttachIndex
+                | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
+                | Action::ListIndexers
+        ) {
+            self.store.register_scope(name.clone()).await?;
+        }
+        Ok(name)
+    }
+
+    /// The repository of a path, without adding it to the reader's list.
+    async fn resolve_scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(invalid("Send an absolute repository path to the daemon"));
         }
         let code = self.code.clone();
-        let name = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let path = path
                 .canonicalize()
                 .map_err(|_| invalid("Repository path does not exist or is inaccessible"))?;
@@ -312,19 +332,7 @@ impl Api {
                 .map_err(|_| invalid("Expected a UTF-8 path"))
         })
         .await
-        .map_err(|_| Error::Panic)??;
-        if !matches!(
-            action,
-            Action::Gate
-                | Action::AttachIndex
-                | Action::DetachIndex
-                | Action::BuildIndex
-                | Action::CancelBuild
-                | Action::ListIndexers
-        ) {
-            self.store.register_scope(name.clone()).await?;
-        }
-        Ok(name)
+        .map_err(|_| Error::Panic)?
     }
 
     pub(super) async fn dispatch(
@@ -341,6 +349,7 @@ impl Api {
         {
             return Err(invalid("Use the caller session for this request"));
         }
+        self.check_repo(op, &mut v).await?;
         if op.viewer() {
             self.store.heartbeat(session.clone()).await?;
             return self.viewer_action(op.action, session, v).await;
@@ -430,7 +439,24 @@ impl Api {
                     self.receipt(db.revise(session, key, decode(v)?).await?)
                 }
             }
-            Amend => self.receipt(db.amend(session, key, decode(v)?).await?),
+            Amend => {
+                let fields = v.as_object_mut().unwrap();
+                let mut take = |names: &[&str]| {
+                    names
+                        .iter()
+                        .filter_map(|k| Some(((*k).to_owned(), fields.remove(*k)?)))
+                        .collect::<serde_json::Map<_, _>>()
+                };
+                let payload = take(&["head", "base", "compare"]);
+                let mut submitted = take(&["agent", "session", "follows", "options"]);
+                if !payload.is_empty() {
+                    submitted.insert("payload".into(), payload.into());
+                }
+                let submitted = (!submitted.is_empty())
+                    .then(|| decode(submitted.into()))
+                    .transpose()?;
+                self.receipt(db.amend_with(session, key, decode(v)?, submitted).await?)
+            }
             Add => {
                 let (target, url) = if scope.is_empty() {
                     let id = review(&v["review_id"])?;
@@ -646,6 +672,43 @@ impl Api {
                 json!({"allowed":!tree.is_empty() && db.gate(scope,tree.clone(),id,revision.get(),option).await?,"tree":tree})
             }
         })
+    }
+
+    /// With a review, thread or exploration, repo only says where it should be.
+    async fn check_repo(&self, op: &Operation, v: &mut Value) -> Result<()> {
+        if !op.checks_repo() || v.get("repo").is_none() {
+            return Ok(());
+        }
+        let mut subjects = vec![];
+        for id in v["reviews"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(v.get("review_id"))
+        {
+            let scope = self.store.get(review(id)?).await?.scope;
+            subjects.push((id.as_str().unwrap_or_default().to_owned(), scope));
+        }
+        if let Some(id) = v.get("thread_id") {
+            let thread =
+                core::thread_id::parse::<serde_json::Error>(id.as_str().unwrap_or_default())
+                    .map_err(|_| invalid("Expected a thread id such as th_1"))?;
+            let scope = self.store.thread_scope(thread).await?;
+            subjects.push((id.as_str().unwrap_or_default().to_owned(), scope));
+        }
+        if let Some(id) = v.get("exploration_id") {
+            let id: String = decode(id.clone())?;
+            subjects.push(("The exploration".into(), self.exploration(&id).await?.repo));
+        }
+        if subjects.is_empty() {
+            return Ok(());
+        }
+        let path: String = decode(v.as_object_mut().unwrap().remove("repo").unwrap())?;
+        let repo = self.resolve_scope(&path, Action::GetList).await?;
+        match subjects.iter().find(|(_, scope)| *scope != repo) {
+            Some((name, scope)) => Err(invalid(format!("{name} belongs to {scope}, not {repo}"))),
+            None => Ok(()),
+        }
     }
 
     async fn settings_operation(

@@ -1086,6 +1086,23 @@ async fn save_follows_only_a_live_config_file_link() {
     assert!(fs::read_to_string(target).unwrap().contains("42"));
 }
 
+/// Some clients read 2,048 characters. The person's own come first, so what
+/// is lost beyond that is what Review Master says itself.
+#[tokio::test]
+async fn the_longest_standing_instructions_leave_room_for_ours() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "a".repeat(1000);
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions='{text}'"),
+    )
+    .unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let all = m.snapshot().instructions();
+    assert!(all.contains(&text) && all.contains(crate::operations::INDEXING));
+    assert!(all.chars().count() <= 2048, "{}", all.chars().count());
+}
+
 #[tokio::test]
 async fn save_undo_checks_reference_source_even_across_restart() {
     let dir = tempfile::tempdir().unwrap();
