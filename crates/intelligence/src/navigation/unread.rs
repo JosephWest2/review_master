@@ -54,20 +54,38 @@ pub(super) fn names_statistics(path: &str) -> bool {
         .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"))
 }
 
-impl Index {
+/// What a source file the index could not use may still declare. Reading it
+/// takes time that grows with the file, so do it before locking the index.
+pub struct UnreadFile {
+    path: Box<str>,
+    grammar: Grammar,
+    /// The index holds the rest of the file. Only some lines went unread.
+    partial: bool,
+    non_ascii: bool,
+    /// None: any name may be declared.
+    names: Option<HashSet<Box<str>>>,
+}
+
+impl UnreadFile {
     /// A navigable source file the index skipped, with its bytes when they
-    /// were read.
-    pub fn add_unread(&mut self, path: &str, grammar: Grammar, text: Option<&[u8]>) {
-        self.unread_paths.insert(path.into());
-        // Manifests and Kotlin files come here too, and are never indexed.
-        self.local_statistics |=
-            names_statistics(path) && Grammar::detect(path, "").is_some_and(Grammar::navigable);
-        if resolve::family(grammar) == Grammar::C {
-            for file in &mut self.files {
-                file.included.take();
-            }
+    /// were read. `cancel` is asked again and again while reading them.
+    pub fn skipped(
+        path: &str,
+        grammar: Grammar,
+        text: Option<&[u8]>,
+        cancel: impl Fn() -> bool,
+    ) -> Self {
+        let mut file = Self {
+            path: path.into(),
+            grammar,
+            partial: false,
+            non_ascii: false,
+            names: None,
+        };
+        if let Some(text) = text {
+            file.read(text, |_| true, cancel);
         }
-        self.unread_lines(path, grammar, text, |_| true);
+        file
     }
 
     /// A file indexed after replacing bytes that are not UTF-8. Only the
@@ -76,8 +94,8 @@ impl Index {
     /// character can be ASCII: a backslash that leaves a string open, or a
     /// brace or backquote. The parser then misreads lines anywhere, so the
     /// file counts as unread too. So it does where `misread` is set.
-    pub fn add_replaced(&mut self, path: &str, symbols: &Symbols, text: &[u8]) {
-        let grammar = symbols.grammar;
+    pub fn replaced(path: &str, symbols: &Symbols, text: &[u8], cancel: impl Fn() -> bool) -> Self {
+        let mut file = Self::skipped(path, symbols.grammar, None, || false);
         let second = |b: u8| matches!(b, b'@' | b'['..=b'`' | b'{'..=b'~');
         if symbols.misread || text.windows(2).any(|w| w[0] >= 0x80 && second(w[1])) {
             // The index can hold names the text does not spell: `\tTotal`
@@ -87,62 +105,44 @@ impl Index {
                 text.push(b'\n');
                 text.extend(n.name.bytes());
             }
-            self.add_unread(path, grammar, Some(&text));
+            file.read(&text, |_| true, cancel);
         } else {
-            self.unread_lines(path, grammar, Some(text), |line| {
-                std::str::from_utf8(line).is_err()
-            });
+            file.partial = true;
+            file.read(text, |line| std::str::from_utf8(line).is_err(), cancel);
         }
-        self.unread
-            .entry(resolve::family(grammar))
-            .or_default()
-            .non_ascii = true;
+        file.non_ascii = true;
+        file
     }
 
-    fn unread_lines(
-        &mut self,
-        path: &str,
-        grammar: Grammar,
-        text: Option<&[u8]>,
-        keep: impl Fn(&[u8]) -> bool,
-    ) {
-        // Kept lookups carry what unread files may change.
-        self.js_exports.get_mut().unwrap().clear();
-        self.forwarded.get_mut().unwrap().clear();
-        *self
-            .python_exports
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
-        *self
-            .cs_cache
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
-        let family = resolve::family(grammar);
-        let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
-        let unread = self.unread.entry(family).or_default();
-        let Some(mut text) = text.filter(|_| total < MAX_NAMES) else {
-            unread.whole = true;
-            return;
-        };
+    fn read(&mut self, text: &[u8], keep: impl Fn(&[u8]) -> bool, cancel: impl Fn() -> bool) {
+        let php = resolve::family(self.grammar) == Grammar::Php;
+        let mut text = text;
         // UTF-16 spells ASCII names with a NUL after or before each letter.
         let joined: Vec<u8>;
         if text.contains(&0) {
             joined = text.iter().copied().filter(|&c| c != 0).collect();
             text = &joined;
-            unread.non_ascii = true;
+            self.non_ascii = true;
         }
         // A module can be named by its file or directory rather than its
         // text, and file systems can ignore case. So can PHP names.
-        let segments = path
+        let segments = self
+            .path
             .split('/')
             .flat_map(|s| [s, s.split('.').next().unwrap()])
             .map(|s| (s, true));
+        let cancelled = Cell::new(false);
         let words = text
             .split(|&c| c == b'\n')
             .filter(|line| keep(line))
             .flat_map(|line| line.split(|&c| !identifier(c)))
+            .enumerate()
+            .take_while(|(i, _)| {
+                cancelled.set(i % 4096 == 0 && cancel());
+                !cancelled.get()
+            })
             // Keep the ASCII parts too: a replaced byte splits a name.
-            .flat_map(|t| std::iter::once(t).chain(t.split(|&c| c >= 0x80)))
+            .flat_map(|(_, t)| std::iter::once(t).chain(t.split(|&c| c >= 0x80)))
             .filter_map(|t| std::str::from_utf8(t).ok())
             // Keep the original spelling too. PHP accepts high bytes and
             // JS accepts $ where other grammars split an identifier.
@@ -156,30 +156,65 @@ impl Index {
                 std::iter::once(t).chain(parts.filter(move |s| s.len() != t.len()))
             })
             .filter(|t| !t.is_empty() && t.len() <= 1024)
-            .map(|t| (t, family == Grammar::Php));
-        let mut package = HashSet::new();
+            .map(|t| (t, php));
+        let mut names = HashSet::<Box<str>>::new();
         let mut add = |form: &str| {
-            if family == Grammar::Go && !package.contains(form) {
-                package.insert(form.into());
+            if !names.contains(form) {
+                names.insert(form.into());
             }
-            !unread.names.contains(form) && unread.names.insert(form.into())
+            names.len() <= MAX_NAMES
         };
-        let mut added = 0;
         for (word, fold) in segments.chain(words) {
-            if total + added > MAX_NAMES {
-                break;
-            }
             let word = word.strip_prefix('$').unwrap_or(word);
-            added += usize::from(add(word));
+            let mut room = add(word);
             if fold && word.chars().any(char::is_uppercase) {
-                added += usize::from(add(&word.to_lowercase()));
+                room = add(&word.to_lowercase());
             }
             if !word.is_ascii() {
-                added += usize::from(add(&word.nfc().collect::<String>()));
+                room = add(&word.nfc().collect::<String>());
+            }
+            if !room {
+                return;
             }
         }
+        self.names = (!cancelled.get()).then_some(names);
+    }
+}
+
+impl Index {
+    pub fn add_unread(&mut self, file: UnreadFile) {
+        let family = resolve::family(file.grammar);
+        if !file.partial {
+            // Manifests and Kotlin files come here too, and are never indexed.
+            self.local_statistics |= names_statistics(&file.path)
+                && Grammar::detect(&file.path, "").is_some_and(Grammar::navigable);
+            if family == Grammar::C {
+                for file in &mut self.files {
+                    file.included.take();
+                }
+            }
+            self.unread_paths.insert(file.path.clone());
+        }
+        // Kept lookups carry what unread files may change.
+        self.js_exports.get_mut().unwrap().clear();
+        self.forwarded.get_mut().unwrap().clear();
+        *self
+            .python_exports
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+        *self
+            .cs_cache
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+        let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
+        let unread = self.unread.entry(family).or_default();
+        unread.non_ascii |= file.non_ascii;
+        let Some(names) = file.names.filter(|_| total < MAX_NAMES) else {
+            unread.whole = true;
+            return;
+        };
         if family == Grammar::Go {
-            let dir = resolve::directory(path);
+            let dir = resolve::directory(&file.path);
             // A vendored package is imported without its prefix.
             if let Some(module) = dir.strip_prefix("vendor/") {
                 unread.packages.entry(module.into()).or_default();
@@ -188,9 +223,11 @@ impl Index {
                 .packages
                 .entry(dir.into())
                 .or_default()
-                .extend(package);
+                .extend(names.iter().cloned());
         }
-        unread.whole |= total + added > MAX_NAMES;
+        let before = unread.names.len();
+        unread.names.extend(names);
+        unread.whole |= total + unread.names.len() - before > MAX_NAMES;
     }
 
     /// A qualified lookup may drop an intermediate module or type even
