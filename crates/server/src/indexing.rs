@@ -95,6 +95,7 @@ pub(crate) struct Need {
 }
 
 /// Text in the indexer's output that names a cause it cannot fix itself.
+/// A `*` in it stands for anything in between.
 pub(crate) struct Cause {
     pub text: &'static str,
     pub missing: &'static str,
