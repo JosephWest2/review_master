@@ -798,11 +798,12 @@ impl Index {
         (!hits.is_empty()).then(|| answer(hits, badge))
     }
 
-    /// A `define` is global wherever it is. A name that a `define` and another
-    /// `define` or `const` declare is a list of them, a `const` of any
-    /// namespace included. It is a jump where all are `define`s and one of
-    /// them, the only one in the use's file, runs before the use whenever the
-    /// use does.
+    /// A name that a `define` and another `define` or `const` declare is a
+    /// list of them, a `const` of any namespace included. PHP itself may
+    /// supply the constant too, so a `define` in an `if` or a function is a
+    /// jump only after it in the same block. The only `define` of a name is
+    /// also a jump from anywhere where it always runs, and among several, one
+    /// that is alone in the use's file.
     fn php_constant<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
         if n.role != Role::Read
             || !accepts_use(Grammar::Php, n, Kind::Constant)
@@ -828,6 +829,15 @@ impl Index {
             && block.contains(&n.byte)
         {
             return Some(answer(vec![hit], Badge::Scoped));
+        }
+        if let [(o, d)] = hits[..]
+            && define(&hits[0]).is_some_and(|(_, block)| *block != (0..u32::MAX))
+        {
+            return Some(Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: vec![o.location(d)],
+                truncated: false,
+            });
         }
         let badge = match self.unsure(Grammar::Php, &n.name) {
             true => Badge::BestMatches,

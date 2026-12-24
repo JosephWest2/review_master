@@ -362,7 +362,8 @@ pub struct Symbols {
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
-    // Each PHP `define('NAME', …)` name and the innermost block around it.
+    // Each PHP `define('NAME', …)` name and where it is known to have run
+    // (see `extract::php_define_reach`).
     php_defines: HashMap<u32, std::ops::Range<u32>>,
     // The start of a PHP closure's scope and each name its `use ($x)` copies.
     php_captures: HashSet<(u32, Name)>,

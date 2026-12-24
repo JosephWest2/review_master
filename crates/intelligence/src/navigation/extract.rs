@@ -959,12 +959,7 @@ impl Grammar {
                             }
                         }
                         if self == Grammar::Php && node.kind() == "string_content" {
-                            // What runs the statement the call is in.
-                            let block = (stack.iter().rev())
-                                .skip_while(|e| !e.node.kind().ends_with("_statement"))
-                                .nth(1)
-                                .map_or(0..u32::MAX, |e| range(e.node));
-                            out.php_defines.insert(n.byte, block);
+                            out.php_defines.insert(n.byte, php_define_reach(&stack));
                         }
                         if self == Grammar::Php
                             && let Some(catch) = php_block_variable(&stack)
@@ -2346,6 +2341,37 @@ fn php_defined_name(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
         && (text(node).chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
         && string.node.named_child_count() == 1
         && argument.node.prev_named_sibling().is_none()
+}
+/// Where a `define` is known to have run, given the ancestors of its name: the
+/// block that holds the call as a statement of its own, or else no more than
+/// the expression or statement, as in `defined('X') or define('X', 1);` and
+/// `if (!defined('X')) define('X', 1);`. A statement of the file itself always
+/// runs, so for that it is every byte.
+fn php_define_reach(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
+    // Above the string, argument, arguments and call.
+    let mut outer = stack.iter().rev().skip(4).map(|e| e.node);
+    let Some(statement) = outer.next() else {
+        return 0..0;
+    };
+    let block = outer.next().filter(|b| {
+        statement.kind() == "expression_statement"
+            && matches!(
+                b.kind(),
+                "program"
+                    | "compound_statement"
+                    | "colon_block"
+                    | "case_statement"
+                    | "default_statement"
+            )
+    });
+    match block {
+        Some(b) if b.kind() == "program" => 0..u32::MAX,
+        // `namespace App { … }`
+        Some(_) if (outer.next()).is_some_and(|n| n.kind() == "namespace_definition") => {
+            0..u32::MAX
+        }
+        _ => range(block.unwrap_or(statement)),
+    }
 }
 /// Whether the name is a variable's or property's, `$x`. In a string, so is
 /// `x` in `"${x}"`, and `"$a[x]"` has a plain key: neither names a constant.

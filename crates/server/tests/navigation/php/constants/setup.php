@@ -17,5 +17,5 @@ class Setup {
 function limit() {
     return defined('GLOBAL_LIMIT') ? GLOBAL_LIMIT : 0;
 //                  ^ plain text
-//                                   ^ jump global-limit
+//                                   ^ list global-limit
 }
