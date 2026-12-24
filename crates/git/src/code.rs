@@ -8,37 +8,19 @@ use serde_json::{Value, json};
 
 mod items;
 
-/// Provided by the language index. Resolve against the supplied immutable
-/// bytes and return a single, one-based inclusive definition range.
-pub trait SymbolResolver: Send + Sync {
-    fn resolve(
-        &self,
-        path: &str,
-        contents: &[u8],
-        symbol: &str,
-        deadline: Instant,
-    ) -> Result<[usize; 2]>;
-}
-
 #[derive(Clone)]
 pub struct Code {
     config: Option<Arc<dyn Configuration>>,
     policy: Option<Policy>,
-    symbols: Option<Arc<dyn SymbolResolver>>,
     store: Arc<dyn SnapshotStore>,
 }
 impl Code {
     pub fn new(store: Arc<dyn SnapshotStore>) -> Self {
         Self {
             store,
-            symbols: None,
             config: None,
             policy: None,
         }
-    }
-    pub fn with_symbols(mut self, symbols: Arc<dyn SymbolResolver>) -> Self {
-        self.symbols = Some(symbols);
-        self
     }
     pub fn with_configuration(mut self, config: Arc<dyn Configuration>) -> Self {
         self.config = Some(config);
@@ -361,7 +343,7 @@ impl Kind for Code {
     }
     fn schemas(&self) -> Schemas {
         let ranges = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});
-        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"symbol":{"type":"string"},"missing":{"type":"boolean","readOnly":true}}});
+        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"missing":{"type":"boolean","readOnly":true}}});
         Schemas {
             payload: json!({"type":"object","required":["head"],"properties":{"head":{"type":"string"},"base":{"type":["string","null"]},"compare":{"enum":["merge_base","direct"]}}}),
             anchor: json!({"type":["object","null"],"properties":{"path":{"type":"string"},"side":{"enum":["head","base"]},"lines":ranges["items"],"columns":ranges["items"]}}),
@@ -435,11 +417,7 @@ impl Kind for Code {
         items: &mut [Item],
     ) -> core::Result<ItemChanges> {
         self.reader(scope)
-            .and_then(|reader| {
-                reader
-                    .operation()
-                    .items(revision, source, items, self.symbols.as_deref())
-            })
+            .and_then(|reader| reader.operation().items(revision, source, items))
             .map_err(invalid)
     }
     fn has_location(&self, target: &Value) -> bool {
