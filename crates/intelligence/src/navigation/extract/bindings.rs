@@ -193,6 +193,15 @@ impl<'t, 's> Site<'_, 't, 's> {
         use Grammar::*;
         let up = |j: usize| self.ancestors.get(i.checked_sub(j)?).map(|e| e.node);
         match (self.grammar, up(0)?.kind()) {
+            (Typescript | Tsx, "mapped_type_clause") if self.field == "name" => up(1),
+            // Only the true branch sees a name introduced by `infer`.
+            (Typescript | Tsx, "infer_type") if up(0)?.named_child(0) == Some(self.node) => self
+                .ancestors[..i]
+                .iter()
+                .rev()
+                .find(|e| e.node.kind() == "conditional_type")?
+                .node
+                .child_by_field_name("consequence"),
             (Java, "type_parameter") if self.node.kind() == "type_identifier" => up(2),
             // `class T`, `class... T` and `class T = int`, but not the default.
             (Cpp, "type_parameter_declaration" | "variadic_type_parameter_declaration")
@@ -275,6 +284,14 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut i = self.ancestors.len().checked_sub(1)?;
         let mut field = self.field;
         let mut p = self.ancestors[i].node;
+        // Either name of `namespace a.b`.
+        if resolve::family(g) == Grammar::Typescript
+            && dotted(p.kind())
+            && let Some(i) = self.ancestors.iter().rposition(|e| !dotted(e.node.kind()))
+            && matches!(self.ancestors[i].node.kind(), "internal_module" | "module")
+        {
+            return Some((i, Module));
+        }
         if g == Grammar::CSharp {
             match (p.kind(), field) {
                 (
@@ -309,6 +326,30 @@ impl<'t, 's> Site<'_, 't, 's> {
                 .is_some_and(|last| last.child_by_field_name("name").is_some())
         {
             return Some((i, Parameter));
+        }
+        // The grammar reads a variance modifier as the name and puts the
+        // real name in an error node, inside or just after the parameter.
+        if matches!(g, Grammar::Typescript | Grammar::Tsx)
+            && (p.is_error() || p.kind() == "type_parameter")
+        {
+            let param = if p.is_error() {
+                p.prev_named_sibling()
+                    .filter(|s| s.kind() == "type_parameter")
+                    .or_else(|| p.parent())
+            } else {
+                Some(p)
+            };
+            if let Some(param) = param.filter(|s| s.kind() == "type_parameter")
+                && matches!(field_text(param, "name", self.source), Some("in" | "out"))
+                && let Some(error) = param
+                    .named_child(1)
+                    .or_else(|| param.next_named_sibling())
+                    .filter(Node::is_error)
+                && let Some(name) =
+                    error.named_child(error.named_child_count().checked_sub(1)? as u32)
+            {
+                return (name == self.node).then_some((i, Type));
+            }
         }
         let mut callable = false;
         // Follow declarator and binding patterns only on their binding edge.
@@ -382,13 +423,23 @@ impl<'t, 's> Site<'_, 't, 's> {
             // Also of an anonymous interface, which has no owner.
             ("method_elem", "name") => Method,
             ("function_definition", "declarator")
-            | ("function_signature" | "method_signature", "name") => Function,
+            | ("function_signature" | "method_signature" | "abstract_method_signature", "name") => {
+                Function
+            }
             (k, "name") if function(k) => Function,
             (
                 "struct_specifier" | "union_specifier" | "enum_specifier" | "class_specifier",
                 "name",
             ) if p.child_by_field_name("body").is_none() => return None,
             ("class", "name") if resolve::family(g) == Grammar::Typescript => Type,
+            ("internal_module" | "module", "name") if resolve::family(g) == Grammar::Typescript => {
+                Module
+            }
+            ("enum_body" | "enum_assignment", "name")
+                if resolve::family(g) == Grammar::Typescript =>
+            {
+                Constant
+            }
             (k, "name") if ty(k) => Type,
             (
                 "type_alias_declaration"
@@ -607,7 +658,9 @@ impl<'t, 's> Site<'_, 't, 's> {
                 if matches!(
                     g,
                     Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx
-                ) && self.ancestors[i].field == "left" =>
+                ) && self.ancestors[i].field == "left"
+                    // `this.m && this.m()` reads `this.m`.
+                    && self.ancestors[i - 1].node.kind() != "binary_expression" =>
             {
                 let obj = n.receiver.as_deref()?;
                 if !matches!(obj, "exports" | "module.exports" | "this")
@@ -665,7 +718,15 @@ impl<'t, 's> Site<'_, 't, 's> {
         };
         let js = resolve::family(g) == Grammar::Typescript;
         let js_variable = js && matches!(k, "variable_declarator" | "for_in_statement");
-        if !namespaces.owner.is_empty() {
+        // The namespace that `a.` in `namespace a.b` puts around `b`.
+        let around = (js && kind == Module)
+            .then(|| {
+                let parts = namespace_parts(p);
+                let own = parts.iter().position(|(name, _)| *name == self.node)?;
+                parts.into_iter().nth(own.checked_sub(1)?)
+            })
+            .flatten();
+        if !namespaces.owner.is_empty() && around.is_none() {
             namespaces.export(outer, &n.name);
         }
         let private_name =
@@ -682,6 +743,11 @@ impl<'t, 's> Site<'_, 't, 's> {
                 }
             })
             .or_else(|| container(g, p, self.source).filter(|_| kind == Function));
+        // A namespace member stays a function or variable, named bare inside.
+        let namespaced = js
+            && (outer.iter().rev())
+                .find(|e| container(g, e.node, self.source).is_some())
+                .is_some_and(|e| matches!(e.node.kind(), "internal_module" | "module"));
         let mut scope = 0..u32::MAX;
         let mut local = false;
         let mut inside_fn = false;
@@ -689,6 +755,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         let mut class = None;
         let js_member = write_key
             || js
+                && kind != Module
                 && matches!(
                     self.node.kind(),
                     "property_identifier" | "private_property_identifier"
@@ -696,7 +763,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         if js_member {
             if matches!(
                 k,
-                "method_definition" | "field_definition" | "public_field_definition"
+                "method_definition"
+                    | "field_definition"
+                    | "public_field_definition"
+                    | "abstract_method_signature"
             ) && let Some(receiver) = self.javascript_this()
             {
                 out.js_this.insert(n.byte, receiver);
@@ -927,7 +997,23 @@ impl<'t, 's> Site<'_, 't, 's> {
             });
         } else if kind == Parameter {
             local = true;
-            if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
+            if js && !inside_fn && k != "arrow_function" {
+                // A signature's parameter is named in that signature only, and
+                // a tuple's label nowhere else. `{ x }` names a property of the
+                // type. A misread signature can hold the ones after it.
+                let list = outer.last()?.node;
+                let signature = (list.kind() == "formal_parameters")
+                    .then(|| list.parent())
+                    .flatten();
+                if self.node.kind() == "shorthand_property_identifier_pattern"
+                    || outer.iter().any(|e| e.node.is_error())
+                    || signature.is_some_and(|s| s.has_error())
+                {
+                    return None;
+                }
+                scope = signature.map_or(range(self.node), |s| range(list).start..range(s).end);
+                owner = None;
+            } else if !inside_fn && k != "arrow_function" && !primary && g != Grammar::Go {
                 return None;
             }
         }
@@ -954,7 +1040,15 @@ impl<'t, 's> Site<'_, 't, 's> {
             scope = range(self.node);
             owner = None;
         }
-        let mut uncertain_from = if recovered { 0 } else { u32::MAX };
+        // A type parameter list in an error node can be the arguments of a
+        // type, so a name in it is not surely a declaration.
+        let misread = js
+            && matches!(k, "type_parameter" | "ERROR")
+            && (outer.iter().skip(1).any(|e| e.node.is_error())
+                || (outer.iter().rev())
+                    .find(|e| !matches!(e.node.kind(), "type_parameter" | "type_parameters"))
+                    .is_some_and(|e| e.node.is_error()));
+        let mut uncertain_from = if recovered || misread { 0 } else { u32::MAX };
         let pattern_scope = match (g, k) {
             (Grammar::Go, _) if kind == Parameter && go_signature && go_own => {
                 Some((scope.clone(), 0..go_body?.start))
@@ -1065,7 +1159,13 @@ impl<'t, 's> Site<'_, 't, 's> {
         if pattern_scope.is_some() || handler.is_some() {
             class = None;
             local = true;
-        } else if owner.is_some() && !inside_fn && !js_variable && !private_name && !primary {
+        } else if owner.is_some()
+            && !inside_fn
+            && !js_variable
+            && !private_name
+            && !primary
+            && !namespaced
+        {
             if kind == Function {
                 kind = Method
             }
@@ -1088,6 +1188,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         if k == "associated_type" {
             owner?;
             scope = 0..0;
+        }
+        if let Some((name, body)) = &around {
+            owner = Some(&self.source[name.byte_range()]);
+            // From the dot, which is in the container of `a` and not of `b`.
+            scope = range(self.node).start - 1..body.end;
+            local = true;
         }
         // A type parameter covers the declaration that lists it, and so
         // does a lifetime.
@@ -1137,7 +1243,21 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             scope = range(body)
         }
-        let exported = !js_member && outer.iter().any(|e| e.node.kind() == "export_statement")
+        // A TypeScript namespace member is exported by an `export` inside the
+        // namespace, or by an ambient namespace that exports all it declares.
+        let namespace = js
+            .then(|| {
+                (outer.iter()).rposition(|e| matches!(e.node.kind(), "internal_module" | "module"))
+            })
+            .flatten();
+        let inner = &outer[namespace.map_or(0, |i| i + 1)..];
+        let implicit = namespace
+            .and_then(|i| outer[i].node.child_by_field_name("body"))
+            .is_some_and(|b| namespaces.implicit.contains(&b.start_byte()));
+        let exported = !js_member
+            && (inner.iter().any(|e| e.node.kind() == "export_statement")
+                || implicit
+                || around.is_some())
             || matches!(n.receiver.as_deref(), Some("exports" | "module.exports"))
             // Only a plain `pub` item can be named from another crate.
             || g == Grammar::Rust
@@ -1148,6 +1268,27 @@ impl<'t, 's> Site<'_, 't, 's> {
                 && std::iter::successors(p.prev_named_sibling(), |s| s.prev_named_sibling())
                     .take_while(|s| s.kind() == "attribute_item")
                     .any(|s| self.source[s.byte_range()].contains("macro_export"));
+        // Only direct declarations belong to a quoted module. In particular
+        // a var inside its global block does not, whatever its lexical scope.
+        if let Some(i) = namespace.filter(|_| around.is_none())
+            && let Some((module, implicit)) = namespaces.modules.get(&outer[i].node.start_byte())
+            && (*implicit || exported)
+            && !inner.iter().any(|e| {
+                e.node.kind() == "export_statement"
+                    && e.node
+                        .children(&mut e.node.walk())
+                        .any(|c| c.kind() == "default")
+            })
+            && inner.iter().skip(1).all(|e| {
+                matches!(
+                    e.node.kind(),
+                    "export_statement" | "lexical_declaration" | "variable_declaration"
+                )
+            })
+        {
+            out.js_ambient
+                .push((module.clone(), out.names.len() as u32));
+        }
         // A Go type keeps what a key in its literal is looked up through.
         let hint = if g == Grammar::Go && matches!(k, "type_spec" | "type_alias") {
             let t = p.child_by_field_name("type");
@@ -1329,7 +1470,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             local,
             exported,
             js_member,
-            type_parameter: generic.is_some() || template_value,
+            type_parameter: generic.is_some()
+                || template_value
+                || matches!(k, "type_parameter" | "ERROR") && kind == Type,
             class_global: None,
             c_key: if g != Grammar::C {
                 0
@@ -1352,11 +1495,21 @@ impl<'t, 's> Site<'_, 't, 's> {
             },
             java_component,
             java_accessor,
+            js_abstract_class: k == "abstract_class_declaration",
+            js_inline_object: js
+                && (p
+                    .child_by_field_name("value")
+                    .is_some_and(|v| v.kind() == "object")
+                    || p.child_by_field_name("type")
+                        .and_then(|t| t.named_child(0))
+                        .is_some_and(|t| t.kind() == "object_type")),
             js_value_name: private_name
                 || js
                     && matches!(
                         k,
                         "class_declaration"
+                            | "abstract_class_declaration"
+                            | "enum_declaration"
                             | "function_declaration"
                             | "generator_function_declaration"
                     ),

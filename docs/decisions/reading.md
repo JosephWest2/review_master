@@ -199,11 +199,18 @@ Before starting the indexer, capture the checkout and working tree, and hash ign
 sources and configuration for the language under the repository root. Check the checkout,
 saved sources, manifests, locks and every exported document against the end of the build. If an input differs or a document has no
 starting identity, discard the whole export and report that the agent should build again.
-A new `Cargo.lock` is allowed. Attach to the final snapshot, checking it again after import.
+A new `Cargo.lock` is allowed. A Rust package that Git ignores, such as one in an agent's worktree,
+is left out only if Cargo is known not to read it. Following paths in the manifests missed other
+ways to reach one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final snapshot, checking it again after import.
 
 Compare file metadata too for paths in the starting snapshot, so a checkout and return that
 rewrites a file invalidates the export. Ignored sources use content alone because build
 scripts can rewrite identical generated code on every run.
+Rust code from build scripts can change until rust-analyzer has run them, because the first run
+writes it. A change after that discards the export: the code was loaded by then. A new output
+directory is taken for another build's, such as one for release, only if the package still has
+an older one. One case is missed: the script first runs during the index build, `cargo clean`
+then removes that output, and an older output of the package remains or none is there at the end.
 Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
 created beside a manifest and the Rust code build scripts generated, which the export leaves
 out. Recheck them before reuse. On navigation, check exported files, Cargo metadata and that

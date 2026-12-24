@@ -41,9 +41,13 @@ fn identity(path: &str, bytes: &[u8]) -> Option<(String, String)> {
     Some((format!("{manager} {name}"), version))
 }
 
-fn duplicates(reader: &Reader, snapshot: &Snapshot) -> Result<Counts> {
-    let mut counts = Counts::new();
-    let manifests = ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"];
+/// Pass on the path, name and version of every package saved here.
+fn declared(
+    reader: &Reader,
+    snapshot: &Snapshot,
+    manifests: &[&str],
+    mut found: impl FnMut(&str, String, String),
+) -> Result<()> {
     let mut entries = snapshot
         .files()
         .iter()
@@ -62,10 +66,47 @@ fn duplicates(reader: &Reader, snapshot: &Snapshot) -> Result<Counts> {
         }
         for (path, bytes) in reader.text_batch(snapshot, &paths)? {
             if let Some((key, version)) = identity(path, &bytes) {
-                *counts.entry(key).or_default().entry(version).or_default() += 1;
+                found(path, key, version);
             }
         }
     }
+    Ok(())
+}
+
+/// scip-typescript names a file from the closest package.json with a name.
+/// These are the directories of those. Where two have one identity, no index
+/// answers for their names.
+pub(super) struct Directories(HashMap<(String, String), String>);
+
+impl Directories {
+    pub(super) fn new(reader: &Reader, snapshot: &Snapshot) -> Result<Self> {
+        let mut all = HashMap::new();
+        declared(reader, snapshot, &["package.json"], |path, key, version| {
+            let directory = path.trim_end_matches("package.json");
+            all.insert((key, version), directory.to_owned());
+        })?;
+        Ok(Self(all))
+    }
+
+    /// The saved file this symbol was declared in. Namespaces can follow
+    /// the file in its descriptor.
+    pub(super) fn file(&self, snapshot: &Snapshot, symbol: &str, named: &str) -> Option<String> {
+        let (package, version) = display::identity(symbol)?;
+        let directory = self.0.get(&(package.into(), version.into()))?;
+        named.match_indices('/').find_map(|(end, _)| {
+            let path = format!("{directory}{}", &named[..end]);
+            let entry = snapshot.files().get(&path)?;
+            matches!(entry.mode, 0o100644 | 0o100755).then_some(path)
+        })
+    }
+}
+
+fn duplicates(reader: &Reader, snapshot: &Snapshot) -> Result<Counts> {
+    let mut counts = Counts::new();
+    let manifests = ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"];
+    declared(reader, snapshot, &manifests, |_, key, version| {
+        *counts.entry(key).or_default().entry(version).or_default() += 1;
+    })?;
     counts.retain(|_, versions| {
         versions.values().any(|&n| n > 1) || versions.len() > 1 && versions.contains_key("")
     });

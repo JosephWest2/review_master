@@ -66,6 +66,13 @@ pub struct Span {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OccurrenceKind {
     Definition,
+    TypeQualifier,
+    // The last name of `import X = N.T`: a type, a value or a namespace.
+    Alias,
+    // A name in a TypeScript type that no type parameter or namespace around
+    // it declares: a package's member, an index signature's key, a property a
+    // signature takes apart, or a name the grammar misread.
+    Unbound,
     Reference,
     // A property key or import can still have a syntactic match in the
     // snapshot, but isn't eligible for a bundled reference.
@@ -184,6 +191,8 @@ struct Definition {
     exported: bool,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
+    js_inline_object: bool,
+    js_abstract_class: bool,
     // A Java record component, and whether its call names an implicit accessor.
     java_component: bool,
     java_accessor: bool,
@@ -256,6 +265,11 @@ impl Import {
                 .class
                 .is_none_or(|class| n.python_class == class.depth && self.byte <= n.byte)
     }
+
+    /// Whether the statement, as far as its text is kept, holds `n`.
+    fn statement_has(&self, n: &Occurrence) -> bool {
+        (self.byte..self.byte + self.statement.len() as u32).contains(&n.byte)
+    }
 }
 
 /// A top-level JavaScript or TypeScript export that no export keyword on a
@@ -299,6 +313,7 @@ pub struct Symbols {
     cpp: CppScopes,
     imports: Vec<Import>,
     js_exports: Vec<JsExport>,
+    js_ambient: Vec<(Name, u32)>,
     // A limit dropped part of the module's exports when it was read.
     js_exports_cut: bool,
     commonjs: HashMap<Box<str>, CommonJs>,
@@ -732,6 +747,10 @@ pub struct Index {
     rust_crates: HashMap<String, cargo::Package>,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
+    // The names of the TypeScript enums that have members.
+    ts_enums: HashSet<Name>,
+    // Direct exports of TypeScript ambient modules by package name.
+    js_ambient: HashMap<Name, resolve::ExportMap>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
     // A forwarding module shares the final module's entries.
@@ -971,6 +990,12 @@ impl Index {
                 .or_insert(Some((id, *byte)));
         }
         assert!(self.paths.insert(path.clone(), id).is_none());
+        for (module, pos) in &symbols.js_ambient {
+            self.js_ambient
+                .entry(module.clone())
+                .or_default()
+                .add_ambient(&symbols.names[*pos as usize].name, id, *pos);
+        }
         if matches!(symbols.grammar, Grammar::Go | Grammar::Java | Grammar::Php) {
             let packages = self.package_files.entry(symbols.grammar).or_default();
             packages
@@ -990,6 +1015,9 @@ impl Index {
                     let place = (id as u32, j as u32);
                     scopes.entry(Self::cs_key(scope)).or_default().push(place);
                 }
+            }
+            for d in defs.iter().filter(|d| resolve::ts_enum_member(d)) {
+                self.ts_enums.extend(d.owner.clone());
             }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {

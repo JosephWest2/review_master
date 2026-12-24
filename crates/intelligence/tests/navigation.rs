@@ -1098,6 +1098,122 @@ fn c_references_of_an_enum_constant() {
     }
 }
 
+// Where used for a TypeScript namespace member or enum member lists the same
+// uses from its declaration and from a use, in whichever order the files
+// arrive and the questions come.
+#[test]
+fn typescript_references_of_namespace_and_enum_members() {
+    let n = "export namespace N { export const x = 1; }\nexport enum Color { Red }\n";
+    let main = "import { N, Color } from \"./n\";\nN.x;\nColor.Red;\nlet r = Color.Red;\n";
+    for order in [["n.ts", "main.ts"], ["main.ts", "n.ts"]] {
+        let mut index = Index::default();
+        for path in order {
+            add(
+                &mut index,
+                path,
+                if path == "n.ts" { n } else { main },
+                false,
+            );
+        }
+        for round in 0..2 {
+            let places = |path, line, column| match index.references(path, line, column, 0) {
+                Answer::Matches { targets, .. } => {
+                    let mut places = (targets.iter())
+                        .map(|t| (t.path.to_string(), t.span.line, t.span.columns[0]))
+                        .collect::<Vec<_>>();
+                    places.sort();
+                    places
+                }
+                _ => panic!("{path}:{line}:{column}"),
+            };
+            let x = [("main.ts".to_string(), 2, 3)];
+            let red = [
+                ("main.ts".to_string(), 3, 7),
+                ("main.ts".to_string(), 4, 15),
+            ];
+            let mut asked = [
+                ("n.ts", 1, 35, &x[..]),
+                ("main.ts", 2, 3, &x[..]),
+                ("n.ts", 2, 21, &red[..]),
+                ("main.ts", 3, 7, &red[..]),
+                ("main.ts", 4, 15, &red[..]),
+            ];
+            if round == 1 {
+                asked.reverse();
+            }
+            for (path, line, column, uses) in asked {
+                let at = format!("{order:?} {round} {path}:{line}:{column}");
+                assert_eq!(places(path, line, column), uses, "{at}");
+                assert!(
+                    path == "n.ts"
+                        || matches!(index.lookup(path, line, column), Answer::Jump { target, .. } if target.path == "n.ts"),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+// Where used for what a namespace keeps to itself stays in its block.
+#[test]
+fn typescript_references_of_namespace_locals() {
+    let n = "export namespace N {\n  const h = 1;\n  export function f() { const v = h; return v; }\n}\n";
+    let other = "const h = 2;\nconst v = h;\nexport { v };\n";
+    let mut index = Index::default();
+    add(&mut index, "n.ts", n, false);
+    add(&mut index, "other.ts", other, false);
+    for (line, column, uses) in [(2, 9, (3, 35)), (3, 31, (3, 45))] {
+        let Answer::Matches { targets, .. } = index.references("n.ts", line, column, 0) else {
+            panic!("{line}:{column}");
+        };
+        let places = (targets.iter())
+            .map(|t| (t.path, t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>();
+        assert_eq!(places, [("n.ts", uses.0, uses.1)], "{line}:{column}");
+    }
+}
+
+// An enum member is named only through its enum, so a bare name's list
+// leaves it out.
+#[test]
+fn typescript_bare_name_lists_leave_out_enum_members() {
+    let mut index = Index::default();
+    add(&mut index, "a.ts", "export const CONTEXT = 1;\n", false);
+    add(
+        &mut index,
+        "b.ts",
+        "export const CONTEXT = 2;\nexport enum P { CONTEXT }\n",
+        false,
+    );
+    let main = "use(CONTEXT);\n";
+    add(&mut index, "main.ts", main, false);
+    let Answer::Matches { targets, .. } = lookup(&index, "main.ts", main, "CONTEXT") else {
+        panic!("{:?}", lookup(&index, "main.ts", main, "CONTEXT"));
+    };
+    let mut places = (targets.iter())
+        .map(|t| (t.path, t.span.line))
+        .collect::<Vec<_>>();
+    places.sort();
+    assert_eq!(places, [("a.ts", 1), ("b.ts", 1)]);
+}
+
+// An incomplete index leaves a namespace's members in the same file certain,
+// and an imported one's a list.
+#[test]
+fn typescript_namespace_members_in_an_incomplete_index() {
+    let mut index = Index::default();
+    let n = "export namespace N { export const x = 1; }\nN.x;\n";
+    add(&mut index, "n.ts", n, false);
+    let main = "import { N } from \"./n\";\nN.x;\n";
+    add(&mut index, "main.ts", main, false);
+    index.incomplete = true;
+    assert!(matches!(index.lookup("n.ts", 2, 3), Answer::Jump { .. }));
+    assert!(matches!(
+        index.lookup("main.ts", 2, 3),
+        Answer::Matches { .. }
+    ));
+}
+
 #[test]
 fn conditional_definitions_are_never_tiebroken_by_position() {
     let src = "#ifdef A\nvoid work(){}\n#else\nvoid work(){}\n#endif\nvoid run(){work();}";
@@ -6413,4 +6529,116 @@ fn commonjs_mutation_identity_needs_file_and_byte() {
     let dep = "function old(){}; module.exports = {a:old}";
     commonjs_target(&format!("consumer.a = 2;\n{app}"), dep, "app.js");
     commonjs_target(app, &format!("{dep}; require('./dep').a = 2"), "app.js");
+}
+
+#[test]
+fn references_include_enum_member_types() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "dir.ts",
+        "enum Dir { Up }\nlet t: Dir.Up = Dir.Up;",
+        false,
+    );
+    for (line, column) in [(1, 12), (2, 12), (2, 21)] {
+        let Answer::Matches { targets, .. } = index.references("dir.ts", line, column, 0) else {
+            panic!("expected enum references");
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.span.line, t.span.columns[0]))
+                .collect::<Vec<_>>(),
+            [(2, 12), (2, 21)]
+        );
+    }
+}
+
+#[test]
+fn enum_type_references_exclude_calls_variables_and_other_languages() {
+    for (path, source, name) in [
+        ("dir.ts", "enum Dir { Up }\nother.Up();", "Up"),
+        ("dir.ts", "const Up = 1;\nlet t: Dir.Up;", "Up"),
+        ("dir.c", "enum Dir { Up };\nstruct Up *p;", "Up"),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        assert!(
+            uses(&index, path, source, name).is_empty(),
+            "{path} {source}"
+        );
+    }
+}
+
+#[test]
+fn preloaded_enum_candidates_respect_shadowing_scope() {
+    let mut index = Index::default();
+    let source = "enum Color { Red }\nfunction a(Color: { Red: number }) { return Color.Red; }\nfunction b(Color: { Red: number }) { return Color.Red; }";
+    add(&mut index, "colors.ts", source, false);
+    let mut page = Candidates::default();
+    let mut reads = index
+        .identifiers("colors.ts", 0)
+        .filter(|n| matches!((n.span().line, n.span().columns[0]), (2, 51) | (3, 51)))
+        .map(|n| n.preload(&mut page).answer);
+    let (Some(Answer::Candidates { id: a }), Some(Answer::Candidates { id: b })) =
+        (reads.next(), reads.next())
+    else {
+        panic!("expected candidates for both reads");
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn preloaded_renamed_import_does_not_reuse_bare_candidates() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "other.ts",
+        "export abstract class Model {}",
+        false,
+    );
+    add(
+        &mut index,
+        "use.ts",
+        "Model;\nimport { Model as Alias } from 'pkg';",
+        false,
+    );
+    let mut page = Candidates::default();
+    let mut names = index
+        .identifiers("use.ts", 0)
+        .map(|n| n.preload(&mut page).answer);
+    assert!(matches!(names.next(), Some(Answer::Candidates { .. })));
+    assert!(matches!(names.next(), Some(Answer::None)));
+}
+
+#[test]
+fn commonjs_export_of_a_class_merged_with_a_namespace_jumps_to_the_class() {
+    let mut index = Index::default();
+    let dep = "class Bar {}\nnamespace Bar { export const y = 1; }\nmodule.exports = { Bar };";
+    add(&mut index, "dep.ts", dep, false);
+    let app = "import { Bar } from './dep';\nnew Bar();";
+    add(&mut index, "app.ts", app, false);
+    assert!(
+        matches!(lookup(&index, "app.ts", app, "Bar()"), Answer::Jump { target, .. } if target.path == "dep.ts" && target.span.line == 1)
+    );
+}
+
+#[test]
+fn references_cross_files_for_members_of_a_declaration_file_namespace() {
+    let mut index = Index::default();
+    let types = "export namespace Lin { interface G { x: string } }";
+    add(&mut index, "t.d.ts", types, false);
+    let app = "import { Lin } from './t';\nlet g: Lin.G;";
+    add(&mut index, "app.ts", app, false);
+    assert_eq!(uses(&index, "t.d.ts", types, "G {"), ["app.ts:2:12"]);
+}
+
+#[test]
+fn references_cross_files_for_members_of_a_dotted_namespace() {
+    let mut index = Index::default();
+    let lib = "export namespace A.B { export const deep = 1; }";
+    add(&mut index, "lib.ts", lib, false);
+    let app = "import { A } from './lib';\nA.B.deep;";
+    add(&mut index, "app.ts", app, false);
+    assert_eq!(uses(&index, "lib.ts", lib, "deep"), ["app.ts:2:5"]);
 }

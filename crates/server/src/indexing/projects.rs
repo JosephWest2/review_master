@@ -5,6 +5,7 @@ use super::{RECIPES, Recipe};
 use rvw_git::Snapshot;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// Directories whose projects support other code or are copies of it.
 /// Naming one in a build request still builds it.
@@ -40,6 +41,22 @@ pub(crate) fn inside(path: &str, directory: &str) -> bool {
         || path
             .strip_prefix(directory)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The name indexes are stored under, however a caller wrote it.
+pub(crate) fn spelled(project: &str) -> rvw_core::Result<String> {
+    if project.starts_with('/') {
+        return Err(rvw_core::Error::Invalid(format!(
+            "{project:?} is an absolute path. Give the project's path relative to the repository, or . for its root."
+        )));
+    }
+    let parts = project.split('/').filter(|p| !matches!(*p, "" | "."));
+    let parts: Vec<_> = parts.collect();
+    Ok(if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    })
 }
 
 pub(crate) fn parent(path: &str) -> Option<&str> {
@@ -89,6 +106,31 @@ impl Project {
                 }
                 _ => true,
             }
+    }
+    /// Saved source files that this index leaves to the parser and one of the
+    /// project's own could hold. That one has the project's configuration, so
+    /// it would leave out tests that this excludes or that have another.
+    pub(crate) fn missing(
+        &self,
+        repo: &str,
+        snapshot: &Snapshot,
+        configs: &Configs,
+        index: &crate::scip::Database,
+    ) -> usize {
+        let excluded = index.built.as_ref().map(|b| &b.resolution.elsewhere);
+        let own = |path: &str| {
+            self.recipe.language != "typescript"
+                || configs.nearest(parent(path).unwrap_or(".")) == self.config.as_deref()
+                    && excluded.is_none_or(|e| !e.contains(&Path::new(repo).join(path)))
+        };
+        let files = snapshot.files().iter();
+        files
+            .filter(|(path, e)| {
+                matches!(e.mode, 0o100644 | 0o100755) && inside(path, &self.directory)
+            })
+            .filter(|(path, _)| is_source(self.recipe.language, path) && !index.covers(path))
+            .filter(|(path, _)| own(path))
+            .count()
     }
 }
 
