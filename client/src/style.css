@@ -33,6 +33,7 @@
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
   --bar-height: 3.1rem;
+  --strip-width: max(30px, 2.25rem);
   /* How long a colour takes, how long and how far a thing moves. */
   --ease: 120ms;
   --move: 0s;
@@ -1111,10 +1112,19 @@ main {
     /* Two marks of 8px, however small the text is. */
     var(--digits, 3) *
     1ch +
-    0.65rem +
-    16px
+    0.51rem +
+    16px +
+    var(--mark-left)
   );
-  --mark-room: calc(var(--first-gutter) - var(--digits, 3) * 1ch - 0.59rem);
+  /* Clear of the 4px stripe beside listed lines. */
+  --mark-left: 6px;
+  --mark-room: calc(
+    var(--first-gutter) -
+    var(--digits, 3) *
+    1ch -
+    0.45rem -
+    var(--mark-left)
+  );
   --split-min: calc(
     var(--first-gutter) +
     2 *
@@ -1469,7 +1479,7 @@ main {
 .marks {
   grid-area: 1 / 2 / -1;
   position: relative;
-  width: max(30px, 2.25rem);
+  width: var(--strip-width);
   background: var(--strip);
   cursor: pointer;
   overflow: hidden;
@@ -1992,11 +2002,11 @@ textarea {
   position: absolute;
   /* Above the footer. */
   grid-row: 1 / 3;
-  right: 0;
+  right: var(--strip-width);
   bottom: 0;
   padding: 1.2rem 1rem 0.8rem 1.2rem;
   max-height: calc(32% + 2rem);
-  max-width: min(38.2rem, 100vw);
+  max-width: min(38.2rem, 100vw - var(--strip-width));
   overflow: auto;
   z-index: 8;
   pointer-events: none;

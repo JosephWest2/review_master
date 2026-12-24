@@ -8,7 +8,7 @@
 :root[data-hide~="line_numbers"] {
   & .canvas {
     --first-gutter: var(--mark-gutter);
-    --mark-room: 2.26rem;
+    --mark-room: calc(2.4rem - var(--mark-left));
   }
   & .number {
     font-size: 0;
