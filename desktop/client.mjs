@@ -2689,10 +2689,7 @@ export async function filesPanel(page, repo, agent) {
     head: "WORKTREE",
     title: "Message delivery",
     mode: "non_blocking",
-    items: [
-      { path: `${folder}/${long}`, lines: two },
-      { path: `${folder}/${short}` },
-    ],
+    items: [{ path: `${folder}/${long}`, lines: two }, { path: `${folder}/${short}` }],
   });
   await page.goto(review.items[0].url);
   const tree = page.locator(".tree");
