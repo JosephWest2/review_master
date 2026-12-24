@@ -159,13 +159,13 @@ operations! {
         &["language"], &["environment"], &["indexer"];
     RemoveIndexer, "remove_indexer", "index remove", "Delete a fetched indexer. Indexes already attached stay.",
         &["language"], &[], &["language","removed"];
-    Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
-        &[], &["query","keys","repo","modified"], &["settings"];
+    Find, "find_settings", "config search", "Find settings. A query of words, a group or a shortcut such as ctrl+p gives each match's key, label and value. Name settings in keys for all about them, such as accepted values. With no input, the groups and how many settings each has.",
+        &[], &["query","keys","repo","modified"], &[];
     Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
         &["changes"], &["repo"], &["id","changes"];
-    GetSetting, "get_setting", "config get", "Show a setting and its source.", &["setting"], &["repo"], &["settings"];
+    GetSetting, "get_setting", "config get", "Show all about a setting, such as its source and accepted values.", &["setting"], &["repo"], &["settings"];
     Unset, "unset_setting", "config unset", "Remove a setting from this layer.", &["setting"], &["repo"], &["id","changes"];
-    SettingsList, "list_settings", "config list", "List settings and their sources.", &[], &["repo","modified"], &["settings"];
+    SettingsList, "list_settings", "config list", "Count the settings in each group, or list the modified ones.", &[], &["repo","modified"], &[];
     Schema, "settings_schema", "config schema", "Print the settings registry.", &[], &[], &["settings"];
     Log, "settings_log", "config log", "Read settings changes and their authors.", &[], &[], &["events"];
     Undo, "undo_settings", "config undo", "Undo a settings change by id or undo the latest.", &[], &["id"], &["id","changes"];
@@ -530,6 +530,12 @@ impl Operation {
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =
                 json!({"type":"array","items":{"type":"string"}});
+        }
+        if matches!(self.action, Action::Find | Action::SettingsList) {
+            schema["properties"] = json!({
+                "settings":{"type":"array","description":"value_start replaces a long value, and layer is left out for a default. Name a setting in keys for the rest."},
+                "groups":{"type":"object","description":"With no input: settings per group. A group's name works as a query."}
+            });
         }
         if self.result == RECEIPT || self.action == Action::Status {
             schema["properties"]["next"] =

@@ -253,6 +253,26 @@ fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &
     }
 }
 
+// A search result for an agent. Naming the key gives the whole declaration.
+fn brief(d: &Declaration, value: Value, layer: &str, rejected: Option<&Vec<Value>>) -> Value {
+    const LONG: usize = 80;
+    let mut row = json!({"key":d.key,"label":d.label});
+    let text = value.as_str().map_or(value.to_string(), str::to_owned);
+    // A cut text under "value" could be saved back as the whole one.
+    if text.chars().count() > LONG {
+        row["value_start"] = json!(text.chars().take(LONG).collect::<String>());
+    } else {
+        row["value"] = value;
+    }
+    if layer != "default" {
+        row["layer"] = json!(layer);
+    }
+    if let Some(problems) = rejected {
+        row["rejected"] = problems.iter().map(|p| p["reason"].clone()).collect();
+    }
+    row
+}
+
 impl Manager {
     pub async fn open(
         dir: PathBuf,
@@ -1018,7 +1038,11 @@ impl Manager {
                 .await?
             }
             Find | GetSetting | SettingsList => {
-                let words = input["query"].as_str().unwrap_or("").to_lowercase();
+                let query = shortcuts::Query::new(input["query"].as_str().unwrap_or(""));
+                let named = action == GetSetting || input["keys"].is_array();
+                // The settings window draws its fields from the declarations.
+                let full = named || by.starts_with("browser:");
+                let overview = !full && query.is_empty() && input["modified"] != true;
                 let rejected = self.diagnostics.lock().unwrap().1.clone();
                 let mut keys = view.searchable_keys();
                 keys.extend(rejected.keys().map(String::as_str));
@@ -1032,21 +1056,49 @@ impl Manager {
                         .collect::<Result<_>>()?;
                 }
                 let mut values = vec![];
+                let mut groups = BTreeMap::<String, usize>::new();
+                let mut problems = vec![];
+                let exact = keys.iter().any(|k| query.is_key(k, &view.value(k)));
                 for key in keys {
                     let d = declaration(key)?;
+                    let current = view.value(key);
+                    if exact && !query.is_key(key, &current) {
+                        continue;
+                    }
                     let text = format!(
                         "{key} {} {} {} {} {}",
                         d.group, d.section, d.label, d.description, d.aliases
                     )
                     .to_lowercase();
-                    if !words.split_whitespace().all(|w| text.contains(w)) {
+                    if !exact && !query.finds(&text, key, &current) {
                         continue;
                     }
-                    let modified = view.value(key) != d.default;
+                    let modified = current != d.default;
                     if input["modified"] == true && !modified {
                         continue;
                     }
+                    if overview {
+                        *groups.entry(d.group).or_default() += 1;
+                        if rejected.contains_key(key) {
+                            problems.push(key);
+                        }
+                        continue;
+                    }
                     let (value, layer) = view.public_value(key);
+                    let overridden = user
+                        .0
+                        .iter()
+                        .filter(|(s, v)| !s.is_empty() && v.contains_key(key))
+                        .count();
+                    if !full {
+                        let mut row = brief(&d, value, layer, rejected.get(key));
+                        // A change to the global value does not reach these.
+                        if scope.is_empty() && overridden > 0 {
+                            row["overrides"] = json!(overridden);
+                        }
+                        values.push(row);
+                        continue;
+                    }
                     let mut row = serde_json::to_value(&d)?;
                     if let Some(hex) = d.color_hex(&value) {
                         row["color_hex"] = json!(hex);
@@ -1058,9 +1110,7 @@ impl Manager {
                     }
                     if scope.is_empty() {
                         row["revision"] = json!(snapshot.revision(key));
-                        let overrides = user.0.iter().filter(|(s, _)| !s.is_empty());
-                        row["overrides"] =
-                            json!(overrides.filter(|(_, v)| v.contains_key(key)).count());
+                        row["overrides"] = json!(overridden);
                     }
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {
@@ -1070,7 +1120,15 @@ impl Manager {
                     row["layer"] = json!(layer);
                     values.push(row);
                 }
-                json!({"settings":values})
+                if overview {
+                    let mut result = json!({"groups":groups});
+                    if !problems.is_empty() {
+                        result["rejected"] = json!(problems);
+                    }
+                    result
+                } else {
+                    json!({"settings":values})
+                }
             }
             _ => return Err(invalid("Unknown settings operation")),
         };

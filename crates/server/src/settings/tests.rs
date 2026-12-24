@@ -297,7 +297,9 @@ async fn write_only_replacement_undo_and_address_binding() {
     )
     .await
     .unwrap();
-    let rows = call(Action::Find, json!({"modified":true})).await.unwrap();
+    let find = json!({"modified":true});
+    let rows = manager.execute(Action::Find, "browser:1".into(), None, find);
+    let rows = rows.await.unwrap();
     let batch = rows["settings"]
         .as_array()
         .unwrap()
@@ -753,7 +755,9 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     assert!(!at(&user, "", "options.sets.mine").is_null());
     assert!(at(&user, "", "viewer.fold_unchanged").is_null());
 
-    let listed = call(Action::SettingsList, json!({})).await.unwrap();
+    let listed = call(Action::SettingsList, json!({"modified":true}))
+        .await
+        .unwrap();
     assert!(listed.get("file_error").is_none(), "{listed}");
     let keys = listed["settings"].as_array().unwrap();
     assert!(keys.iter().any(|s| s["key"] == "options.sets.mine"));
@@ -2087,6 +2091,11 @@ async fn a_global_row_counts_the_repositories_that_override_it() {
         .unwrap();
     assert_eq!(rows["settings"][0]["overrides"], 0);
     assert_eq!(rows["settings"][1]["overrides"], 1);
+    let find = json!({"query":"review.require_"});
+    let short = m.execute(Action::Find, "agent:a".into(), None, find);
+    let short = short.await.unwrap();
+    assert!(short["settings"][0].get("overrides").is_none());
+    assert_eq!(short["settings"][1]["overrides"], 1);
 }
 
 #[test]
@@ -2370,5 +2379,72 @@ async fn a_stylesheet_is_never_the_configuration_file() {
             .to_string();
         assert!(error.contains("are the same file"), "{error}");
         assert_eq!(fs::read_to_string(&files[0]).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_gets_short_settings_until_it_names_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let ask = |by: &str, input| m.execute(Action::Find, by.into(), None, input);
+    let long = "é".repeat(81);
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions = '{long}'\nviewer.usage_rows = 99\n"),
+    )
+    .unwrap();
+
+    let all = ask("agent:a", json!({})).await.unwrap();
+    assert!(all["groups"]["Shortcuts"].as_u64().unwrap() > 9);
+    assert_eq!(all["rejected"], json!(["viewer.usage_rows"]));
+    assert!(all["file_error"].is_string());
+    assert!(all.to_string().len() < 2000, "{all}");
+    // The window draws every field from this answer.
+    let window = ask("browser:1", json!({})).await.unwrap();
+    let rows = window["settings"].as_array().unwrap();
+    assert!(rows.iter().all(|s| s["group"].is_string()));
+
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("guidance.custom_instructions = '{long}'\n"),
+    )
+    .unwrap();
+    let changed = ask("agent:a", json!({"modified":true})).await.unwrap();
+    assert_eq!(
+        changed["settings"],
+        json!([{"key":STANDING,"label":REGISTRY[STANDING].label,
+            "value_start":"é".repeat(80),"layer":"user"}])
+    );
+    let named = ask("agent:a", json!({"keys":[STANDING]})).await.unwrap();
+    assert_eq!(named["settings"][0]["value"], json!(long));
+    assert!(named["settings"][0]["accepted"].is_string());
+}
+
+#[tokio::test]
+async fn a_key_finds_the_command_it_is_bound_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "shortcuts.next_item = ['Alt-Ctrl-p', 'é']\nshortcuts.previous_item = ['Ctrl-PageDown']\n",
+    )
+    .unwrap();
+    for (query, found) in [
+        ("ctrl+p", "shortcuts.find_file"),
+        ("Cmd-P", "shortcuts.find_file"),
+        ("ctrl+alt+p", "shortcuts.next_item"),
+        ("é", "shortcuts.next_item"),
+        ("ctrl+pagedo", "shortcuts.previous_item"),
+        ("?", "shortcuts.commands"),
+    ] {
+        let rows = m
+            .execute(Action::Find, "agent:a".into(), None, json!({"query":query}))
+            .await
+            .unwrap();
+        let keys: Vec<_> = rows["settings"].as_array().unwrap().iter().collect();
+        assert!(
+            keys.len() == 1 && keys[0]["key"] == found,
+            "{query}: {rows}"
+        );
     }
 }

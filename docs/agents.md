@@ -192,7 +192,12 @@ current text; `rvw .` prints it last, because agents overlooked it above the res
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build
 an index is the person's choice, and what `navigation` reports only says how, what is missing and what is out of date.
 
-**Settings.** A batch is validated whole and applied together; a refused value comes with the
+**Reading settings.** The whole registry fills an agent's context, so only a setting asked for by
+name comes with everything about it. A search or a list of modified settings gives key, label and
+value, and a request with no search gives the groups with their sizes. A long value is cut
+and then called `value_start`, so that the cut text is not saved back as the setting.
+
+**Changing settings.** A batch is validated whole and applied together; a refused value comes with the
 accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait
 for a restart and say `restart: true`. `repo` (`--repo`) scopes a change to that repository. Undo
 by change id, so agents do not undo each other; an undo is refused, naming the later change, if
@@ -213,7 +218,7 @@ made is a success even if its reply could not be written, so that a retry does n
 
 ## Limits an agent can hit
 
-Limits held in settings are named by key; `find_settings` gives the value and range.
+Limits held in settings are named by key; `find_settings` with `keys` gives the value and range.
 
 | Limit | Value or setting | What happens |
 | --- | --- | --- |

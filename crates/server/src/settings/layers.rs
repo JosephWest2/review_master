@@ -127,7 +127,9 @@ fn flatten(
                 retired,
             )?;
         } else {
-            return Err(invalid("Unknown setting. See config schema."));
+            return Err(invalid(
+                "Unknown setting. Look for it with find_settings (rvw config search).",
+            ));
         }
         Ok(())
     };

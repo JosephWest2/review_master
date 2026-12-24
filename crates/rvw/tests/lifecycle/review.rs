@@ -3150,6 +3150,19 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     );
     let found = agent.call("find_settings", json!({"keys":["guidance.instructions"]}));
     assert_eq!(found["settings"][0]["value"], "New instructions");
+    for (input, args) in [
+        (json!({}), &["config", "list"][..]),
+        (json!({}), &["config", "search"]),
+        (json!({"modified":true}), &["config", "list", "--modified"]),
+        (json!({"query":"ctrl+p"}), &["config", "search", "ctrl+p"]),
+        (
+            json!({"keys":["review.rubric"]}),
+            &["config", "get", "review.rubric"],
+        ),
+    ] {
+        assert_eq!(agent.call("find_settings", input), h.rvw(args));
+    }
+    assert!(h.rvw(&["config", "list"])["groups"]["Shortcuts"].is_u64());
     let shown = h.rvw(&["guidance", "show", "--repo", "."]);
     let mut m = Mcp::new(&h);
     m.send("server/discover", json!({}));
@@ -3450,7 +3463,7 @@ fn settings_cli_without_a_session_has_its_own_actor() {
     for args in [
         &["config", "search", "undo"][..],
         &["config", "get", "review.undo_ms"],
-        &["config", "list"],
+        &["config", "list", "--modified"],
         &["config", "schema"],
     ] {
         assert!(!plain(args)["settings"].as_array().unwrap().is_empty());
@@ -3613,7 +3626,7 @@ options.sets.repo_marker_set={description="repo_marker_desc",options=[{id="repo_
         );
     }
     assert!(!g.to_string().contains("repo_marker"));
-    let found = agent.call("find_settings", json!({"repo":repo}));
+    let found = agent.call("find_settings", json!({"repo":repo,"query":"review"}));
     assert!(!found.to_string().contains("repo_marker"));
     h.rvw(&[
         "config",
@@ -3625,7 +3638,7 @@ options.sets.repo_marker_set={description="repo_marker_desc",options=[{id="repo_
     for args in [
         &["config", "get", "review.blocking_paths", "--repo", "."][..],
         &["config", "log"],
-        &["config", "list", "--repo", "."],
+        &["config", "search", "review", "--repo", "."],
     ] {
         assert!(!h.rvw(args).to_string().contains("repo_marker"));
     }
