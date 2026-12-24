@@ -217,11 +217,11 @@ impl Index {
     /// Whether unread files may spell every name in `path`, as one that
     /// declares that package or module does.
     pub(super) fn spells_all(&self, g: Grammar, path: &str) -> bool {
-        self.note(
-            path.split(|c: char| !unicode_ident::is_xid_continue(c) && c != '$')
-                .filter(|s| !s.is_empty())
-                .all(|s| self.spelled_unread(g, s)),
-        )
+        let mut names = path
+            .split(|c: char| !unicode_ident::is_xid_continue(c) && c != '$')
+            .filter(|s| !s.is_empty())
+            .peekable();
+        self.note(names.peek().is_some() && names.all(|s| self.spelled_unread(g, s)))
     }
 
     /// Marks the answer being resolved when a kept check was true.
