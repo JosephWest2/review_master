@@ -1322,12 +1322,14 @@ async fn gate_matches_the_named_answer_only_on_that_review_and_latest_revision()
             id: "keep".into(),
             label: "Request changes".into(),
             detail: None,
-        },
+        }
+        .into(),
         Choice {
             id: "other".into(),
             label: "Approve".into(),
             detail: None,
-        },
+        }
+        .into(),
     ]));
     let a = db
         .submit("s".into(), None, request.clone())
@@ -1388,11 +1390,14 @@ async fn gate_requires_the_requested_latest_answer_and_no_pending_blocker() {
         .unwrap();
     assert!(!matches_answer(&db, "tree", a, 1, "approve").await);
     let mut request = input("tree");
-    request.options = Some(Options::Inline(vec![Choice {
-        id: "ship".into(),
-        label: "Ship".into(),
-        detail: None,
-    }]));
+    request.options = Some(Options::Inline(vec![
+        Choice {
+            id: "ship".into(),
+            label: "Ship".into(),
+            detail: None,
+        }
+        .into(),
+    ]));
     let c = db
         .submit("s".into(), Some("c".into()), request)
         .await
@@ -5062,11 +5067,14 @@ async fn older_choices_keep_their_meaning_and_retry_keys_after_restart() {
     let clock = Clock::default();
     let db = clock.open(file.path()).await;
     let mut request = input("first");
-    request.options = Some(Options::Inline(vec![Choice {
-        id: "a".into(),
-        label: "Use A".into(),
-        detail: Some("Send a revision.".into()),
-    }]));
+    request.options = Some(Options::Inline(vec![
+        Choice {
+            id: "a".into(),
+            label: "Use A".into(),
+            detail: Some("Send a revision.".into()),
+        }
+        .into(),
+    ]));
     let key = |k: &str| Some(k.to_owned());
     let a = db
         .submit_with_mode("s".into(), key("a"), request.clone(), true)
@@ -5156,7 +5164,7 @@ async fn older_choices_keep_their_meaning_and_retry_keys_after_restart() {
     assert_eq!(event.data["option"], json!(replay.revision.options[0]));
     assert!(matches_answer(&db, "first", b, 1, "a").await);
     if let Some(Options::Inline(options)) = &mut request.options {
-        options[0].detail = Some("Publish.".into());
+        options[0].choice.detail = Some("Publish.".into());
     }
     assert!(matches!(
         db.submit("s".into(), key("b"), request).await,

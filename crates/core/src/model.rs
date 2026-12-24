@@ -112,7 +112,27 @@ pub struct Choice {
 #[serde(untagged)]
 pub enum Options {
     Named(String),
-    Inline(Vec<Choice>),
+    Inline(Vec<Offer>),
+}
+
+/// An answer as a caller gives it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(flatten)]
+    pub choice: Choice,
+    // Refused once a retry has had its chance to replay. Leaving these out of
+    // the saved input keeps the keys of calls made before they were refused.
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, Value>,
+}
+
+impl From<Choice> for Offer {
+    fn from(choice: Choice) -> Self {
+        Self {
+            choice,
+            unknown: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +155,17 @@ impl OptionSets {
 
     pub fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
         let list = match input {
-            Some(Options::Inline(list)) => list,
+            Some(Options::Inline(list)) => {
+                for offer in &list {
+                    if let Some(field) = offer.unknown.keys().next() {
+                        return Err(Error::Invalid(format!(
+                            "Unknown field {field:?} in option {:?}. An option takes id, label and detail.",
+                            offer.choice.id
+                        )));
+                    }
+                }
+                list.into_iter().map(|offer| offer.choice).collect()
+            }
             other => {
                 let name = match other {
                     Some(Options::Named(ref name)) => name,
