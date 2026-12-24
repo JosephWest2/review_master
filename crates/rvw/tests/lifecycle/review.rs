@@ -2357,7 +2357,7 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
     fs::write(repo.join(".git/index"), "damaged").unwrap();
     let output = submit(&stray);
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("index file"), "{text}");
+    assert!(text.contains("index is damaged"), "{text}");
 }
 
 /// A Git directory's core.worktree can name a place that holds another
