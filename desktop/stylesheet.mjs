@@ -246,7 +246,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     const before = readFileSync(file, "utf8");
     assert.equal(await field.inputValue(), before);
     await field.fill(
-      '[data-area="settings"] { border-color: rgb(7, 8, 9); } i { color: red !important; }',
+      '[data-area="settings"] { border-color: rgb(7, 8, 9); } i { color: red !important; display: block !important; transition: color 9s !important; }',
     );
     await field.press("Tab");
     await drawn('[data-area="settings"]', "border-top-color", "rgb(7, 8, 9)");
