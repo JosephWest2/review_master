@@ -403,7 +403,7 @@ once, and so do the hints. Find a command by its name or its key, such as `ctrl+
   one of them has the focus.
 - Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
   between controls. Typing in a field and its own editing keys stay as they are, so a letter
-  does nothing there.
+  does nothing there. Settings says so when a command used in a field gets one.
 - A browser tab keeps the keys that open, close and change tabs for itself, such as `Ctrl-w` and
   `Ctrl-PageDown`. Settings marks them. They work in the desktop window.
 - The command list has every command that acts on the code, the review or the window, with or
