@@ -53,6 +53,7 @@ import {
   is,
   label,
   leaves,
+  pressed,
   shown,
   tellZoomKeys,
   tip,
@@ -1812,6 +1813,15 @@ export function App() {
       e.key.startsWith("Arrow") &&
       e.target instanceof Element &&
       e.target.matches(".excerpt")
+    )
+      return;
+    // It also scrolls a long note while the focus is on something inside.
+    const note =
+      e.target instanceof Element && e.target.closest(".note.expanded");
+    if (
+      note &&
+      note.scrollHeight > note.clientHeight &&
+      /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(pressed(e))
     )
       return;
     if (!launcher() && view()) dispatch(commands(), e);
