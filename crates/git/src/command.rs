@@ -451,11 +451,12 @@ mod tests {
     #[test]
     fn only_known_reasons_leave_a_failed_command() {
         let tmp = tempfile::tempdir().unwrap();
-        let reader = Reader::new(
+        let mut reader = Reader::new(
             tmp.path(),
             Arc::new(DirectoryStore::new(tmp.path()).unwrap()),
         )
         .unwrap();
+        reader.link = Some(repository::Link::Worktree("/repo/.git".into()));
         // The texts of Git 2.36 and 2.43, some with a value from an included file.
         for (text, expected) in [
             (
@@ -498,6 +499,14 @@ mod tests {
             (
                 "fatal: bad config line 7 in file ./config.worktree",
                 "line 7 of its config.worktree",
+            ),
+            (
+                "fatal: bad config line 7 in file /repo/.git/worktrees/w/config.worktree",
+                "line 7 of /repo/.git/worktrees/w/config.worktree",
+            ),
+            (
+                "fatal: bad config line 7 in file /repo/.git/SECRET",
+                "Run git status",
             ),
             (
                 "fatal: not a git repository: SECRET",
