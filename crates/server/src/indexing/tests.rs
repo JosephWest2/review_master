@@ -1733,9 +1733,17 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         (None, Some(".".into())),
     )
     .await?;
-    let reused = api.reused(&api.code.reader(&scope)?, &scope)?;
-    assert!(reused.contains(&("rust", "native".into())));
-    assert!(!reused.contains(&("python", ".".into())));
+    let reused = || {
+        api.reused(&api.code.reader(&scope).unwrap(), &scope)
+            .unwrap()
+    };
+    assert!(reused().contains(&("rust", "native".into())));
+    assert!(!reused().contains(&("python", ".".into())));
+    // This applies to the module from outside, so the saved tree is the same.
+    let module = ("go", "api".into());
+    assert!(reused().contains(&module));
+    fs::write(root.join("../go.work"), "")?;
+    assert!(!reused().contains(&module));
     assert!(crate::scip::repositories(fake.data.path()).contains(&scope));
     fake.api.shutdown().await;
     Ok(())
