@@ -23,7 +23,7 @@
   font-size: min(0.78rem, var(--pair) * 0.7);
 }
 .code .marker + .marker.annotation {
-  left: calc(0.14rem + var(--mark-room) - var(--pair));
+  left: calc(var(--mark-left) + var(--mark-room) - var(--pair));
 }
 .annotationBox .contents section {
   padding: 1rem;

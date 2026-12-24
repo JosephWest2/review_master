@@ -124,12 +124,16 @@ export async function fileNotes(page, review, window) {
     assert.deepEqual(await position(), before);
     await bar.click(padding);
     await expanded();
-    assert.ok(
-      await bar.evaluate((el) => {
-        el.scrollTop = el.scrollHeight;
-        return el.scrollTop > 0;
-      }),
-    );
+    // From the button, the keys scroll the note instead of the code.
+    await toggle.press("PageDown");
+    await page.waitForFunction(() => document.querySelector(".note").scrollTop > 0);
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => {
+      const note = document.querySelector(".note");
+      return note.scrollTop + note.clientHeight >= note.scrollHeight - 1;
+    });
+    assert.ok(await toggle.evaluate((el) => el === document.activeElement));
+    assert.equal(await code.evaluate((el) => el.scrollTop), before[1]);
     await toggle.click();
     await folded();
     assert.deepEqual(await position(), before);

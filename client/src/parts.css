@@ -8,7 +8,7 @@
 :root[data-hide~="line_numbers"] {
   & .canvas {
     --first-gutter: var(--mark-gutter);
-    --mark-room: 2.26rem;
+    --mark-room: calc(2.4rem - var(--mark-left));
   }
   & .number {
     font-size: 0;
@@ -22,6 +22,7 @@
 }
 :root[data-hide~="current_line"] :is(.canvas, .appearancePreview) {
   --current-line: transparent;
+  --current-fill: transparent;
 }
 :root[data-hide~="current_line_mark"] :is(.canvas, .appearancePreview) {
   --current-mark: transparent;

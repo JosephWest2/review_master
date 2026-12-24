@@ -383,19 +383,16 @@ impl Operation<'_> {
     // expression. Do not dereference symbolic refs or write through symlinks.
     fn ref_root(&mut self) -> Result<PathBuf> {
         let root = &self.reader.root;
-        let common = PathBuf::from(self.text(&[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ])?)
-        .canonicalize()?;
-        if common != *root && common != root.join(".git") {
-            // The .git file may have changed since this reader opened.
-            let git_dir =
-                PathBuf::from(self.text(&["rev-parse", "--absolute-git-dir"])?).canonicalize()?;
-            let (Link::Own(registered) | Link::Worktree(registered)) = self.registered(&git_dir)?;
-            ensure!(registered == common, "unexpected git directory");
-        }
+        let common = self
+            .path(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+            .canonicalize()?;
+        // Git may read a .git file differently from us, or it may have changed
+        // since this reader opened. Never write to a place that was not checked.
+        let checked = match &self.reader.link {
+            Some(Link::Own(dir) | Link::Worktree(dir)) => common == *dir,
+            None => common == *root || common == root.join(".git"),
+        };
+        ensure!(checked, "unexpected git directory");
         for name in ["packed-refs", "reftable", "logs", "logs/refs", "refs"] {
             reject_link(&common.join(name))?;
         }
@@ -495,6 +492,8 @@ fn reject_link(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The path in a file that leads elsewhere. Like Git, trim only line ends, so
+/// that we check the directory Git uses.
 fn metadata_text(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(meta.is_file() && meta.len() <= 4096, "invalid git metadata");
@@ -507,11 +506,15 @@ fn metadata_text(path: &Path) -> Result<String> {
     .into();
     file.take(4097).read_to_string(&mut text)?;
     ensure!(text.len() <= 4096, "git metadata too large");
-    Ok(text)
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-pub(super) fn validate_common(common: &Path) -> Result<()> {
+fn validate_common(common: &Path) -> Result<()> {
     reject_link(&common.join("objects"))?;
+    reject_shared(common)
+}
+
+fn reject_shared(common: &Path) -> Result<()> {
     ensure!(
         !common.join("commondir").try_exists()?,
         "unexpected common directory"
@@ -541,6 +544,17 @@ pub fn refusal(error: &anyhow::Error) -> Option<&Refusal> {
     })
 }
 
+/// Git's own reason in the text of an error. A bad setting can come from a file
+/// outside the repository that its configuration includes, so never repeat one.
+pub(super) fn said(text: &str) -> Option<&str> {
+    let (_, message) = text.split_once("fatal: ")?;
+    Some(if message.contains(" value ") {
+        "a value in its Git configuration is not valid. Run git status there to see it."
+    } else {
+        message
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Repository {
     Checkout,
@@ -548,15 +562,16 @@ pub enum Repository {
 }
 
 /// What this directory itself holds. An empty `.git` directory or file, which
-/// some sandboxes leave behind, is passed over. A directory with `objects` and
-/// a file with content count even when damaged, because work belonged to them.
-/// Git would pass over the directory and answer for the repository above.
+/// some sandboxes leave behind, is passed over. A directory with `HEAD` or
+/// `objects`, a file with content and a link count even when damaged or
+/// leading nowhere, because work belonged to them. Git would pass over the
+/// directory or link and answer for the repository above.
 pub fn repository_at(root: &Path) -> std::io::Result<Option<Repository>> {
     let dot = root.join(".git");
     let found = match present(&dot)? {
         Some(meta) if meta.is_file() => meta.len() > 0,
-        Some(_) => present(&dot.join("objects"))?.is_some_and(|m| m.is_dir()),
-        None => false,
+        Some(_) => entry(&dot.join("HEAD"))? || entry(&dot.join("objects"))?,
+        None => entry(&dot)?,
     };
     Ok(if found {
         Some(Repository::Checkout)
@@ -567,9 +582,21 @@ pub fn repository_at(root: &Path) -> std::io::Result<Option<Repository>> {
     })
 }
 
-/// Only a missing file is absent. One that cannot be read is an error.
+/// Whether the name exists, even as a link to a place that is gone.
+pub(super) fn entry(path: &Path) -> std::io::Result<bool> {
+    Ok(lookup(path, fs::symlink_metadata(path))?.is_some())
+}
+
 fn present(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
-    match fs::metadata(path) {
+    lookup(path, fs::metadata(path))
+}
+
+/// Only a missing file is absent. One that cannot be read is an error.
+fn lookup(
+    path: &Path,
+    meta: std::io::Result<fs::Metadata>,
+) -> std::io::Result<Option<fs::Metadata>> {
+    match meta {
         Ok(meta) => Ok(Some(meta)),
         Err(e)
             if matches!(
@@ -595,8 +622,10 @@ fn unreadable(path: &Path, error: std::io::Error) -> std::io::Error {
 
 /// The test Git uses while it looks upward.
 fn is_git_directory(dir: &Path) -> std::io::Result<bool> {
+    // Git takes both from the directory that a commondir file names.
+    let shared = entry(&dir.join("commondir"))?;
     for name in ["objects", "refs"] {
-        if !present(&dir.join(name))?.is_some_and(|m| m.is_dir()) {
+        if !shared && !present(&dir.join(name))?.is_some_and(|m| m.is_dir()) {
             return Ok(false);
         }
     }
@@ -631,10 +660,11 @@ impl Operation<'_> {
     // of another repository. The Git directory has to lead back here.
     pub(super) fn link(&mut self) -> Result<Option<Link>> {
         let root = &self.reader.root;
-        let dot = root.join(".git");
-        if repository_at(root)? != Some(Repository::Checkout) {
-            return Ok(None);
-        }
+        let dot = match repository_at(root)? {
+            None => return Ok(None),
+            Some(Repository::Bare) => root.clone(),
+            Some(Repository::Checkout) => root.join(".git"),
+        };
         let meta = fs::symlink_metadata(&dot)?;
         ensure!(
             !meta.is_symlink(),
@@ -647,22 +677,34 @@ impl Operation<'_> {
             ensure!(
                 is_git_directory(&dot)?,
                 Refusal(format!(
-                    "{} is damaged: Git does not accept its HEAD or refs. Repair it, or move it away to open the directory without it.",
+                    "{} is damaged: Git does not accept its HEAD, objects or refs. Repair it, or move it away to open the directory without it.",
                     dot.display()
                 ))
             );
-            validate_common(&dot)?;
+            // A bare repository leads nowhere else, so its objects may be on
+            // another drive.
+            if dot == *root {
+                reject_shared(&dot)
+            } else {
+                validate_common(&dot)
+            }
+            .with_context(|| {
+                Refusal(format!(
+                    "{} takes its objects or refs from another directory, which Review Master does not follow.",
+                    dot.display()
+                ))
+            })?;
             return Ok(None);
         }
         let explain = |e: anyhow::Error, reason: &str| {
             let text = format!("{e:#}");
-            if exhausted(&e) || text.contains("timed out") {
+            if exhausted(&e) || text.contains("timed out") || refusal(&e).is_some() {
                 return e;
             }
             let dot = dot.display();
             e.context(Refusal(if text.contains("Permission denied") {
                 format!("Cannot read {dot} or the repository it leads to. Check their permissions.")
-            } else if let Some((_, message)) = text.split_once("fatal: ") {
+            } else if let Some(message) = said(&text) {
                 format!("Git cannot read the repository {dot} leads to: {message}")
             } else {
                 format!("{dot} {reason}")
@@ -671,7 +713,6 @@ impl Operation<'_> {
         let git_dir = metadata_text(&dot)
             .and_then(|text| {
                 let path = text
-                    .trim_end()
                     .strip_prefix("gitdir: ")
                     .context("invalid git directory")?;
                 Ok(root.join(path).canonicalize()?)
@@ -694,19 +735,28 @@ impl Operation<'_> {
         let root = &self.reader.root;
         if !git_dir.join("commondir").try_exists()? {
             validate_common(git_dir)?;
-            ensure!(
-                self.checkout_of(git_dir)?.as_ref() == Some(root),
-                "unexpected working tree"
-            );
+            let checkout = self.setting(git_dir, "core.worktree")?;
+            if checkout.as_os_str().is_empty()
+                || git_dir.join(checkout).canonicalize().ok().as_ref() != Some(root)
+            {
+                ensure!(
+                    self.setting(git_dir, "core.bare")? != Path::new("true"),
+                    Refusal(format!(
+                        "{} leads to a bare repository, which has no working tree. Use a checkout of it.",
+                        root.join(".git").display()
+                    ))
+                );
+                bail!("unexpected working tree");
+            }
             return Ok(Link::Own(git_dir.into()));
         }
         let back = metadata_text(&git_dir.join("gitdir"))?;
         ensure!(
-            Path::new(back.trim_end()).canonicalize()? == root.join(".git"),
+            git_dir.join(back).canonicalize()? == root.join(".git"),
             "unregistered worktree"
         );
         let common = metadata_text(&git_dir.join("commondir"))?;
-        let common = git_dir.join(common.trim_end()).canonicalize()?;
+        let common = git_dir.join(common).canonicalize()?;
         ensure!(
             git_dir.parent() == Some(common.join("worktrees").as_path()),
             "unexpected worktree registration"
@@ -715,9 +765,8 @@ impl Operation<'_> {
         Ok(Link::Worktree(common))
     }
 
-    /// The working tree a Git directory names for itself, as a submodule's does.
-    pub(super) fn checkout_of(&mut self, git_dir: &Path) -> Result<Option<PathBuf>> {
-        let path = self.text(&[
+    fn setting(&mut self, git_dir: &Path, key: &str) -> Result<PathBuf> {
+        self.path(&[
             "--git-dir",
             git_dir
                 .to_str()
@@ -726,16 +775,14 @@ impl Operation<'_> {
             "--default",
             "",
             "--get",
-            "core.worktree",
-        ])?;
-        if path.is_empty() {
-            return Ok(None);
-        }
-        match git_dir.join(path).canonicalize() {
-            Ok(path) => Ok(Some(path)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+            key,
+        ])
+    }
+
+    /// One path from Git, which may itself end in a space.
+    fn path(&mut self, args: &[&str]) -> Result<PathBuf> {
+        let text = String::from_utf8(self.git(args, &[], 4096 + 1)?)?;
+        Ok(text.strip_suffix('\n').unwrap_or(&text).into())
     }
 }
 
@@ -745,4 +792,31 @@ fn wrong_object_type_is_distinct_from_a_missing_object() {
         .unwrap_err()
         .to_string();
     assert!(msg.contains("blob") && msg.contains("tree") && !msg.contains("missing"));
+}
+
+#[test]
+fn refs_are_never_written_after_the_git_file_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let store = Arc::new(DirectoryStore::new(root.join("cache")).unwrap());
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.current_dir(&root).env_clear().args(args);
+        git.env("PATH", std::env::var_os("PATH").unwrap());
+        assert!(git.status().unwrap().success(), "{args:?}");
+    };
+    git(&["init", "-q", "victim"]);
+    git(&["init", "-q", "--separate-git-dir", "own", "tree"]);
+    let tree = root.join("tree");
+    git(&[
+        "-C",
+        "tree",
+        "config",
+        "core.worktree",
+        tree.to_str().unwrap(),
+    ]);
+    let reader = Reader::new(&tree, store).unwrap();
+    assert_eq!(reader.operation().ref_root().unwrap(), root.join("own"));
+    fs::write(tree.join(".git"), "gitdir: ../victim/.git\n").unwrap();
+    assert!(reader.operation().ref_root().is_err());
 }

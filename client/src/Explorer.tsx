@@ -129,6 +129,7 @@ export interface ExplorerActions {
   filters: () => Filters;
   patch: (files: Filters | null) => void;
   reveal: () => void;
+  show: (path: string) => void;
   filter: () => void;
 }
 export function Explorer(props: {
@@ -205,6 +206,18 @@ export function Explorer(props: {
     if (y < tree.scrollTop || y + size() > tree.scrollTop + tree.clientHeight)
       tree.scrollTop = Math.max(0, y - tree.clientHeight / 2);
     scrolled();
+    // A shorter name can end left of what a panel scrolled sideways shows.
+    // Go back only as far as it takes to have it in view.
+    const row = tree.querySelector(`#file-${i}`);
+    const icon = row?.querySelector(".treeIcon")?.getBoundingClientRect();
+    const name = row?.querySelector(".cut")?.getBoundingClientRect();
+    if (!icon || !name) return;
+    const left = tree.getBoundingClientRect().left;
+    const back = Math.max(
+      icon.left - 2 * size() - left,
+      name.right - left - tree.clientWidth,
+    );
+    if (back < 0) tree.scrollLeft += back;
   }
   // The folder being opened. Rows that scroll into view are simply there.
   let unfolding: string | undefined;
@@ -217,6 +230,8 @@ export function Explorer(props: {
     setToggles(new Map(toggles()).set(node.path, !opened(node)));
     unfolding = undefined;
   }
+  // The folders as they were left without a filter, which opens every folder.
+  let kept = { scope: props.scope, toggles: toggles() };
   let revealed: string | undefined;
   function reveal(path?: string) {
     if (!path) return;
@@ -284,6 +299,7 @@ export function Explorer(props: {
           tree.focus();
         });
       },
+      show: reveal,
       filter: () => showFilter(true),
     });
   });
@@ -379,12 +395,14 @@ export function Explorer(props: {
         if (signal.aborted) return;
         if (!offset) {
           revealed = undefined;
-          setToggles(new Map());
+          if (kept.scope !== scope) kept = { scope, toggles: new Map() };
+          else if (!filtered()) kept.toggles = toggles();
           setCursor(0);
           // Also when the tree is hidden and cannot scroll.
           place(0);
           const active =
             Object.values(filters).filter(Boolean).length + contentFilters;
+          setToggles(active ? new Map() : kept.toggles);
           setErrors(invalid);
           setCount(active);
           started = true;
@@ -439,8 +457,8 @@ export function Explorer(props: {
       tree_open: () => toggle(row()),
       tree_first: () => scroll(0),
       tree_last: () => scroll(flat().length - 1),
-      tree_up: () => scroll(cursor() - 1),
-      tree_down: () => scroll(cursor() + 1),
+      tree_up: () => scroll(Math.max(0, cursor() - 1)),
+      tree_down: () => scroll(Math.min(flat().length - 1, cursor() + 1)),
       tree_expand() {
         if (!row().file && !opened(row())) toggle(row());
         else scroll(cursor() + 1);

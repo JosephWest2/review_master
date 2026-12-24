@@ -234,7 +234,7 @@ fn field(name: &str) -> Value {
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),
         "mode" => {
-            json!({"enum":["blocking","non_blocking"],"description":"blocking: the reader will answer, and you wait for that before you go on. Right when someone asks for a review or says they will review it. non_blocking: for information, no answer is needed."})
+            json!({"enum":["blocking","non_blocking"],"description":"blocking: the reader will answer, and you wait for that before you go on. Right when someone asks for a review or says they will review it. non_blocking: you go on, and no answer is needed."})
         }
         "compare" => json!({"enum":["direct","merge_base"]}),
         "head" => {

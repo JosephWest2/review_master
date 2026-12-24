@@ -97,7 +97,7 @@ the returned `url` in a paired browser.
 - Press `x` to check off the current reading item and advance. The eye hides or shows read items.
 - For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,
   type a comment and post with `Ctrl-Enter`. An agent can reply while you keep reading.
-- In **Summary**, choose **Make informational** to let the agent continue or **Make
+- In **Summary**, choose **Make non-blocking** to let the agent continue or **Make
   blocking** to ask it to wait. You can also ask the agent to change the
   [mode](docs/agents.md#which-operations-are-where). The offered answers stay the same.
 - Choose an answer from the review. You have a short time to undo. Expand **Resolved** in the launcher

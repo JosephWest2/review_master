@@ -282,7 +282,7 @@ export function Summary(props: {
                   >
                     {mode === "blocking"
                       ? "Make blocking"
-                      : "Make informational"}
+                      : "Make non-blocking"}
                   </button>
                 )}
               </Show>
