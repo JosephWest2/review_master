@@ -504,10 +504,12 @@ Gradle caches and settings as that build would.
 - The build runs in a private copy of the repository: the saved files, the ignored build inputs
   outside output directories, and the Git history. Your `target/`, `build/` and `.gradle` are
   neither read nor written, so each build compiles everything and needs disk space for it. A
-  build that reads files outside the repository by relative path does not find them, and links
-  that lead out of it are left out.
+  build that reads files outside the repository by relative path does not find them. Links that
+  lead out of it are left out, with a warning, as are links to an ignored file. A build whose
+  settings name an absolute path still writes there.
 - scip-java cannot build under a path with a space. If the data directory has one, as on macOS,
   the copy is made in `~/Library/Caches/review-master`, on Linux in `~/.cache/review-master`.
+  The copy has the checkout's directory name, but one with a space reads differently to the build.
 - The wrapper (`mvnw` or `gradlew`) closest above the project is used, then `mvn` or `gradle`
   on `PATH`. A directory with both kinds of build uses Maven, unless only Gradle has a wrapper.
 - `JAVA_HOME` is used, then the JDK of `java` on `PATH`. If neither is 17 or newer and starts,
@@ -517,6 +519,7 @@ Gradle caches and settings as that build would.
   jar, finds it only after `mvn install`.
 - Generated sources are compiled and then skipped, since the saved tree does not hold them. Names
   they declare have no definition to open.
+- An index with fewer than nine in ten of the project's Java files has a warning with both numbers.
 - If the build finishes without an index, its compiler settings kept scip-java out. A compiler
   named through a property of the Apache Commons parent is handled.
 - Error Prone options that span several lines in `pom.xml` make the compile fail in scip-java

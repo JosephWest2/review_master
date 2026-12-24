@@ -510,6 +510,14 @@ impl Builds {
             place.directory.clone_from(&copy.directory);
             place.expected.clone_from(&place.directory);
             place.repo.clone_from(&copy.root);
+            if !copy.broken.is_empty() {
+                let more = match copy.broken.len() {
+                    n @ 4.. => format!(" and {} more", n - 3),
+                    _ => String::new(),
+                };
+                let names = copy.broken[..copy.broken.len().min(3)].join(", ");
+                self.update(id, |b| b.warnings.push(format!("The build could not follow {names}{more}. A link that leads out of the repository or to an ignored file is left out, which can change the sources a build picks.")));
+            }
             place.copy = Some(copy);
         }
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
@@ -730,7 +738,8 @@ impl Builds {
                     .run_command(id, cancel, recipe, place, check, memory, remaining())
                     .await?;
                 if !ok {
-                    if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+                    if let Some((cause, line)) = log.causes(recipe.causes, false).into_iter().next()
+                    {
                         return Err(Outcome::Lacks(cause, line));
                     }
                     return Err(Outcome::Lacks(
@@ -805,7 +814,12 @@ impl Builds {
                 let jdk = java::working_jdk(java::jdks(&get))
                     .await
                     .map_err(|found| needs(java::JDK, &found))?;
+                // scip-java's compiler script takes java and javac from PATH, and
+                // an installed build tool can share a directory with another JDK.
                 let path = get("PATH").unwrap_or_default();
+                let mut dirs = vec![jdk.home.join("bin")];
+                dirs.extend(std::env::split_paths(&path));
+                let path = std::env::join_paths(&dirs).map_err(std::io::Error::other)?;
                 let tool = java::tool(root, &place.repo, &path)?.map_err(|n| needs(n, ""))?;
                 resolution.settings = serde_json::json!({
                     "JAVA_HOME":jdk.home,
@@ -813,13 +827,10 @@ impl Builds {
                     "build":place.copy.as_ref().unwrap().names.shown(&tool.command)
                 });
                 resolution.record(jdk.home.join("release"))?;
-                // scip-java's compiler script takes java and javac from PATH, and
-                // an installed build tool can share a directory with another JDK.
-                let mut dirs = vec![jdk.home.join("bin"), tool.directory.clone()];
-                dirs.extend(std::env::split_paths(&path));
+                dirs.insert(1, tool.directory.clone());
                 let path = std::env::join_paths(dirs).map_err(std::io::Error::other)?;
                 command
-                    .args(java::arguments(&tool, place.repo.parent().unwrap()))
+                    .args(java::arguments(&tool, java::work(&place.repo)))
                     .env("PATH", path)
                     .env("JAVA_HOME", &jdk.home);
             }
@@ -845,7 +856,7 @@ impl Builds {
         }
         drop(configs);
         warnings.extend(
-            log.causes(recipe.warnings)
+            log.causes(recipe.warnings, true)
                 .into_iter()
                 .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply)),
         );
@@ -862,7 +873,7 @@ impl Builds {
         }
         if success && output.is_file() {
             Ok(warnings)
-        } else if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+        } else if let Some((cause, line)) = log.causes(recipe.causes, false).into_iter().next() {
             Err(Outcome::Lacks(cause, line))
         } else if success && recipe.language == "java" {
             Err(Outcome::Lacks(&java::NO_COMPILER, log.tail()))
@@ -1056,8 +1067,16 @@ impl Log {
     fn tail(&self) -> String {
         Vec::from(self.lines.clone()).join("\n")
     }
-    /// Each cause found, with the first line that shows it.
-    fn causes(&self, causes: &'static [Cause]) -> Vec<(&'static Cause, String)> {
+    /// Each cause found, with the first line that shows it. What a tool only
+    /// warns of did not stop it. rust-analyzer's log level, WARN, is not such
+    /// a warning: it reports what cargo failed on.
+    fn causes(&self, causes: &'static [Cause], warned: bool) -> Vec<(&'static Cause, String)> {
+        let warning = |line: &str| {
+            let start = line.trim_start();
+            start.starts_with("[warn")
+                || start.starts_with("warning:")
+                || line.contains(": warning:")
+        };
         let shows = |line: &str, text: &str| {
             let mut rest = line;
             text.split('*').all(|part| {
@@ -1069,11 +1088,10 @@ impl Log {
         causes
             .iter()
             .filter_map(|c| {
-                let line = self
-                    .head
-                    .iter()
-                    .chain(&self.lines)
-                    .find(|l| shows(&l.to_lowercase(), c.text))?;
+                let line = self.head.iter().chain(&self.lines).find(|l| {
+                    let line = l.to_lowercase();
+                    shows(&line, c.text) && (warned || !warning(&line))
+                })?;
                 Some((c, line.trim().to_owned()))
             })
             .collect()

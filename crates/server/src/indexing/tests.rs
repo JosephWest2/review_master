@@ -2038,10 +2038,12 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
         ("app/core/pom.xml", ""),
         ("app/core/src/main/java/A.java", add),
         ("app/core/src/main/java/target/B.java", add),
+        ("app/core/src/test/java/T.java", add),
         // Not executable and above the project, so scip-java would miss it.
         (
             "mvnw",
-            "test \"$1\" = compile && mkdir target && pwd > target/ran",
+            // Some run the installed Maven, with the JDK chosen here.
+            "test \"$1\" = compile && mkdir target && mvn && java && pwd > target/ran",
         ),
         ("app/local.properties", "x=1"),
         ("app/.mvn/maven.config", "-Plocal"),
@@ -2087,6 +2089,7 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
         test -f core/src/main/java/target/B.java
         test \"$(cat .mvn/maven.config)\" = -Plocal
         test \"$(cd -P link && pwd)\" = \"$(cd -P core && pwd)\"
+        test \"$(basename \"$(cd .. && pwd)\")\" = {}
         test \"$(git rev-parse HEAD)\" = {}
         test -z \"$(git status --porcelain)\"
         test \"$4\" = --build-tool=maven
@@ -2095,10 +2098,14 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
         test \"$(command -v java)\" = \"$JAVA_HOME/bin/java\"
         echo built > '{real}/app/target/new.xml'
         cp '{real}/app/index' \"$3\"",
+        root.file_name().unwrap().display(),
         head.trim()
     ))?;
     let home = jdk(dir.path(), "21.0.1", true);
-    let environment = json!({"JAVA_HOME":home,"PATH":"/usr/bin:/bin"});
+    let own = jdk(dir.path(), "28", false).join("bin");
+    fs::copy(home.join("bin/java"), own.join("mvn"))?;
+    let path = format!("{}:/usr/bin:/bin", own.display());
+    let environment = json!({"JAVA_HOME":home,"PATH":path});
     let build = async || {
         let args = json!({"environment":environment,"project":"app"});
         let action = crate::operations::Action::BuildIndex;
@@ -2114,6 +2121,11 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(built["attached"]["documents"], 1);
     assert_eq!(built["attached"]["skipped"], 1);
+    let warnings = built["warnings"].to_string();
+    assert!(
+        warnings.contains("saw 1 of the project's 2 Java"),
+        "{warnings}"
+    );
     assert_eq!(built["settings"]["build"], "mvnw");
     assert_eq!(built["settings"]["java"], 21);
     assert_eq!(git(&["status", "--porcelain"]), "");
@@ -2170,6 +2182,14 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
             "echo '[ERROR] A.java:[2,8] error while writing A: No space left on device'; exit 1",
             "disk space",
             "No space left",
+        ),
+        (
+            "echo '[WARNING] Could not resolve old artifacts'
+            echo 'warning: could not resolve'
+            echo 'A.java:1: warning: could not resolve'
+            echo '[ERROR] A.java:[1,10] reached end'; exit 1",
+            "source that compiles",
+            "[1,10] reached end",
         ),
         (
             "echo '[WARNING] A.java:[1,1] deprecated'; echo '[ERROR] killed'; exit 1",
@@ -2276,11 +2296,23 @@ async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<(
         ("../..".into(), "away"),
         ("up/../../x".into(), "missing"),
         (dir.path().join("jdk-21"), "jdk"),
+        ("../out/kept".into(), "notes"),
+        ("/".into(), "root"),
         ("loop".into(), "loop"),
     ] {
         symlink(target, links.join(name))?;
     }
-    fake_index(&root, "we are/app", &["A.java", "in/B.java"])?;
+    let mut files = vec!["A.java".to_owned(), "in/B.java".into()];
+    files.extend((0..18).map(|n| format!("N{n}.java")));
+    for file in files[2..]
+        .iter()
+        .map(String::as_str)
+        .chain(["Unbuilt.java"])
+    {
+        fs::write(root.join("we are/app").join(file), add)?;
+    }
+    let indexed: Vec<_> = files.iter().map(String::as_str).collect();
+    fake_index(&root, "we are/app", &indexed)?;
     // As on macOS.
     let data = tempfile::Builder::new().prefix("rvw data ").tempdir()?;
     let fake = Fake::within(data, &root).await?;
@@ -2330,7 +2362,7 @@ async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<(
     let failed = build(&caches).await;
     let error = failed["error"].as_str().unwrap();
     // The links that lead outside are not there.
-    let said = "\naround docs\nchain we are\nlater later/file\nup ..\nwe are/app/A.java\n";
+    let said = "\naround docs\nchain we are\nlater later/file\nnotes ../out/kept\nup ..\nwe are/app/A.java\n";
     assert!(error.contains(said), "{error}");
     // The project inside it can be independent.
     let list = fake.settled().await;
@@ -2341,7 +2373,15 @@ async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<(
     fs::remove_file(root.join("docs/fail"))?;
     let built = build(&caches).await;
     assert_eq!(built["state"], "attached", "{built}");
-    assert_eq!(built["attached"]["documents"], 2);
+    assert_eq!(built["attached"]["documents"], 20);
+    // The index is nearly complete, and a link that leads nowhere is not news.
+    let warnings = built["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let named = "docs/away, docs/jdk, docs/notes and 1 more.";
+    assert!(
+        warnings[0].as_str().unwrap().contains(named),
+        "{warnings:?}"
+    );
     assert_eq!(built["settings"]["build"], "we are/app/mvnw");
     assert_eq!(fs::read_to_string(root.join("out/kept"))?, "mine");
     assert!(leftovers(&caches.join("review-master")).is_empty());

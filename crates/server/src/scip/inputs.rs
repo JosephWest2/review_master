@@ -1,7 +1,7 @@
 //! The saved snapshot covers tracked and visible untracked files. An
 //! export can also describe ignored sources that affect answers elsewhere.
 use super::*;
-use crate::indexing::{Seen, Transfer};
+use crate::indexing::{Seen, Transfer, incomplete};
 use anyhow::Context;
 use rvw_git::diagnostic;
 use std::{collections::BTreeMap, io::Read};
@@ -61,7 +61,7 @@ fn manifest(name: &str) -> bool {
     )
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Built {
     #[serde(default)]
     pub id: u64,
@@ -302,6 +302,12 @@ impl Inputs {
                 "was touched or replaced, so the indexer may have read other contents",
             ));
         }
+        let mut built = self.built.clone();
+        if built.language == "java" {
+            built
+                .warnings
+                .extend(incomplete(&self.saved, &built.project, docs));
+        }
         conn.execute(
             "CREATE TABLE inputs (hashes TEXT, build TEXT, dependencies TEXT, repo TEXT, tree TEXT)",
             [],
@@ -310,7 +316,7 @@ impl Inputs {
             "INSERT INTO inputs VALUES (?,?,?,?,?)",
             params![
                 serde_json::to_string(&extra)?,
-                serde_json::to_string(&self.built)?,
+                serde_json::to_string(&built)?,
                 if self.built.language == "rust" {
                     None
                 } else {

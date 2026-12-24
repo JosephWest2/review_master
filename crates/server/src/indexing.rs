@@ -15,6 +15,7 @@ mod tests;
 
 pub(crate) use build::Builds;
 pub(crate) use install::{Transfer, install, installed, remove};
+pub(crate) use java::incomplete;
 use projects::{Project, projects};
 use serde_json::{Value, json};
 use std::{

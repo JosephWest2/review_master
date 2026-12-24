@@ -4,10 +4,10 @@
 use super::*;
 use crate::scip::Inputs;
 use anyhow::{Context, Result, bail, ensure};
-use rvw_git::Reader;
+use rvw_git::{Reader, Snapshot};
 use std::{
     cmp::Reverse,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     os::unix::fs::{PermissionsExt, symlink},
 };
@@ -154,6 +154,8 @@ pub(super) struct Copy {
     /// The project in it.
     pub directory: PathBuf,
     pub names: Names,
+    /// Links that work in the checkout and not here.
+    pub broken: Vec<String>,
     _directory: tempfile::TempDir,
     _lock: fs::File,
 }
@@ -171,6 +173,14 @@ impl Names {
 
 fn spaced(path: &Path) -> bool {
     path.to_string_lossy().contains(char::is_whitespace)
+}
+
+fn unspaced(name: &OsStr) -> OsString {
+    if !spaced(Path::new(name)) {
+        return name.into();
+    }
+    let name = name.to_string_lossy();
+    name.replace(char::is_whitespace, "_").into()
 }
 
 /// Where to build. scip-java splits its compiler options at spaces, and the
@@ -237,13 +247,15 @@ pub(super) fn copy(
 ) -> Result<Copy> {
     let from = &from.canonicalize()?;
     let (work, lock) = install::staging(home)?;
-    let root = work.path().join("source");
+    // A build without a name of its own takes the directory's.
+    let name = from.file_name().map_or("source".into(), unspaced);
+    let root = work.path().join("source").join(name);
     // Version plugins ask Git for a commit or tag. Without a history they
     // see a directory that is not a repository, which most accept.
     if reader.clone_history(&root).is_err() {
         let _ = fs::remove_dir_all(&root);
     }
-    let mut links = vec![];
+    let (mut links, mut broken) = (vec![], vec![]);
     for (name, mode) in inputs.files() {
         ensure!(!transfer.cancelled(), "Build cancelled");
         let (source, to) = (from.join(name), root.join(name));
@@ -255,6 +267,9 @@ pub(super) fn copy(
         let context = || format!("Cannot copy {name} for the build");
         fs::create_dir_all(to.parent().unwrap()).with_context(context)?;
         if mode == Some(0o120000) {
+            if source.exists() {
+                broken.push(name.clone());
+            }
             if let Some((target, stays)) = inside(from, name) {
                 let text = fs::read_link(source).with_context(context)?;
                 // Any other text could lead back to the checkout.
@@ -276,6 +291,7 @@ pub(super) fn copy(
         }
         symlink(text, to)?;
     }
+    broken.retain(|name| !root.join(name).exists());
     // The project's directory is one of the options split at spaces. Its own
     // name still leads to it.
     let mut names = vec![(format!("{}/", root.display()), String::new())];
@@ -285,11 +301,10 @@ pub(super) fn copy(
         directory.push(part);
         if spaced(Path::new(&part)) {
             let old = directory.clone();
-            let mut name = part.as_os_str().to_string_lossy().into_owned();
-            name = name.replace(char::is_whitespace, "_");
+            let mut name = unspaced(part.as_os_str());
             while directory.symlink_metadata().is_ok() {
                 directory.set_file_name(&name);
-                name.push('_');
+                name.push("_");
             }
             fs::rename(&old, &directory)?;
             symlink(&directory, old)?;
@@ -301,9 +316,24 @@ pub(super) fn copy(
         root,
         directory: directory.components().collect(),
         names: Names(names),
+        broken,
         _directory: work,
         _lock: lock,
     })
+}
+
+/// The directory that holds a copy, for what the build needs beside it.
+pub(super) fn work(root: &Path) -> &Path {
+    root.ancestors().nth(2).unwrap()
+}
+
+/// What an index that leaves out many of the project's saved sources says.
+pub(crate) fn incomplete(saved: &Snapshot, project: &str, indexed: &[String]) -> Option<String> {
+    let found = projects(saved, Some(project));
+    let sources = found.iter().find(|p| p.recipe.language == "java")?.sources;
+    let held = |p: &&String| p.ends_with(".java") && saved.files().contains_key(*p);
+    let held = indexed.iter().filter(held).count();
+    (held * 10 < sources * 9).then(|| format!("scip-java saw {held} of the project's {sources} Java files. Names in the others are not in the index. Likely reasons are compiler settings of one execution, such as <fork>false</fork>, a profile or module that is not built, or compiled classes in the saved tree."))
 }
 
 /// Beside the script that scip-java writes as the compiler.
@@ -316,11 +346,11 @@ pub(super) struct Tool {
     pub directory: PathBuf,
 }
 
-/// The wrapper nearest the project, otherwise the installed tool.
+/// The wrapper nearest the project, otherwise the installed tool on `path`.
 pub(super) fn tool(
     directory: &Path,
     repo: &Path,
-    path: &std::ffi::OsStr,
+    path: &OsStr,
 ) -> std::io::Result<std::result::Result<Tool, (&'static str, &'static str)>> {
     let has = |names: &[&str]| names.iter().any(|n| directory.join(n).is_file());
     let wrapper = |name: &str| {
@@ -350,7 +380,7 @@ pub(super) fn tool(
             "Name the directory that holds pom.xml, settings.gradle or build.gradle.",
         )));
     };
-    let work = repo.parent().unwrap();
+    let work = work(repo);
     let executable = |file: &Path, text: String| -> std::io::Result<()> {
         fs::create_dir_all(file.parent().unwrap())?;
         fs::write(file, text)?;
@@ -374,8 +404,14 @@ pub(super) fn tool(
     // scip-java runs a wrapper only if it is executable and in the project's
     // own directory. Name the one that applies as the installed tool.
     let bin = work.join("bin");
-    let quoted = script.display().to_string().replace('\'', r"'\''");
-    let text = format!("#!/bin/sh\nexec /bin/sh '{quoted}' \"$@\"\n");
+    let quoted = |text: String| text.replace('\'', r"'\''");
+    let (path, file) = (path.to_string_lossy().into(), script.display().to_string());
+    // The wrapper can run the installed tool, which must not be this again.
+    let text = format!(
+        "#!/bin/sh\nPATH='{}' exec /bin/sh '{}' \"$@\"\n",
+        quoted(path),
+        quoted(file)
+    );
     executable(&bin.join(program), text)?;
     Ok(Ok(Tool {
         name,
