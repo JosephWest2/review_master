@@ -108,6 +108,8 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
+  // Says that a change was not saved, which Settings shows itself.
+  unsaved?: boolean;
   action?: string;
   run?: () => void;
 }
@@ -362,11 +364,14 @@ export function App() {
   let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
   const look = appearance(
     (text, key) => {
-      setMessages((messages) => messages.filter((m) => m.text !== text));
-      notify(text, "Show", () => {
+      const run = () => {
         look.find(key);
         modal("settings");
-      });
+      };
+      setMessages((messages) => [
+        ...messages.filter((m) => m.text !== text),
+        { text, unsaved: true, action: "Show", run },
+      ]);
     },
     scope,
     (on) => {
@@ -462,10 +467,14 @@ export function App() {
       return;
     }
     const text = some(
-      (changes ?? []).map(
-        (c) =>
-          `${c.key} → ${shorten(JSON.stringify(c.after))}${c.scope ? ` · ${c.scope}` : ""}`,
-      ),
+      (changes ?? []).map((c) => {
+        // The provider's address can hold a private path.
+        const value =
+          c.key === "assistant.address"
+            ? ""
+            : ` → ${shorten(JSON.stringify(c.after))}`;
+        return `${c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+      }),
     );
     notify(`${event.by} changed ${text}`, "Undo", () =>
       act("undo_settings", { id: event.id }),
@@ -617,6 +626,8 @@ export function App() {
   }
   function modal(name: Panel) {
     setSummary(false);
+    if (name === "settings" || name === "policy")
+      setMessages((messages) => messages.filter((m) => !m.unsaved));
     setPanel(name);
   }
   function answer(option?: Choice) {
