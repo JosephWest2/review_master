@@ -37,8 +37,9 @@ impl Index {
         }
     }
 
-    /// The file's module is the nearest `go.mod` above `dir`. A package
-    /// belongs to the longest module path that prefixes it: the module's own
+    /// The file's module is the nearest `go.mod` above `dir`. A `go.work` that
+    /// uses it builds every module it uses from its own directory. A package
+    /// belongs to the longest module path that prefixes it: one built here
     /// (unless the directory has a `go.mod` of its own), a replaced one or a
     /// required one. Without a `go.mod` that names a module, imports under the
     /// root module's path, or naming a directory, are in the snapshot.
@@ -52,37 +53,63 @@ impl Index {
             };
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
+        let work = (self.go_above(main, "go.work", &self.go_works))
+            .map(|(_, w)| w)
+            .filter(|w| w.uses.iter().any(|u| u == main));
+        let alone = [main.to_owned()];
+        let used = work.map_or(&alone[..], |w| &w.uses);
+        for u in used {
+            self.file_at(&join(u, "go.mod"));
+        }
+        let mods = || {
+            used.iter()
+                .filter_map(|u| Some((u, self.go_mods.get(u)?.as_ref()?)))
+        };
+        // A directory with no Go files here cannot be built from here.
+        let from = |dir: Option<String>| {
+            dir.filter(|dir| self.go_directories.contains(dir))
+                .map_or(Found::Outside, Found::Dir)
+        };
         let mut dirs = vec![];
         let mut prefix = module;
         while !prefix.is_empty() {
             let rest = module[prefix.len()..].trim_start_matches('/');
-            if prefix == m.path {
-                let dir = join(main, rest);
-                let owner = self.go_above(&dir, "go.mod", &self.go_mods);
-                if owner.is_some_and(|(o, _)| o == main) {
-                    return Found::Dir(dir);
-                }
+            let built: Vec<_> = mods().filter(|(_, o)| o.path == prefix).collect();
+            // A replacement in the `go.work` itself is not followed.
+            if let Some(to) = work.and_then(|w| w.replaces.get(prefix))
+                && !built.iter().any(|(u, _)| Some(*u) == to.as_ref())
+            {
+                dirs.extend(to.as_ref().map(|to| join(to, rest)));
                 break;
             }
+            if let [(u, _)] = built[..] {
+                let dir = join(u, rest);
+                let owner = self.go_above(&dir, "go.mod", &self.go_mods);
+                if owner.is_some_and(|(o, _)| o == u) {
+                    return match u == main {
+                        true => Found::Dir(dir),
+                        false => from(Some(dir)),
+                    };
+                }
+            }
+            if !built.is_empty() {
+                break;
+            }
+            let required = m.requires.get(prefix);
             match m.replaces.get(prefix) {
                 Some(to) => {
                     let dir = to.as_ref().map(|to| join(to, rest));
-                    // A `go.work` that uses this module can build the replaced
-                    // one from elsewhere, unless it uses this directory too.
-                    let work = self.go_above(main, "go.work", &self.go_works);
-                    let uses = |uses: &[String], dir: &str| uses.iter().any(|u| u == dir);
-                    if work.is_none_or(|(_, w)| {
-                        !uses(w, main) || to.as_ref().is_some_and(|to| uses(w, to))
-                    }) {
-                        // Without Go files here it cannot be built from here.
-                        return dir
-                            .filter(|dir| self.go_directories.contains(dir))
-                            .map_or(Found::Outside, Found::Dir);
+                    // Another used module can raise the version, and a line
+                    // for the lower one then no longer applies.
+                    if mods()
+                        .all(|(_, o)| o.requires.get(prefix).is_none_or(|v| Some(v) == required))
+                    {
+                        return from(dir);
                     }
                     dirs.extend(dir);
                     break;
                 }
-                None if m.requires.contains_key(prefix) => break,
+                None if required.is_some() => break,
                 None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
             }
         }

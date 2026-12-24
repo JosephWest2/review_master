@@ -763,8 +763,8 @@ pub struct Index {
     go_module: Option<String>,
     // Every go.mod by directory, None when it declares no module.
     go_mods: HashMap<String, Option<gomod::Module>>,
-    // The directories each go.work uses, by its own directory.
-    go_works: HashMap<String, Vec<String>>,
+    // Every go.work by directory.
+    go_works: HashMap<String, gomod::Module>,
     // Where each import of a Go file leads, by the file's directory and the
     // import path, and whether an unread manifest can change it. Built once,
     // after every file of the snapshot is in.
@@ -855,7 +855,7 @@ impl Index {
         let dir = resolve::directory(path).to_owned();
         let module = gomod::parse(&dir, text);
         if path.ends_with("go.work") {
-            self.go_works.insert(dir, module.uses);
+            self.go_works.insert(dir, module);
         } else {
             let named = Some(module).filter(|m| !m.path.is_empty());
             self.go_mods.insert(dir, named);

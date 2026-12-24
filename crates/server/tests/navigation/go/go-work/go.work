@@ -1,0 +1,19 @@
+go 1.22
+
+use (
+    ./app
+    ./d
+    ./f
+    ./g
+    ./h
+    ./hi
+    ./k
+    ./k2
+    ./p
+    ./wc
+)
+
+replace ex.org/a => ./w
+
+// As in container-object-storage-interface: this repeats a used directory.
+replace ex.org/p v1.0.0 => ./p

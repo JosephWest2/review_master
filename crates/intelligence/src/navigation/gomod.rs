@@ -1,6 +1,6 @@
 //! What navigation reads from a `go.mod`: the module's path, the modules it
 //! requires, and its replacements; and from a `go.work`, the directories it
-//! uses. Nothing is downloaded, so a package from the module cache stays
+//! uses and its replacements. Nothing is downloaded, so a package from the module cache stays
 //! outside.
 use std::collections::HashMap;
 
@@ -93,12 +93,13 @@ pub(super) fn parse(dir: &str, text: &str) -> Module {
         }
     }
     // The line for the required version applies, or else the line for every
-    // version. Where no version is required, a line for one may apply.
+    // version. Where no version is required, a line for one may apply. In a
+    // `go.work`, which requires nothing, every line counts.
     for (old, version, to) in &lines {
         let required = module.requires.get(*old).map(String::as_str);
         let pinned = |v: &str| required.is_none_or(|r| r == v);
         let applies = match version {
-            Some(_) => *version == required,
+            Some(_) => *version == required || module.path.is_empty(),
             None => !(lines.iter()).any(|l| l.0 == *old && l.1.is_some_and(pinned)),
         };
         if applies {

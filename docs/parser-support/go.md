@@ -8,10 +8,10 @@ both lines.
 A method call or field access is a list. When the variable has a declared type (`var s Server`,
 `s *Server`), that type's methods come first. When it is set with `:=`, they do not. An import is
 resolved from the file's own module, its nearest `go.mod`, as the go command does: the module's own
-packages and modules its `go.mod` replaces with a directory of the repository jump. A file with no
-readable `go.mod` above it falls back to the root module's path, or to an import naming a
-directory. A module that another `go.mod` of the repository declares, such as one in `go.work`,
-gives a list. Other imports get an outside answer, also for `vendor/`. An import with no name is
+packages, modules its `go.mod` replaces with a directory of the repository, and modules used by a
+`go.work` that also uses the file's module jump. A file with no readable `go.mod` above it falls
+back to the root module's path, or to an import naming a directory. Any other module that a
+`go.mod` of the repository declares gives a list. Other imports get an outside answer, also for `vendor/`. An import with no name is
 used under the name in its directory's `package` clause, or for a major version suffix and gopkg.in
 under the name the go command assumes. A dot import gives a list or nothing.
 
@@ -68,8 +68,9 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | An import of the file's own module | `import "example.org/project/lib"; lib.Find()` | Jump to `Find` in `lib/` of the module whose `go.mod` is nearest the file, not in a directory with a `go.mod` of its own. Several give a list. A `go.mod` with no `module` line, or none above the file, falls back to the root module's path. | Works | `go.imp.module-path-from-root-go-mod` |
-| A module the file's `go.mod` replaces with a directory | `replace example.org/api => ../api`, or a nested module's `replace` of a root package with its own copy | Jump into that directory, as for the file's own module. A replacement by another module or a directory outside the repository is an outside answer. A line for one version applies only when the `go.mod` requires that version; otherwise the line for every version does. Where no line applies, or a `go.work` uses the file's module but not the directory, a list, as in the next row. | Works | `go.imp.module-replace-directory` |
-| A required module that a `go.mod` in the repository declares | `require example.org/tools v1.2.0` with `tools/go.mod` in the repository, or a module in `go.work` | The go command builds a download, which may differ, so a list of the package in every module of the repository that declares the path. | List | `go.imp.module-copy-in-repository` |
+| A module the file's `go.mod` replaces with a directory | `replace example.org/api => ../api`, or a nested module's `replace` of a root package with its own copy | Jump into that directory, as for the file's own module. A replacement by another module or a directory outside the repository is an outside answer. A line for one version applies only when the `go.mod` requires that version; otherwise the line for every version does. Where no line applies, a list, as for a required module below. Also a list where another module of the same `go.work` requires a different version. | Works | `go.imp.module-replace-directory` |
+| A module in the same `go.work` | `use ( . ./tools )`, then `import "example.org/tools/gen"` | Jump into the directory the nearest `go.work` uses, when it uses the file's module too, whatever the file's `go.mod` requires or replaces. A list when two used directories declare the module, or the `go.work` itself replaces it with another directory. | Works | `go.imp.module-in-workspace` |
+| A required module that a `go.mod` in the repository declares | `require example.org/tools v1.2.0` with `tools/go.mod` in the repository | The go command builds a download, which may differ, so a list of the package in every module of the repository that declares the path. | List | `go.imp.module-copy-in-repository` |
 | An import with no root `go.mod` | `import d "dep"` | Jump when the path names a directory of `.go` files, otherwise an outside answer. | Works | `go.imp.no-go-mod-directory-match` |
 | Any other import | `fmt.Println`, a module from `vendor/` | An outside answer, also for modules that are in the repository. † | Gap, to fix | `go.imp.outside-module` [#334](https://github.com/JosephWest2/review_master/issues/334) |
 | A package whose name is not its last path segment | `import "gopkg.in/yaml.v3"; yaml.Unmarshal(b, &v)` | The name in the `package` clause of the imported directory, or of its copy under the root `vendor/`, then a jump or an outside answer as for any import. A `package main` file beside the package and `_test.go` files do not count; a directory with two other package names keeps the last segment. For a directory not in the repository, also the name the go command assumes from `.../x/v2` and `gopkg.in/x.v3`, unless another import of the file or a declaration of the package has it. Other paths, such as `go-isatty`, keep the last segment, so a list or nothing. | Works | `go.imp.package-name-from-path` |
