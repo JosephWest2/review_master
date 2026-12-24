@@ -2354,15 +2354,14 @@ fn php_define_reach(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
         return 0..0;
     };
     let block = outer.next().filter(|b| {
-        statement.kind() == "expression_statement"
-            && matches!(
-                b.kind(),
-                "program"
-                    | "compound_statement"
-                    | "colon_block"
-                    | "case_statement"
-                    | "default_statement"
-            )
+        matches!(
+            b.kind(),
+            "program"
+                | "compound_statement"
+                | "colon_block"
+                | "case_statement"
+                | "default_statement"
+        )
     });
     match block {
         Some(b) if b.kind() == "program" => 0..u32::MAX,

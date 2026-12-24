@@ -799,11 +799,11 @@ impl Index {
     }
 
     /// A name that a `define` and another `define` or `const` declare is a
-    /// list of them, a `const` of any namespace included. PHP itself may
-    /// supply the constant too, so a `define` in an `if` or a function is a
-    /// jump only after it in the same block. The only `define` of a name is
-    /// also a jump from anywhere where it always runs, and among several, one
-    /// that is alone in the use's file.
+    /// list of them, a `const` of any namespace included. PHP or an extension
+    /// may supply the constant instead, and then a `define` in an `if` or a
+    /// function does not run. So one is a jump only where it has run (see
+    /// `extract::php_define_reach`) and is the only one, or where all are
+    /// `define`s and it is alone in the use's file and before the use.
     fn php_constant<'a>(&'a self, f: &'a File, n: &'a Occurrence) -> Option<Answer<'a>> {
         if n.role != Role::Read
             || !accepts_use(Grammar::Php, n, Kind::Constant)
