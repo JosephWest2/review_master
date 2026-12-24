@@ -55,9 +55,11 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   background: var(--code-paper);
-  max-height: 14rem;
+  /* Code does not shrink with the interface. */
+  max-height: calc(18rem / min(1, var(--interface-scale)));
   font-size: var(--code-size);
   line-height: var(--code-line);
   tab-size: var(--tab-width, 4);
@@ -97,11 +99,6 @@
     width: 100%;
     border-right: 0;
     border-bottom: 1px solid var(--edge);
-  }
-  .appearancePreview pre {
-    max-height: 18rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
   }
 }
 /* The sample stays in sight, but slides up as far as it takes to leave room

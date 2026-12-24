@@ -605,8 +605,9 @@ main {
   flex: 0 1 auto;
   min-height: 6rem;
   padding-bottom: max(0.5rem, 8px);
-  --row: color-mix(in srgb, var(--paper) 55%, var(--panel));
-  background: var(--row);
+  --list: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  --row: transparent;
+  background: var(--list);
 }
 .reading:has(.items[hidden]) {
   height: auto;
@@ -724,14 +725,25 @@ main {
 .item.current {
   --row: var(--highlight);
 }
-/* A long name scrolls below it. */
+/* A long name scrolls below it. Any fill can be see-through, so what is behind
+   the row is painted here again, down to the browser's own background. */
 .fold {
-  --rest: var(--row);
+  --fill: transparent;
   position: sticky;
   right: 0;
   padding: 0 0.4rem;
   font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
+  background-image:
+    linear-gradient(var(--fill) 0 0), linear-gradient(var(--row) 0 0),
+    linear-gradient(var(--list) 0 0), linear-gradient(var(--panel) 0 0),
+    linear-gradient(var(--paper) 0 0), linear-gradient(Canvas 0 0);
+  &:hover {
+    --fill: var(--over);
+  }
+  &:active {
+    --fill: var(--down);
+  }
 }
 .fold svg {
   width: 0.8rem;
