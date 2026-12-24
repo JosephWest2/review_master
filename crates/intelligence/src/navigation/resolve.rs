@@ -269,6 +269,7 @@ fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
         // A Go embedded field is named by its type.
         Role::Member => matches!(kind, Field | Method) || g == Grammar::Go && kind == Type,
         Role::Read | Role::Key => !matches!(kind, Label | Lifetime),
+        Role::Variable => !matches!(kind, Label | Lifetime | Constant),
     }
 }
 /// A C enum constant named outside its enum, from the end of its enumerator,
@@ -343,13 +344,8 @@ fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
             && n.receiver.as_deref().is_some_and(|r| r != "this"))
         && (g != Grammar::Php
             || match kind {
-                Kind::Constant => {
-                    !n.php_variable
-                        && n.receiver
-                            .as_deref()
-                            .is_none_or(|r| r.ends_with([':', '\\']))
-                }
-                Kind::Variable | Kind::Parameter => n.php_variable || n.role != Role::Read,
+                Kind::Constant => (n.receiver.as_deref()).is_none_or(|r| r.ends_with([':', '\\'])),
+                Kind::Variable | Kind::Parameter => n.role != Role::Read,
                 _ => true,
             })
 }

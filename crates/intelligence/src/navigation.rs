@@ -54,6 +54,8 @@ enum Role {
     // A key in the literal of a named Go type: that type's field if it has
     // one, otherwise read as any other name, as in a named map type's literal.
     Key,
+    // PHP's `$x`, never a constant (see `extract::php_variable`).
+    Variable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -96,8 +98,6 @@ struct Occurrence {
     receiver: Option<Name>,
     kind: OccurrenceKind,
     qualified: bool,
-    // PHP: a name that cannot be a constant's (see `extract::php_variable`).
-    php_variable: bool,
 }
 
 // A class suite runs immediately inside its enclosing closure. After a
@@ -522,6 +522,7 @@ impl Symbols {
                 .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
+            + (self.php_defines.capacity() + self.php_captures.capacity()) * 32
             + self.java_excluded.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32

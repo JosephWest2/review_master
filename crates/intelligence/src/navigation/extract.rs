@@ -872,7 +872,6 @@ impl Grammar {
                         receiver: None,
                         kind: OccurrenceKind::Reference,
                         qualified: false,
-                        php_variable: self == Grammar::Php && php_variable(&stack),
                     };
                     site.usage(&mut n, &mut pool);
                     if let Some(methods) = &mut out.rust_methods {
@@ -3726,6 +3725,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             || n.receiver.is_some() && parent.field == "function"
         {
             Role::Call
+        } else if self.grammar == Grammar::Php && php_variable(self.ancestors) {
+            Role::Variable
         } else {
             Role::Read
         };
