@@ -1,7 +1,7 @@
 //! One producer shared by owner sessions. Retain two recent comparisons and
 //! forget their indexes after inactivity. Never hold the queue across Git or parsing.
 use super::*;
-use crate::navigation::Blobs;
+use crate::navigation::{Blobs, Stats};
 use crate::scip;
 use rvw_intelligence::Grammar;
 use rvw_intelligence::navigation::{
@@ -11,16 +11,46 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
         Mutex, RwLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
 };
 
+/// When to read files again that ran out of time, after the index is built and
+/// after each try. A pause of the machine is over by the first, and a busy spell
+/// can last until the third.
+const AGAIN: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+];
+/// How long the worker sleeps with nothing to do.
+const IDLE: Duration = Duration::from_secs(10);
+
 #[derive(Default)]
 struct Side {
     index: RwLock<Index>,
     done: AtomicBool,
+    again: Mutex<Again>,
+    // Counts the indexes that replaced the first, for the reader's pages.
+    replaced: AtomicU32,
+}
+
+/// The files of one side to read again. Only the worker uses it.
+#[derive(Default)]
+struct Again {
+    paths: Vec<String>,
+    tries: usize,
+    due: Option<Instant>,
+}
+
+impl Again {
+    fn plan(&mut self, paths: Vec<String>, now: Instant) {
+        let wait = AGAIN.get(self.tries).filter(|_| !paths.is_empty());
+        self.due = wait.map(|wait| now + *wait);
+        self.paths = paths;
+    }
 }
 
 #[derive(Default)]
@@ -142,44 +172,68 @@ fn blobs() -> Blobs {
 
 fn run(queue: Weak<Mutex<Queue>>, wake: mpsc::Receiver<()>) {
     let mut cache = blobs();
-    loop {
-        let Some(jobs) = queue.upgrade() else { return };
-        let mut jobs = jobs.lock().unwrap();
-        let mut expired = vec![];
-        while jobs
-            .back()
-            .is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(60))
-        {
-            expired.push(jobs.pop_back().unwrap());
-        }
-        let next = jobs.iter().find_map(|(job, _)| {
-            let base = job.head.done.load(Ordering::Acquire);
-            (!base
-                || job.need_base.load(Ordering::Acquire) && !job.base.done.load(Ordering::Acquire))
-            .then(|| (job.clone(), base))
-        });
-        if jobs.is_empty() {
-            cache = blobs()
-        }
+    while let Some(jobs) = queue.upgrade() {
+        let wait = work(&jobs, &mut cache, Instant::now());
         drop(jobs);
-        if !expired.is_empty() {
-            drop(expired);
-            super::trim();
-        }
-        if let Some((job, base)) = next {
-            let side = if base { &job.base } else { &job.head };
-            if job.build(&mut cache, side, base).is_err() {
-                side.index.write().unwrap().incomplete = true
-            }
-            side.done.store(true, Ordering::Release);
-            continue;
-        }
         if matches!(
-            wake.recv_timeout(Duration::from_secs(10)),
+            wake.recv_timeout(wait),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ) {
             return;
         }
+    }
+}
+
+/// Builds or repairs one index, and says how long to sleep then.
+fn work(queue: &Mutex<Queue>, cache: &mut Blobs, now: Instant) -> Duration {
+    let mut jobs = queue.lock().unwrap();
+    let mut expired = vec![];
+    while jobs
+        .back()
+        .is_some_and(|(_, t)| now.saturating_duration_since(*t) >= Duration::from_secs(60))
+    {
+        expired.push(jobs.pop_back().unwrap());
+    }
+    let next = jobs.iter().find_map(|(job, _)| {
+        let base = job.head.done.load(Ordering::Acquire);
+        (!base || job.need_base.load(Ordering::Acquire) && !job.base.done.load(Ordering::Acquire))
+            .then(|| (job.clone(), base))
+    });
+    // Files left out wait until every first index is built.
+    let again = jobs
+        .iter()
+        .flat_map(|(job, _)| [(job, false), (job, true)])
+        .filter_map(|(job, base)| Some((job.side(base).again.lock().unwrap().due?, job, base)))
+        .min_by_key(|(due, ..)| *due)
+        .map(|(due, job, base)| (due, job.clone(), base));
+    if jobs.is_empty() {
+        *cache = blobs()
+    }
+    drop(jobs);
+    if !expired.is_empty() {
+        drop(expired);
+        super::trim();
+    }
+    if let Some((job, base)) = next {
+        let side = job.side(base);
+        match job.build(cache, &side.index, base, false) {
+            Ok(stats) => side
+                .again
+                .lock()
+                .unwrap()
+                .plan(stats.again, Instant::now().max(now)),
+            Err(_) => side.index.write().unwrap().incomplete = true,
+        }
+        side.done.store(true, Ordering::Release);
+        return Duration::ZERO;
+    }
+    match again {
+        Some((due, job, base)) if due <= now => {
+            job.read_again(cache, base, now);
+            Duration::ZERO
+        }
+        Some((due, ..)) => IDLE.min(due - now),
+        None => IDLE,
     }
 }
 
@@ -203,6 +257,53 @@ pub(super) struct Request {
     offset: usize,
 }
 impl Subject {
+    fn side(&self, base: bool) -> &Side {
+        if base { &self.base } else { &self.head }
+    }
+
+    /// Reads the files again that ran out of time. When one fits now, builds a
+    /// new index around it from the files already parsed, because answers
+    /// anywhere may have depended on it. Readers use the old one until then.
+    fn read_again(&self, cache: &mut Blobs, base: bool, now: Instant) {
+        let side = self.side(base);
+        let mut paths = {
+            let mut again = side.again.lock().unwrap();
+            again.tries += 1;
+            again.due = None;
+            std::mem::take(&mut again.paths)
+        };
+        let read = self.reader.saved(&self.revision).map(|(head, before)| {
+            let snapshot = if base { before.unwrap() } else { head };
+            cache.retry(&self.reader, &snapshot, &paths, || {
+                self.cancelled.load(Ordering::Relaxed)
+            })
+        });
+        // The files just read have to stay in the cache during the build.
+        if let Ok(Ok(read)) = read
+            && !read.is_empty()
+        {
+            let index = RwLock::default();
+            if let Ok(stats) = self.build(cache, &index, base, true)
+                && !stats.limited
+            {
+                let mut index = index.into_inner().unwrap();
+                {
+                    let mut current = side.index.write().unwrap();
+                    std::mem::swap(&mut *current, &mut index);
+                    side.replaced.fetch_add(1, Ordering::Release);
+                }
+                drop(index);
+                super::trim();
+                paths = stats.again;
+                if let Some(viewer) = self.viewer.upgrade() {
+                    viewer.index_changed(&self.scope);
+                }
+            }
+        }
+        let later = Instant::now().max(now);
+        side.again.lock().unwrap().plan(paths, later);
+    }
+
     // This runs with the navigation response, after source rows have been
     // sent. Neither side waits for the parser queue or for the opposite
     // side to finish indexing.
@@ -246,7 +347,13 @@ impl Subject {
             .collect()
     }
 
-    fn build(&self, cache: &mut Blobs, side: &Side, base: bool) -> anyhow::Result<()> {
+    fn build(
+        &self,
+        cache: &mut Blobs,
+        index: &RwLock<Index>,
+        base: bool,
+        rebuild: bool,
+    ) -> anyhow::Result<Stats> {
         let (head, before) = self.reader.saved(&self.revision)?;
         let snapshot = if base {
             before.as_ref().unwrap()
@@ -262,26 +369,33 @@ impl Subject {
                 }
             }
         }
-        cache
-            .build(&self.reader, snapshot, &changed, &side.index, || {
-                self.cancelled.load(Ordering::Relaxed)
-            })
-            .map(|_| ())
+        let cancel = || self.cancelled.load(Ordering::Relaxed);
+        if rebuild {
+            cache.rebuild(&self.reader, snapshot, &changed, index, cancel)
+        } else {
+            cache.build(&self.reader, snapshot, &changed, index, cancel)
+        }
     }
 
     /// The grammar one side's index reads a file with, if it has it already.
     /// Never waits for the index.
     pub(super) fn grammar(&self, base: bool, path: &str) -> Option<Grammar> {
-        let side = if base { &self.base } else { &self.head };
-        Some(side.index.try_read().ok()?.symbols(path)?.grammar())
+        Some(
+            self.side(base)
+                .index
+                .try_read()
+                .ok()?
+                .symbols(path)?
+                .grammar(),
+        )
     }
 
     pub(super) fn request(&self, req: Request) -> Result<Vec<u8>> {
         let attached = self.attached();
         if matches!(req.action, Action::Attachments) {
             return json(serde_json::json!({
-                "head": identity(&self.current(&attached.head)),
-                "base": identity(&self.current(&attached.base)),
+                "head": self.head.identity(&self.current(&attached.head)),
+                "base": self.base.identity(&self.current(&attached.base)),
             }));
         }
         let (side, db) = if req.side == Which::Base {
@@ -296,7 +410,6 @@ impl Subject {
         if matches!(req.action, Action::Links) {
             return links(side, &db, &req.path, req.offset);
         }
-        let attachment = identity(&db);
         let (Some(line @ 1..), Some(column @ 1..)) = (req.line, req.column) else {
             return Err(invalid("Expected a positive line and column"));
         };
@@ -304,6 +417,7 @@ impl Subject {
         let uses = matches!(req.action, Action::References);
         let semantic = scip::File::at(&db, &req.path, Some(line));
         let index = side.index.read().unwrap();
+        let attachment = side.identity(&db);
         let parser_response = |columns, answer| {
             let incomplete = pending
                 || if uses {
@@ -488,19 +602,25 @@ fn merged<'a>(
 // The choices a hover card lists before its count.
 const PREVIEW: usize = 5;
 
-fn identity(dbs: &[&scip::Database]) -> Option<String> {
-    (!dbs.is_empty()).then(|| {
-        dbs.iter()
-            .map(|db| db.id.as_str())
-            .collect::<Vec<_>>()
-            .join(":")
-    })
+impl Side {
+    /// What the answers came from. The page asks again when it changes. A
+    /// parser index that replaced another counts like an attached one. Call
+    /// it with the index locked for answers from that index.
+    fn identity(&self, dbs: &[&scip::Database]) -> Option<String> {
+        let mut ids: Vec<_> = dbs.iter().map(|db| db.id.clone()).collect();
+        let replaced = self.replaced.load(Ordering::Acquire);
+        if replaced > 0 {
+            ids.push(format!("parser-{replaced}"));
+        }
+        (!ids.is_empty()).then(|| ids.join(":"))
+    }
 }
 
 fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Result<Vec<u8>> {
     let pending = !side.done.load(Ordering::Acquire);
     let semantic = scip::File::at(db, path, None).filter(|f| f.links().next().is_some());
     let index = side.index.read().unwrap();
+    let left_out = index.left_out(path);
     let mut bytes = b"{\"links\":[".to_vec();
     let mut next = None;
     let start = Instant::now();
@@ -604,13 +724,166 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
     bytes.extend_from_slice(&choices);
     bytes.extend(
         format!(
-            "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"next\":{}}}",
+            "],\"scip\":{},\"attachment\":{},\"pending\":{pending},\"incomplete\":{},\"left_out\":{},\"next\":{}}}",
             semantic.is_some(),
-            serde_json::json!(identity(db)),
-            pending || index.incomplete,
+            serde_json::json!(side.identity(db)),
+            pending || index.incomplete || left_out.is_some(),
+            serde_json::json!(left_out),
             serde_json::json!(next)
         )
         .as_bytes(),
     );
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::fs;
+
+    struct Reading {
+        _dirs: [tempfile::TempDir; 2],
+        viewer: Arc<Viewer>,
+        job: Arc<Subject>,
+        queue: Mutex<Queue>,
+        cache: Blobs,
+        now: Instant,
+    }
+
+    impl Reading {
+        fn new(files: &[(&str, &[u8])], limit: Duration) -> Self {
+            let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+            for (path, text) in files {
+                fs::write(dirs[0].path().join(path), text).unwrap();
+            }
+            let store = rvw_git::DirectoryStore::new(dirs[1].path()).unwrap();
+            let reader = Reader::new(dirs[0].path(), Arc::new(store)).unwrap();
+            let head = reader.capture("WORKTREE").unwrap();
+            let viewer = Arc::new(Viewer::default());
+            let job = Arc::new(Subject {
+                viewer: Arc::downgrade(&viewer),
+                scope: "test".into(),
+                directory: dirs[1].path().into(),
+                attached: Default::default(),
+                revision: Revision {
+                    payload: json!({"head":head,"base":null}),
+                    ..Default::default()
+                },
+                reader,
+                head: Side::default(),
+                base: Side::default(),
+                need_base: false.into(),
+                cancelled: false.into(),
+            });
+            let now = Instant::now();
+            let mut cache = Blobs::default();
+            cache.set_time_limit(Some(limit));
+            Self {
+                _dirs: dirs,
+                viewer,
+                queue: Mutex::new([(job.clone(), now)].into()),
+                job,
+                cache,
+                now,
+            }
+        }
+
+        /// Lets the worker go on until it sleeps, then lets that time pass.
+        fn step(&mut self) -> Duration {
+            loop {
+                let wait = work(&self.queue, &mut self.cache, self.now);
+                if !wait.is_zero() {
+                    self.now += wait;
+                    // The reader keeps reading.
+                    self.queue.lock().unwrap()[0].1 = self.now;
+                    return wait;
+                }
+            }
+        }
+
+        fn ask(&self, path: &str, action: &str) -> Value {
+            let request = json!({"path":path,"side":"head","action":action,"line":2,"column":1});
+            let bytes = self.job.request(decode(request).unwrap()).unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        }
+    }
+
+    const LIB: (&str, &[u8]) = ("lib.ts", b"export function price() {}\n");
+    const USE: (&str, &[u8]) = ("use.ts", b"import { price } from './lib';\nprice();\n");
+
+    #[test]
+    fn a_file_that_ran_out_of_time_says_so_and_comes_back() {
+        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
+        at.step();
+        let page = at.ask("use.ts", "links");
+        assert_eq!(page["links"], json!([]));
+        assert_eq!(page["pending"], false);
+        assert_eq!(page["incomplete"], true);
+        assert_eq!(page["left_out"], "parse time limit");
+        for action in ["definition", "references"] {
+            let answer = at.ask("use.ts", action);
+            assert_eq!(answer["answer"]["kind"], "none", "{action}");
+            assert_eq!(answer["incomplete"], true, "{action}");
+        }
+
+        at.cache.set_time_limit(None);
+        at.step();
+        let after = at.ask("use.ts", "links");
+        assert_eq!(after["incomplete"], false);
+        assert_eq!(after["left_out"], Value::Null);
+        let jump = at.ask("use.ts", "definition");
+        assert_eq!(jump["answer"]["target"]["path"], "lib.ts", "{jump}");
+        assert_eq!(jump["incomplete"], false);
+        // Open pages hear of it, and see that their answers are old.
+        assert_eq!(*at.viewer.indexes.borrow(), (1, "test".into()));
+        assert_ne!(page["attachment"], after["attachment"]);
+        assert_eq!(after["attachment"], jump["attachment"]);
+        assert_eq!(at.ask("", "attachments")["head"], after["attachment"]);
+        assert_eq!(at.step(), IDLE);
+    }
+
+    #[test]
+    fn a_file_that_needs_longer_is_tried_a_few_times_only() {
+        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
+        let waits: Vec<_> = (0..6).map(|_| at.step().as_secs()).collect();
+        // The last wait is longer than the worker sleeps at once.
+        assert_eq!(waits, [1, 5, 10, 10, 10, 10]);
+        assert_eq!(at.viewer.indexes.borrow().0, 0);
+        assert_eq!(at.ask("use.ts", "links")["left_out"], "parse time limit");
+        // Another snapshot with the same file does not try it again.
+        at.cache.set_time_limit(None);
+        let index = RwLock::default();
+        let stats = at.job.build(&mut at.cache, &index, false, false).unwrap();
+        assert_eq!((stats.skipped, stats.again.len()), (2, 0));
+    }
+
+    #[test]
+    fn every_limit_that_leaves_a_file_out_is_named() {
+        let long = format!("let a = 1; // {}\n", "x".repeat(17 << 10));
+        let large = "let a = 1;\n".repeat(100_000);
+        let mut at = Reading::new(
+            &[
+                ("long.ts", long.as_bytes()),
+                ("large.ts", large.as_bytes()),
+                ("nul.ts", b"let a = 1;\0\n"),
+                ("latin.ts", b"let a = 1; // \xe9\n"),
+                ("notes.txt", b"plain\n"),
+            ],
+            Duration::from_secs(3600),
+        );
+        assert_eq!(at.step(), IDLE);
+        for (path, limit) in [
+            ("long.ts", json!("file or line too long")),
+            ("large.ts", json!("over 1 MiB")),
+            ("nul.ts", json!("not text")),
+            // Read with a replacement character, so its names are there.
+            ("latin.ts", Value::Null),
+            ("notes.txt", Value::Null),
+        ] {
+            let page = at.ask(path, "links");
+            assert_eq!(page["left_out"], limit, "{path}");
+            assert_eq!(page["incomplete"], !limit.is_null(), "{path}");
+        }
+    }
 }

@@ -889,6 +889,8 @@ pub struct Index {
     rust_crates: HashMap<String, cargo::Package>,
     unread: HashMap<Grammar, unread::Unread>,
     unread_paths: HashSet<Box<str>>,
+    // Source files without names here, each with the limit that skipped it.
+    left_out: HashMap<Box<str>, &'static str>,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
     // The names of the TypeScript enums that have members.
@@ -1254,6 +1256,10 @@ impl Index {
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {
         Some(&self.files[*self.paths.get(path)?].symbols)
     }
+    /// Why this source file has no names in the index, if it was skipped.
+    pub fn left_out(&self, path: &str) -> Option<&'static str> {
+        self.left_out.get(path).copied()
+    }
     pub fn file_count(&self) -> usize {
         self.files.len()
     }
@@ -1278,6 +1284,7 @@ impl Index {
     /// file that uses it. Any unread file in the family can hold uses.
     pub fn unsure_references(&self, path: &str) -> bool {
         self.incomplete
+            || self.left_out.contains_key(path)
             || self
                 .paths
                 .get(path)
@@ -1285,11 +1292,13 @@ impl Index {
     }
     /// The definition mark follows the same checks as a streamed link.
     pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
-        self.at(path, line, column)
-            .map_or(self.incomplete, |(f, n)| {
+        self.at(path, line, column).map_or(
+            self.incomplete || self.left_out.contains_key(path),
+            |(f, n)| {
                 self.unsure_spelled(f, &n.name)
                     || unread::noting(|| self.resolve(f, n, Expansion::Full)).1
-            })
+            },
+        )
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)

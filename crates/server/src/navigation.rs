@@ -20,6 +20,9 @@ pub struct Blobs {
     parsed: Cache,
     // How long one file may take to parse. None means no limit.
     parse_time: Option<Duration>,
+    // How often each blob ran out of that time. After `TRIES` builds skip it,
+    // so that a file which needs longer is not parsed for every snapshot.
+    slow: HashMap<String, u32>,
 }
 
 impl Default for Blobs {
@@ -27,9 +30,16 @@ impl Default for Blobs {
         Self {
             parsed: Cache::default(),
             parse_time: Some(Duration::from_millis(500)),
+            slow: HashMap::new(),
         }
     }
 }
+
+/// How often one blob may run out of time before it stays left out.
+const TRIES: u32 = 4;
+/// How many files may run out of time in one `retry`.
+const SLOW_FILES: usize = 8;
+const TIME_LIMIT: &str = "parse time limit";
 
 // Estimated retained bytes per side, including the reverse index.
 const MAX_COST: usize = 1024 << 20;
@@ -56,6 +66,8 @@ pub struct Stats {
     pub skipped: usize,
     /// Each skipped source file and the limit that skipped it.
     pub skipped_paths: Vec<(String, &'static str)>,
+    /// The files skipped by the parse time limit that `retry` may read again.
+    pub again: Vec<String>,
     pub limited: bool,
     pub estimated_bytes: usize,
 }
@@ -102,7 +114,7 @@ fn parse(
     .map(|s| Some(Arc::new(s)))
     .map_err(|limit| match limit {
         Limit::Size => "file or line too long",
-        Limit::Timeout => "parse time limit",
+        Limit::Timeout => TIME_LIMIT,
         Limit::Captures => "capture limit",
     })
 }
@@ -993,10 +1005,88 @@ impl Blobs {
         }
     }
 
+    #[cfg(test)]
+    pub fn set_time_limit(&mut self, limit: Option<Duration>) {
+        self.parse_time = limit;
+    }
+
+    /// Reads files that ran out of time once more, one at a time. The ones
+    /// that fit now are in the cache for the next `build` while the caller
+    /// holds them.
+    pub fn retry(
+        &mut self,
+        reader: &Reader,
+        snapshot: &Snapshot,
+        paths: &[String],
+        cancel: impl Fn() -> bool,
+    ) -> anyhow::Result<Vec<Arc<Symbols>>> {
+        let mut files: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let id = snapshot.files()[path].id.as_str();
+                (self.slow.get(id).copied().unwrap_or(0), path, id)
+            })
+            .collect();
+        // Those that `SLOW_FILES` kept out last time come first.
+        files.sort_unstable();
+        let mut read = vec![];
+        let mut slow = 0;
+        for (tries, path, id) in files {
+            if cancel() || slow == SLOW_FILES {
+                break;
+            }
+            if tries >= TRIES {
+                continue;
+            }
+            let bytes = reader.contents(snapshot, &[path])?.pop().flatten();
+            match parse(path, bytes.as_deref(), &self.parsed, id, self.parse_time) {
+                Ok(Some(symbols)) => {
+                    self.slow.remove(id);
+                    self.parsed.insert(
+                        (id.into(), cache_language(path, symbols.grammar())),
+                        Arc::downgrade(&symbols),
+                    );
+                    read.push(symbols);
+                }
+                Err(TIME_LIMIT) => {
+                    self.slow.insert(id.into(), tries + 1);
+                    slow += 1;
+                }
+                _ => {}
+            }
+        }
+        Ok(read)
+    }
+
     /// Only one builder owns this weak cache. Publish one batch at a time,
     /// outside all Git and parsing work. Readers may inspect partial results.
     pub fn build(
         &mut self,
+        reader: &Reader,
+        snapshot: &Snapshot,
+        changed: &HashSet<&str>,
+        index: &RwLock<Index>,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> anyhow::Result<Stats> {
+        self.build_with(TRIES, reader, snapshot, changed, index, cancel)
+    }
+
+    /// Like `build`, after `retry`. It leaves files out that ran out of time
+    /// before instead of trying them again.
+    pub(crate) fn rebuild(
+        &mut self,
+        reader: &Reader,
+        snapshot: &Snapshot,
+        changed: &HashSet<&str>,
+        index: &RwLock<Index>,
+        cancel: impl Fn() -> bool + Sync,
+    ) -> anyhow::Result<Stats> {
+        self.build_with(1, reader, snapshot, changed, index, cancel)
+    }
+
+    fn build_with(
+        &mut self,
+        most: u32,
         reader: &Reader,
         snapshot: &Snapshot,
         changed: &HashSet<&str>,
@@ -1045,6 +1135,7 @@ impl Blobs {
         let mut sources = rust_sources::Sources::default();
         let mut entries = snapshot.files().iter().peekable();
         let mut large = vec![];
+        let mut timed = HashSet::new();
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
             if cancel() {
@@ -1076,8 +1167,13 @@ impl Blobs {
                         let file = UnreadFile::skipped(path, Grammar::Go, Some(b""), &cancel);
                         index.write().unwrap().add_unread(file);
                     }
+                    let reason = if e.unavailable() {
+                        "unavailable"
+                    } else {
+                        "over 1 MiB"
+                    };
                     if regular && jvm_source(path) {
-                        large.push((path.as_str(), None, e.unavailable()));
+                        large.push((path.as_str(), None, reason));
                     }
                     if cargo_file(path) || linked && name == ".cargo" {
                         cargo.record(index, snapshot, path, None);
@@ -1096,13 +1192,8 @@ impl Blobs {
                     // Count source files skipped before parsing too. A missing
                     // overload can make the remaining candidate look unique.
                     if regular && let Some(grammar) = navigable(path, None) {
-                        large.push((path.as_str(), Some(grammar), e.unavailable()));
+                        large.push((path.as_str(), Some(grammar), reason));
                         stats.skipped += 1;
-                        let reason = if e.unavailable() {
-                            "unavailable"
-                        } else {
-                            "over 1 MiB"
-                        };
                         stats.skipped_paths.push((path.clone(), reason));
                     }
                     entries.next();
@@ -1149,10 +1240,14 @@ impl Blobs {
             }
             let cache = &self.parsed;
             let parse_time = self.parse_time;
+            let slow = &self.slow;
             let process = |i: usize| {
                 let (path, id) = batch[i];
                 if cancel() {
                     return Ok(None);
+                }
+                if slow.get(id).is_some_and(|tries| *tries >= most) {
+                    return Err(TIME_LIMIT);
                 }
                 parse(path, data[i].as_deref(), cache, id, parse_time)
             };
@@ -1187,7 +1282,17 @@ impl Blobs {
                         let bytes = data[i].as_deref();
                         if let Some(grammar) = navigable(path, bytes) {
                             let file = UnreadFile::skipped(path, grammar, bytes, &cancel);
-                            index.write().unwrap().add_unread(file);
+                            index.write().unwrap().leave_out(file, reason);
+                        }
+                        if reason == TIME_LIMIT {
+                            let tries = self.slow.entry(id.into()).or_insert(0);
+                            // Copies of one file count once.
+                            if *tries < most && timed.insert(id) {
+                                *tries += 1;
+                            }
+                            if *tries < TRIES {
+                                stats.again.push(path.to_owned());
+                            }
                         }
                         stats.skipped += 1;
                         stats.skipped_paths.push((path.to_owned(), reason));
@@ -1234,15 +1339,16 @@ impl Blobs {
             diff_bytes: SCAN_BYTES,
             ..reader.budgets().clone()
         });
-        for (path, grammar, unavailable) in large {
-            let size = snapshot.files()[path].size as usize;
-            let bytes = (!unavailable && size <= budget && !cancel())
+        for (path, grammar, reason) in large {
+            let entry = &snapshot.files()[path];
+            let size = entry.size as usize;
+            let bytes = (!entry.unavailable() && size <= budget && !cancel())
                 .then(|| scan.contents(snapshot, &[path]).ok()?.pop().flatten())
                 .flatten();
             budget -= bytes.as_ref().map_or(0, |b| b.len());
             if let Some(grammar) = grammar {
                 let file = UnreadFile::skipped(path, grammar, bytes.as_deref(), &cancel);
-                index.write().unwrap().add_unread(file);
+                index.write().unwrap().leave_out(file, reason);
             } else {
                 // Only the packages of a Kotlin, Groovy or Scala file count.
                 let text = bytes.as_deref().map(String::from_utf8_lossy);
