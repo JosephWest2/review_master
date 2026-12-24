@@ -86,10 +86,13 @@ import { readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
   itemPlace,
+  leave,
   link,
   type Place,
   type Position,
   remember,
+  returned,
+  update,
 } from "./navigation";
 import { Keys, Overlay } from "./Overlay";
 import { Palette } from "./Palette";
@@ -665,7 +668,7 @@ export function App() {
       position: here.position ?? { side: range.side, line: range.first },
     };
     setTarget(next);
-    remember(state(next), true);
+    update(state(next));
     toast("The ranges of this item changed.");
   }
   async function act(action: string, data: object) {
@@ -723,7 +726,7 @@ export function App() {
   }
   function save(from?: Place) {
     const here = place();
-    if (here) remember(from ?? state(here), true);
+    if (here) update(from ?? state(here));
   }
   function move(next: Place, initial = false, from?: Place) {
     const item = selectedItem();
@@ -745,7 +748,8 @@ export function App() {
       if (next.newOnly !== undefined) setNewOnly(next.newOnly);
       arrive(next);
     });
-    remember(next, initial);
+    if (initial) update(next);
+    else remember(next);
   }
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     const { review_id, revision, base_revision } = snapshot();
@@ -816,7 +820,7 @@ export function App() {
       const next = { ...state(here), kept };
       if (position) next.position = position;
       setPlace(next);
-      remember(next, true);
+      update(next);
     });
   }
   // Open the runs, or fold them if they are all open. A click made before
@@ -1041,7 +1045,9 @@ export function App() {
       if (route.item && !target)
         notify("This item is no longer on the reading list.");
       if (!restore && !replace) save();
-      if (!restore) remember(next, replace);
+      if (restore) returned(next);
+      else if (replace && !startup) update(next);
+      else remember(next, startup);
       dismissSidebar();
       setPreviousBase(undefined);
       focusNext =
@@ -1898,11 +1904,9 @@ export function App() {
     if (!launcher() && view()) dispatch(commands(), e);
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
-  // Only a reload goes back to what was on screen. A link to the same address
-  // opens the place it names.
   function leaving() {
     const here = place();
-    if (here) history.replaceState({ ...history.state, left: state(here) }, "");
+    if (here) leave(state(here));
   }
   onMount(() => {
     void look.load();
@@ -1939,8 +1943,8 @@ export function App() {
       refreshIndexes(viewer(), affected);
       if (affected) setIndexChange((n) => n + 1);
     });
-    const { left, ...entry } = history.state ?? link();
-    open(left && pageLoad?.type === "reload" ? left : entry, "startup");
+    const { left, ...named } = history.state ?? link();
+    open(left && pageLoad?.type === "reload" ? left : named, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();

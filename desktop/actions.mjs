@@ -2296,13 +2296,33 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await row(page, "100–101").getByRole("button").click();
     await shown.waitFor({ state: "detached" });
     await marked("100–101");
-    // Changes only hides an item's range that nobody chose, and says so.
+    // A reload before Back has loaded shows where it leads, and then so does Forward.
+    const many = page.url();
     await page.locator('[data-item="last"] .itemLink').click();
     await page.locator("footer").getByText("head line 300").waitFor();
+    const last = page.url();
+    assert.notEqual(last, many);
+    const loading = page.waitForRequest("**/owner/get_review");
+    await page.route("**/owner/get_review", () => {});
+    await page.goBack();
+    await loading;
+    await page.unroute("**/owner/get_review");
+    await page.reload();
+    await marked("100–101");
+    assert.equal(page.url(), many);
+    await page.goForward();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    assert.equal(page.url(), last);
+    // Changes only hides an item's range that nobody chose, and says so. The entry
+    // that Forward returned to keeps that.
     await code.focus();
     await page.keyboard.press("z");
     await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await page.reload();
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await code.focus();
     await page.keyboard.press("z");
+    await page.locator('[data-item="many"] .itemLink').click();
     await row(page, "100–101").getByRole("button").click();
     // The range survives opening the file again in any form.
     for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
@@ -2509,6 +2529,28 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   };
   list("set", input);
   await open();
+  await row(page, "300").waitFor();
+  // Back leads to the launcher, and a reload stays there. What is open behind
+  // it does not take its place in the history.
+  const launcher = page.locator(".launcher");
+  const start = new URL("/", url).href;
+  await page.goBack();
+  await launcher.waitFor();
+  await page.reload();
+  await launcher.waitFor();
+  assert.equal(page.url(), start);
+  await page.goForward();
+  await row(page, "300").waitFor();
+  await page.goBack();
+  await launcher.waitFor();
+  await page.keyboard.press("Escape");
+  await launcher.waitFor({ state: "detached" });
+  await page.locator('[data-item="constructor"] .itemLink').click();
+  await page.waitForURL((next) => next.href !== start);
+  await page.goBack();
+  await launcher.waitFor();
+  assert.equal(page.url(), start);
+  await page.goForward();
   await row(page, "300").waitFor();
   assert.equal(await page.locator(".items .rangeRow").count(), 3);
   await page.locator('[data-item="constructor"]').getByRole("checkbox").click();
