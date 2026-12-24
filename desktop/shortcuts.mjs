@@ -374,7 +374,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       settings: ["F2", "o"],
       tree_down: ["s"],
       tree_open: ["a"],
-      zoom_in: ["F10", "Ctrl-+", "F12"],
+      zoom_in: ["F10", "Ctrl-+", "F12", "Ctrl-ArrowUp"],
       zoom_out: ["y", "F12"],
       zoom_reset: ["F11", "Enter", "ArrowUp"],
     }),
@@ -393,6 +393,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // A letter works beside a field and is typed in it.
   await row("Settings").getByText("In a text field, o goes to the text.").waitFor();
   assert.equal(await row("Settings").getByText("F2 goes to the text").count(), 0);
+  await row("Zoom out").getByText("In a text field, y goes to the text.").waitFor();
+  await row("Actual size").getByText("In a text field, Enter goes to the text.").waitFor();
   // A closing letter is typed in a field. Escape no longer closes anything,
   // also when pressed again.
   await search.fill("w");
@@ -509,6 +511,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       (el) => el.value === "Weigh\n" && el.selectionStart < 6,
       await draft.elementHandle(),
     );
+    await strike("Up", ["keyDown", "keyUp"], ["control"]);
+    assert.ok(await left({ key: "ArrowUp", ctrlKey: true }));
+    assert.equal(await scale(), start);
     await draft.fill("Weigh the pears");
   }
   await press("Control+s");
@@ -596,12 +601,33 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     // A key of two zoom commands does the first, as a letter does.
     await zoom("F12", (now) => now > start);
     await zoom("y", (now) => now === start);
+    // An input method keeps its keys, and letting go of one does nothing. A message
+    // that is not a list changes none.
+    await window.evaluate((w) => {
+      for (const how of [{ type: "keyDown", isComposing: true }, { type: "keyUp" }])
+        w.webContents.emit("before-input-event", { preventDefault() {} }, { key: "F10", ...how });
+    });
+    assert.equal(await scale(), start);
+    await page.evaluate(() =>
+      document.dispatchEvent(new CustomEvent("rvw-zoom_keys", { detail: "F10" })),
+    );
     // The keys also work on a page that does not run the client.
     await page.goto(new URL("/health", review.url).href);
     await zoom("+", (now) => now > start, ["keyDown", "keyUp"], ["control", "shift"]);
     await zoom("F11", (now) => now === 1);
+    // They stay in use while a page waits for its settings.
+    const settled = Promise.withResolvers();
+    const find = "**/owner/find_settings";
+    await page.route(find, async (route) => {
+      await settled.promise;
+      await route.continue();
+    });
     await page.goBack();
+    await page.locator("#root > *").first().waitFor();
+    await zoom("F10", (now) => now > 1);
+    settled.resolve();
     await shown("code.js");
+    await page.unroute(find);
     await window.evaluate((w, start) => w.webContents.setZoomFactor(start), start);
   }
 
