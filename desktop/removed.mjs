@@ -353,9 +353,22 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await holds.hover();
   assert.match(await card.locator(".hint").textContent(), /^1 comment · 3 more/);
   await page.locator(".threadMarks .marker").click();
-  await page.locator(".blurbTitle").filter({ hasText: "base line 26" }).waitFor();
+  const about = (text) => page.locator(".blurbTitle").filter({ hasText: text }).waitFor();
+  await about("base line 26");
+  await button("Resolve").click();
+  await code.locator(".removed.resolved[data-comments]").waitFor();
+  await field.press("Escape");
+  // The scroll bar leads to the line with the count, where a new comment can start.
+  await press("c");
+  await about("head line 22");
   await field.press("Escape");
   await field.waitFor({ state: "detached" });
+  const note = { path: "runs.js", side: "base", lines: [2, 2], quote: "start2", body: "Unused" };
+  const notes = { review_id: review.review_id, set: "Old", notes: [note] };
+  agent("annotate", notes);
+  await code.locator('.removed.before[data-comments="1 note"]').waitFor();
+  agent("annotate", { ...notes, notes: undefined, clear: true });
+  await code.locator('[data-comments="1 note"]').waitFor({ state: "detached" });
 
   // The keyboard reaches the same action, and stays on the mark.
   await press("Home");

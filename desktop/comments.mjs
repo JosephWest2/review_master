@@ -516,7 +516,21 @@ export async function browserComments(
     await page.locator(".code:not(.wrap) .row").first().waitFor();
   }
   // Peek has its own selection. Neither key should target the call underneath.
+  const open = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.request().postDataJSON().context.target?.text.startsWith("function twice"),
+  );
   await page.goto(review.items.at(-1).url);
+  await open;
+  // What an agent says about a place goes when the reader follows a name from it.
+  const place = { path: "selection-peek.js", lines: [3, 3], quote: "const result" };
+  const { review_id } = review;
+  agent("show", { review_id, locations: [{ ...place, reason: "Look here" }] });
+  await page.locator(".agentBanner").waitFor();
+  await pointAtName(page, "twice(20)", "twice");
+  await press("g");
+  await page.locator(".agentBanner").waitFor({ state: "detached" });
   await pointAtName(page, "twice(20)", "twice");
   await press("v");
   const twice = page
