@@ -23,6 +23,8 @@ pub struct Blobs {
     // How often each blob ran out of that time. After `TRIES` builds skip it,
     // so that a file which needs longer is not parsed for every snapshot.
     slow: HashMap<String, u32>,
+    /// Estimated retained bytes per side, including the reverse index.
+    max_cost: usize,
 }
 
 impl Default for Blobs {
@@ -31,6 +33,7 @@ impl Default for Blobs {
             parsed: Cache::default(),
             parse_time: Some(Duration::from_millis(500)),
             slow: HashMap::new(),
+            max_cost: 1024 << 20,
         }
     }
 }
@@ -41,8 +44,6 @@ const TRIES: u32 = 4;
 const SLOW_FILES: usize = 8;
 const TIME_LIMIT: &str = "parse time limit";
 
-// Estimated retained bytes per side, including the reverse index.
-const MAX_COST: usize = 1024 << 20;
 /// The most bytes of files too large to index read for the names they spell.
 const SCAN_BYTES: usize = 64 << 20;
 
@@ -1006,8 +1007,9 @@ impl Blobs {
     }
 
     #[cfg(test)]
-    pub fn set_time_limit(&mut self, limit: Option<Duration>) {
-        self.parse_time = limit;
+    pub fn set_limits(&mut self, time: Option<Duration>, cost: usize) {
+        self.parse_time = time;
+        self.max_cost = cost;
     }
 
     /// Reads files that ran out of time once more, one at a time. The ones
@@ -1307,10 +1309,12 @@ impl Blobs {
                 }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
-                if stats.estimated_bytes > MAX_COST {
+                if stats.estimated_bytes > self.max_cost {
                     stats.limited = true;
                     // The partial index still answers, so resolve its imports once.
-                    index.write().unwrap().finish_go_modules();
+                    let mut index = index.write().unwrap();
+                    index.finish_go_modules();
+                    index.stopped = Some("index size limit");
                     return Ok(stats);
                 }
                 self.parsed.insert(
@@ -1369,7 +1373,7 @@ impl Blobs {
         let includes =
             sources.collect(reader, snapshot, index, &cargo, &cancel, self.parse_time)?;
         stats.estimated_bytes += includes.estimated_bytes();
-        if cancel() || stats.estimated_bytes > MAX_COST {
+        if cancel() || stats.estimated_bytes > self.max_cost {
             stats.limited = true;
             index.write().unwrap().finish_go_modules();
             return Ok(stats);

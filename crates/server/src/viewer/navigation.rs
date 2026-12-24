@@ -283,8 +283,10 @@ impl Subject {
             && !read.is_empty()
         {
             let index = RwLock::default();
+            // On a snapshot over the size limit both indexes stop early.
+            let stopped = side.index.read().unwrap().stopped.is_some();
             if let Ok(stats) = self.build(cache, &index, base, true)
-                && !stats.limited
+                && (!stats.limited || stopped && !self.cancelled.load(Ordering::Relaxed))
             {
                 let mut index = index.into_inner().unwrap();
                 {
@@ -620,7 +622,8 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
     let pending = !side.done.load(Ordering::Acquire);
     let semantic = scip::File::at(db, path, None).filter(|f| f.links().next().is_some());
     let index = side.index.read().unwrap();
-    let left_out = index.left_out(path);
+    // While the index is being built, every file is still to come.
+    let left_out = index.left_out(path).filter(|_| !pending);
     let mut bytes = b"{\"links\":[".to_vec();
     let mut next = None;
     let start = Instant::now();
@@ -778,7 +781,7 @@ mod tests {
             });
             let now = Instant::now();
             let mut cache = Blobs::default();
-            cache.set_time_limit(Some(limit));
+            cache.set_limits(Some(limit), usize::MAX);
             Self {
                 _dirs: dirs,
                 viewer,
@@ -827,7 +830,7 @@ mod tests {
             assert_eq!(answer["incomplete"], true, "{action}");
         }
 
-        at.cache.set_time_limit(None);
+        at.cache.set_limits(None, usize::MAX);
         at.step();
         let after = at.ask("use.ts", "links");
         assert_eq!(after["incomplete"], false);
@@ -852,10 +855,24 @@ mod tests {
         assert_eq!(at.viewer.indexes.borrow().0, 0);
         assert_eq!(at.ask("use.ts", "links")["left_out"], "parse time limit");
         // Another snapshot with the same file does not try it again.
-        at.cache.set_time_limit(None);
+        at.cache.set_limits(None, usize::MAX);
         let index = RwLock::default();
         let stats = at.job.build(&mut at.cache, &index, false, false).unwrap();
         assert_eq!((stats.skipped, stats.again.len()), (2, 0));
+    }
+
+    #[test]
+    fn a_file_comes_back_to_an_index_at_its_size_limit() {
+        let mut at = Reading::new(&[LIB, USE, ("z.ts", LIB.1)], Duration::ZERO);
+        // The first index had stopped there too.
+        at.job.head.index.write().unwrap().stopped = Some("index size limit");
+        at.step();
+        at.cache.set_limits(None, 1);
+        at.step();
+        assert_eq!(at.viewer.indexes.borrow().0, 1);
+        let page = at.ask("z.ts", "links");
+        assert_eq!(page["left_out"], "index size limit");
+        assert_eq!(page["incomplete"], true);
     }
 
     #[test]
