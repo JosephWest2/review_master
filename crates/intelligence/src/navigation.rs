@@ -306,6 +306,7 @@ enum CommonJs {
 pub struct Symbols {
     grammar: Grammar,
     parse_error: bool,
+    misread: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
@@ -407,12 +408,10 @@ impl Symbols {
     pub fn len(&self) -> usize {
         self.names.len()
     }
-    pub fn parse_error(&self) -> bool {
-        self.parse_error
-    }
-    /// Whether both hold the same names in the same order.
-    pub fn same_names(&self, other: &Symbols) -> bool {
-        (self.names.iter().map(|n| &n.name)).eq(other.names.iter().map(|n| &n.name))
+    /// Whether text with replacement characters may read differently from the
+    /// original: one of its characters beyond ASCII is code or an import path.
+    pub fn misread(&self) -> bool {
+        self.misread
     }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()

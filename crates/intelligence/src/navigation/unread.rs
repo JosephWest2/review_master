@@ -75,8 +75,7 @@ impl Index {
     /// text can be Shift-JIS, GBK or Big5. There the second byte of a
     /// character can be ASCII: a backslash that leaves a string open, or a
     /// brace or backquote. The parser then misreads lines anywhere, so the
-    /// file counts as unread too. So it does where the caller found it
-    /// `misread`.
+    /// file counts as unread too. So it does where `Symbols::misread` is true.
     pub fn add_replaced(&mut self, path: &str, grammar: Grammar, text: &[u8], misread: bool) {
         let second = |b: u8| matches!(b, b'@' | b'['..=b'`' | b'{'..=b'~');
         if misread || text.windows(2).any(|w| w[0] >= 0x80 && second(w[1])) {

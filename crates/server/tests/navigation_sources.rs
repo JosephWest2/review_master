@@ -79,9 +79,82 @@ fn a_file_the_parser_may_misread_counts_as_unread() {
         b"/* d\xe9j\xe0 vu, \xe9t\xe9. */",
         // An error elsewhere in the file changes nothing.
         b"int a = ; /* \xe9t\xe9 */",
+        b"\n#region \xe9t\xe9\n#endregion\n",
     ] {
         assert_eq!(answers(text), (Some(true), false), "{text:?}");
     }
+}
+
+// A no-break or ideographic space is no parse error in JavaScript. Replaced,
+// it joins `var` and the name after it.
+#[test]
+fn a_replaced_character_in_code_counts_as_unread() {
+    let answer = |path: &str, text: &[u8], line: u32, column: u32| {
+        let (index, stats) = build(&[(path, text)], Budgets::default());
+        assert_eq!(stats.skipped, 0);
+        let jump = matches!(index.lookup(path, line, column), Answer::Jump { .. });
+        (jump, index.unsure_at(path, line, column))
+    };
+    for (path, keyword) in [("a.js", "var"), ("a.ts", "let")] {
+        // The last one lines up as a valid no-break space in GBK.
+        for space in [b"\xa0".as_slice(), b"\xa1\xa1", b"\xc2\xa0"] {
+            let text = [
+                b"function size() {}\nfunction m() {\n  ".as_slice(),
+                keyword.as_bytes(),
+                space,
+                b"first = 1,\n      size = 2;\n  return size;\n}\n// \xe9",
+            ]
+            .concat();
+            assert!(answer(path, &text, 5, 10).1, "{path} {space:?}");
+        }
+        // Marks only the names on its own line where it is text.
+        let text = b"function size() {}\nf(\"\xe9t\xe9\", `\xe9 ${1}`, /\xe9/); // \xe9\nsize();";
+        assert_eq!(answer(path, text, 3, 1), (true, false), "{path}");
+        // Inside an interpolation it is code again.
+        let text = b"function size() {}\nf(`${\xe9}`);\nsize();";
+        assert!(answer(path, text, 3, 1).1, "{path}");
+    }
+}
+
+// A replaced include path names no file, so one of two headers goes missing.
+#[test]
+fn a_replaced_import_path_counts_as_unread() {
+    let answer = |text: &[u8]| {
+        let header = b"void run(void);";
+        let files = [("a.h", &header[..]), ("\u{e9}.h", header), ("use.c", text)];
+        let (index, _) = build(&files, Budgets::default());
+        let jump = matches!(index.lookup("use.c", 3, 18), Answer::Jump { .. });
+        (jump, index.unsure_at("use.c", 3, 18))
+    };
+    let code = "#include \"a.h\"\n#include \"\u{e9}.h\"\nvoid use(void) { run(); }";
+    assert_eq!(answer(code.as_bytes()), (false, false));
+    let latin: Vec<u8> = code.chars().map(|c| c as u32 as u8).collect();
+    assert_eq!(answer(&latin), (false, true));
+}
+
+// The original spelling of a replaced name is lost, so any name beyond ASCII
+// may be declared there.
+#[test]
+fn a_replaced_name_can_be_any_name_beyond_ascii() {
+    let class =
+        |namespace: &str| format!("namespace {namespace} {{ public class Gr\u{f6}\u{df}e {{}} }}");
+    let latin: Vec<u8> = class("App").chars().map(|c| c as u32 as u8).collect();
+    let (other, user) = (
+        class("Lib"),
+        "using Lib;\nnamespace App { class U { Gr\u{f6}\u{df}e g; } }",
+    );
+    let (index, _) = build(
+        &[
+            ("A.cs", &latin),
+            ("B.cs", other.as_bytes()),
+            ("U.cs", user.as_bytes()),
+        ],
+        Budgets::default(),
+    );
+    let at = "namespace App { class U { ".len() as u32 + 1;
+    let answer = index.lookup("U.cs", 2, at);
+    assert!(!matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    assert!(index.unsure_at("U.cs", 2, at));
 }
 
 #[test]

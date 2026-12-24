@@ -1181,16 +1181,7 @@ impl Blobs {
                 if let Some(bytes) = data[i].as_deref()
                     && std::str::from_utf8(bytes).is_err()
                 {
-                    // A replaced byte in code, not in a string or a comment,
-                    // is a parse error that can hide declarations anywhere. A
-                    // letter in its place then gives other names.
-                    let misread = symbols.parse_error() && {
-                        let text = String::from_utf8_lossy(bytes).replace('\u{fffd}', "x");
-                        let letters = Some(text.as_bytes());
-                        let again = parse(path, letters, &HashMap::new(), "", self.parse_time);
-                        !matches!(again, Ok(Some(s)) if s.same_names(&symbols))
-                    };
-                    let grammar = symbols.grammar();
+                    let (grammar, misread) = (symbols.grammar(), symbols.misread());
                     (index.write().unwrap()).add_replaced(path, grammar, bytes, misread);
                 }
                 stats.estimated_bytes +=
