@@ -1,3 +1,3 @@
 class Unrelated {
-  void Go() { int Total = 0; }
+  Faraway.Things.Item Go() => null;
 }

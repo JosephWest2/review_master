@@ -225,36 +225,28 @@ impl Index {
             remaining: 1024,
             uncertain: false,
         };
-        // Skipped files matter here where they name the type, however it was
-        // reached: one could hold another part of it or a namesake.
-        let (types, unread) = unread::noting(|| {
-            match lookup.simple(site, head, 0, Role::Read, false)? {
-                Binding::Definitions(h) if h.iter().any(|(_, d)| d.kind != Kind::Type) => None,
-                // One name: no need to look it up again.
-                Binding::Definitions(h) if head == path => Some(h),
-                _ => match lookup.path(site, path)? {
-                    Binding::Definitions(types) => Some(types),
-                    _ => None,
-                },
-            }
-        });
-        let types = types?;
-        // A part read past a parse error may hold members the parser missed.
-        if unread || types.iter().any(|(o, _)| o.symbols.parse_error) {
+        let types = match lookup.simple(site, head, 0, Role::Read, false)? {
+            Binding::Definitions(h) if h.iter().any(|(_, d)| d.kind != Kind::Type) => return None,
+            // One name: no need to look it up again.
+            Binding::Definitions(h) if head == path => h,
+            _ => match lookup.path(site, path)? {
+                Binding::Definitions(types) => types,
+                _ => return None,
+            },
+        };
+        if !lookup.read(path, &types) {
             return None;
         }
         let scope = Binding::Definitions(types.clone()).container()?;
         let count = f.symbols.csharp.arity(n.byte);
-        // The member's name alone in a skipped file is no doubt: a file that
-        // adds a member to the type names the type too.
-        let (member, _) = unread::noting(|| lookup.member(site, &scope, &n.name, count, n.role));
-        let Some(Binding::Definitions(mut hits)) = member else {
+        let Some(Binding::Definitions(mut hits)) =
+            lookup.member(site, &scope, &n.name, count, n.role)
+        else {
             return None;
         };
         // A call may bind to an overload of a base class that was not read.
         let method = hits.iter().any(|(_, d)| d.kind == Kind::Method);
-        let (read, unread) = unread::noting(|| !method || lookup.bases_read(&types, 32));
-        if unread || !read {
+        if method && !lookup.bases_read(&types, 32) {
             return None;
         }
         // Doubt about the qualifier or the member leaves other candidates.
@@ -549,6 +541,21 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    fn unread(&self, name: &str) -> bool {
+        self.index.unsure(Grammar::CSharp, component(name).0)
+    }
+
+    // Every declaration of the types `path` finds was read whole. A skipped
+    // file can hold another part or a nearer namesake only if it spells a
+    // name of the path or of the types, or imports a namespace for all files.
+    fn read(&self, path: &str, types: &[Hit<'a>]) -> bool {
+        !path.split(['.', ':']).any(|name| self.unread(name))
+            && !self.index.spells_all(Grammar::CSharp, "global using")
+            && types.iter().all(|(f, d)| {
+                !f.symbols.parse_error && !self.unread(&f.symbols.names[d.pos as usize].name)
+            })
+    }
+
     // Every class the types derive from, all the way up, is in the snapshot
     // and read whole. Any method of the name such a class declares already
     // raises doubt in `member`. Later base entries can only be interfaces,
@@ -565,14 +572,12 @@ impl<'a> Lookup<'a> {
                 in_using: false,
                 definition: false,
             };
-            match base.and_then(|b| self.path(site, b)) {
+            base.is_some_and(|base| match self.path(site, base) {
                 Some(Binding::Definitions(h)) => {
-                    depth > 0
-                        && h.iter().all(|(f, _)| !f.symbols.parse_error)
-                        && self.bases_read(&h, depth - 1)
+                    depth > 0 && self.read(base, &h) && self.bases_read(&h, depth - 1)
                 }
                 _ => false,
-            }
+            })
         })
     }
 
