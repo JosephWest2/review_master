@@ -307,6 +307,19 @@ async function movement(page) {
   await page.keyboard.press("Escape");
   await page.locator("dialog.leaving").waitFor();
   assert.equal(await page.locator("dialog[open]").count(), 0);
+  // Opened again at once, the window is the only one with its name and ids.
+  await gear(page).click();
+  await search.fill("comparisons");
+  await dialog.getByLabel("Pick Added lines").waitFor();
+  assert.equal(await page.locator("dialog").count(), 2);
+  const repeated = await page.evaluate(() => {
+    const ids = [...document.querySelectorAll("[id]")].map((el) => el.id);
+    return ids.filter((id, i) => ids.indexOf(id) !== i);
+  });
+  assert.deepEqual(repeated, []);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "detached" });
   await page.keyboard.press("c");
   await page.locator(".blurb textarea").fill("Rise");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
