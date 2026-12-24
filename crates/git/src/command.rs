@@ -42,7 +42,7 @@ pub(super) fn said(error: &anyhow::Error) -> Option<&str> {
 /// What a person can do about Git's message, which is in English because the
 /// environment names no locale. A quoted value can hold any text, so compare
 /// the start or end of a line. Then one can at worst select a wrong reason.
-fn reason(message: &str) -> Option<String> {
+fn reason(message: &str, common: Option<&Path>) -> Option<String> {
     let line = |start: &str| message.lines().find_map(|l| l.strip_prefix(start));
     // The longer text means that the whole system has too many, not this process.
     if message
@@ -76,26 +76,43 @@ fn reason(message: &str) -> Option<String> {
         ));
     } else if starts(&["Expected git repo version"]) {
         "it uses a repository format that this Git does not support. Update Git."
-    } else if let Some(n) = fatal
+    } else if let Some((n, file)) = fatal
         .strip_prefix("bad config line ")
-        .and_then(|rest| rest.strip_suffix(" in file .git/config"))
-        .and_then(|n| n.parse::<u32>().ok())
+        .and_then(|rest| rest.split_once(" in file "))
+        .and_then(|(n, file)| Some((n.parse::<u32>().ok()?, own_settings(file, common)?)))
     {
-        return Some(format!("line {n} of its .git/config is not valid."));
+        return Some(format!("line {n} of {file} is not valid."));
+    } else if fatal.ends_with(": Permission denied") {
+        "one of the files it needs cannot be read. Check their permissions."
     } else if line("error: index uses ").is_some() || line("error: bad index version ").is_some() {
         "its index needs a newer Git. Update Git."
     } else if starts(&["index file corrupt", "unordered stage entries"])
         || fatal.ends_with("index file smaller than expected")
+        // Of a split index.
+        || fatal.ends_with("index file open failed: No such file or directory")
     {
-        "its index is damaged. Move the index file away and run git reset there to build a new one."
+        "its index is damaged. Move away the file that git rev-parse --git-path index names, and run git reset there to build a new one. Your files stay as they are, but nothing is staged and a merge in progress ends."
     } else if starts(&["not a git repository"]) {
         "Git does not accept its HEAD, objects or refs."
-    } else if fatal.ends_with(": Permission denied") {
-        "one of the files it needs cannot be read. Check their permissions."
     } else {
-        "something in it is not valid, most likely its Git configuration. Run git status there to see Git's message."
+        "something in it or in its Git configuration is not valid. Run git status there to see what."
     };
     Some(reason.into())
+}
+
+/// The name of a repository's own configuration file. The name of an included
+/// file may come from another file, so it is not told.
+fn own_settings(file: &str, common: Option<&Path>) -> Option<String> {
+    let names = ["config", "config.worktree"];
+    let relative = file.strip_prefix(".git/").or(file.strip_prefix("./"));
+    if relative.is_some_and(|name| names.contains(&name)) {
+        return Some(format!("its {}", file.trim_start_matches("./")));
+    }
+    // In a linked worktree Git gives the whole path.
+    let (directory, name) = file.rsplit_once('/')?;
+    let (directory, common) = (Path::new(directory), common?);
+    let own = directory == common || directory.parent() == Some(common.join("worktrees").as_path());
+    (own && names.contains(&name)).then(|| diagnostic(file))
 }
 
 /// The names Git lists below its message. They are keys, never values.
@@ -295,7 +312,11 @@ impl Operation<'_> {
                 if let Some(status) = child.try_wait()? {
                     reaped = true;
                     if !status.success() {
-                        let reason = reason(&String::from_utf8_lossy(&message));
+                        let common = match &self.reader.link {
+                            Some(repository::Link::Worktree(common)) => Some(common.as_path()),
+                            _ => None,
+                        };
+                        let reason = reason(&String::from_utf8_lossy(&message), common);
                         return Err(Failure { status, reason }.into());
                     }
                     break;
@@ -473,6 +494,31 @@ mod tests {
             (
                 "fatal: repo version is 0, but v1-only extension found:\n\tobjectformat",
                 "extension objectformat, which needs core.repositoryFormatVersion 1",
+            ),
+            (
+                "fatal: bad config line 7 in file ./config.worktree",
+                "line 7 of its config.worktree",
+            ),
+            (
+                "fatal: not a git repository: SECRET",
+                "HEAD, objects or refs",
+            ),
+            (
+                "error: bad index version 9\nfatal: index file corrupt",
+                "Update Git",
+            ),
+            ("fatal: index file corrupt", "index is damaged"),
+            (
+                "fatal: unordered stage entries for 'SECRET'",
+                "index is damaged",
+            ),
+            (
+                "fatal: .git/sharedindex.0: index file open failed: No such file or directory",
+                "index is damaged",
+            ),
+            (
+                "fatal: .git/index: index file open failed: Permission denied",
+                "Check their permissions",
             ),
             (
                 "error: index uses SECR extension, which we do not understand\nfatal: index file corrupt",
