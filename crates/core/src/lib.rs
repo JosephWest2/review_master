@@ -63,9 +63,8 @@ pub enum Error {
     Precondition(Precondition),
     #[error("A store operation panicked")]
     Panic,
-    #[error(
-        "Database schema version {found} is unsupported. This build supports version {supported}"
-    )]
+    #[error("The reviews are stored in schema version {found}, and this version of rvw reads up to {supported}.{}",
+        if found > supported { " A newer version wrote them, so use that one" } else { "" })]
     Schema { found: i64, supported: i64 },
     #[error("No such {0}")]
     Missing(Missing),
