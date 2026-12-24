@@ -1575,6 +1575,32 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     assert!(!unfilled("embedded"));
     assert!(unfilled("deps/sub"));
 
+    // Git cannot fill a submodule that is listed under a misspelled path.
+    for (path, told) in [
+        ("embedded/", true),
+        (".//embedded", true),
+        ("EMBEDDED", true),
+        ("embedded2", false),
+    ] {
+        modules(&[path]);
+        let answer = open(&other)
+            .unwrap()
+            .in_empty_submodule(&other.join("embedded"));
+        match answer {
+            Ok(unfilled) => assert!(!told && !unfilled, "{path}"),
+            Err(e) => {
+                let text = rvw_git::refusal(&e).unwrap().to_string();
+                assert!(told && text.contains(&format!("\"{path}\"")), "{text}");
+            }
+        }
+    }
+
+    // Where the disk tells case apart, that can be another submodule.
+    if fs::create_dir(other.join("EMBEDDED")).is_ok() {
+        modules(&["EMBEDDED"]);
+        assert!(!unfilled("embedded"));
+    }
+
     // A conflict counts even after .gitmodules lost the entry, as when one
     // side removed the submodule.
     modules(&[":(top)odd"]);
@@ -1644,7 +1670,7 @@ fn a_directory_without_a_valid_repository_is_plain() {
     // Nor may one lead to another repository, here the sibling "other".
     use std::os::unix::fs::symlink;
     type Damage = fn(&Path, &Path);
-    let cases: [(&str, Damage); 15] = [
+    let cases: [(&str, Damage); 16] = [
         ("does not lead to a repository", |dot, _| {
             fs::remove_dir_all(dot).unwrap();
             fs::write(dot, "gitdir: /nowhere\n").unwrap();
@@ -1722,6 +1748,13 @@ fn a_directory_without_a_valid_repository_is_plain() {
             symlink(other, own.join("worktrees/.. ")).unwrap();
             fs::write(dot, "gitdir: own/worktrees/tree\n").unwrap();
         }),
+        ("outside Git metadata", |dot, _| {
+            let root = dot.parent().unwrap();
+            fs::rename(dot.join("HEAD"), root.join("HEAD")).unwrap();
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(root.join("commondir"), "../..").unwrap();
+            fs::write(root.join("gitdir"), "/checkout/.git").unwrap();
+        }),
         // It leads back, but the other repository does not register it.
         ("does not lead back", |dot, other| {
             let planted = dot.with_file_name("planted");
@@ -1754,13 +1787,14 @@ fn a_directory_without_a_valid_repository_is_plain() {
     r.git(&["switch", "-q", "--detach"]);
     assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
 
-    // Git's reason is passed on without text from a file the setting names.
+    // What Git says is told without text from a file the setting names.
     let included = r._tmp.path().join("included");
-    fs::write(&included, "[core]\nbare = SECRET\n").unwrap();
+    fs::write(&included, "[core]\ncreateObject = SECRET\n").unwrap();
     r.git(&["config", "include.path", included.to_str().unwrap()]);
     let error = r.reader.is_worktree_root().unwrap_err();
     let text = rvw_git::refusal(&error).unwrap().to_string();
-    assert!(text.contains("Git configuration is not valid"), "{text}");
+    assert!(text.contains("Run git status there"), "{text}");
+    assert!(!format!("{error:#}").contains("SECRET"), "{error:#}");
 }
 
 #[test]

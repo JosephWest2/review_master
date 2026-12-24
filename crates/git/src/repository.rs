@@ -544,17 +544,6 @@ pub fn refusal(error: &anyhow::Error) -> Option<&Refusal> {
     })
 }
 
-/// Git's own reason in the text of an error. A bad setting can come from a file
-/// outside the repository that its configuration includes, so never repeat one.
-pub(super) fn said(text: &str) -> Option<&str> {
-    let (_, message) = text.split_once("fatal: ")?;
-    Some(if message.contains(" value ") {
-        "a value in its Git configuration is not valid. Run git status there to see it."
-    } else {
-        message
-    })
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Repository {
     Checkout,
@@ -681,6 +670,11 @@ impl Operation<'_> {
                     dot.display()
                 ))
             );
+            // The registration of a linked worktree also looks like a repository.
+            ensure!(
+                dot != *root || !entry(&dot.join("commondir"))? || !entry(&dot.join("gitdir"))?,
+                Refusal("Choose a working directory outside Git metadata".into())
+            );
             // A bare repository leads nowhere else, so its objects may be on
             // another drive.
             if dot == *root {
@@ -702,13 +696,14 @@ impl Operation<'_> {
                 return e;
             }
             let dot = dot.display();
-            e.context(Refusal(if text.contains("Permission denied") {
+            let message = if text.contains("Permission denied") {
                 format!("Cannot read {dot} or the repository it leads to. Check their permissions.")
-            } else if let Some(message) = said(&text) {
-                format!("Git cannot read the repository {dot} leads to: {message}")
+            } else if let Some(reason) = command::said(&e) {
+                format!("Git cannot read the repository {dot} leads to: {reason}")
             } else {
                 format!("{dot} {reason}")
-            }))
+            };
+            e.context(Refusal(message))
         };
         let git_dir = metadata_text(&dot)
             .and_then(|text| {
@@ -736,9 +731,7 @@ impl Operation<'_> {
         if !git_dir.join("commondir").try_exists()? {
             validate_common(git_dir)?;
             let checkout = self.setting(git_dir, "core.worktree")?;
-            if checkout.as_os_str().is_empty()
-                || git_dir.join(checkout).canonicalize().ok().as_ref() != Some(root)
-            {
+            if git_dir.join(checkout).canonicalize().ok().as_ref() != Some(root) {
                 ensure!(
                     self.setting(git_dir, "core.bare")? != Path::new("true"),
                     Refusal(format!(

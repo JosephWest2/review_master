@@ -11,7 +11,7 @@ pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision
 pub use code::Code;
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -336,26 +336,17 @@ impl Reader {
             .map_err(|e| self.explain(e))
     }
     fn explain(&self, error: anyhow::Error) -> anyhow::Error {
-        let text = format!("{error:#}");
-        let Some(message) = repository::said(&text) else {
+        let Some(reason) = command::said(&error) else {
             return error;
         };
         let root = self.root.display();
-        // In older Git the wording was "unsafe repository".
-        let message = if message.contains("dubious ownership")
-            || message.contains("unsafe repository")
-        {
-            format!(
-                "{root} belongs to another user, so Git does not read it here. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting."
-            )
-        } else {
-            format!("Git cannot read the repository at {root}: {message}")
-        };
+        let message = format!("Git cannot read the repository at {root}: {reason}");
         error.context(Refusal(message))
     }
     /// Whether a directory of this checkout is in a submodule without a
     /// repository of its own yet. Git counts such a place as the outer checkout.
     /// So it is, for an embedded repository that .gitmodules does not list.
+    /// A submodule listed under a misspelled path is a [`Refusal`].
     pub fn in_empty_submodule(&self, directory: &Path) -> Result<bool> {
         let relative = directory.strip_prefix(&self.root)?.to_owned();
         let Some(top) = relative.components().next() else {
@@ -398,7 +389,22 @@ impl Reader {
         if unmerged {
             return Ok(true);
         }
-        let path = [b".path\n", &link[..]].concat();
+        // Git compares the text, so it cannot fill "sub/" or "SUB" for "sub".
+        // On a disk that tells case apart, "SUB" may be another directory.
+        let place = |path: &[u8]| {
+            let path = self.root.join(std::ffi::OsStr::from_bytes(path));
+            path.canonicalize().ok()
+        };
+        let misspelled = |listed: &[u8]| {
+            let parts = listed
+                .split(|b| *b == b'/')
+                .filter(|part| !matches!(*part, b"" | b"."));
+            parts
+                .collect::<Vec<_>>()
+                .join(&b'/')
+                .eq_ignore_ascii_case(&link)
+                && place(listed).is_none_or(|p| Some(p) == place(&link))
+        };
         // Git reads the first of these that exists. Any of them will do here,
         // because the others may already lack a submodule that is still there.
         let head = "HEAD:.gitmodules";
@@ -416,16 +422,28 @@ impl Reader {
             }
             match op.git(&["config", option, source, "--list", "-z"], &[], MAX_FILE) {
                 Ok(modules) => {
-                    if modules
+                    let listed: Vec<_> = modules
                         .split(|b| *b == 0)
-                        .any(|s| s.starts_with(b"submodule.") && s.ends_with(&path))
-                    {
+                        .filter(|s| s.starts_with(b"submodule."))
+                        .filter_map(|s| {
+                            let end = s.iter().position(|b| *b == b'\n')?;
+                            s[..end].ends_with(b".path").then_some(&s[end + 1..])
+                        })
+                        .collect();
+                    if listed.contains(&&link[..]) {
                         return Ok(true);
                     }
+                    if let Some(listed) = listed.into_iter().find(|path| misspelled(path)) {
+                        let text = |path| diagnostic(&String::from_utf8_lossy(path));
+                        let (listed, link) = (text(listed), text(&link));
+                        bail!(Refusal(format!(
+                            "{} is in a submodule that Git cannot fill, because .gitmodules lists its path as \"{listed}\". Write \"{link}\" there and run git submodule update --init, or choose a directory of {}.",
+                            directory.display(),
+                            self.root.display()
+                        )));
+                    }
                 }
-                Err(e)
-                    if source == head
-                        && format!("{e:#}").contains("unable to resolve config blob") => {}
+                Err(e) if source == head && command::said(&e) == Some(command::NO_BLOB) => {}
                 // Damaged. It may well list this one.
                 Err(_) => return Ok(true),
             }
