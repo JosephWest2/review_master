@@ -5,7 +5,6 @@ import {
   For,
   on,
   onCleanup,
-  onMount,
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
