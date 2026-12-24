@@ -392,6 +392,11 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
         [position],
       );
     };
+    // An id names one element, so it cannot hold a space.
+    const rowId = () => field.getAttribute("aria-activedescendant");
+    await field.fill("labels");
+    await active(path, 0);
+    assert.doesNotMatch(await rowId(), /\s/);
     await field.fill("untr nested");
     await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
     await active("nested/untracked.txt", 0);
@@ -399,9 +404,22 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await active("selection-additions.txt", 0);
     await press("ArrowDown");
     await active("nested/untracked.txt", 1);
+    const id = await rowId();
     rest.resolve();
     await options.nth(5).waitFor();
     await active("nested/untracked.txt", 5);
+    // The id goes with the file, not with the position.
+    assert.equal(await rowId(), id);
+    // A press on a row that is released elsewhere leaves the keyboard in the field.
+    await options.first().hover();
+    await page.mouse.down();
+    await field.hover();
+    await page.mouse.up();
+    assert.ok(await field.evaluate((el) => el === document.activeElement));
+    await press("ArrowUp");
+    await press("ArrowDown");
+    await active("nested/untracked.txt", 5);
+    const list = await field.getAttribute("aria-controls");
     // A list that scrolls ignores the keyboard, so Tab must not stop on it.
     const size = page.viewportSize();
     await page.setViewportSize({ ...size, height: 300 });
@@ -415,6 +433,11 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await field.focus();
     await press("Enter");
     await source("Changed on disk").waitFor();
+    // Two windows can be in the page while one fades.
+    await press("Control+p");
+    assert.notEqual(await field.getAttribute("aria-controls"), list);
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
   } finally {
     rest.resolve();
     await page.unroute(tree, paged);

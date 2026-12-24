@@ -178,9 +178,12 @@ export function Launcher(props: {
         </Show>
       </header>
       <div class="launcherScroll">
-        <div class="queue">
+        <div class="queue" aria-busy={!answered()}>
           {/* Its settings decide which reviews come first, or at all. */}
-          <Show when={answered()}>
+          <Show
+            when={answered()}
+            fallback={<p class="hint">Loading reviews…</p>}
+          >
             <div class="flex">
               <h2>Reviews</h2>
               <small>{pending().length} open</small>

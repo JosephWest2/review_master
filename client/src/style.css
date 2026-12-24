@@ -2048,6 +2048,10 @@ textarea {
     padding: 1rem;
     overflow: visible;
   }
+  /* They come below the reviews, which would push them down on arrival. */
+  .queue[aria-busy="true"] + .repos {
+    display: none;
+  }
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
   }

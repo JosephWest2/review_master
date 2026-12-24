@@ -38,8 +38,10 @@ import {
   behaviour,
   loadBehaviour,
   readSettings,
+  retryBehaviour,
   shortcutOf,
   starting,
+  unread,
 } from "./behaviour";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import {
@@ -424,7 +426,7 @@ export function App() {
       follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
-    if (event.changes?.some((c) => behaves(c.key))) loadBehaviour().catch(fail);
+    if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
     if (event.name === "settings.warning") {
       notify(
         `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
@@ -1806,7 +1808,7 @@ export function App() {
     window.addEventListener("keydown", resize, true);
     window.addEventListener("keydown", firstKey, true);
     follow.settings().catch(fail);
-    started = loadBehaviour().catch(fail);
+    started = loadBehaviour();
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("focus", seenLauncher);
@@ -1822,7 +1824,11 @@ export function App() {
       },
       { signal: controller.signal },
     );
-    stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
+    const connection = (message: string) => {
+      setOffline(message);
+      if (!message) retryBehaviour();
+    };
+    stream(controller.signal, refresh, setting, connection, session, (repo) => {
       const affected = !repo || repo === scope();
       refreshIndexes(viewer(), affected);
       if (affected) setIndexChange((n) => n + 1);
@@ -2575,6 +2581,11 @@ export function App() {
         <Show when={offline()}>
           <div class="bar" ref={fades}>
             <span>{offline()}</span>
+          </div>
+        </Show>
+        <Show when={unread()}>
+          <div class="bar" ref={fades}>
+            <span>{unread()}</span>
           </div>
         </Show>
         <For each={messages()}>

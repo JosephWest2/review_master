@@ -123,6 +123,8 @@ export function Finder(props: {
         tabindex="-1"
         aria-label="Matching files"
         ref={list}
+        // Typing and the arrow keys go on in the field after a press here.
+        onMouseDown={(e) => e.preventDefault()}
       >
         <For each={matches()} fallback={<div class="hint">{message()}</div>}>
           {(match, i) => (
