@@ -134,6 +134,8 @@ struct Symbol {
     declaration: String,
     conflicting: bool,
     external: bool,
+    /// Defined here, and by the index's account outside too.
+    elsewhere: bool,
     described: bool,
 }
 
@@ -196,7 +198,7 @@ fn macros(
                 && let Some((rest, column)) = name.terminal.rsplit_once(':')
                 && let Some((path, line)) = rest.rsplit_once(':')
                 && let (Ok(line @ 1..), Ok(column @ 1..)) = (line.parse(), column.parse())
-                && let Some(entry) = snapshot.files().get(path).filter(|e| saved_source(e))
+                && let Some(entry) = snapshot.files().get(path)
             {
                 let file = places.entry(path.to_owned()).or_default();
                 file.0 = entry.size;
@@ -216,8 +218,7 @@ fn macros(
                 if let Some((before, name)) = lines
                     .get(line - 1)
                     .and_then(|l| l.split_at_checked(column - 1))
-                    && let Some(hash) = before.trim_end().strip_suffix("define")
-                    && hash.trim() == "#"
+                    && before.split_whitespace().collect::<String>() == "#define"
                 {
                     let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
                     let (word, body) = name.split_at(end.unwrap_or(name.len()));
@@ -252,10 +253,13 @@ struct Import {
     built: bool,
     /// Symbols with a definition that is not where the index says.
     misplaced: Vec<usize>,
+    /// Symbols with a definition whose column cannot be read.
+    unread: Vec<usize>,
     /// The first definition whose name is not the text there, by file.
     withheld: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
+    clang: bool,
     globals: HashMap<String, usize>,
     locals: HashMap<String, usize>,
     symbols: Vec<Symbol>,
@@ -338,6 +342,32 @@ impl Import {
         Ok(())
     }
 
+    /// The namespaces of others that this source adds to, such as std. The
+    /// index lists them as external and has most of their names from outside.
+    fn reopened(&self) -> Vec<usize> {
+        let mut spaces: HashMap<&str, (usize, isize)> = HashMap::new();
+        for (key, &id) in &self.globals {
+            let symbol = &self.symbols[id];
+            if self.clang && key.ends_with('/') && symbol.external && !symbol.declaration.is_empty()
+            {
+                spaces.insert(key, (id, 0));
+            }
+        }
+        if spaces.is_empty() {
+            return Vec::new();
+        }
+        for (key, &id) in &self.globals {
+            for (end, _) in key[..key.len() - 1].match_indices('/') {
+                if let Some((_, outside)) = spaces.get_mut(&key[..=end]) {
+                    let here = !self.symbols[id].declaration.is_empty();
+                    *outside += if here { -1 } else { 1 };
+                }
+            }
+        }
+        let theirs = spaces.into_values().filter(|(_, outside)| *outside > 0);
+        theirs.map(|(id, _)| id).collect()
+    }
+
     fn document(
         &mut self,
         conn: &Connection,
@@ -350,7 +380,12 @@ impl Import {
         if supplied && doc.text != text {
             Err(Mismatch("SCIP source text differs from the snapshot"))?;
         }
-        let mut source = Source::new(text, doc.position_encoding)?;
+        // scip-clang states none and counts as Clang does, in UTF-8.
+        let encoding = match doc.position_encoding {
+            0 if self.clang => 1,
+            stated => stated,
+        };
+        let mut source = Source::new(text, encoding)?;
         for sym in doc.symbols {
             self.describe(sym, false)?;
         }
@@ -366,6 +401,8 @@ impl Import {
             word=iif(excluded.word='','',word)",
         )?;
         let mut used = None;
+        let mut placed = false;
+        let mut first_misplaced = None;
         for record in &doc.occurrences {
             let site = wire::Occurrence::decode(record.clone())?;
             if site.symbol.is_empty() {
@@ -375,6 +412,10 @@ impl Import {
             let (Some((first, i)), Some((last, j))) =
                 (source.column(line, a)?, source.column(end, b)?)
             else {
+                if site.roles & 1 != 0 && !site.symbol.starts_with("local ") {
+                    let sym = self.intern(site.symbol)?;
+                    self.unread.push(sym);
+                }
                 continue;
             };
             if end != line || first >= last || j - i > 512 {
@@ -448,6 +489,7 @@ impl Import {
                     }
                     if !expanded && self.built {
                         self.misplaced.push(sym);
+                        first_misplaced.get_or_insert(line + 1);
                         continue;
                     }
                     if !expanded {
@@ -455,6 +497,7 @@ impl Import {
                             .with_context(|| format!("line {}", line + 1))?;
                     }
                 }
+                placed |= !differs && !nameless;
             }
             if previous != Some(line) {
                 lines.execute(params![
@@ -489,6 +532,12 @@ impl Import {
                 note
             ])?;
         }
+        // With no definition in its place, the uses are not to be trusted
+        // either, and a list must not count this file as read.
+        if let (Some(line), false) = (first_misplaced, placed) {
+            Err(Mismatch("SCIP definition differs from the snapshot"))
+                .with_context(|| format!("line {line}"))?;
+        }
         Ok(())
     }
 }
@@ -499,6 +548,8 @@ pub(super) struct Stats {
     pub documents: usize,
     pub occurrences: usize,
     pub skipped: Vec<String>,
+    /// Where files that were kept have a name left to the parser.
+    pub misplaced: Vec<String>,
 }
 
 pub(super) fn read_index(file: impl Read, size: u64, limit: Limit) -> Result<Bytes> {
@@ -586,7 +637,7 @@ pub(super) fn compile(
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
         CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
         CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0,parser INTEGER DEFAULT 0);
-        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
+        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT,elsewhere INTEGER);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
@@ -595,10 +646,12 @@ pub(super) fn compile(
     let transaction = conn.transaction()?;
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
+        clang: index.tool == "scip-clang",
         limit: limits[2],
         macros: macros(&input, reader, snapshot)?,
         built,
         misplaced: Vec::new(),
+        unread: Vec::new(),
         withheld: BTreeMap::new(),
         strings: Strings::default(),
         globals: HashMap::new(),
@@ -663,6 +716,17 @@ pub(super) fn compile(
     for sym in &import.misplaced {
         transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
     }
+    // Any definition left would look like the only one.
+    for sym in &import.unread {
+        transaction.execute(
+            "DELETE FROM sites WHERE sym=?1 AND EXISTS (SELECT 1 FROM sites WHERE sym=?1 AND def=1)",
+            [sym],
+        )?;
+    }
+    for sym in import.reopened() {
+        transaction.execute("UPDATE sites SET def=0 WHERE sym=?", [sym])?;
+        import.symbols[sym].declaration.clear();
+    }
     {
         // A size-limited export can retain uses but omit the declaring
         // document. Distinguish packages represented in the export from
@@ -685,6 +749,9 @@ pub(super) fn compile(
         for (key, &id) in &import.globals {
             save.execute(params![id, key])?;
             let symbol = &mut import.symbols[id];
+            // scip-clang lists a name defined here as external only if it is
+            // defined outside too. Its symbols name no package to tell by.
+            symbol.elsewhere = import.clang && symbol.external && !symbol.declaration.is_empty();
             // A references-only export can still name the missing file.
             // Otherwise a matching declaration spelling alone is insufficient.
             symbol.external |= match display::package(key) {
@@ -703,7 +770,8 @@ pub(super) fn compile(
                 symbol.external = false;
             }
         }
-        let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+        let mut write =
+            transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
             // A producer can reuse one symbol for multiple targets, such as
             // a library and a test crate. Never present the last one as fact.
@@ -730,7 +798,8 @@ pub(super) fn compile(
                 sym.display.origin,
                 name,
                 sym.display.owner,
-                (!sym.external).then_some(sym.display.file)
+                (!sym.external).then_some(sym.display.file),
+                sym.elsewhere
             ])?;
         }
     }
@@ -746,6 +815,7 @@ pub(super) fn compile(
     )?;
     // A file with a definition that differs can still hold choices for names
     // elsewhere. When none of its own has an answer, it is not covered.
+    let mut misplaced = Vec::new();
     for (id, line) in import.withheld {
         let mut leave = transaction.prepare_cached(
             "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (
@@ -758,6 +828,10 @@ pub(super) fn compile(
             skipped.push(format!(
                 "{path}: line {line}: SCIP definition differs from the snapshot"
             ));
+        } else if built && misplaced.len() < 10 {
+            let path: String =
+                transaction.query_row("SELECT path FROM files WHERE id=?", [id], |r| r.get(0))?;
+            misplaced.push(format!("{path}: line {line}"));
         }
     }
     let occurrences: usize =
@@ -775,6 +849,7 @@ pub(super) fn compile(
         documents: documents - skipped.len(),
         occurrences,
         skipped,
+        misplaced,
     })
 }
 

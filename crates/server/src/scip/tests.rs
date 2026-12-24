@@ -33,13 +33,15 @@ impl Fixture {
         self.export(docs, None)
     }
     fn export(&self, docs: &[Document], tool: Option<&str>) -> Result<Value> {
-        let file = self.write_index(docs, tool, &[])?;
+        self.change(&self.write_index(docs, tool, &[])?)
+    }
+    fn change(&self, index: &Path) -> Result<Value> {
         change(
             self.dir.path(),
             "project",
             &self.reader,
             &self.snapshot,
-            Some(&file),
+            Some(index),
             None,
             (None, None),
             &Default::default(),
@@ -197,6 +199,73 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
             .lookup(2, 6, false, 0)
             .is_none()
     );
+    // The definition that can be read is not the only one. scip-clang counts
+    // in UTF-8, so there it is one of two.
+    let f = Fixture::new(&[("c.cc", "/*é*/ TYPE;\nTYPE;\nTYPE;\n")]);
+    let key = "cxx . . $ TYPE#";
+    let sites = [(true, [0, 7, 11]), (true, [1, 0, 4]), (false, [2, 0, 4])];
+    let mut d = doc("c.cc", sites.map(|(def, at)| record(key, def, &at)).into());
+    d.occurrences.push(record("local 0", true, &[1, 0, 4]));
+    let answer = |tool| {
+        f.export(std::slice::from_ref(&d), tool).unwrap();
+        let db = f.open();
+        let file = db.file("c.cc", None).unwrap();
+        file.lookup(3, 1, false, 0).map(|(_, answer)| match answer {
+            Answer::Matches { targets, .. } => targets.iter().map(|t| t.span).collect(),
+            _ => vec![],
+        })
+    };
+    assert!(answer(None).is_none());
+    let spans = answer(Some("scip-clang")).unwrap();
+    let places: Vec<_> = spans.iter().map(|s| (s.line, s.columns)).collect();
+    assert_eq!(places, [(1, [7, 10]), (2, [1, 4])]);
+}
+
+#[test]
+fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
+    // scip-clang lists a name as external only if it is defined outside.
+    let source = "\
+namespace std { template <> struct hash<A> {}; }
+namespace own { struct a {}; struct b {}; }
+std::hash<int> h; own::a x;
+";
+    let f = Fixture::new(&[("a.cc", source)]);
+    let [std, hash, own, a, b] =
+        ["std/", "std/hash#", "own/", "own/a#", "own/b#"].map(|name| format!("cxx . . $ {name}"));
+    let sites = vec![
+        record(&std, true, &[0, 10, 13]),
+        record(&hash, true, &[0, 35, 39]),
+        record(&own, true, &[1, 10, 13]),
+        record(&a, true, &[1, 23, 24]),
+        record(&b, true, &[1, 36, 37]),
+        record(&std, false, &[2, 0, 3]),
+        record(&hash, false, &[2, 5, 9]),
+        record(&own, false, &[2, 18, 21]),
+        record(&a, false, &[2, 23, 24]),
+    ];
+    // A generated header outside the repository has names in own too.
+    let outside = ["std/string#", "std/vector#", "own/made#"].map(|n| format!("cxx . . $ {n}"));
+    let external = [&std, &hash, &own].into_iter().chain(&outside);
+    let external: Vec<_> = external.map(String::as_str).collect();
+    let index = f.write_index(&[doc("a.cc", sites)], Some("scip-clang"), &external)?;
+    f.change(&index)?;
+    let db = f.open();
+    let file = db.file("a.cc", None)?;
+    let answer = |line, column| file.lookup(line, column, false, 0).unwrap().1;
+    for column in [6, 19] {
+        assert!(matches!(
+            answer(3, column),
+            Answer::Matches { targets, truncated: true, .. } if targets.len() == 1
+        ));
+    }
+    assert!(matches!(
+        answer(3, 1),
+        Answer::External { origin: "std", .. }
+    ));
+    assert!(matches!(answer(3, 24), Answer::Jump { .. }));
+    // A definition leads to itself.
+    assert!(matches!(answer(1, 36), Answer::Jump { .. }));
+    Ok(())
 }
 
 #[test]
@@ -443,7 +512,7 @@ fn a_local_that_a_macro_declares_leaves_the_macros_word_to_the_parser() -> Resul
 #define USE (void)value
 #define SELF SELF
 void a() { VAR(1); USE; value; }
-void b() { int VAR = 1; VAR; }
+void b() { int VAR = 1; VAR; VAR(2); }
 void c() { int SELF = 1; SELF; }
 ";
     let f = Fixture::new(&[("a.cc", source)]);
@@ -456,7 +525,8 @@ void c() { int SELF = 1; SELF; }
         record("local 0", false, &[3, 19, 22]),
         record(used, false, &[3, 19, 22]),
         record("local 0", false, &[3, 24, 29]),
-        // Without parentheses this is no use of VAR.
+        // Without parentheses this is no use of VAR, also beside one.
+        record(var, false, &[4, 29, 32]),
         record("local 1", true, &[4, 15, 18]),
         record("local 1", false, &[4, 24, 27]),
         // SELF expands to itself, so the local is called that.
@@ -486,7 +556,7 @@ void c() { int SELF = 1; SELF; }
 fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
-    let f = Fixture::new(&[("a.py", source), ("c.py", "class A[T]: pass\n")]);
+    let f = Fixture::new(&[("a.py", source), ("c.py", "class A[T]: pass\nB\n")]);
     let (a, b) = ("scip-python python x 1 a/A#", "scip-python python x 1 a/B#");
     let mut d = doc(
         "a.py",
@@ -509,7 +579,8 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     let error = f.attach(std::slice::from_ref(&d)).unwrap_err().to_string();
     assert!(error.contains("SCIP definition differs"), "{error}");
 
-    let other = doc("c.py", vec![record(a, true, &[0, 8, 9])]);
+    let other = vec![record(a, true, &[0, 8, 9]), record(b, false, &[1, 0, 1])];
+    let other = doc("c.py", other);
     let index = f.write_index(&[d, other], Some("scip-python"), &[])?;
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
@@ -524,9 +595,11 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
         (None, None),
         &Default::default(),
     )?;
-    // Nothing is left of the second file, so it does not count as held.
+    // No definition of the second file is in its place, so it does not count
+    // as held, and a list of uses is not complete without the parser's.
     let reason = "c.py: line 1: SCIP definition differs from the snapshot";
     assert_eq!(result["skipped_files"], json!([reason]));
+    assert_eq!(result["misplaced"], json!(["a.py: line 1"]));
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
     assert_eq!((db.holds("."), db.covers("c.py")), (1, false));
     let file = db.file("a.py", None)?;
@@ -892,7 +965,7 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         },
     ));
     assert_eq!(file.links().count(), 128);
-    for link in file.links() {
+    for link in file.links().chain(file.links()) {
         assert_eq!(
             file.can_define(link.span, &index, &target),
             link.span.line == 2
@@ -1508,6 +1581,8 @@ async fn a_list_keeps_its_order_unless_the_index_knows_better() -> Result<()> {
             "use crate::escape::go;\nfn main() { common::basic(); }\n#[arg]\nstruct A;\nuse crate::kind::go;\n",
         ),
         ("a/lib.rs", "mod escape;\nmod arg;\n"),
+        // The module of another parent.
+        ("a/deep.rs", "mod escape;\n"),
         (
             "a/escape.rs",
             "pub fn escape() {}\npub fn arg() {}\npub fn kind() {}\n",
@@ -1527,9 +1602,11 @@ async fn a_list_keeps_its_order_unless_the_index_knows_better() -> Result<()> {
     ];
     let used = used.map(|(name, at)| record(&symbol(name), false, &at));
     let basic = record(&symbol("test/common/basic()."), true, &[0, 7, 12]);
+    let line = |name: &str| record(&symbol(name), false, &[0, 4, 10]);
     let docs = [
         doc("a/main.rs", used.to_vec()),
-        doc("a/lib.rs", vec![]),
+        doc("a/lib.rs", vec![line("lib/escape/")]),
+        doc("a/deep.rs", vec![line("lib/deep/escape/")]),
         doc("a/escape.rs", vec![]),
         doc("a/common.rs", vec![basic]),
     ];
@@ -2314,6 +2391,7 @@ fn ignored_sources_count_for_a_package_without_documents() -> Result<()> {
     let edit = |name: &str| fs::write(root.join(name), "edited");
     let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "rust")?;
     let cargo = &mut inputs.built.resolution.cargo;
+    assert!(cargo.asked);
     cargo.directories = [root.clone(), root.join("fuzz")].into();
     cargo.workspaces = [root.join("all")].into();
     edit("target/debug/build/fruit-1/out/made.rs")?;

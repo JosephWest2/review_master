@@ -271,7 +271,9 @@ impl Inputs {
         let ignored = ignored_files(root, &saved, language)?;
         let stamps = Reader::index_stamps(root, &saved)?;
         let mut resolution = crate::indexing::Resolution::default();
-        resolution.cargo.asked = ignored.keys().any(|name| name.ends_with("/Cargo.toml"));
+        resolution.cargo.asked = ignored
+            .keys()
+            .any(|name| name.ends_with("/Cargo.toml") || name.ends_with(".rs") && !generated(name));
         for link in unsaved_targets(root, &saved, &ignored, language) {
             resolution.record(link)?;
         }

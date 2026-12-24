@@ -16,6 +16,7 @@ use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::navigation::{Answer, Badge, Index, Kind, Link, Location, Span};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -199,6 +200,9 @@ pub(crate) fn change(
             // Each is "path: reason". Ten show the pattern; the count is exact.
             result["skipped"] = json!(stats.skipped.len());
             result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+            if !stats.misplaced.is_empty() {
+                result["misplaced"] = json!(stats.misplaced);
+            }
             // Save the report with the index. Publishing both takes one rename.
             conn.execute(
                 "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
@@ -270,6 +274,7 @@ struct ReaderState {
 struct Site {
     span: Span,
     sym: usize,
+    definition: bool,
     note: Option<String>,
 }
 struct Symbol {
@@ -278,6 +283,9 @@ struct Symbol {
     origin: String,
     owner: Option<String>,
     fallback: Option<Box<Fallback>>,
+    /// Another library defines it too, as with a specialization of
+    /// std::hash, so one definition here does not have to be the one used.
+    elsewhere: bool,
     definitions: Vec<Definition>,
 }
 struct Fallback {
@@ -294,6 +302,8 @@ pub(crate) struct File<'a> {
     db: &'a Database,
     indexes: &'a [&'a Database],
     data: Arc<Contents>,
+    /// Places already looked up. Thousands of lists can share the same ones.
+    free: RefCell<HashMap<(usize, Span), bool>>,
 }
 struct Contents {
     sites: Vec<Site>,
@@ -441,8 +451,14 @@ impl Database {
         } else {
             "''"
         };
-        let descriptions =
-            format!("SELECT signature,help,origin,owner,name,{source} FROM symbols WHERE id=?1");
+        let elsewhere = if conn.column_exists(None, "symbols", "elsewhere").ok()? {
+            "elsewhere"
+        } else {
+            "0"
+        };
+        let descriptions = format!(
+            "SELECT signature,help,origin,owner,name,{source},{elsewhere} FROM symbols WHERE id=?1"
+        );
         let extra = if conn.table_exists(None, "inputs").ok()? {
             let hashes: String = conn
                 .query_row("SELECT hashes FROM inputs", [], |row| row.get(0))
@@ -490,9 +506,13 @@ impl Database {
     /// Whether the export answers for this file. Uses in other files can
     /// only come from the parser.
     pub(crate) fn covers(&self, path: &str) -> bool {
-        self.paths
-            .binary_search_by(|(p, ..)| p.as_str().cmp(path))
-            .is_ok_and(|i| !self.paths[i].2 && !self.paths[i].3)
+        self.id(path)
+            .is_some_and(|i| !self.paths[i].2 && !self.paths[i].3)
+    }
+
+    fn id(&self, path: &str) -> Option<usize> {
+        let paths = &self.paths;
+        paths.binary_search_by(|(p, ..)| p.as_str().cmp(path)).ok()
     }
 
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
@@ -504,6 +524,7 @@ impl Database {
                 db: self,
                 indexes: &[],
                 data: data.clone(),
+                free: Default::default(),
             });
         }
         let data = Arc::new(reader.load(path, line)?);
@@ -514,6 +535,7 @@ impl Database {
             db: self,
             data,
             indexes: &[],
+            free: Default::default(),
         })
     }
 }
@@ -556,7 +578,7 @@ impl ReaderState {
         let mut sites = Vec::new();
         let mut symbols = HashMap::new();
         let mut query = conn.prepare_cached(
-            "SELECT line,col,last,sym,note,word='' FROM sites
+            "SELECT line,col,last,sym,note,word='',def FROM sites
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
@@ -574,6 +596,7 @@ impl ReaderState {
                 span: span(row)?,
                 sym: row.get(3)?,
                 note: row.get(4)?,
+                definition: row.get(6)?,
             };
             let (line, [start, end]) = (site.span.line, site.span.columns);
             // Some macros produce multiple different symbols for the same
@@ -644,6 +667,7 @@ impl ReaderState {
                         origin: row.get(2)?,
                         owner: row.get(3)?,
                         fallback,
+                        elsewhere: row.get(6)?,
                         definitions,
                     })
                 })?);
@@ -691,8 +715,9 @@ pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Data
 // bare parameter makes SQLite replan on every run to check whether it
 // could use that index. The cast keeps the positive line lookup stable.
 const CHECK_TARGET: &str = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sites
-    WHERE file=(SELECT id FROM files WHERE path=?1)
-    AND line=CAST(?2 AS INTEGER) AND last>=?3 AND col<=?4 AND def=1)";
+    WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND last>=?3 AND col<=?4 AND def=1)";
+const SAME_NAME_AT: &str = "SELECT 1 FROM sites
+    WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
@@ -712,7 +737,7 @@ impl<'db> File<'db> {
                     signature,
                     documentation,
                 }),
-            [place] => Some(Answer::Jump {
+            [place] if !info.elsewhere || site.definition => Some(Answer::Jump {
                 badge: Badge::Scip,
                 target: Location {
                     signature: place.declaration.as_deref().or(signature),
@@ -727,11 +752,11 @@ impl<'db> File<'db> {
                     .iter()
                     .take(LIMIT)
                     .map(|p| Location {
-                        signature: p.declaration.as_deref(),
+                        signature: p.declaration.as_deref().or(signature),
                         ..self.db.location((p.file, p.span))
                     })
                     .collect(),
-                truncated: choices.len() > LIMIT,
+                truncated: choices.len() > LIMIT || info.elsewhere,
             }),
         }
     }
@@ -793,42 +818,44 @@ impl<'db> File<'db> {
         {
             return false;
         }
-        self.db
-            .reader
-            .lock()
-            .unwrap()
-            .conn
-            .prepare_cached(CHECK_TARGET)
-            .and_then(|mut query| {
-                query.exists(params![
-                    target.path,
-                    target.span.line,
-                    target.span.columns[0],
-                    target.span.columns[1]
-                ])
-            })
-            .unwrap_or(false)
+        // The index often misses the declaring file as a whole.
+        let Some(file) = self.db.id(target.path) else {
+            return true;
+        };
+        let (line, [start, end]) = (target.span.line, target.span.columns);
+        let mut free = self.free.borrow_mut();
+        *free
+            .entry((file, target.span))
+            .or_insert_with(|| self.exists(CHECK_TARGET, params![file, line, start, end]))
+    }
+
+    fn exists(&self, query: &str, params: impl rusqlite::Params) -> bool {
+        let conn = &self.db.reader.lock().unwrap().conn;
+        let found = conn
+            .prepare_cached(query)
+            .and_then(|mut q| q.exists(params));
+        found.unwrap_or(false)
     }
 
     /// Whether the index gives a reason to list this target first: it names the
-    /// file, or the name is a module and the index has read this declaration of
-    /// one. That a target is not ruled out is no reason.
+    /// file, or the target is the line that declares this very module. That a
+    /// target is not ruled out is no reason.
     pub(crate) fn favors(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
         let Some(site) = self.site(span.line, span.columns[0]) else {
             return false;
         };
         let fallback = &self.data.symbols[&site.sym].fallback;
-        let named = fallback.as_ref().is_some_and(|f| !f.path.is_empty());
-        let module = || {
-            let query = "SELECT 1 FROM globals WHERE id=? AND symbol LIKE '%/'";
-            let conn = &self.db.reader.lock().unwrap().conn;
-            let found = conn
-                .prepare_cached(query)
-                .and_then(|mut q| q.exists([site.sym]));
-            found.unwrap_or(false)
-        };
-        (named || target.kind == Some(Kind::Module) && self.db.covers(target.path) && module())
-            && self.can_define(span, index, target)
+        if fallback.as_ref().is_some_and(|f| !f.path.is_empty()) {
+            return self.can_define(span, index, target);
+        }
+        if target.kind != Some(Kind::Module) {
+            return false;
+        }
+        // rust-analyzer links the name in "mod escape;" to the module.
+        let (line, [start, end]) = (target.span.line, target.span.columns);
+        self.db.id(target.path).is_some_and(|file| {
+            self.exists(SAME_NAME_AT, params![file, line, start, end, site.sym])
+        })
     }
 
     // Numeric IDs are private to one export. Only a full global SCIP symbol

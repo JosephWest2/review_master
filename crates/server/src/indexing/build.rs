@@ -913,8 +913,8 @@ impl Builds {
                 status = child.wait() => break status,
                 _ = cancel.notified() => return Err(Outcome::Cancelled),
                 _ = &mut deadline => return Err(Outcome::Failed(format!(
-                    "{} ran longer than {} minutes and was stopped. Raise index.timeout_minutes to allow more.",
-                    recipe.indexer, time.as_secs() / 60
+                    "{} ran longer than index.timeout_minutes allows and was stopped. Raise it to allow more.",
+                    recipe.indexer
                 ))),
                 used = async {
                     tick.tick().await;
