@@ -484,14 +484,18 @@ export async function behaviourSettings(page, root, env, rvw) {
       if (route.request().postDataJSON().keys?.includes("launcher.sort")) held.push(route);
       else await route.continue();
     });
-    // The time limit of a read runs out only when the test says so.
+    // The time limits of a read run out only when the test says so.
     const limits = await page.addInitScript(() => {
-      AbortSignal.timeout = () => {
-        const limit = new AbortController();
-        window.runOut = () => limit.abort(new DOMException("signal timed out", "TimeoutError"));
-        return limit.signal;
+      const start = window.setTimeout;
+      const held = {};
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms !== 3000 && ms !== 30_000) return start(run, ms, ...rest);
+        held[ms] = run;
+        return 0;
       };
+      window.runOut = (ms) => held[ms]();
     });
+    const runOut = (ms) => page.evaluate((ms) => window.runOut(ms), ms);
     const until = async (count) => {
       for (const end = Date.now() + 5000; held.length < count; await page.waitForTimeout(20))
         assert.ok(Date.now() < end, `${held.length} of ${count} reads`);
@@ -503,18 +507,23 @@ export async function behaviourSettings(page, root, env, rvw) {
       await page.goto(url);
       await until(1);
     };
-    // Answer a read, or let it fail, and wait until the page knows.
-    const settle = async (route, how) => {
-      const request = route.request();
+    // Answer a read or let it fail, or let the page cancel it, and wait until the page knows.
+    const settle = async (route, how, act = () => route[how]()) => {
       const over = page.waitForEvent(how === "abort" ? "requestfailed" : "requestfinished", {
-        predicate: (r) => r === request,
+        predicate: (r) => r === route.request(),
       });
-      await route[how]();
+      await act();
       await over;
       await page.evaluate(
         () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
       );
     };
+    // A change starts a newer read, which cancels the one under way.
+    const overtake = (values) =>
+      settle(held[0], "abort", async () => {
+        set(values);
+        await until(2);
+      });
     const field = page.getByLabel("Search reviews and repositories");
     const offers = async () => {
       await field.fill("choice");
@@ -524,22 +533,22 @@ export async function behaviourSettings(page, root, env, rvw) {
     const repository = find(".repos strong").getByText("choices", { exact: true });
     const home = new URL("/", first.url).href;
     const notice = find(".messages > div").filter({ hasText: "settings are in use" });
-    // The older read says nothing, whether it is answered or fails.
-    for (const [how, mode] of [
-      ["abort", "non_blocking"],
-      ["continue", "blocking"],
+    // Nothing is said about an overtaken read, and the newer one counts, also
+    // when the page had gone on without the older one.
+    for (const [late, mode] of [
+      [false, "non_blocking"],
+      [true, "blocking"],
     ]) {
       await start(home);
       await find(".queue").getByText("Loading reviews…").waitFor();
       assert.equal(await offers(), 0);
-      set({ "launcher.mode": mode, "launcher.show_resolved": false });
-      await until(2);
-      await settle(held[0], how);
-      assert.equal(await offers(), 0);
-      assert.equal(await notice.count(), 0);
+      if (late) await runOut(3000);
+      await overtake({ "launcher.mode": mode, "launcher.show_resolved": false });
+      if (!late) assert.equal(await offers(), 0);
+      assert.equal(await notice.count(), late ? 1 : 0);
       await held[1].continue();
       await find(".launcher .entry").first().waitFor();
-      assert.equal(await notice.count(), 0);
+      await notice.waitFor({ state: "detached" });
       assert.equal(await field.inputValue(), "choice");
       await field.fill("");
       const titles = mode === "blocking" ? ["Choice G", "Choice H"] : ["Choice I"];
@@ -555,16 +564,25 @@ export async function behaviourSettings(page, root, env, rvw) {
     await page.setViewportSize({ width: 1024, height: 677 });
     // Without an answer it uses the defaults and says so, until a later read succeeds.
     const defaults = ["newest", "any", "false", "false", ["Choice I", "Choice H", "Choice G"]];
-    const lacking = [() => page.evaluate(() => window.runOut()), () => settle(held[0], "abort")];
-    for (const lack of lacking) {
+    const yours = ["title", "blocking", "false", "false", ["Choice G", "Choice H"]];
+    for (const lack of ["late", "lost", "failed"]) {
       await start(home);
-      await lack();
+      if (lack === "failed") await settle(held[0], "abort");
+      else await runOut(3000);
       await shows(launcher, defaults);
       await notice.getByText(/^Default settings are in use/).waitFor();
       await repository.waitFor();
-      await until(2);
-      await held[1].continue();
-      await shows(launcher, ["title", "blocking", "false", "false", ["Choice G", "Choice H"]]);
+      if (lack === "late") {
+        // Its answer still counts, so the daemon is not asked again meanwhile.
+        for (let polls = 0; polls < 2; polls++)
+          await page.waitForResponse((r) => r.url().endsWith("/owner/events"));
+        assert.equal(held.length, 1);
+      } else {
+        if (lack === "lost") await settle(held[0], "abort", () => runOut(30_000));
+        await until(2);
+      }
+      await held.at(-1).continue();
+      await shows(launcher, yours);
       await notice.waitFor({ state: "detached" });
     }
     // A review being opened waits for the newer read as well. When that one fails
@@ -574,9 +592,7 @@ export async function behaviourSettings(page, root, env, rvw) {
       ["continue", { "launcher.sort": "oldest" }],
     ]) {
       await start(extra[0].url);
-      set(change);
-      await until(2);
-      await settle(held[0], "continue");
+      await overtake(change);
       assert.equal(await find(".code .row, .document").count(), 0);
       await settle(held[1], how);
       await find(".code .row, .document").first().waitFor();
