@@ -574,8 +574,8 @@ export async function behaviourSettings(page, root, env, rvw) {
       await repository.waitFor();
       if (lack === "late") {
         // Its answer still counts, so the daemon is not asked again meanwhile.
-        for (let polls = 0; polls < 2; polls++)
-          await page.waitForResponse((r) => r.url().endsWith("/owner/events"));
+        // The next poll starts after the one before it could have done that.
+        await page.waitForRequest((r) => r.url().endsWith("/owner/events"));
         assert.equal(held.length, 1);
       } else {
         if (lack === "lost") await settle(held[0], "abort", () => runOut(30_000));
