@@ -14,7 +14,7 @@ mod tests;
 
 pub(crate) use build::Builds;
 pub(crate) use install::{Transfer, install, installed, remove};
-use projects::{Project, projects};
+use projects::{Project, answered, projects};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -452,14 +452,21 @@ impl crate::Api {
         if let Ok((head, _)) = reader.saved(&revision) {
             let mut guided = false;
             for row in self.indexes(repo, &head) {
+                // Its files have precise answers from an index listed here.
+                if row["answered"] == true {
+                    continue;
+                }
                 let attached = row["state"] == "attached";
                 let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":attached,"settings":row["settings"]});
                 if !attached {
                     if row["inside_warning"].is_string() {
                         entry["warnings"] = json!([row["inside_warning"]]);
                     }
-                    // One build request covers them all. Say it once.
-                    if !std::mem::replace(&mut guided, true) {
+                    // One build request covers them all. Say it once, and only
+                    // where a build can run.
+                    if !std::mem::replace(&mut guided, true)
+                        && reader.is_worktree_root().unwrap_or(false)
+                    {
                         entry["guidance"] = self.settings().value("guidance.navigation");
                     }
                     entry["reason"] = row["error"]
@@ -671,11 +678,30 @@ impl crate::Api {
                 entry
             })
             .collect();
+        let usable: Vec<_> = all
+            .iter()
+            .zip(&stale)
+            .filter_map(|(db, stale)| stale.is_none().then_some(db))
+            .collect();
+        let answered: Vec<_> = found
+            .iter()
+            .zip(&current)
+            .filter(|(p, db)| db.is_none() && answered(p, &found, snapshot, &usable))
+            .map(|(p, _)| p.key())
+            .collect();
         entries.extend(
             all.into_iter()
                 .zip(stale)
                 .map(|(db, stale)| self.describe_index(repo, snapshot, db, stale)),
         );
+        for entry in &mut entries {
+            let same = |(language, project): &Key| {
+                entry["language"] == *language && entry["project"] == *project
+            };
+            if answered.iter().any(same) {
+                entry["answered"] = json!(true);
+            }
+        }
         entries.sort_by_cached_key(|e| {
             let language = RECIPES.iter().position(|r| e["language"] == r.language);
             let project = e["project"].as_str().unwrap_or_default().to_owned();

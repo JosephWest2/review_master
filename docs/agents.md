@@ -45,9 +45,12 @@ the browser after that, and nothing waits for pairing.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, and says
 whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
-explains the working-tree build and its cost, once for all of them. A tool missing from the caller's path and its usual install directory
-appears in `missing` with its remedy in `supply`. Packages that are not installed appear in
-`warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
+asks the agent to offer the person who will read the code an index, with its gain and cost, and to
+build it once they agree. It appears once for all of them, and not in a directory without Git, where
+a build is refused. A project is left out when indexes stored for another language or directory
+answer for at least half of its source, as an attached file can.
+A tool missing from the caller's path and its usual install directory appears in `missing` with its
+remedy in `supply`. Packages that are not installed appear in `warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
@@ -150,8 +153,9 @@ depends on server notifications, sampling, tasks or input requests, because clie
 **What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
 `amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
 interface, and the number of open discussions. Questions, requests and the answer reach the agent
-only through that call. For an agent that was asked only to submit and stopped, they are saved with
-the review, and `get_review` shows them later.
+only through that call. An agent that ends its reply sooner is asked to say so, and to have the
+person write to it once they have answered. For an agent that was asked only to submit and stopped,
+they are saved with the review, and `get_review` shows them later.
 `get_review` gives `next` only to the session that submitted the review.
 `rvw submit`, `amend` and `revise` also print it on standard error, after the JSON.
 The texts are the `guidance.next.*` settings.
@@ -190,7 +194,7 @@ full guidance. `standing_instructions` in the result of
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
 current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build
-an index is the person's choice, and what `navigation` reports only says how, what is missing and what is out of date.
+an index is the person's choice.
 
 **Reading settings.** The whole registry fills an agent's context, so only a setting asked for by
 name comes with everything about it. A search or a list of modified settings gives key, label and
