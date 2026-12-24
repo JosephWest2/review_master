@@ -614,6 +614,17 @@ pub(crate) fn agent_rules(saved: &Value) -> Value {
     rules
 }
 
+/// Said beside a null value, which would otherwise read as unset.
+pub(super) const WITHHELD: &str =
+    "The repository's own file sets this. Read it with get_guidelines (rvw guidelines).";
+
+/// Whether a value holds the repository's own text.
+pub(super) fn withheld(key: &str, source: &str) -> bool {
+    source == "combined"
+        || (source == "repository"
+            && (matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.")))
+}
+
 pub struct View<'a> {
     user: &'a User,
     scope: &'a str,
@@ -695,10 +706,7 @@ impl<'a> View<'a> {
     // This is also the boundary for before/after values in durable history.
     pub fn public_value(&self, key: &str) -> (Value, &'static str) {
         let (value, source) = self.resolve(key);
-        if source == "combined"
-            || (source == "repository"
-                && (matches!(key, GUIDELINES | RUBRIC | PATHS) || key.starts_with("options.")))
-        {
+        if withheld(key, source) {
             (Value::Null, source)
         } else {
             (value, source)
