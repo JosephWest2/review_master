@@ -468,6 +468,27 @@ async function outsideEdits(page, env, config) {
   assert.equal(await dialog.getByRole("alert").count(), 0);
   await reset.click();
   await dialog.getByText("Modified").waitFor({ state: "detached" });
+  // So too when another change overtakes the read that finds the values equal.
+  await model.fill("identical");
+  config("set", "assistant.model=identical");
+  await dialog.getByText("Modified").waitFor();
+  const overtaken = Promise.withResolvers();
+  let reads = 0;
+  const holdFirst = async (route) => {
+    if (++reads === 1) {
+      config("set", "assistant.fast_model=other");
+      await overtaken.promise;
+    } else overtaken.resolve();
+    await route.continue();
+  };
+  await page.route("**/owner/find_settings", holdFirst);
+  await model.press("Tab");
+  await overtaken.promise;
+  await reset.click({ trial: true });
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await page.unroute("**/owner/find_settings", holdFirst);
+  await reset.click();
+  await dialog.getByText("Modified").waitFor({ state: "detached" });
   config("set", "assistant.model=alpha\nbeta");
   await dialog.getByText("Modified").waitFor();
   assert.equal(await model.inputValue(), "alpha\nbeta");
