@@ -16,6 +16,7 @@ use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::navigation::{Answer, Badge, Index, Kind, Link, Location, Span};
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -301,6 +302,8 @@ pub(crate) struct File<'a> {
     db: &'a Database,
     indexes: &'a [&'a Database],
     data: Arc<Contents>,
+    /// Places already looked up. Thousands of lists can share the same ones.
+    free: RefCell<HashMap<(usize, Span), bool>>,
 }
 struct Contents {
     sites: Vec<Site>,
@@ -521,6 +524,7 @@ impl Database {
                 db: self,
                 indexes: &[],
                 data: data.clone(),
+                free: Default::default(),
             });
         }
         let data = Arc::new(reader.load(path, line)?);
@@ -531,6 +535,7 @@ impl Database {
             db: self,
             data,
             indexes: &[],
+            free: Default::default(),
         })
     }
 }
@@ -818,7 +823,10 @@ impl<'db> File<'db> {
             return true;
         };
         let (line, [start, end]) = (target.span.line, target.span.columns);
-        self.exists(CHECK_TARGET, params![file, line, start, end])
+        let mut free = self.free.borrow_mut();
+        *free
+            .entry((file, target.span))
+            .or_insert_with(|| self.exists(CHECK_TARGET, params![file, line, start, end]))
     }
 
     fn exists(&self, query: &str, params: impl rusqlite::Params) -> bool {

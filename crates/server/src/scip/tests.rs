@@ -964,7 +964,7 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         },
     ));
     assert_eq!(file.links().count(), 128);
-    for link in file.links() {
+    for link in file.links().chain(file.links()) {
         assert_eq!(
             file.can_define(link.span, &index, &target),
             link.span.line == 2

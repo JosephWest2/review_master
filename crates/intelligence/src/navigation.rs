@@ -62,7 +62,7 @@ enum Role {
     Variable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct Span {
     pub line: u32,
     pub columns: [u32; 2],
