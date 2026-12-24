@@ -488,6 +488,13 @@ impl Operation {
             schema["properties"]["skipped_files"] =
                 json!({"type":"array","items":{"type":"string"}});
         }
+        if self.result == RECEIPT || self.action == Action::Status {
+            schema["properties"]["next"] =
+                json!({"type":"string","description":"What is still expected of you."});
+        }
+        if self.result == RECEIPT {
+            schema["properties"]["session"] = json!({"type":"string"});
+        }
         let properties = if self.action == Action::Status {
             schema["properties"]["review"] = json!({
                 "type":"object","description":"Current summary, including progress and the latest revision's response.",

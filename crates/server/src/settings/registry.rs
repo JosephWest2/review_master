@@ -1138,7 +1138,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("pin_abandoned", "This revision could not be retained."),
         (
             "unlisted_changes",
-            "Some changes are outside the reading list.",
+            "Some changed lines are in no item. That is fine for imports, formatting and other lines the reader can skip. It only matters if something worth reading was left out.",
         ),
         ("range_outside_change", "This range is outside the change."),
         ("paths_omitted", "Some paths could not be captured."),
@@ -1158,6 +1158,36 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 }
                 _ => "Warning in a review result. An empty message keeps the warning details.",
             },
+            "",
+            "global",
+            false,
+            false,
+        );
+    }
+    for (name, text, help) in [
+        (
+            "waiting",
+            "This review is blocking, so the reader's answer is still awaited. `{wait}` returns their questions and their answer. Repeat it with the returned cursor until the answer arrives, and answer questions in their thread with `{reply}`. If you were asked only to submit, you can stop here. The answer is then saved with the review, but you are not told: `{status}` shows it later.",
+            "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait}, {reply} and {status} become the calls for the agent's interface. Leave empty to hide it.",
+        ),
+        (
+            "discussions",
+            "Open discussions: {count}.",
+            "Added to the text about waiting when the review has open discussions. Leave empty to hide it.",
+        ),
+        (
+            "short_notes",
+            "Most of the notes are very short. The reader decides from them, without having seen your task or discussion. Where you know why a change is needed or what could go wrong, adding it would help: `{amend}`. Leave out what you don't know, because an invented reason is worse than a missing one.",
+            "Added once, to the reply to a submission, when most notes on a comparison of 50 or more changed lines are shorter than a quarter of the suggested note length. {amend} becomes the call for the agent's interface. Leave empty to hide it.",
+        ),
+    ] {
+        add(
+            &format!("guidance.next.{name}"),
+            In("Agent guidance / What is next", &title(name)),
+            TEXT,
+            json!(text),
+            json!("text"),
+            help,
             "",
             "global",
             false,
