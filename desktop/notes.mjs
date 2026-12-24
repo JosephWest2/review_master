@@ -133,6 +133,26 @@ export async function fileNotes(page, review, window) {
     });
     assert.ok(await toggle.evaluate((el) => el === document.activeElement));
     assert.equal(await code.evaluate((el) => el.scrollTop), before[1]);
+    // A key that the note has no use for is left to its command. So are all of
+    // them when only rounding makes the note too tall.
+    const left = () => {
+      window.addEventListener("keydown", (e) => (window.left = e.defaultPrevented), { once: true });
+    };
+    await page.evaluate(left);
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.evaluate(() => window.left), true);
+    await bar.evaluate((note) => {
+      note.style.maxHeight = "none";
+      note.style.height = `${note.scrollHeight - 2}px`;
+    });
+    await toggle.focus();
+    await page.evaluate(left);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => window.left), true);
+    await bar.evaluate((note) => note.removeAttribute("style"));
+    await code.evaluate((el, top) => {
+      el.scrollTop = top;
+    }, before[1]);
     await toggle.click();
     await folded();
     assert.deepEqual(await position(), before);

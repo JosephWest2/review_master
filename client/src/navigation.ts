@@ -25,8 +25,9 @@ export interface Place extends Comparison {
   item?: string;
   itemJump?: boolean;
   range?: { index: number; side: Side; first: number; last: number };
-  // Where the reader was when an amendment changed the item. Opening the file
-  // again could otherwise take another of its ranges for theirs.
+  // Where the reader was when an amendment changed the item, or another layout
+  // was chosen. Opening the file again could otherwise take another of its
+  // ranges for theirs.
   kept?: Place["range"];
   target?: Target;
   position?: Position;
@@ -34,6 +35,9 @@ export interface Place extends Comparison {
   changes?: boolean;
   split?: boolean;
   newOnly?: boolean;
+  // Whether New only gave way to Split here. Only a place that was shown has
+  // it. A new one shows its old lines.
+  baseVisit?: boolean;
   badge?: string;
 }
 

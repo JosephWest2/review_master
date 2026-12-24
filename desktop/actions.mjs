@@ -2060,6 +2060,38 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.keyboard.press("d");
   await at(page, "Range 3 of 3");
   await marked("700");
+  // New only gives way to Split for an old line. Choosing it again hides the
+  // range and says so, also after a reload.
+  const pressed = (name) => page.locator('[aria-pressed="true"]').getByText(name).waitFor();
+  const code = page.locator(".code");
+  for (const key of ["u", "z"]) {
+    await code.focus();
+    await page.keyboard.press(key);
+    await at(page, "Range 3 of 3 · base line 700 · hidden");
+    await page.reload();
+    await at(page, "Range 3 of 3 · base line 700 · hidden");
+    await pressed("New only");
+  }
+  await pressed("Changes only");
+  // The first click on its box shows it, and the second one ticks it.
+  await box(page, "700").click();
+  await page.locator(".messages").getByText("Showing the old lines.").waitFor();
+  await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
+  await page.locator(".code.split .currentRange").waitFor();
+  await count(page, "0/3");
+  await box(page, "700").click();
+  await count(page, "1/3");
+  await box(page, "700").click();
+  await count(page, "0/3");
+  // A new line brings New only back.
+  await row(page, "1").getByRole("button").click();
+  await page.locator(".code:not(.split) .currentRange").waitFor();
+  assert.equal(await page.getByText("Split for old lines").count(), 0);
+  await row(page, "700").getByRole("button").click();
+  await code.focus();
+  await page.keyboard.press("s");
+  await at(page, "Range 3 of 3");
+  await marked("700");
   // It is second in a snapshot whose file is too short for the range before it.
   const file = join(repo, path);
   const text = readFileSync(file, "utf8");
@@ -2217,6 +2249,23 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     });
     assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
     await page.keyboard.press("Escape");
+    // A place that an agent shows in this file is in front of an open note. What
+    // it says goes when the reader moves on.
+    const place = { path, lines: [150, 150], quote: "stable 150", reason: "Look here" };
+    const shown = page.locator(".agentBanner").getByText("Look here");
+    await page.locator(".threadMarks .annotation").click();
+    await page.locator(".annotationBox").getByText("A pair").waitFor();
+    agent("show", { review_id, locations: [place] });
+    await shown.waitFor();
+    await page.locator(".annotationBox").waitFor({ state: "detached" });
+    await code.focus();
+    await page.keyboard.press("y");
+    await page.locator("footer").getByText("head line 150").waitFor();
+    await page.keyboard.press("y");
+    await shown.waitFor();
+    await row(page, "100–101").getByRole("button").click();
+    await shown.waitFor({ state: "detached" });
+    await marked("100–101");
     // The range survives opening the file again in any form.
     for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
       await page.locator(".code").focus();
@@ -2227,7 +2276,13 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     // The base range that the item also has does not end New only.
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
     await page.keyboard.press("u");
+    // A reload keeps the range and what is on screen.
+    const far = await code.evaluate((el) => {
+      el.scrollTop = 4000;
+      return el.scrollTop;
+    });
     await page.reload();
+    await page.waitForFunction((far) => document.querySelector(".code")?.scrollTop === far, far);
     await marked("100–101");
     await page.keyboard.press("Shift+X");
     await count(page, "1/4");
@@ -2236,14 +2291,20 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await row(page, "100–101").getByRole("button").click();
     await at(page, "Range 1 of 2");
     // Marks that could not be read come once the daemon answers again.
-    await page.route("**/owner/file_rows", (route) => route.abort());
+    let asked = 0;
+    await page.route("**/owner/file_rows", (route) => {
+      if (route.request().postDataJSON().lines?.length === 2) asked++;
+      return route.abort();
+    });
     lines([100, 101], [104, 104]);
     await page.locator(".messages").getByText("Failed to fetch").waitFor();
     assert.equal(await mark.count(), 0);
-    await page.unroute("**/owner/file_rows");
     await page.route("**/owner/events", (route) => route.abort(), { times: 1 });
     agent("amend", { review_id, revision: 1, title: "Lost" });
     await page.locator(".messages").getByText("Reconnecting").waitFor();
+    // Losing the daemon is no reason to ask again.
+    assert.equal(asked, 1);
+    await page.unroute("**/owner/file_rows");
     // The next poll is answered when there is something to tell.
     agent("amend", { review_id, revision: 1, title: "Back" });
     await mark.waitFor();
@@ -2438,7 +2499,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.getByRole("button", { name: "Reload", exact: true }).click();
   await page.waitForURL((next) => next.href !== short);
   await page.locator("footer").getByText("head line").waitFor();
-  await page.locator(".banner").filter({ hasText: "Range" }).waitFor({ state: "detached" });
+  await page.locator(".banner").filter({ hasText: /^1 range no longer in the file$/ }).waitFor();
   await page.keyboard.press("Shift+X");
   await count(page, "0/3");
   writeFileSync(file, text);
