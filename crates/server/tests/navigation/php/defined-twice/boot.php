@@ -43,3 +43,16 @@ function paths($ROOT) {
 //          ^ jump var-root
 //                 ^ jump boot-root
 }
+
+// In a string, `[LATE]` after a bare variable is a plain key and `${LATE}` is
+// the variable. In braces the key is the constant.
+$row = ['LATE' => 1];
+echo "$row[LATE] ${LATE}";
+//         ^ nothing
+//                 ^ nothing
+echo "{$row[LATE]}";
+//          ^ jump boot-late
+echo \MODE;
+//    ^ list boot-mode, cli-mode
+echo \SOLE;
+//    ^ jump sole

@@ -344,7 +344,10 @@ fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
         && (g != Grammar::Php
             || match kind {
                 Kind::Constant => {
-                    !n.php_variable && n.receiver.as_deref().is_none_or(|r| r.ends_with("::"))
+                    !n.php_variable
+                        && n.receiver
+                            .as_deref()
+                            .is_none_or(|r| r.ends_with([':', '\\']))
                 }
                 Kind::Variable | Kind::Parameter => n.php_variable || n.role != Role::Read,
                 _ => true,
@@ -610,7 +613,11 @@ impl Index {
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
             }
             if g == Php && receiver.ends_with('\\') {
-                return (self.php_qualified(f, n, receiver))
+                // `\TOP` is the constant `TOP` with no namespace before it.
+                return (receiver == "\\")
+                    .then(|| self.php_constant(f, n))
+                    .flatten()
+                    .or_else(|| self.php_qualified(f, n, receiver))
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, None));
             }
             if (matches!(

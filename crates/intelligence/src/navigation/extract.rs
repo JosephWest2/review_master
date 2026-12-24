@@ -872,10 +872,7 @@ impl Grammar {
                         receiver: None,
                         kind: OccurrenceKind::Reference,
                         qualified: false,
-                        php_variable: self == Grammar::Php
-                            && stack
-                                .last()
-                                .is_some_and(|e| e.node.kind() == "variable_name"),
+                        php_variable: self == Grammar::Php && php_variable(&stack),
                     };
                     site.usage(&mut n, &mut pool);
                     if let Some(methods) = &mut out.rust_methods {
@@ -2349,6 +2346,23 @@ fn php_defined_name(node: Node<'_>, source: &str) -> bool {
                 let f = &source[f.byte_range()];
                 f.trim_start_matches('\\').eq_ignore_ascii_case("define")
             })
+}
+/// Whether the name is a variable's or property's, `$x`. In a string, so is
+/// `x` in `"${x}"`, and `"$a[x]"` has a plain key: neither names a constant.
+fn php_variable(stack: &[Edge<'_>]) -> bool {
+    match stack {
+        [.., p] if p.node.kind() == "variable_name" => true,
+        [.., string, p] => {
+            matches!(
+                p.node.kind(),
+                "subscript_expression" | "dynamic_variable_name"
+            ) && matches!(
+                string.node.kind(),
+                "encapsed_string" | "heredoc_body" | "shell_command_expression"
+            ) && p.node.prev_sibling().is_none_or(|s| s.kind() != "{")
+        }
+        _ => false,
+    }
 }
 /// For a `foreach` value written `&$x` or inside `[$a, $b]` or `list($a, $b)`,
 /// `None`. For a catch variable, its clause.

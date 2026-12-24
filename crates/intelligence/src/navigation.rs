@@ -96,7 +96,7 @@ struct Occurrence {
     receiver: Option<Name>,
     kind: OccurrenceKind,
     qualified: bool,
-    // PHP writes a variable or property `$x`, and a constant without the `$`.
+    // PHP: a name that cannot be a constant's (see `extract::php_variable`).
     php_variable: bool,
 }
 
