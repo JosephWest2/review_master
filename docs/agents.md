@@ -139,8 +139,9 @@ depends on server notifications, sampling, tasks or input requests, because clie
 
 **What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
 `amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
-interface, and the number of open discussions. An agent asked only to submit can stop: the answer
-is saved with the review, but does not reach the agent by itself, and `get_review` shows it later.
+interface, and the number of open discussions. Questions, requests and the answer reach the agent
+only through that call. For an agent that was asked only to submit and stopped, they are saved with
+the review, and `get_review` shows them later.
 The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the

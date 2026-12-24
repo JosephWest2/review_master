@@ -1167,7 +1167,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, text, help) in [
         (
             "waiting",
-            "The reader has not answered yet. Call `{wait}` now, unless you were asked only to submit, and repeat it with the returned cursor until the answer arrives.",
+            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives.",
             "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait} becomes the call for the agent's interface. Leave empty to hide it.",
         ),
         (
