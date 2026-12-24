@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on } from "solid-js";
+import { createEffect, createSignal, on, onCleanup } from "solid-js";
 
 // The settings' own values and then a person's stylesheet, which come after
 // everything in the app's style sheets. Those are in the layer `app`, and the
@@ -164,24 +164,51 @@ export function compactWindow() {
 }
 
 // The rows of a list that draws only those in view, from the first one shown.
-// They can change height while it is open, and the same row stays first.
+// They can change height while it is open, and the same row stays first. The
+// chosen row also stays in view, unless the reader had scrolled away from it.
 export function rowsInView(
   list: () => HTMLElement | undefined,
   height: () => number,
   show: (first: number) => void,
+  chosen = () => -1,
+  reveal = () => {},
 ) {
   let at = 0;
+  let follow = false;
   function scroll() {
-    at = (list()?.scrollTop ?? 0) / height();
+    const el = list();
+    // Without a box it has no scroll position to read.
+    if (!el?.clientHeight) return;
+    at = el.scrollTop / height();
+    const row = chosen();
+    follow = row > at - 1 && row < at + el.clientHeight / height();
     show(Math.floor(at));
   }
   function place() {
     const el = list();
-    // A hidden one goes back there when it is shown.
-    if (!el?.clientHeight) return;
+    if (!el) return;
+    if (!el.clientHeight) return shown.observe(el);
     el.scrollTop = at * height();
+    if (follow && chosen() >= 0) reveal();
     scroll();
   }
+  // A hidden list goes back to its place when it is shown.
+  const shown = new ResizeObserver(() => {
+    if (!list()?.clientHeight) return;
+    shown.disconnect();
+    place();
+  });
+  onCleanup(() => shown.disconnect());
   createEffect(on(height, place, { defer: true }));
+  // Each list brings a row into view when it is chosen.
+  createEffect(
+    on(
+      chosen,
+      () => {
+        follow = true;
+      },
+      { defer: true },
+    ),
+  );
   return scroll;
 }

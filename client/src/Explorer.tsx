@@ -191,7 +191,13 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
-  const scrolled = rowsInView(() => tree, size, setStart);
+  const scrolled = rowsInView(
+    () => tree,
+    size,
+    setStart,
+    cursor,
+    () => scroll(cursor()),
+  );
   function scroll(i: number) {
     if (i < 0 || i >= flat().length) return;
     setCursor(i);
