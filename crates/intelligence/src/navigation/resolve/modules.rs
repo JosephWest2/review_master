@@ -52,16 +52,14 @@ impl Index {
             };
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
-        let owned = |dir: &str, by: &str| {
-            (self.go_above(dir, "go.mod", &self.go_mods)).is_some_and(|(o, _)| o == by)
-        };
         let mut dirs = vec![];
         let mut prefix = module;
         while !prefix.is_empty() {
             let rest = module[prefix.len()..].trim_start_matches('/');
             if prefix == m.path {
                 let dir = join(main, rest);
-                if owned(&dir, main) {
+                let owner = self.go_above(&dir, "go.mod", &self.go_mods);
+                if owner.is_some_and(|(o, _)| o == main) {
                     return Found::Dir(dir);
                 }
                 break;
@@ -91,17 +89,11 @@ impl Index {
         // From the module cache, unless modules here declare the path. An
         // unread `go.mod` could be one.
         self.note(self.unread_paths.iter().any(|p| p.ends_with("go.mod")));
-        let copies = (self.go_mods.iter())
-            .filter_map(|(d, m)| {
-                let path = &m.as_ref()?.path;
-                let rest = module.strip_prefix(path)?;
-                let rest = rest.strip_prefix('/').or(rest.is_empty().then_some(""))?;
-                let dir = join(d, rest);
-                owned(&dir, d).then_some((path.len(), dir))
-            })
-            .collect::<Vec<_>>();
-        let longest = copies.iter().map(|c| c.0).max();
-        dirs.extend((copies.into_iter()).filter_map(|c| (Some(c.0) == longest).then_some(c.1)));
+        dirs.extend(self.go_mods.iter().filter_map(|(d, m)| {
+            let rest = module.strip_prefix(&m.as_ref()?.path)?;
+            let rest = rest.strip_prefix('/').or(rest.is_empty().then_some(""))?;
+            Some(join(d, rest))
+        }));
         dirs.retain(|dir| self.go_directories.contains(dir));
         dirs.sort();
         dirs.dedup();

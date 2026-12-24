@@ -3,6 +3,7 @@ package main
 
 import (
     "ex.org/fork"
+    "ex.org/gen"
     "ex.org/lib"
 )
 
@@ -11,4 +12,7 @@ func main() {
     //  ^ outside
     fork.Find()
     //   ^ outside
+    // The directory has no Go files here, as when they are generated.
+    gen.Find()
+    //  ^ outside
 }

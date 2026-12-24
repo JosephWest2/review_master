@@ -10,3 +10,5 @@ require (
 replace ex.org/lib => ../../lib
 
 replace ex.org/fork => example.com/fork v1.2.0
+
+replace ex.org/gen => ../gen

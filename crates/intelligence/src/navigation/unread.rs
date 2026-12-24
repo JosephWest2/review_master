@@ -180,7 +180,6 @@ impl Index {
         }
         if family == Grammar::Go {
             let dir = resolve::directory(path);
-            self.go_directories.insert(dir.into());
             // A vendored package is imported without its prefix.
             if let Some(module) = dir.strip_prefix("vendor/") {
                 unread.packages.entry(module.into()).or_default();

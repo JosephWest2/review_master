@@ -1,1 +1,1 @@
-module ex.org/q
+module ex.org/queue
