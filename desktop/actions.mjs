@@ -2060,6 +2060,65 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.keyboard.press("d");
   await at(page, "Range 3 of 3");
   await marked("700");
+  // New only gives way to Split for an old line. Choosing it again hides the
+  // range and says so, also after a reload.
+  const pressed = (name) => page.locator('[aria-pressed="true"]').getByText(name).waitFor();
+  const code = page.locator(".code");
+  for (const key of ["u", "z"]) {
+    await code.focus();
+    await page.keyboard.press(key);
+    await at(page, "Range 3 of 3 · base line 700 · hidden");
+    await page.reload();
+    await at(page, "Range 3 of 3 · base line 700 · hidden");
+    await pressed("New only");
+  }
+  await pressed("Changes only");
+  // Another comparison of the file leaves it hidden, and a step to it shows it.
+  await page.keyboard.press("d");
+  await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3 · base line 700 · hidden");
+  await page.keyboard.press("Shift+K");
+  await at(page, "Range 2 of 3");
+  await page.keyboard.press("Shift+J");
+  await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
+  await code.focus();
+  await page.keyboard.press("d");
+  await page.getByText("Split for old lines").waitFor({ state: "detached" });
+  await page.keyboard.press("d");
+  await at(page, "Split for old lines");
+  await page.keyboard.press("u");
+  await at(page, "hidden");
+  // A comment on the old side of a changed line is on its new version.
+  const old = { path, side: "base", lines: [800, 800], quote: "stable 800", body: "The old total" };
+  const set = { review_id, set: "Old", notes: [old] };
+  agent("annotate", set);
+  await page.locator(".threadMarks .annotation").click();
+  await page.locator(".annotationBox").getByText("The old total").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('.row[aria-label*="total = gross"] .marker.annotation').click();
+  await page.locator(".annotationBox").getByText("The old total").waitFor();
+  await page.keyboard.press("Escape");
+  agent("annotate", { ...set, notes: undefined, clear: true });
+  // The first click on its box shows it, and the second one ticks it.
+  await box(page, "700").click();
+  await page.locator(".messages").getByText("Showing the old lines.").waitFor();
+  await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
+  await page.locator(".code.split .currentRange").waitFor();
+  await count(page, "0/3");
+  await box(page, "700").click();
+  await count(page, "1/3");
+  await box(page, "700").click();
+  await count(page, "0/3");
+  // A new line brings New only back.
+  await row(page, "1").getByRole("button").click();
+  await page.locator(".code:not(.split) .currentRange").waitFor();
+  assert.equal(await page.getByText("Split for old lines").count(), 0);
+  await row(page, "700").getByRole("button").click();
+  await code.focus();
+  await page.keyboard.press("s");
+  await at(page, "Range 3 of 3");
+  await marked("700");
   // It is second in a snapshot whose file is too short for the range before it.
   const file = join(repo, path);
   const text = readFileSync(file, "utf8");
@@ -2174,7 +2233,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     const lines = (...lines) =>
       agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
     lines([100, 101]);
-    await row(page, "100–101").waitFor();
+    await row(page, "1").waitFor({ state: "detached" });
     for (const id of ["last", "many"]) await page.locator(`[data-item="${id}"] .itemLink`).click();
     await marked("100–101");
     // What is open beside the code does not notice.
@@ -2217,17 +2276,78 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     });
     assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
     await page.keyboard.press("Escape");
+    // A place that an agent shows in this file is in front of an open note. What
+    // it says goes when the reader moves on.
+    const place = { path, lines: [150, 150], quote: "stable 150", reason: "Look here" };
+    const shown = page.locator(".agentBanner").getByText("Look here");
+    await page.locator(".threadMarks .annotation").click();
+    await page.locator(".annotationBox").getByText("A pair").waitFor();
+    agent("show", { review_id, locations: [place] });
+    await shown.waitFor();
+    await page.locator(".annotationBox").waitFor({ state: "detached" });
+    await code.focus();
+    const forms = [".wrap", ":not(.wrap)"];
+    if (await page.locator(".code.wrap").count()) forms.reverse();
+    for (const form of forms) {
+      await page.keyboard.press("y");
+      await page.locator(`.code${form} .active`).filter({ hasText: "stable 150" }).waitFor();
+    }
+    await shown.waitFor();
+    await row(page, "100–101").getByRole("button").click();
+    await shown.waitFor({ state: "detached" });
+    await marked("100–101");
+    // A reload before Back has loaded shows where it leads, and then so does Forward.
+    const many = page.url();
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    const last = page.url();
+    assert.notEqual(last, many);
+    const loading = page.waitForRequest("**/owner/get_review");
+    await page.route("**/owner/get_review", () => {});
+    await page.goBack();
+    await loading;
+    await page.unroute("**/owner/get_review");
+    await page.reload();
+    await marked("100–101");
+    assert.equal(page.url(), many);
+    await page.goForward();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    assert.equal(page.url(), last);
+    // Changes only hides an item's range that nobody chose, and says so. The entry
+    // that Forward returned to keeps that.
+    await code.focus();
+    await page.keyboard.press("z");
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await page.reload();
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await code.focus();
+    await page.keyboard.press("z");
+    await page.locator('[data-item="many"] .itemLink').click();
+    await row(page, "100–101").getByRole("button").click();
     // The range survives opening the file again in any form.
+    // Another comparison has to load before the key can change it again.
+    const against = page.locator('.selector[aria-label="Compare with"]');
     for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
+      const none = (await against.textContent()).includes("None");
       await page.locator(".code").focus();
       await page.keyboard.press(key);
+      if (key === "d")
+        await against.filter({ [none ? "hasNotText" : "hasText"]: "None" }).waitFor();
       await page.locator(".code .row").first().waitFor();
       await marked("100–101");
     }
     // The base range that the item also has does not end New only.
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
     await page.keyboard.press("u");
+    // A reload keeps the range and what is on screen.
+    await page.locator(".code .number + .number").first().waitFor();
+    const far = await code.evaluate((el) => {
+      el.scrollTop = 200 * parseFloat(getComputedStyle(el).lineHeight) + 5;
+      return el.scrollTop;
+    });
+    await page.locator("#row-200 .source").first().waitFor();
     await page.reload();
+    await page.waitForFunction((far) => document.querySelector(".code")?.scrollTop === far, far);
     await marked("100–101");
     await page.keyboard.press("Shift+X");
     await count(page, "1/4");
@@ -2236,14 +2356,20 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await row(page, "100–101").getByRole("button").click();
     await at(page, "Range 1 of 2");
     // Marks that could not be read come once the daemon answers again.
-    await page.route("**/owner/file_rows", (route) => route.abort());
+    let asked = 0;
+    await page.route("**/owner/file_rows", (route) => {
+      if (route.request().postDataJSON().lines?.length === 2) asked++;
+      return route.abort();
+    });
     lines([100, 101], [104, 104]);
     await page.locator(".messages").getByText("Failed to fetch").waitFor();
     assert.equal(await mark.count(), 0);
-    await page.unroute("**/owner/file_rows");
     await page.route("**/owner/events", (route) => route.abort(), { times: 1 });
     agent("amend", { review_id, revision: 1, title: "Lost" });
     await page.locator(".messages").getByText("Reconnecting").waitFor();
+    // Losing the daemon is no reason to ask again.
+    assert.equal(asked, 1);
+    await page.unroute("**/owner/file_rows");
     // The next poll is answered when there is something to tell.
     agent("amend", { review_id, revision: 1, title: "Back" });
     await mark.waitFor();
@@ -2409,6 +2535,28 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   list("set", input);
   await open();
   await row(page, "300").waitFor();
+  // Back leads to the launcher, and a reload stays there. What is open behind
+  // it does not take its place in the history.
+  const launcher = page.locator(".launcher");
+  const start = new URL("/", url).href;
+  await page.goBack();
+  await launcher.waitFor();
+  await page.reload();
+  await launcher.waitFor();
+  assert.equal(page.url(), start);
+  await page.goForward();
+  await row(page, "300").waitFor();
+  await page.goBack();
+  await launcher.waitFor();
+  await page.keyboard.press("Escape");
+  await launcher.waitFor({ state: "detached" });
+  await page.locator('[data-item="constructor"] .itemLink').click();
+  await page.waitForURL((next) => next.href !== start);
+  await page.goBack();
+  await launcher.waitFor();
+  assert.equal(page.url(), start);
+  await page.goForward();
+  await row(page, "300").waitFor();
   assert.equal(await page.locator(".items .rangeRow").count(), 3);
   await page.locator('[data-item="constructor"]').getByRole("checkbox").click();
   await page.locator('[data-item="constructor"].read').waitFor();
@@ -2438,7 +2586,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.getByRole("button", { name: "Reload", exact: true }).click();
   await page.waitForURL((next) => next.href !== short);
   await page.locator("footer").getByText("head line").waitFor();
-  await page.locator(".banner").filter({ hasText: "Range" }).waitFor({ state: "detached" });
+  await page
+    .locator(".banner")
+    .filter({ hasText: /^1 range no longer in the file$/ })
+    .waitFor();
   await page.keyboard.press("Shift+X");
   await count(page, "0/3");
   writeFileSync(file, text);

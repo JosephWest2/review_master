@@ -64,11 +64,14 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   ticked yet, you start at the top. A link to a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
   Scroll inside it to read a long note, or use *Collapse* to give the code more room. While
-  *Collapse* has the focus, the arrow, page, `Home` and `End` keys scroll the note.
+  *Collapse* has the focus, `↑`, `↓`, the page keys, `Home` and `End` scroll the note.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
+  The line above the code also says when the layout hides the range you are at, and how many
+  ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
+  position in code.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
   them and marks the one you are at. Tick each range as you read it: `Shift-x` ticks the marked
   one, and a box ticks or clears its own. The last one checks the item off, and the item's own box ticks or clears them
@@ -119,9 +122,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the full width to the side with text when the other is empty. **New only** (`u`) keeps the
   new side. A rule counts removed lines even with signs off. Point at the rule or its count to
   see the lines. Click it, or press `Shift+U` on its line, to show them in place, and again to
-  fold them. They fold when you open another file or comparison. Press `u` again to return. Set
+  fold them. They fold when you open another file or comparison. The count is amber when there
+  is a comment on one of its lines. Press `u` again to return. Set
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
-  target switches to **Split** for that visit without changing the default.
+  target switches to **Split** for that visit without changing the default. `u` hides it again.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
 - Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
   and `→`. In split view each side has its own bar.

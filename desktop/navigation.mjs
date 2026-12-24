@@ -1640,7 +1640,15 @@ function wordContrast() {
   const mixed = getComputedStyle(cell).backgroundColor;
   cell.style.background = "";
   root.style.removeProperty("--added");
-  return { readings, syntax, own, mixed };
+  // So is it with a background that the person gave the code view alone.
+  const view = document.querySelector(".canvas");
+  view.style.setProperty("--code-paper", "#ffffff");
+  const onWhite = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "color-mix(in srgb, var(--change) 10%, #ffffff)";
+  const mixedWhite = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "";
+  view.style.removeProperty("--code-paper");
+  return { readings, syntax, own: [own, onWhite], mixed: [mixed, mixedWhite] };
 }
 
 function wholeUses(panel) {
@@ -2404,7 +2412,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await price.press("Enter");
     await page.waitForFunction(() => CSS.highlights.get("current-match")?.size === 1);
     const { readings: colors, syntax, own, mixed } = await page.evaluate(wordContrast);
-    assert.equal(own, mixed);
+    assert.deepEqual(own, mixed);
     for (const sample of [...syntax, ...colors])
       assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
     // Each side retains separate changed-word, Find and current-match backgrounds.

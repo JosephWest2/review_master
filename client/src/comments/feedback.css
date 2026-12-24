@@ -45,6 +45,14 @@
   border: 1px dashed var(--note);
   color: var(--note);
 }
+/* A comment is on one of the lines that the count stands for. */
+.sign .removed[data-comments] {
+  color: var(--paper);
+  background: var(--note);
+  border-radius: 0.2rem;
+  box-shadow: 0 0 0 2px var(--note);
+}
+.removed.resolved,
 .marker.resolved {
   --note: var(--muted);
 }

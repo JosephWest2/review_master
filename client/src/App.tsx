@@ -86,10 +86,13 @@ import { readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
   itemPlace,
+  leave,
   link,
   type Place,
   type Position,
   remember,
+  returned,
+  update,
 } from "./navigation";
 import { Keys, Overlay } from "./Overlay";
 import { Palette } from "./Palette";
@@ -248,10 +251,10 @@ export function App() {
   const review = () => entry()?.review;
   const rev = () => view()?.revision;
   const items = () => rev()?.items ?? [];
-  // What depends only on the open file reads these. An amendment gives the
+  // What depends only on the open file reads this. An amendment gives the
   // place another target, which would run it again.
   const path = createMemo(() => place()?.target?.path);
-  const checkedId = createMemo(() => place()?.target?.checked?.id);
+  const checkedId = () => place()?.target?.checked?.id;
   // A jump keeps the reading-list position but does not make the new file
   // checkable. An amendment can also reuse the ID for a different target.
   const selectedItem = createMemo(() => {
@@ -308,8 +311,11 @@ export function App() {
       : !!next.target?.base_lines?.length ||
         (next.target?.base_lines?.length === 0 &&
           next.position?.side === "base");
-    setBaseVisit(base);
-    if (base && (newOnly() || next.item)) setChanges(false);
+    // A place that was shown before comes back as it was.
+    setBaseVisit(next.baseVisit ?? base);
+    if (next.baseVisit === undefined && base && (newOnly() || next.item))
+      setChanges(false);
+    session.leave();
     setPlace(next);
   }
   const layout = () => ({
@@ -662,7 +668,7 @@ export function App() {
       position: here.position ?? { side: range.side, line: range.first },
     };
     setTarget(next);
-    remember(state(next), true);
+    update(state(next));
     toast("The ranges of this item changed.");
   }
   async function act(action: string, data: object) {
@@ -706,6 +712,7 @@ export function App() {
       changes: changes(),
       split: split(),
       newOnly: newOnly(),
+      baseVisit: baseVisit(),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -719,7 +726,7 @@ export function App() {
   }
   function save(from?: Place) {
     const here = place();
-    if (here) remember(from ?? state(here), true);
+    if (here) update(from ?? state(here));
   }
   function move(next: Place, initial = false, from?: Place) {
     const item = selectedItem();
@@ -741,7 +748,8 @@ export function App() {
       if (next.newOnly !== undefined) setNewOnly(next.newOnly);
       arrive(next);
     });
-    remember(next, initial);
+    if (initial) update(next);
+    else remember(next);
   }
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     const { review_id, revision, base_revision } = snapshot();
@@ -769,6 +777,7 @@ export function App() {
       range: { index, side, first, last },
       changes: false,
       split: split(),
+      baseVisit: undefined,
       position: {
         side,
         line: first,
@@ -805,12 +814,13 @@ export function App() {
     const here = place();
     if (!here) return;
     batch(() => {
+      const kept = readerRange();
       action();
       focusNext = focused;
-      const next = state(here);
+      const next = { ...state(here), kept };
       if (position) next.position = position;
       setPlace(next);
-      remember(next, true);
+      update(next);
     });
   }
   // Open the runs, or fold them if they are all open. A click made before
@@ -1014,6 +1024,7 @@ export function App() {
               changes: route.changes,
               split: route.split,
               newOnly: route.newOnly,
+              baseVisit: route.baseVisit,
             }
           : target
             ? {
@@ -1034,7 +1045,9 @@ export function App() {
       if (route.item && !target)
         notify("This item is no longer on the reading list.");
       if (!restore && !replace) save();
-      if (!restore) remember(next, replace);
+      if (restore) returned(next);
+      else if (replace && !startup) update(next);
+      else remember(next, startup);
       dismissSidebar();
       setPreviousBase(undefined);
       focusNext =
@@ -1133,6 +1146,7 @@ export function App() {
         reading: here.reading,
         range: here.range,
         kept: here.kept,
+        baseVisit: baseVisit(),
         target,
         position: viewer()?.position() ?? here.position,
       },
@@ -1273,6 +1287,7 @@ export function App() {
       if (row !== undefined) {
         navigation++;
         save(from);
+        session.leave();
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
         setArrival(next);
@@ -1346,11 +1361,20 @@ export function App() {
   }
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
   function rangeLabel() {
-    const range = display()?.current;
-    if (!range || !current()) return;
-    const { index, side, first, last } = range;
-    const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
-    return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
+    const { current: chosen, hidden, gone } = display() ?? {};
+    const range = chosen ?? (hidden ? rangeHere() : undefined);
+    const label = [];
+    if (range && current()) {
+      const { index, side, first, last } = range;
+      const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
+      label.push(`Range ${index + 1} of ${ranges().length} · ${side} ${lines}`);
+      if (hidden) label.push("hidden");
+    }
+    if (current() && gone)
+      label.push(
+        `${gone} ${gone === 1 ? "range" : "ranges"} no longer in the file`,
+      );
+    return label.join(" · ");
   }
   // Opening an item selects the first visible requested row, which
   // can be a later range (or none at all) in changes-only mode.
@@ -1375,7 +1399,7 @@ export function App() {
     const here = place();
     const list = ranges();
     if (!here || list.length < 2) return;
-    const from = rangeHere() ?? openingRange();
+    const from = rangeHere();
     const previous = from ? list.indexOf(from) : -1;
     const index =
       previous < 0
@@ -1463,6 +1487,7 @@ export function App() {
     ) {
       if (range) goRange(item, range);
       else go(item);
+      toast("Showing the old lines. Check again once read.");
       return;
     }
     const here = place();
@@ -1834,15 +1859,16 @@ export function App() {
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
     if (closes(e)) {
-      const close = comments.visible()
-        ? comments.close
-        : launcher() && view()
+      const close =
+        launcher() && view()
           ? () => setLauncher(false)
-          : indexes()
-            ? toggleIndexes
-            : summary()
-              ? () => setSummary(false)
-              : undefined;
+          : comments.visible()
+            ? comments.close
+            : indexes()
+              ? toggleIndexes
+              : summary()
+                ? () => setSummary(false)
+                : undefined;
       if (close) {
         e.preventDefault();
         close();
@@ -1865,18 +1891,23 @@ export function App() {
       e.target.matches(".excerpt")
     )
       return;
-    // It also scrolls a long note while the focus is on something inside.
+    // It also scrolls a long note while the focus is on something inside. A few
+    // pixels are only rounding.
     const note =
       e.target instanceof Element && e.target.closest(".note.expanded");
     if (
       note &&
-      note.scrollHeight > note.clientHeight &&
-      /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(pressed(e))
+      note.scrollHeight > note.clientHeight + 4 &&
+      /^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(pressed(e))
     )
       return;
     if (!launcher() && view()) dispatch(commands(), e);
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
+  function leaving() {
+    const here = place();
+    if (here) leave(state(here));
+  }
   onMount(() => {
     void look.load();
     follow.limits().catch(fail);
@@ -1887,6 +1918,7 @@ export function App() {
     started = loadBehaviour();
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
+    window.addEventListener("beforeunload", leaving);
     window.addEventListener("focus", seenLauncher);
     document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
@@ -1911,7 +1943,8 @@ export function App() {
       refreshIndexes(viewer(), affected);
       if (affected) setIndexChange((n) => n + 1);
     });
-    open(history.state ?? link(), "startup");
+    const { left, ...named } = history.state ?? link();
+    open(left && pageLoad?.type === "reload" ? left : named, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();
@@ -1920,6 +1953,7 @@ export function App() {
       window.removeEventListener("keydown", firstKey, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
+      window.removeEventListener("beforeunload", leaving);
       window.removeEventListener("focus", seenLauncher);
       document.removeEventListener("visibilitychange", seenLauncher);
     });
@@ -2397,7 +2431,14 @@ export function App() {
                 <search.Bar />
                 <Code
                   place={openedAt() as Place}
-                  badge={arrival()?.badge ?? rangeLabel()}
+                  badge={[
+                    arrival()?.badge ?? rangeLabel(),
+                    compared() && newOnly() && baseVisit() && !documentMode()
+                      ? "Split for old lines"
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
                   input={input()}
                   offline={!!offline()}
                   wrap={wrap()}

@@ -100,6 +100,10 @@ function existingRanges(input: Query, page: Page) {
 export interface Display {
   ranges: NonNullable<Place["range"]>[];
   current?: Place["range"];
+  // Whether this layout leaves out the range the reader is at.
+  hidden?: boolean;
+  // How many of the item's ranges the file is now too short for.
+  gone: number;
   opening?: Row;
   // Whether any of them are old lines that the code shows.
   oldRanges: boolean;
@@ -240,7 +244,13 @@ export function Code(props: {
           first === place.range.first &&
           last === place.range.last,
       );
-      return { ranges, current, oldRanges: !!page.marks?.base.length };
+      const asked = (input.lines ?? []).concat(input.base_lines ?? []).length;
+      return {
+        ranges,
+        current,
+        gone: asked - ranges.length,
+        oldRanges: !!page.marks?.base.length,
+      };
     }
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
@@ -265,7 +275,7 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      const shown = listed(file.input, page);
+      const shown = listed(input, page);
       const first = shown.ranges.find((r) => r.side === side)?.first;
       display = {
         ...shown,
@@ -296,6 +306,17 @@ export function Code(props: {
           setNotices([...info, String(error)].join(" · "));
         }
       }
+      const at = place.range ?? place.kept;
+      // The file can be too short for it. That is another matter.
+      if (at)
+        file.locate(at.side, at.first, at.last).then(
+          (row) => {
+            if (abort.signal.aborted || !display || row !== undefined) return;
+            display = { ...display, hidden: true };
+            props.display(display);
+          },
+          () => {},
+        );
       props.source(page);
       props.ready();
       if (!page.total) {
@@ -453,7 +474,7 @@ export function Code(props: {
             // The same rows, with the marks where the new ranges are.
             const { marks } = await openRows(input).ready;
             if (!latest || !display) return;
-            display = { ...display, ...listed(input, { ...page, marks }) };
+            display = { ...display, ...listed(next, { ...page, marks }) };
             props.display(display);
             viewer?.ranges(marks, display.current);
           }

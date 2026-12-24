@@ -77,6 +77,10 @@ export function peekAnchor(range?: Range): Anchor {
   }
   const first = edge(range.startContainer, range.startOffset);
   let last = edge(range.endContainer, range.endOffset);
+  // A triple click on the last row ends the selection past the excerpt.
+  const rest = peek.querySelector(".excerpt")?.lastElementChild;
+  if (first && !last && rest && range.intersectsNode(rest))
+    last = edge(rest, rest.childNodes.length);
   // The start of a line leaves that line out, but includes the ending before it.
   if (first && last && !last.length && last.line > first.line) {
     const row = last.row.previousElementSibling;

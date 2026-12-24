@@ -41,7 +41,7 @@ export function removedMarks(
     const removed = await Promise.all(
       runs.map((run) => rows.preview(run, shown)),
     ).catch(() => []);
-    const mark = line.querySelector(".removed");
+    const mark = line.querySelector<HTMLElement>(".removed");
     if (over !== line || !mark || !removed.length) return;
     const lines = removed.flat().slice(0, shown);
     hide();
@@ -77,6 +77,8 @@ export function removedMarks(
     ).length;
     const more = runs.reduce((sum, r) => sum + r.count, 0) - seen;
     if (more) hint.prepend(`${more} more · `);
+    const { comments } = mark.dataset;
+    if (comments) hint.prepend(`${comments} · `);
   }
   host.addEventListener(
     "pointerover",

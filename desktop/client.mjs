@@ -2292,11 +2292,28 @@ Count all three.`,
   await press("r");
   await press("1");
   await note.fill("Ready.");
+  // The launcher opens in front of a comment that is being written.
+  const recorded = Promise.withResolvers();
+  await page.route("**/owner/inbox/**", async (route) => {
+    await recorded.promise;
+    await route.continue();
+  });
   await button("Record response").click();
+  await find("dialog").waitFor({ state: "detached" });
+  await code.focus();
+  await press("c");
+  const comment = find(".blurb textarea");
+  await comment.fill("Half a thought");
+  recorded.resolve();
+  await find(".launcher").waitFor();
+  await page.unrouteAll({ behavior: "wait" });
   assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
   assert.equal(await find(".top .answerDivider").count(), 0);
-  await find(".launcher").waitFor();
   await press("Escape");
+  await find(".launcher").waitFor({ state: "detached" });
+  assert.equal(await comment.inputValue(), "Half a thought");
+  await comment.fill("");
+  await comment.press("Escape");
   assert.equal(read().response.note, "Ready.");
   assert.deepEqual(read().response.option, submission.options[0]);
   await button("Summary").click();
@@ -2814,6 +2831,15 @@ Count all three.`,
   await press("Shift+j");
   await find("#row-704.active .currentRange").waitFor();
   await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
+  // A rendered document is not in the Split that New only gives way to.
+  await press("u");
+  await find(".banner").filter({ hasText: "hidden" }).waitFor();
+  await press("Shift+k");
+  const borrowed = find(".banner").filter({ hasText: "Split for old lines" });
+  await borrowed.waitFor();
+  await press("m");
+  await find(".document h1").waitFor();
+  await borrowed.waitFor({ state: "detached" });
 
   phase("shortened reading list file");
   run(rvw, [
@@ -2847,7 +2873,9 @@ Count all three.`,
   await press("Shift+j");
   await active(49);
   await find("#row-51 .currentRange").waitFor();
-  await find(".banner").filter({ hasText: "Range 2 of 2 · head lines 50–52" }).waitFor();
+  await find(".banner")
+    .filter({ hasText: "Range 2 of 2 · head lines 50–52 · 1 range no longer in the file" })
+    .waitFor();
   await press("Shift+j");
   await active(49);
   phase("repository indexes");

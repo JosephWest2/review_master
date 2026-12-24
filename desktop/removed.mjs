@@ -344,6 +344,32 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await press("Shift+U");
   await gone("old8");
   near(await y("keep20"), inside, "folded from inside");
+  // The count, its card and the scroll bar say that a comment is in there.
+  const holds = code.locator('.row[aria-description="1 comment on the removed lines"] .removed');
+  await holds.waitFor();
+  assert.equal(await holds.textContent(), "−15");
+  assert.equal(await code.locator(".removed[data-comments]").count(), 1);
+  assert.equal(await code.locator(".marker").count(), 0);
+  await holds.hover();
+  assert.match(await card.locator(".hint").textContent(), /^1 comment · 3 more/);
+  await page.locator(".threadMarks .marker").click();
+  const about = (text) => page.locator(".blurbTitle").filter({ hasText: text }).waitFor();
+  await about("base line 26");
+  await button("Resolve").click();
+  await code.locator(".removed.resolved[data-comments]").waitFor();
+  await field.press("Escape");
+  // The scroll bar leads to the line with the count, where a new comment can start.
+  await press("c");
+  await about("head line 22");
+  await field.press("Escape");
+  await field.waitFor({ state: "detached" });
+  const note = { path: "runs.js", side: "base", lines: [2, 2], quote: "start2", body: "Unused" };
+  const notes = { review_id: review.review_id, set: "Old", notes: [note] };
+  agent("annotate", notes);
+  await press("Home");
+  await code.locator('.removed.before[data-comments="1 note"]').waitFor();
+  agent("annotate", { ...notes, notes: undefined, clear: true });
+  await code.locator('[data-comments="1 note"]').waitFor({ state: "detached" });
 
   // The keyboard reaches the same action, and stays on the mark.
   await press("Home");
