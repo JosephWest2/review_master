@@ -393,6 +393,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
   const watch = (req) => {
     if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
   };
+  // A page that is already loaded can send a request past a route that was only
+  // just set, and Playwright then never reports it. With one set before the page
+  // loads, every later route holds from the start.
+  const early = (route) => route.continue();
+  await page.route("**/owner/navigation", early);
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -525,6 +530,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     run("detach", "HEAD");
     run("detach", "earlier");
     rmSync(path, { force: true });
+    await page.unroute("**/owner/navigation", early);
   }
 }
 
