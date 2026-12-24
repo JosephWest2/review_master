@@ -214,7 +214,7 @@ export function Explorer(props: {
     if (!icon || !name) return;
     const left = tree.getBoundingClientRect().left;
     const back = Math.max(
-      icon.left - size() - left,
+      icon.left - 2 * size() - left,
       name.right - left - tree.clientWidth,
     );
     if (back < 0) tree.scrollLeft += back;
