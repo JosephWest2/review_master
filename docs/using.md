@@ -91,8 +91,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
-  submitted one. A comment made there anchors to the review's head or base when its line exists,
-  otherwise to the file with the line quoted.
+  submitted one. A comment made there anchors to the review's head or base when its line exists.
+  Otherwise it belongs to the whole review, and **Outside the review** shows the file, line,
+  version and quote it was written at.
 
 ## Reading code
 
@@ -292,8 +293,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 ## Commenting
 
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
-- In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
-  file, side and lines. Check the location at the top of the editor before sending.
+- In Peek, start and end the selection inside the code. Stopping at the start of the next line
+  leaves it out. Both `c` and `p` use the excerpt's file, side and lines. Check the location
+  at the top of the editor before sending.
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
   the selected text must map back to the submission. If it doesn't, the question stays in the editor.

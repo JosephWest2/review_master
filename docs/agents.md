@@ -178,6 +178,8 @@ path, side, lines, any columns, commit and file content ID. A working tree or pl
 directory has a null commit. The checkout may have changed since the reader opened it.
 For a review, `thread.original.data` locates the same text on `thread.revision`, which
 can differ from the custom comparison the reader saw. Older pushes lack `source`.
+A reader's comment on code outside the review has a null `original.data`. Its `quote` and
+`source` say where it was written, which can be a file the review does not hold.
 
 A fresh push wait offers unanswered pushes again, including after a disconnect or restart.
 A published agent reply answers a push. Another listener’s claim holds it until release or
