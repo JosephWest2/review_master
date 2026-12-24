@@ -59,7 +59,9 @@ impl Index {
     /// were read.
     pub fn add_unread(&mut self, path: &str, grammar: Grammar, text: Option<&[u8]>) {
         self.unread_paths.insert(path.into());
-        self.local_statistics |= names_statistics(path);
+        // Manifests and Kotlin files come here too, and are never indexed.
+        self.local_statistics |=
+            names_statistics(path) && Grammar::detect(path, "").is_some_and(Grammar::navigable);
         if resolve::family(grammar) == Grammar::C {
             for file in &mut self.files {
                 file.included.take();
