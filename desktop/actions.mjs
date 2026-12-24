@@ -2046,6 +2046,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await count(page, "1/3");
   await box(page, "100–101").click();
   await count(page, "0/3");
+  // Until its rows are there the code cannot take the focus from the box.
+  await page.locator(".code .row").first().waitFor();
   await page.locator(".code").focus();
   await page.keyboard.press("d");
   await at(page, "Range 2 of 3");
