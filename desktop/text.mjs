@@ -639,6 +639,8 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     } else {
       await press("Control+p");
       await page.keyboard.type("count.py");
+      // Enter opens nothing until the files have arrived.
+      await page.locator(".finder .chosen").filter({ hasText: "count.py" }).waitFor();
       await press("Enter");
       await page.locator('.code[aria-label="count.py"] .source').first().waitFor();
     }
