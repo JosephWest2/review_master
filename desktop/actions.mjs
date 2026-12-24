@@ -2089,25 +2089,29 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     // The list read after a check can arrive once a later tick is already saved.
     const late = Promise.withResolvers();
     let holding = true;
-    const arrive = async (route) => {
+    await page.route("**/owner/get_review", async (route) => {
       const wait = holding;
       const response = await route.fetch();
       if (wait) await late.promise;
       await route.fulfill({ response });
-    };
-    await page.route("**/owner/get_review", arrive);
-    const asked = page.waitForRequest("**/owner/get_review");
+    });
+    await page.route("**/owner/check_range", (route) => {
+      holding = false;
+      return route.continue();
+    });
+    const check = page.waitForResponse("**/owner/check_item");
     await whole(page).click();
-    await asked;
-    holding = false;
-    const read = page.waitForResponse("**/owner/get_review");
+    await check;
+    const tick = page.waitForResponse("**/owner/check_range");
     await box(page, "1").click();
-    await (await read).finished();
+    await tick;
+    // The title comes with a list read after that tick.
+    agent("amend", { review_id, revision: 1, title: "Later" });
+    await page.locator(".toolbar h1").filter({ hasText: "Later" }).waitFor();
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
-    await count(page, "2/3");
+    assert.equal(await page.locator(".items .fold").textContent(), "2/3");
     late.resolve();
-    await count(second, "2/3");
-    await page.unroute("**/owner/get_review", arrive);
+    await page.unrouteAll({ behavior: "wait" });
     await whole(page).click();
     await whole(page).click();
     for (const tab of [page, second]) await count(tab, "0/3");
