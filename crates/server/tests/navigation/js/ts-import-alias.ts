@@ -35,3 +35,10 @@ declare namespace Merged { interface Part { a: 1 } }
 //                                   ^ def part
 import Part = Merged.Part;
 //                   ^ jump part
+// A name before the last is the namespace, not the interface merged with it.
+declare namespace Outer { interface Both { a: 1 } namespace Both { type End = 1 } }
+//                                                          ^ def both
+//                                                                      ^ def end
+import End = Outer.Both.End;
+//                 ^ jump both
+//                      ^ jump end

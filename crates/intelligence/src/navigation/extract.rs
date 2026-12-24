@@ -2943,9 +2943,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 )
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
-                    let alias = edge.node.kind() == "import_alias"
-                        && self.field == "property"
-                        && i + 2 == self.ancestors.len();
+                    let alias = edge.node.kind() == "import_alias" && i + 2 == self.ancestors.len();
                     n.kind = if alias {
                         OccurrenceKind::Alias
                     } else {
