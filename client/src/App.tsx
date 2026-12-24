@@ -53,6 +53,7 @@ import {
   is,
   label,
   leaves,
+  pressed,
   shown,
   tellZoomKeys,
   tip,
@@ -1850,6 +1851,15 @@ export function App() {
       e.target.matches(".excerpt")
     )
       return;
+    // It also scrolls a long note while the focus is on something inside.
+    const note =
+      e.target instanceof Element && e.target.closest(".note.expanded");
+    if (
+      note &&
+      note.scrollHeight > note.clientHeight &&
+      /^(Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End)$/.test(pressed(e))
+    )
+      return;
     if (!launcher() && view()) dispatch(commands(), e);
   }
   const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
@@ -2110,8 +2120,14 @@ export function App() {
                     editable={editable()}
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
-                    open={go}
-                    openRange={goRange}
+                    open={(item, keyboard) => {
+                      go(item, keyboard);
+                      explorer()?.show(item.target.path);
+                    }}
+                    openRange={(item, range) => {
+                      goRange(item, range);
+                      explorer()?.show(item.target.path);
+                    }}
                     check={(item, read, range) =>
                       check(item, read, false, range)
                     }

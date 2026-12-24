@@ -25,7 +25,9 @@ import {
   commentTarget,
   describe,
   moved,
+  outsideReview,
   peekAnchor,
+  place,
   post,
   reply,
   resolve,
@@ -41,6 +43,8 @@ interface Draft {
 }
 interface Open extends Draft {
   rect?: DOMRect;
+  // Opened from the left pane, which shows the previous revision.
+  left?: boolean;
 }
 // The end of a longer selection is on another line.
 function columnsOf({ lines, columns }: NonNullable<Anchor>): Marker["columns"] {
@@ -91,7 +95,14 @@ export function feedback(
   const hold = () => !!view()?.entry?.hold_comments;
   const count = () => view()?.held_comments ?? 0;
   const threads = () => view()?.threads ?? [];
-  const current = () => threads().find((t) => t.id === open()?.thread);
+  const current = () => {
+    const d = open();
+    const t = threads().find((t) => t.id === d?.thread);
+    // The anchor still matches there, whatever became of it since.
+    return t && d?.left
+      ? { ...t, outdated: false, anchor: { ...t.anchor, data: d.anchor } }
+      : t;
+  };
   const canPublish = () =>
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
@@ -178,7 +189,7 @@ export function feedback(
       sessionStorage.setItem("rvw.seen", JSON.stringify(next));
     }
   });
-  function show(d: Draft, row?: number) {
+  function show(d: Draft & Pick<Open, "left">, row?: number) {
     setMenu(false);
     setDrafts(saved);
     setPush(!!d.push);
@@ -250,12 +261,13 @@ export function feedback(
           : { path: page.previous ?? page.path, side: "base" },
       );
   }
-  function discussion(t: Thread, row?: number) {
+  function discussion(t: Thread, row?: number, left = false) {
     show(
       {
         destination: destination(),
-        anchor: (t.outdated ? t.original : t.anchor).data,
+        anchor: place(t),
         thread: t.id,
+        left,
       },
       row,
     );
@@ -341,7 +353,13 @@ export function feedback(
         if (!result || !threads().some((t) => t.id === result.thread_id))
           return close();
         setPush(false);
-        setOpen({ ...d, thread: result.thread_id, push: false });
+        setOpen({
+          ...d,
+          destination: destination(),
+          thread: result.thread_id,
+          push: false,
+          left: previousPane(d),
+        });
       }
     } catch (e) {
       fail(e);
@@ -400,7 +418,7 @@ export function feedback(
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
           : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
-        open: (row) => discussion(t, row),
+        open: (row) => discussion(t, row, left),
       });
     }
     for (const d of Object.values(drafts())) {
@@ -594,8 +612,7 @@ export function feedback(
                 {(t, i) => {
                   const first = () => t().comments[0];
                   const answered = createMemo(() => answer(t()) >= 0);
-                  const label = () =>
-                    describe((t().outdated ? t().original : t().anchor).data);
+                  const label = () => describe(place(t()));
                   return (
                     <button
                       type="button"
@@ -626,7 +643,9 @@ export function feedback(
                           ? "Outdated · "
                           : moved(t())
                             ? "Moved · "
-                            : ""}
+                            : outsideReview(t())
+                              ? "Outside the review · "
+                              : ""}
                         {label()}
                       </small>
                       <strong>
@@ -685,7 +704,7 @@ export function feedback(
       {(d) => (
         <Blurb
           anchor={
-            d.anchor && previousPane(d)
+            d.anchor && (d.left || previousPane(d))
               ? { ...d.anchor, side: "base" }
               : d.anchor
           }

@@ -3175,10 +3175,37 @@ export async function filesPanel(page, repo, agent) {
       el.scrollLeft = 0;
     });
   }
+  // The chosen row comes back into view beside a long name.
+  for (const key of ["Home", "ArrowDown", "ArrowUp", "End"]) {
+    await tree.evaluate((el) => {
+      el.scrollLeft = el.scrollWidth;
+    });
+    await tree.press(key);
+    await page.waitForFunction(() => {
+      const panel = document.querySelector(".tree");
+      const name = panel.querySelector(".cursor .cut")?.getBoundingClientRect();
+      return name && name.left >= panel.getBoundingClientRect().left;
+    });
+  }
+  // Clicking the current item, or a range of it, opens the folder of its file.
+  for (const link of [".item.current .itemLink", ".rangeRow button"]) {
+    // A reload of the tree can open it again.
+    while (await tree.locator(".current").count()) await directory.click();
+    await page.locator(link).first().click();
+    await tree.locator(".current").waitFor();
+  }
   const button = page.locator(".cap .filter");
   const include = page.getByLabel("Include", { exact: true });
   await panelHeadings(page, button, include);
+  // A folder that was opened is still open after a filter.
+  const opened = tree.locator('[data-path="src/plan.rs"]');
+  await tree.locator('[data-path="src"]').click();
+  await opened.waitFor();
   await button.click();
+  await include.fill("Queue");
+  await opened.waitFor({ state: "detached" });
+  await include.fill("");
+  await opened.waitFor();
   await include.fill("Queue");
   await button.click();
   await include.waitFor({ state: "hidden" });

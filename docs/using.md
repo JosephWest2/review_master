@@ -13,8 +13,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - `rvw .`, `rvw <path>[:line]` or `rvw <path> --at <rev> --compare <rev>` opens a repository like
   an editor would; a plain directory opens without comparisons, and a subdirectory opens its
   repository with the explorer there. Linked worktrees and submodules are separate scopes. A
-  `.git` directory without `objects` counts as none, and a damaged one is refused. Where Git
-  refuses a repository, the message says why.
+  `.git` directory with neither `HEAD` nor `objects` counts as none, and a damaged one is refused.
+  Where Git refuses a repository, the message says why.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
@@ -63,7 +63,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   first unticked range if you have read part of it. If every item is checked, or nothing is
   ticked yet, you start at the top. A link to a specific item still takes you there.
 - The current item's note opens at the top right, below the controls in a narrow window.
-  Scroll inside it to read a long note, or use *Collapse* to give the code more room.
+  Scroll inside it to read a long note, or use *Collapse* to give the code more room. While
+  *Collapse* has the focus, the arrow, page, `Home` and `End` keys scroll the note.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
@@ -91,8 +92,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
   changed between submissions; *Submitted* restores both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
-  submitted one. A comment made there anchors to the review's head or base when its line exists,
-  otherwise to the file with the line quoted.
+  submitted one. A comment made there anchors to the review's head or base when its line exists.
+  Otherwise it belongs to the whole review, and **Outside the review** shows the file, line,
+  version and quote it was written at.
 
 ## Reading code
 
@@ -292,8 +294,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 ## Commenting
 
 - Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
-- In Peek, start and end the selection inside the code. Both `c` and `p` use the excerpt's
-  file, side and lines. Check the location at the top of the editor before sending.
+- In Peek, start and end the selection inside the code. Stopping at the start of the next line
+  leaves it out. Both `c` and `p` use the excerpt's file, side and lines. Check the location
+  at the top of the editor before sending.
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
   the selected text must map back to the submission. If it doesn't, the question stays in the editor.

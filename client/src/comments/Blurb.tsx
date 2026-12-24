@@ -12,7 +12,14 @@ import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { fadeOut } from "../motion";
 import { Keys } from "../Overlay";
-import { type Anchor, answer, describe, moved, type Thread } from "./model";
+import {
+  type Anchor,
+  answer,
+  describe,
+  moved,
+  outsideReview,
+  type Thread,
+} from "./model";
 
 export function Blurb(props: {
   anchor: Anchor;
@@ -146,6 +153,11 @@ export function Blurb(props: {
                 Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
               </Show>
               <Show when={moved(t())}>Moved</Show>
+              <Show when={outsideReview(t())}>
+                {(source) =>
+                  `Outside the review · ${source().commit?.slice(0, 8) ?? "Working tree"}`
+                }
+              </Show>
               <Show when={props.original}>
                 <button type="button" onClick={props.original}>
                   Open original
@@ -166,7 +178,11 @@ export function Blurb(props: {
               </Show>
             </div>
             <div ref={log} class="threadLog" aria-live="polite">
-              <Show when={t().outdated && t().original.quote}>
+              <Show
+                when={
+                  (t().outdated || outsideReview(t())) && t().original.quote
+                }
+              >
                 <pre>{t().original.quote}</pre>
               </Show>
               <Index each={t().comments}>
