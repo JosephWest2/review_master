@@ -23,7 +23,7 @@ export function markerLayer(
   rows: Rows,
   lines: Map<number, HTMLElement>,
   split: boolean,
-  jump: (row: number, side?: Side, columns?: Marker["columns"]) => void,
+  jump: (row: number, side: Side, columns?: Marker["columns"]) => void,
   fail: (error: unknown) => void,
   signal: AbortSignal,
 ) {
@@ -89,15 +89,16 @@ export function markerLayer(
       const item = now.get(key);
       if (!item) return;
       opened.set(key, ++clicks);
-      const out = hidden.has(`${item.mark.side}:${item.mark.line}`);
-      if (!strip && !out) return item.mark.open(item.row);
+      // An agent's note names its lines, which New only can leave out here.
+      const { side, line } = item.mark;
+      if (!strip && !hidden.has(`${side}:${line}`))
+        return item.mark.open(item.row);
       // The destination page may still be in flight. We already located
       // both sides of every marked row, including rows sharing this slot.
       const stripLines: Partial<Record<Side, number>> = {};
       for (const { row, mark } of now.values())
         if (row === item.row) stripLines[mark.side] = mark.line;
-      if (out) jump(item.row);
-      else jump(item.row, item.mark.side, item.mark.columns);
+      jump(item.row, item.mark.side, item.mark.columns);
       item.mark.open(item.row, stripLines);
     };
     return mark;

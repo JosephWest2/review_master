@@ -2315,9 +2315,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.press("u");
     // A reload keeps the range and what is on screen.
     const far = await code.evaluate((el) => {
-      el.scrollTop = 4000;
+      el.scrollTop = 200 * parseFloat(getComputedStyle(el).lineHeight) + 5;
       return el.scrollTop;
     });
+    await page.locator("#row-200 .source").first().waitFor();
     await page.reload();
     await page.waitForFunction((far) => document.querySelector(".code")?.scrollTop === far, far);
     await marked("100–101");
