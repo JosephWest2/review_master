@@ -7,11 +7,13 @@ use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
 use rvw_git::{Entry, Reader, Snapshot};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Read,
+    iter::Peekable,
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    sync::Arc,
 };
 
 // Bound retained strings independently of the record count. Charge each
@@ -135,57 +137,89 @@ struct Symbol {
     described: bool,
 }
 
-/// The macros defined in saved files, by path and then by line and column.
+type Documents = BTreeMap<String, (u64, Bytes)>;
+
+/// The next files that fit one read, each with its size.
+fn batch<T>(
+    entries: &mut Peekable<impl Iterator<Item = (String, (u64, T))>>,
+    reader: &Reader,
+) -> Vec<(String, (u64, T))> {
+    let mut batch = Vec::new();
+    let mut size = 0;
+    while let Some((_, (n, _))) = entries.peek() {
+        if !batch.is_empty()
+            && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
+        {
+            break;
+        }
+        size += n;
+        batch.extend(entries.next());
+    }
+    batch
+}
+
+fn contents<T>(
+    batch: &[(String, (u64, T))],
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<Vec<Option<Arc<[u8]>>>> {
+    let names: Vec<_> = batch.iter().map(|(name, _)| name.as_str()).collect();
+    reader.contents(snapshot, &names)
+}
+
+/// The names of the macros in an index, by "path:line:column" of the #define.
 /// An indexer names a definition that a macro produced after the macro's
 /// output, and puts it where the macro is used. scip-clang also links that use
-/// to the macro, whose symbol says where its #define is. When the snapshot has
-/// the same word in both places, the indexer read the line as it is saved.
-struct Macros<'a> {
-    reader: &'a Reader,
-    snapshot: &'a Snapshot,
-    files: HashMap<String, HashMap<(usize, usize), String>>,
-}
-impl Macros<'_> {
-    fn spells(&mut self, place: &str, word: &str) -> Result<bool> {
-        let mut parts = place.rsplitn(3, ':');
-        let (Some(Ok(column)), Some(Ok(line)), Some(path)) = (
-            parts.next().map(str::parse::<usize>),
-            parts.next().map(str::parse::<usize>),
-            parts.next(),
-        ) else {
-            return Ok(false);
-        };
-        if !self.files.contains_key(path) {
-            let found = self.defined(path)?;
-            self.files.insert(path.to_owned(), found);
+/// to the macro, whose symbol is this place. When the snapshot has the same
+/// word in both places, the indexer read the line as it is saved.
+fn macros(
+    docs: &Documents,
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<HashMap<String, String>> {
+    let mut places = BTreeMap::<String, (u64, BTreeSet<(usize, usize)>)>::new();
+    for (_, record) in docs.values() {
+        if !record.windows(2).any(|w| w == b"`!") {
+            continue;
         }
-        Ok(self.files[path]
-            .get(&(line, column))
-            .is_some_and(|w| w == word))
-    }
-
-    fn defined(&self, path: &str) -> Result<HashMap<(usize, usize), String>> {
-        if !self.snapshot.files().get(path).is_some_and(saved_source) {
-            return Ok(HashMap::new());
+        for site in wire::Document::decode(record.clone())?.occurrences {
+            let symbol = wire::Occurrence::decode(site)?.symbol;
+            if symbol.ends_with("`!")
+                && let Some(name) = display::name(&symbol)
+                && let Some((rest, column)) = name.terminal.rsplit_once(':')
+                && let Some((path, line)) = rest.rsplit_once(':')
+                && let (Ok(line @ 1..), Ok(column @ 1..)) = (line.parse(), column.parse())
+                && let Some(entry) = snapshot.files().get(path).filter(|e| saved_source(e))
+            {
+                let file = places.entry(path.to_owned()).or_default();
+                file.0 = entry.size;
+                file.1.insert((line, column));
+            }
         }
-        let blob = self
-            .reader
-            .contents(self.snapshot, &[path])?
-            .pop()
-            .flatten();
-        let text = blob.as_deref().and_then(|b| std::str::from_utf8(b).ok());
-        let lines = text.unwrap_or_default().split('\n').enumerate();
-        Ok(lines
-            .filter_map(|(row, line)| {
-                let hash = line.trim_start().strip_prefix('#')?;
-                let rest = hash.trim_start().strip_prefix("define")?;
-                let name = rest.trim_start();
-                let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
-                let word = &name[..end.unwrap_or(name.len())];
-                Some(((row + 1, line.len() - name.len() + 1), word.to_owned()))
-            })
-            .collect())
     }
+    let mut words = HashMap::new();
+    let mut entries = places.into_iter().peekable();
+    while entries.peek().is_some() {
+        let batch = batch(&mut entries, reader);
+        let blobs = contents(&batch, reader, snapshot)?;
+        for ((path, (_, places)), blob) in batch.into_iter().zip(blobs) {
+            let text = blob.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+            let lines: Vec<_> = text.unwrap_or_default().split('\n').collect();
+            for (line, column) in places {
+                if let Some((before, name)) = lines
+                    .get(line - 1)
+                    .and_then(|l| l.split_at_checked(column - 1))
+                    && let Some(hash) = before.trim_end().strip_suffix("define")
+                    && hash.trim() == "#"
+                {
+                    let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+                    let word = &name[..end.unwrap_or(name.len())];
+                    words.insert(format!("{path}:{line}:{column}"), word.to_owned());
+                }
+            }
+        }
+    }
+    Ok(words)
 }
 
 /// Where a document uses macros that are named by the place of their #define.
@@ -193,7 +227,7 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
     let mut found = HashMap::<_, Vec<_>>::new();
     for record in occurrences {
         let site = wire::Occurrence::decode(record.clone())?;
-        if site.symbol.ends_with('!')
+        if site.symbol.ends_with("`!")
             && let Some(name) = display::name(&site.symbol)
         {
             found.entry(site.bounds()?).or_default().push(name.terminal);
@@ -202,9 +236,9 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
     Ok(found)
 }
 
-struct Import<'a> {
+struct Import {
     limit: Limit,
-    macros: Macros<'a>,
+    macros: HashMap<String, String>,
     /// Review Master built the index and compares the sources itself.
     built: bool,
     /// Symbols with a definition that is not where the index says.
@@ -223,7 +257,7 @@ pub(super) fn spelling(word: &str) -> &str {
         .trim_matches('\x60')
 }
 
-impl Import<'_> {
+impl Import {
     fn intern(&mut self, key: String) -> Result<usize> {
         ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
         let local = key.starts_with("local ");
@@ -320,7 +354,7 @@ impl Import<'_> {
             ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def),
             word=iif(excluded.word='','',word)",
         )?;
-        let mut macros = None;
+        let mut used = None;
         for record in &doc.occurrences {
             let site = wire::Occurrence::decode(record.clone())?;
             if site.symbol.is_empty() {
@@ -381,13 +415,12 @@ impl Import<'_> {
                     name != evidence.name
                 };
                 if differs {
-                    if macros.is_none() {
-                        macros = Some(expansions(&doc.occurrences)?);
+                    if used.is_none() && !self.macros.is_empty() {
+                        used = Some(expansions(&doc.occurrences)?);
                     }
-                    let here = macros.as_ref().and_then(|m| m.get(&[line, a, end, b]));
-                    for place in here.into_iter().flatten() {
-                        expanded |= self.macros.spells(place, word)?;
-                    }
+                    let here = used.as_ref().and_then(|m| m.get(&[line, a, end, b]));
+                    let mut here = here.into_iter().flatten();
+                    expanded = here.any(|p| self.macros.get(p).is_some_and(|w| w == word));
                     if !expanded && unnamed {
                         continue;
                     }
@@ -497,7 +530,7 @@ pub(super) fn compile(
     ensure!(metadata.is_file(), "Give a regular SCIP file");
     let bytes = read_index(file, metadata.len(), limits[0])?;
     let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
-    let mut input = BTreeMap::new();
+    let mut input = Documents::new();
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
     for (path, data) in index.documents {
@@ -540,11 +573,7 @@ pub(super) fn compile(
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
         limit: limits[2],
-        macros: Macros {
-            reader,
-            snapshot,
-            files: HashMap::new(),
-        },
+        macros: macros(&input, reader, snapshot)?,
         built,
         misplaced: Vec::new(),
         strings: Strings::default(),
@@ -559,22 +588,8 @@ pub(super) fn compile(
     let mut entries = input.into_iter().peekable();
     let mut id = 0;
     while entries.peek().is_some() {
-        let mut batch = Vec::new();
-        let mut size = 0;
-        while let Some((_, (n, _))) = entries.peek() {
-            if !batch.is_empty()
-                && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
-            {
-                break;
-            }
-            size += n;
-            batch.push(entries.next().unwrap());
-        }
-        let names = batch
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        let blobs = reader.contents(snapshot, &names)?;
+        let batch = batch(&mut entries, reader);
+        let blobs = contents(&batch, reader, snapshot)?;
         for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
             // The reader returns None for saved regular blobs over its read limit.
             let Some(bytes) = bytes else {

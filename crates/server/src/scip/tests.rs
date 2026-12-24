@@ -297,20 +297,30 @@ fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Res
     // From fmt's base.h. scip-clang puts the specialization where the macro
     // is used, and links the same word to the macro by its #define.
     let macros = "#  define TYPE(T) template <> struct kind<T> {}\n";
-    let header = "struct kind {};\nTYPE(int);\nkind k;\nstruct last {};\nlast l;\n";
+    let header =
+        "struct kind {};\nTYPE(int);\nkind k;\nstruct last {};\nlast l;\nmade m;\nTYPE(char);\n";
     let (kind, last) = ("cxx . . $ kind#", "cxx . . $ last#");
+    let made = "cxx . . $ made#";
     let place = "cxx . . $ `m.h:1:11`!";
     let docs = |place: Option<&str>| {
         let mut sites = vec![
             // The indexer's order is not the source's.
+            record(kind, false, &[1, 0, 4]),
             record(kind, true, &[1, 0, 4]),
             record(kind, true, &[0, 7, 11]),
             record(kind, true, &[1, 0, 4]),
+            // A template parameter of the macro, without a name of its own.
+            record("local 0", true, &[1, 0, 4]),
             record(kind, false, &[2, 0, 4]),
             record(last, true, &[3, 7, 11]),
             record(last, false, &[4, 0, 4]),
+            record(made, true, &[1, 0, 4]),
+            record(made, false, &[5, 0, 4]),
+            record(kind, true, &[6, 0, 4]),
         ];
-        sites.extend(place.map(|p| record(p, false, &[1, 0, 4])));
+        for line in [1, 6] {
+            sites.extend(place.map(|p| record(p, false, &[line, 0, 4])));
+        }
         [doc("a.h", sites)]
     };
     let f = Fixture::new(&[("a.h", header), ("m.h", macros)]);
@@ -324,12 +334,25 @@ fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Res
     let found: Vec<_> = targets.iter().map(|t| (t.span.line, t.signature)).collect();
     assert_eq!(
         found,
-        [(1, Some("struct kind {};")), (2, Some("TYPE(int);"))]
+        [
+            (1, Some("struct kind {};")),
+            (2, Some("TYPE(int);")),
+            (7, Some("TYPE(char);"))
+        ]
     );
     assert!(matches!(
         file.lookup(5, 1, false, 0),
         Some((_, Answer::Jump { target, .. })) if target.span.line == 4
     ));
+
+    // Without a definition that has the name, the macro is no target.
+    assert!(matches!(
+        file.lookup(6, 1, false, 0),
+        Some((_, Answer::External { .. }))
+    ));
+    // The macro's own name is for the parser.
+    assert!(file.lookup(2, 1, false, 0).is_none());
+    assert!(file.lookup(7, 1, false, 0).is_none());
 
     // Without that evidence, or from other source, the file is refused.
     let moved = format!("\n{macros}");
@@ -339,7 +362,7 @@ fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Res
         (header, macros, Some("cxx . . $ `TYPE`!")),
         (header, macros, Some("cxx . . $ `gone.h:1:11`!")),
         (header, &moved, Some(place)),
-        (header, "int       TYPE(int);\n", Some(place)),
+        (header, "#  ifdef  TYPE\n", Some(place)),
         (&renamed, macros, Some(place)),
     ] {
         let f = Fixture::new(&[("a.h", header), ("m.h", macros)]);

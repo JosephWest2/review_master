@@ -559,7 +559,7 @@ impl ReaderState {
         let mut sites = Vec::new();
         let mut symbols = HashMap::new();
         let mut query = conn.prepare_cached(
-            "SELECT line,col,last,sym,note FROM sites
+            "SELECT line,col,last,sym,note,word='' FROM sites
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
@@ -592,6 +592,11 @@ impl ReaderState {
                 continue;
             }
             overlap = (line, end);
+            // A definition on the name of the macro that produces it is only a
+            // target for other names.
+            if row.get::<_, Option<bool>>(5)? == Some(true) {
+                continue;
+            }
             // Leave the entire occurrence to the parser, including hover and uses.
             if self.ambiguous.contains(&site.sym) {
                 continue;
