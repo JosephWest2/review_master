@@ -27,3 +27,7 @@ const instance = new M.Model();
 //                     ^ jump model
 let invalid: M.value;
 //             ^ nothing
+// From Prisma: the grammar reads this comparison as type arguments.
+function half(buf: number[]) { for (let i = 0; i < buf.length >> 1; i++) {} }
+//            ^ def buf
+//                                                 ^ jump buf

@@ -44,9 +44,7 @@ pub(super) fn binds(f: &File, d: &Definition, n: &Occurrence) -> bool {
         let misread = f.symbols.parse_error && n.kind != OccurrenceKind::TypeQualifier;
         return n.receiver.is_none() && (n.role == Role::Type || misread);
     }
-    // A misread `i < a.length >> 1` makes a value look like a qualifier.
-    let qualifier = n.kind == OccurrenceKind::TypeQualifier && !f.symbols.parse_error;
-    if n.role == Role::Type || qualifier {
+    if n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier {
         matches!(d.kind, Kind::Type | Kind::Module)
     } else {
         true

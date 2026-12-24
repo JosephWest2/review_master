@@ -537,11 +537,8 @@ impl Grammar {
                         .modules
                         .insert(node.start_byte(), (intern(&mut pool, name), implicit));
                 }
-                let parts = namespace_parts(node);
-                if parts.is_empty() {
-                    out.containers.push((range(node), intern(&mut pool, owner)));
-                }
-                for (name, body) in parts {
+                out.containers.push((range(node), intern(&mut pool, owner)));
+                for (name, body) in namespace_parts(node) {
                     out.containers
                         .push((body, intern(&mut pool, &source[name.byte_range()])));
                 }
@@ -850,9 +847,9 @@ impl Grammar {
                         binding_scopes.remove(&n.byte),
                         &mut namespaces,
                     ) {
-                        if def.js_member && site.field == "key" || def.kind == Kind::Module && js {
+                        if def.js_member && site.field == "key" || js && def.kind == Kind::Module {
                             // The literal declares the property at this position,
-                            // and `namespace a.b` declares both names.
+                            // and `namespace a.b` declares `b`.
                             n.receiver = None;
                         }
                         if conditions.uncertain.contains(&n.byte) {
@@ -2430,12 +2427,7 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     }
     // A TypeScript namespace or ambient module owns its members.
     if matches!(k, "internal_module" | "module") && resolve::family(g) == Grammar::Typescript {
-        let name = node.child_by_field_name("name")?;
-        // The members of `namespace a.b` are those of `b`.
-        let inner = dotted(name.kind())
-            .then(|| name.named_child(name.named_child_count().checked_sub(1)? as u32))
-            .flatten();
-        return Some(&src[inner.unwrap_or(name).byte_range()]);
+        return field_text(node, "name", src);
     }
     if g == Grammar::Go && k == "method_declaration" {
         return field_text(node, "receiver", src).map(simple);
@@ -2455,7 +2447,7 @@ fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
         path = p.named_child(0);
     }
     if names.is_empty() {
-        return names.into_iter().map(|n| (n, 0..0)).collect();
+        return Vec::new();
     }
     names.extend(path);
     let whole = range(node);
@@ -3115,7 +3107,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                     let start = self.field == "property"
                         && (self.ancestors.last())
                             .is_some_and(|p| p.node.kind() == "member_expression");
-                    n.kind = if start {
+                    // `i < a.length >> 1` is read as `i<a.length>` and `> 1`,
+                    // and `let as = a.length` as a cast with an error.
+                    let value = match &self.ancestors[..i] {
+                        [.., b, call, _] if call.node.kind() == "instantiation_expression" => {
+                            b.node.kind() == "binary_expression"
+                        }
+                        [.., cast] => cast.node.kind() == "as_expression" && cast.node.has_error(),
+                        [] => false,
+                    };
+                    n.kind = if start || value {
                         OccurrenceKind::Other
                     } else {
                         OccurrenceKind::TypeQualifier

@@ -27,3 +27,8 @@ declare namespace Lists {
   //                                             ^ def nested-item
   //                                                                          ^ jump nested-item
 }
+// A value read skips an interface or an alias in the same way.
+namespace Codes { export const ok = 1; }
+//                             ^ def ok
+function read() { interface Codes { ok: 2 } return Codes.ok; }
+//                                                       ^ jump ok

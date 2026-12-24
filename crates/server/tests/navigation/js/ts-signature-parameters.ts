@@ -37,12 +37,12 @@ declare namespace geo { interface Point { x: 1 } }
 //                ^ def geo
 //                                ^ def point
 declare function plot(geo: geo.Point): geo.Point;
-//                         ^ jump geo
+//                         ^ list geo, geo-again
 //                             ^ jump point
-//                                     ^ jump geo
+//                                     ^ list geo, geo-again
 export function plotAll(geo: geo.Point) { return geo; }
 //                      ^ def geo-parameter
-//                           ^ jump geo
+//                           ^ list geo, geo-again
 //                                               ^ jump geo-parameter
 // From @types/kendo-ui: nor is the function's own name.
 declare function culture(culture: string): void;
@@ -55,3 +55,17 @@ interface Options { loader: 1; geo: 2 }
 declare const run: ({ loader, geo }: Options) => void;
 //                    ^ list loader
 //                            ^ list geo-property
+// The same names around casts, type arguments and longer paths.
+declare namespace geo.shapes.flat { interface Square { x: 1 } }
+//                ^ def geo-again
+declare function wide(geo: geo.shapes.flat.Square): void;
+//                         ^ list geo, geo-again
+function cast(geo: unknown) { return [geo as geo.Point, make<geo.Point>]; }
+//                                           ^ list geo, geo-again
+//                                                           ^ list geo, geo-again
+declare function make<T>(): T;
+// A parameter of a method is no candidate for a member elsewhere.
+interface Store { open(uniqueName: string): void }
+declare const store: any;
+store.uniqueName;
+//    ^ nothing

@@ -10,3 +10,6 @@ let b: ns.C.D.Kind;
 declare module "x.y" { namespace P.Q { type T = 1 } type U = P.Q.T }
 //                                          ^ def t
 //                                                               ^ jump t
+import { E as Outer, F as Inner } from "both";
+//       ^ jump e
+//                   ^ nothing

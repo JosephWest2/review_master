@@ -27,6 +27,8 @@ declare namespace kendo.data {
   //                      ^ def kind
 }
 declare namespace kendo.data.schemas {
+  //                    ^ def data-again
+  //                    ^ jump data-again
   //                         ^ def schemas
   interface Store { model: kendo.data.Model; kind: data.schema.Kind; at: kendo.data.schemas.Place }
   //                                  ^ jump model
@@ -35,5 +37,12 @@ declare namespace kendo.data.schemas {
   interface Place { b: 1 }
   //        ^ def place
 }
+declare namespace same.same { type T = 1 }
+//                ^ def outer-same
+//                ^ jump outer-same
+//                     ^ def inner-same
+//                     ^ jump inner-same
 declare const text: typeof kendo.version;
 //                               ^ jump version
+declare module "both" { export namespace E.F { type T = 1 } export namespace G { type T = 2 } }
+//                                       ^ def e

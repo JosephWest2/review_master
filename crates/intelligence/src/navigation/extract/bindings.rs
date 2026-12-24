@@ -290,7 +290,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             && let Some(i) = self.ancestors.iter().rposition(|e| !dotted(e.node.kind()))
             && matches!(self.ancestors[i].node.kind(), "internal_module" | "module")
         {
-            return (self.ancestors[i + 1].field == "name").then_some((i, Module));
+            return Some((i, Module));
         }
         if g == Grammar::CSharp {
             match (p.kind(), field) {
@@ -1191,7 +1191,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         }
         if let Some((name, body)) = &around {
             owner = Some(&self.source[name.byte_range()]);
-            scope = body.clone();
+            scope = range(self.node).start..body.end;
             local = true;
         }
         // A type parameter covers the declaration that lists it, and so

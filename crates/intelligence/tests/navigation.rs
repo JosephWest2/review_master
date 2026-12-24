@@ -6632,3 +6632,13 @@ fn references_cross_files_for_members_of_a_declaration_file_namespace() {
     add(&mut index, "app.ts", app, false);
     assert_eq!(uses(&index, "t.d.ts", types, "G {"), ["app.ts:2:12"]);
 }
+
+#[test]
+fn references_cross_files_for_members_of_a_dotted_namespace() {
+    let mut index = Index::default();
+    let lib = "export namespace A.B { export const deep = 1; }";
+    add(&mut index, "lib.ts", lib, false);
+    let app = "import { A } from './lib';\nA.B.deep;";
+    add(&mut index, "app.ts", app, false);
+    assert_eq!(uses(&index, "lib.ts", lib, "deep"), ["app.ts:2:5"]);
+}
