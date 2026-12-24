@@ -119,6 +119,17 @@ export function Indexes(props: {
 
   const busy = () => !!pending() || running();
 
+  // Projects often lack the same thing. Say that once, above them.
+  const shared = (language: string) => {
+    const { indexes = [], builds = [] } = report() ?? {};
+    const found = new Map<string, Set<string>>();
+    for (const entry of [...indexes, ...builds])
+      if (entry.language === language)
+        for (const warning of entry.warnings ?? [])
+          found.set(warning, (found.get(warning) ?? new Set()).add(entry.project));
+    return [...found].filter(([, projects]) => projects.size > 1);
+  };
+
   function languageRow(language: string) {
     const tool = () => report()?.indexers.find((i) => i.language === language);
     const projects = () => {
@@ -164,6 +175,13 @@ export function Indexes(props: {
             </small>
           )}
         </Show>
+        <For each={shared(language)}>
+          {([warning, projects]) => (
+            <p class="warning">
+              {projects.size} projects · {warning}
+            </p>
+          )}
+        </For>
         <For each={projects()}>
           {(project) => projectRow(language, project)}
         </For>
@@ -180,6 +198,8 @@ export function Indexes(props: {
     const stale = () => index()?.state === "stale";
     const reused = () =>
       report()?.reused.some(([l, p]) => l === language && p === project);
+    const own = (i?: Index) =>
+      i?.warnings?.filter((w) => !shared(language).some(([s]) => s === w));
     const label = project === "." ? "Repository root" : project;
     return (
       <section aria-label={label}>
@@ -216,7 +236,7 @@ export function Indexes(props: {
         <Show when={index()?.error}>
           {(message) => <p class="warning">{message()}</p>}
         </Show>
-        <For each={index()?.warnings}>
+        <For each={own(index())}>
           {(warning) => <p class="warning">{warning}</p>}
         </For>
         <Show when={index()?.attached?.skipped}>
@@ -236,7 +256,7 @@ export function Indexes(props: {
                 Working tree · {attempt().state} · {attempt().seconds}s
               </strong>
               <div>{attempt().error || attempt().progress}</div>
-              <For each={attempt().warnings}>
+              <For each={own(attempt())}>
                 {(warning) => <p class="warning">{warning}</p>}
               </For>
             </div>
