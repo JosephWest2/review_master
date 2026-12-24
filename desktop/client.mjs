@@ -2833,6 +2833,7 @@ Count all three.`,
   await find(".banner").filter({ hasText: "Range 2 of 2 · base lines 705–707" }).waitFor();
   // A rendered document is not in the Split that New only gives way to.
   await press("u");
+  await find(".banner").filter({ hasText: "hidden" }).waitFor();
   await press("Shift+k");
   const borrowed = find(".banner").filter({ hasText: "Split for old lines" });
   await borrowed.waitFor();
