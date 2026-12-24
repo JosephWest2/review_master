@@ -78,7 +78,7 @@ fn a_file_the_parser_may_misread_counts_as_unread() {
         b"string s = \"caf\xe9\";".as_slice(),
         b"/* d\xe9j\xe0 vu, \xe9t\xe9. */",
         // An error elsewhere in the file changes nothing.
-        b"int a = ; // \xe9t\xe9",
+        b"int a = ; /* \xe9t\xe9 */",
     ] {
         assert_eq!(answers(text), (Some(true), false), "{text:?}");
     }

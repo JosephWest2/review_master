@@ -849,9 +849,13 @@ fn check_skips(
             };
             warm(&index);
             index.add_unread(path, grammar, Some(text.as_bytes()));
-            index.incomplete = true;
-            warm(&index);
-            index.incomplete = false;
+            // Only C# must not keep what it looked up while pending. The
+            // others start empty here, so that their first lookup is checked.
+            if grammar == Grammar::CSharp {
+                index.incomplete = true;
+                warm(&index);
+                index.incomplete = false;
+            }
         }
         index
     };
