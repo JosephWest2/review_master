@@ -6,7 +6,7 @@
 use rvw_git::{DirectoryStore, Reader};
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Index, Location},
+    navigation::{Answer, Candidates, Index, Location},
 };
 use rvw_server::navigation::Blobs;
 use std::{
@@ -488,6 +488,7 @@ fn run(report: &mut Report, fixture: Fixture) {
             ));
         }
     }
+    check_response(report, &fixture, &index);
     for check in &fixture.checks {
         report.checks += 1;
         let place = format!(
@@ -549,6 +550,35 @@ fn run(report: &mut Report, fixture: Fixture) {
                 alternatives(gets)
             )),
         }
+    }
+}
+
+/// The links of a response share lookups between names. Each has to be what a
+/// lookup of its own gives, in any order and next to the other files.
+fn check_response(report: &mut Report, fixture: &Fixture, index: &Index) {
+    let mut names = (fixture.files.iter())
+        .flat_map(|(path, _)| index.identifiers(path, 0).map(move |id| (path, id)))
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        let mut page = Candidates::default();
+        for (path, id) in &names {
+            let (line, column) = (id.span().line, id.span().columns[0]);
+            let link = id.preload(&mut page);
+            let alone = index.lookup(path, line, column);
+            let same = match (&link.answer, &alone) {
+                // Names can share a ranked list whose order fits another.
+                (Answer::Candidates { .. }, Answer::Matches { .. }) => true,
+                (answer, alone) => format!("{answer:?}") == format!("{alone:?}"),
+            };
+            if !same || link.incomplete != index.unsure_at(path, line, column) {
+                report.failures.push(format!(
+                    "{}:{line}:{column}: a response gives {:?}, a lookup {alone:?}",
+                    fixture.file_name(path),
+                    link.answer
+                ));
+            }
+        }
+        names.reverse();
     }
 }
 

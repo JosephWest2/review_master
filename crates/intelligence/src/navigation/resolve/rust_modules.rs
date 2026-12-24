@@ -11,6 +11,12 @@ use super::*;
 const HOPS: u8 = 6;
 const VISITS: u16 = 64;
 
+/// What a file's imports supply for a name, each with whether an unread file
+/// may change it: by the path of the file, the addresses of the imports, and
+/// the name.
+pub(crate) type RustExports<'a> =
+    HashMap<(&'a str, Vec<usize>, &'a str), (Option<(&'a File, Export<'a>)>, bool)>;
+
 /// Namespaces, as bits: a module or type, a value, a macro.
 pub(super) const TYPES: u8 = 1;
 pub(super) const VALUES: u8 = 2;
@@ -46,7 +52,8 @@ pub(super) fn spaces(f: &File, n: &Occurrence, statement: bool) -> u8 {
 /// the name, which proves it absent only outside `open`: the namespaces a
 /// macro or attribute in it can add items in. In any other namespace a `use`
 /// that is not followed may supply it.
-pub(super) struct Export<'a> {
+#[derive(Clone)]
+pub(crate) struct Export<'a> {
     pub(super) hits: Vec<Hit<'a>>,
     pub(super) sure: u8,
     pub(super) absent: u8,
@@ -247,14 +254,44 @@ impl Index {
         }
     }
 
-    /// What `module` supplies for `name`, as seen from `from`.
+    /// The module that the import `i` of `from` names, and what it supplies
+    /// for `name`. None where the module is not followed.
     pub(super) fn rust_export<'a>(
         &'a self,
-        module: (&'a File, bool),
-        name: &str,
-        from: &File,
-    ) -> Export<'a> {
-        self.rust_supply(module, name, [from, from], HOPS, &mut { VISITS })
+        from: &'a File,
+        i: &'a Import,
+        name: &'a str,
+        expand: &mut Expansion<'a, '_>,
+    ) -> Option<(&'a File, Export<'a>)> {
+        self.rust_kept(from, &[i], name, expand, || {
+            let module = self.rust_module(from, &i.module)?;
+            let export = self.rust_supply(module, name, [from, from], HOPS, &mut { VISITS });
+            Some((module.0, export))
+        })
+    }
+
+    /// Gives what `supply` finds for `name` through `imports` of `f`, once in
+    /// a response. It must depend on nothing else: not on the position or the
+    /// namespace of a use. The key names the file, because files with the
+    /// same text share their imports.
+    fn rust_kept<'a>(
+        &'a self,
+        f: &'a File,
+        imports: &[&'a Import],
+        name: &'a str,
+        expand: &mut Expansion<'a, '_>,
+        supply: impl FnOnce() -> Option<(&'a File, Export<'a>)>,
+    ) -> Option<(&'a File, Export<'a>)> {
+        let Some(kept) = expand.kept() else {
+            return supply();
+        };
+        let imports = imports.iter().map(|&i| std::ptr::from_ref(i).addr());
+        let (found, unread) = kept
+            .rust_exports
+            .entry((&f.path, imports.collect(), name))
+            .or_insert_with(|| unread::noting(supply));
+        self.note(*unread);
+        found.clone()
     }
 
     /// `from` holds the file where the lookup started and the module that
@@ -340,30 +377,31 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &Occurrence,
-        name: &str,
+        name: &'a str,
+        expand: &mut Expansion<'a, '_>,
     ) -> Option<Export<'a>> {
-        let (mut globs, mut visits) = (Vec::new(), VISITS);
-        for j in f
-            .symbols
-            .imports
-            .iter()
+        let globs = (f.symbols.imports.iter())
             .filter(|j| j.alias == "*" && j.visible_at(n))
-        {
-            if !Self::rust_outside(f, j.byte) {
-                return None;
-            }
-            globs.push(
+            .collect::<Vec<_>>();
+        if !globs.iter().all(|j| Self::rust_outside(f, j.byte)) {
+            return None;
+        }
+        let supply = || {
+            let mut visits = VISITS;
+            let globs = globs.iter().map(|j| {
                 (self.rust_module(f, &j.module)).map_or(Export::UNKNOWN, |t| {
                     self.rust_supply(t, name, [f, f], HOPS, &mut visits)
-                }),
-            );
-        }
-        let none = Export {
-            hits: Vec::new(),
-            sure: 0,
-            absent: ALL,
-            open: 0,
+                })
+            });
+            let none = Export {
+                hits: Vec::new(),
+                sure: 0,
+                absent: ALL,
+                open: 0,
+            };
+            Some((f, none.globs(globs.collect())))
         };
-        Some(none.globs(globs))
+        self.rust_kept(f, &globs, name, expand, supply)
+            .map(|(_, export)| export)
     }
 }

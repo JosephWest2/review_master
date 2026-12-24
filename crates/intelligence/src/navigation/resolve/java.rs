@@ -354,11 +354,7 @@ impl Index {
             .collect::<Vec<_>>();
         around.sort_by_key(|(r, ..)| std::cmp::Reverse(r.start));
         // Cache only after checking position-dependent exclusions and locals.
-        let cache = match expand {
-            Expansion::Batch(m) => Some(&mut **m),
-            Expansion::Page(page) => Some(&mut page.java_members),
-            _ => None,
-        };
+        let cache = expand.kept().map(|k| &mut k.java_members);
         let key = (f.path.as_str(), around.first()?.0.start, &*n.name);
         if let Some((hits, unread)) = cache.as_ref().and_then(|m| m.get(&key)) {
             self.note(*unread);

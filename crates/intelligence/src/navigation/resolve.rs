@@ -14,6 +14,7 @@ use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
 pub(super) use reexports::PythonExports;
+pub(super) use rust_modules::RustExports;
 pub(super) use scopes::Scopes;
 use std::cmp::Reverse;
 pub(super) use typescript::enum_member as ts_enum_member;
@@ -482,7 +483,7 @@ impl Index {
                 .map(|i| (f, i))
                 .peekable();
             return match alias.peek() {
-                Some(_) => self.resolve_imports(f, n, None, alias, Vec::new()),
+                Some(_) => self.resolve_imports(f, n, None, alias, Vec::new(), &mut expand),
                 None => None,
             }
             .unwrap_or(Answer::None);
@@ -660,7 +661,7 @@ impl Index {
                     if let Some(imports) = class.modules(f, n, receiver, bound, |i| {
                         self.python_submodule(f, i).is_some()
                     }) && let Some(result) =
-                        self.resolve_imports(f, n, Some(receiver), imports, Vec::new())
+                        self.resolve_imports(f, n, Some(receiver), imports, Vec::new(), &mut expand)
                     {
                         return result;
                     }
@@ -679,13 +680,14 @@ impl Index {
                             Some(receiver),
                             std::iter::once((f, i)),
                             Vec::new(),
+                            &mut expand,
                         )
                     {
                         return result;
                     }
                 } else if bound.is_none() && !receiver.is_empty() {
                     if g != CSharp
-                        && let Some(result) = self.imported(f, n, Some(receiver))
+                        && let Some(result) = self.imported(f, n, Some(receiver), &mut expand)
                     {
                         return result;
                     }
@@ -703,7 +705,8 @@ impl Index {
                 })
                 .flatten();
             if let Some(i) = spelled
-                && let Some(result) = self.resolve_imports(f, n, None, [(f, i)].into_iter(), vec![])
+                && let Some(result) =
+                    self.resolve_imports(f, n, None, [(f, i)].into_iter(), vec![], &mut expand)
             {
                 // A package alias may point into this tree through a path map.
                 if i.alias != i.name && matches!(result, Answer::Outside { .. }) {
@@ -712,7 +715,7 @@ impl Index {
                 return result;
             }
             if spelled.is_none()
-                && let Some(result) = self.lexical(f, n, known)
+                && let Some(result) = self.lexical(f, n, known, &mut expand)
             {
                 return result;
             }
@@ -723,7 +726,13 @@ impl Index {
         self.ranked(f, n, known, expand, hint)
     }
 
-    fn lexical<'a>(&'a self, f: &'a File, n: &'a Occurrence, known: bool) -> Option<Answer<'a>> {
+    fn lexical<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        known: bool,
+        expand: &mut Expansion<'a, '_>,
+    ) -> Option<Answer<'a>> {
         use Grammar::*;
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -751,7 +760,7 @@ impl Index {
                         && class.import_visible(i, n)
                         && self.binds_path_module(f, n, path, i)
                 });
-                self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new())
+                self.resolve_imports(f, n, None, imports.map(|i| (f, i)), Vec::new(), expand)
             };
             // Outside from the statement itself only means that it found
             // nothing: then the name answers as any other does.
@@ -959,7 +968,14 @@ impl Index {
             && let Some(i) = f.require_binding(d, name, n)
         {
             if !i.module.starts_with('.') {
-                return self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+                return self.resolve_imports(
+                    f,
+                    n,
+                    None,
+                    std::iter::once((f, i)),
+                    Vec::new(),
+                    expand,
+                );
             }
             if let Some(result) = self.required(f, i, i.required_name()) {
                 return Some(result);
@@ -991,7 +1007,7 @@ impl Index {
                 }
                 let imports =
                     imports.filter(|i| i.scope == inner.scope || fallback && i.scope.start == 0);
-                return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped);
+                return self.resolve_imports(f, n, None, imports.map(|i| (f, i)), scoped, expand);
             }
         }
         // In an expression, a C++ class or namespace variable or function
@@ -1095,7 +1111,7 @@ impl Index {
                 .map(|i| (f, i))
                 .peekable();
             if explicit.peek().is_some() {
-                return self.resolve_imports(f, n, None, explicit, scoped);
+                return self.resolve_imports(f, n, None, explicit, scoped, expand);
             }
         }
         if shared && known {
@@ -1138,7 +1154,7 @@ impl Index {
         if g == Python || n.role == Role::Label {
             return None;
         }
-        let imported = self.imported(f, n, None);
+        let imported = self.imported(f, n, None, expand);
         // A Java declaration's own name, such as a for-each variable's
         // before its scope, names that declaration and never an import.
         if g == Java
@@ -1259,7 +1275,7 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         known: bool,
-        expand: Expansion<'a, '_>,
+        mut expand: Expansion<'a, '_>,
         hint: Option<&'a str>,
         unplaced_import: bool,
     ) -> Answer<'a> {
@@ -1307,7 +1323,7 @@ impl Index {
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
                 && !self.unsure(g, name)
-                && let Some(key) = self.rust_method(f, n)
+                && let Some(key) = self.rust_method(f, n, &mut expand)
             {
                 return Answer::Outside {
                     path: None,

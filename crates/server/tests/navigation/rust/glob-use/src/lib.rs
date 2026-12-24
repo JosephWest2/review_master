@@ -76,6 +76,7 @@ mod twin {
 //         ^ def launch-inline
 }
 mod twin_use;
+mod ops;
 mod io_glob;
 pub(crate) type Sum = u32;
 //              ^ def sum-alias

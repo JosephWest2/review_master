@@ -666,10 +666,18 @@ struct RankKey<'a> {
 type JavaMembers<'a> =
     HashMap<(&'a str, u32, &'a str), (Option<Vec<(&'a File, &'a Definition)>>, bool)>;
 
+/// Lookups that many names of a file share, reused only within a single
+/// response from the same index. The index cannot change meanwhile.
+#[derive(Default)]
+struct Kept<'a> {
+    java_members: JavaMembers<'a>,
+    rust_exports: resolve::RustExports<'a>,
+}
+
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
 pub struct Candidates<'a> {
-    java_members: JavaMembers<'a>,
+    kept: Kept<'a>,
     ids: HashMap<RankKey<'a>, usize>,
     answers: Vec<Answer<'a>>,
     ordered: HashMap<(usize, Vec<bool>), usize>,
@@ -713,7 +721,17 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
-    Batch(&'b mut JavaMembers<'a>),
+    Batch(&'b mut Kept<'a>),
+}
+
+impl<'a> Expansion<'a, '_> {
+    fn kept(&mut self) -> Option<&mut Kept<'a>> {
+        match self {
+            Expansion::Batch(kept) => Some(kept),
+            Expansion::Page(page) => Some(&mut page.kept),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -1245,10 +1263,10 @@ impl Index {
         self.links_from(path, 0)
     }
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        let mut members = JavaMembers::default();
+        let mut kept = Kept::default();
         self.identifiers(path, offset).map(move |id| {
-            if id.file.symbols.grammar == Grammar::Java {
-                id.link(Expansion::Batch(&mut members))
+            if matches!(id.file.symbols.grammar, Grammar::Java | Grammar::Rust) {
+                id.link(Expansion::Batch(&mut kept))
             } else {
                 id.basic()
             }

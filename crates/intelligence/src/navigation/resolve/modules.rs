@@ -99,6 +99,7 @@ impl Index {
         f: &'a File,
         n: &'a Occurrence,
         receiver: Option<&str>,
+        expand: &mut Expansion<'a, '_>,
     ) -> Option<Answer<'a>> {
         // A JSX attribute or a destructuring key names a property, never
         // an imported binding of the same spelling.
@@ -119,7 +120,7 @@ impl Index {
                 && (i.global || i.visible_at(n))
                 && (i.alias == "*" || self.binds(f, i, name, renamed, spelled))
         });
-        self.resolve_imports(f, n, receiver, imports, Vec::new())
+        self.resolve_imports(f, n, receiver, imports, Vec::new(), expand)
     }
 
     /// The module file that a Python `from pkg import sub` names, when the
@@ -212,7 +213,14 @@ impl Index {
         n: &'a Occurrence,
         i: &'a Import,
     ) -> Option<Answer<'a>> {
-        let own = self.resolve_imports(f, n, None, std::iter::once((f, i)), Vec::new());
+        let own = self.resolve_imports(
+            f,
+            n,
+            None,
+            std::iter::once((f, i)),
+            Vec::new(),
+            &mut Expansion::Names,
+        );
         let here = || {
             let stems = python_stems(directory(&f.path), &i.module);
             stems.iter().any(|s| {
@@ -235,6 +243,7 @@ impl Index {
         receiver: Option<&str>,
         imports: impl Iterator<Item = (&'a File, &'a Import)>,
         mut hits: Vec<Hit<'a>>,
+        expand: &mut Expansion<'a, '_>,
     ) -> Option<Answer<'a>> {
         let g = f.symbols.grammar;
         let name = &*n.name;
@@ -464,24 +473,23 @@ impl Index {
             }
             // The module the path names also binds names through its own
             // `use` declarations and globs, which can be followed, or not.
-            let module = (g == Grammar::Rust && crates)
-                .then(|| self.rust_module(origin, &i.module))
+            let module = (g == Grammar::Rust && crates && !vague)
+                .then(|| self.rust_export(origin, i, wanted, expand))
                 .flatten();
             // A name that may not be a path at all is not followed.
-            reexported |= unfollowed && (module.is_none() || vague);
-            if let Some(module) = module.filter(|_| !vague) {
+            reexported |= unfollowed && module.is_none();
+            if let Some((module, export)) = module {
                 // Where the module binds the name through a `use`, following
                 // it settles the answer, or keeps the list when it cannot. An
                 // attribute names a macro.
                 let binds = |j: &Import| {
-                    Self::rust_outside(module.0, j.byte) && (j.alias == wanted || j.alias == "*")
+                    Self::rust_outside(module, j.byte) && (j.alias == wanted || j.alias == "*")
                 };
-                let export = self.rust_export(module, wanted, origin);
                 let spaces = rust_modules::spaces(f, n, statement.is_some());
                 // Code that compiles has the macro an attribute names.
                 let macros = !attribute || export.hits.iter().any(|(_, d)| d.kind == Kind::Macro);
-                reexported |= module.0.symbols.imports.iter().any(binds)
-                    && !(export.settles(spaces) && macros);
+                reexported |=
+                    module.symbols.imports.iter().any(binds) && !(export.settles(spaces) && macros);
                 let fits = |d: &Definition| takes(d) && rust_modules::space(d) & spaces != 0;
                 for (other, d) in export.hits.into_iter().filter(|(_, d)| fits(d)) {
                     found = true;
@@ -590,13 +598,13 @@ impl Index {
             && !unread
             && n.role != Role::Macro
             && receiver.is_none()
-            && let Some(export) = self.rust_globs(f, n, name)
+            && let Some(export) = self.rust_globs(f, n, name, expand)
             && export.settles(spaces)
         {
             let found = export
                 .hits
                 .into_iter()
-                .filter(|(_, d)| takes(d))
+                .filter(|(_, d)| takes(d) && rust_modules::space(d) & spaces != 0)
                 .collect::<Vec<_>>();
             if !found.is_empty() {
                 let one = found.len() == 1 && !unsure;
