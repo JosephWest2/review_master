@@ -2714,7 +2714,7 @@ Count all three.`,
     await button("Keep left").waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
   } finally {
-    // The list can still be read again here. Let that read be answered first.
+    // The page can be reading the review again. Let that read be answered first.
     await page.unrouteAll({ behavior: "wait" });
   }
   const crowded = agent("submit", {
