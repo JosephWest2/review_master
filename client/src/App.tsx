@@ -624,14 +624,15 @@ export function App() {
         updated.view.revision.options = options;
       batch(() => {
         setView(updated.view);
-        if (old && !current() && !keepRange(old, at))
-          notify("The list changed. Select an item again to check it off.");
+        if (old && !current()) amended(old, at);
       });
       if (completed(updated.view.entry)) void afterAnswer();
     }
   }
-  // An amendment that leaves the reader's range in place keeps the item.
-  function keepRange(old: Item, range: Place["range"]) {
+  // An amendment that leaves the reader's range in place keeps the item. That
+  // opens the file again, which waits for a comment that is being written.
+  let held: (() => void) | undefined;
+  function amended(old: Item, range: Place["range"]) {
     const target = items().find((i) => i.id === old.id)?.target;
     const lines = range?.side === "base" ? target?.base_lines : target?.lines;
     if (
@@ -639,12 +640,26 @@ export function App() {
       target.missing ||
       target.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range?.first && b === range.last)
-    )
-      return false;
-    preserve(() => {}, undefined, { target, range });
-    toast("The ranges of this item changed.");
-    return true;
+    ) {
+      notify("The list changed. Select an item again to check it off.");
+    } else if (comments.visible()) {
+      const id = navigation;
+      held = () => {
+        if (id === navigation && !current()) amended(old, range);
+      };
+    } else {
+      preserve(() => {}, undefined, { target, range });
+      toast("The ranges of this item changed.");
+    }
   }
+  createEffect(
+    on(comments.visible, (open) => {
+      if (open) return;
+      const run = held;
+      held = undefined;
+      run?.();
+    }),
+  );
   async function act(action: string, data: object) {
     try {
       await request(action, data);

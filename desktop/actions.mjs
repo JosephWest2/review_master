@@ -2146,6 +2146,17 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     assert.equal(await box(page, "1").isChecked(), true);
     await box(page, "1").click();
     await count(page, "0/3");
+    // A comment being written stays open. The item comes back once it is closed.
+    await page.locator(".code").focus();
+    await page.keyboard.press("c");
+    const comment = page.locator(".blurb textarea");
+    await comment.fill("Which label?");
+    amend([9, 9]);
+    await row(page, "9").waitFor();
+    assert.equal(await comment.inputValue(), "Which label?");
+    await comment.fill("");
+    await page.keyboard.press("Escape");
+    await marked("100–101");
     // Of two ranges on the same lines, the key ticks the one on the reader's side.
     const same = { ...item, lines: [item.lines[0], ...item.base_lines] };
     agent("amend", { review_id, revision: 1, items: [same, items[1]] });
