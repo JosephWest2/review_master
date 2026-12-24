@@ -180,8 +180,9 @@ export function rowsInView(
     // Without a box it has no scroll position to read.
     if (!el?.clientHeight) return;
     at = el.scrollTop / height();
-    const row = chosen();
-    follow = row > at - 1 && row < at + el.clientHeight / height();
+    // Half of the row counts as in view.
+    const middle = chosen() + 0.5;
+    follow = middle >= at && middle <= at + el.clientHeight / height();
     show(Math.floor(at));
   }
   function place() {
@@ -202,13 +203,9 @@ export function rowsInView(
   createEffect(on(height, place, { defer: true }));
   // Each list brings a row into view when it is chosen.
   createEffect(
-    on(
-      chosen,
-      () => {
-        follow = true;
-      },
-      { defer: true },
-    ),
+    on(chosen, (row, before) => {
+      if (row !== before) follow = true;
+    }),
   );
   return scroll;
 }
