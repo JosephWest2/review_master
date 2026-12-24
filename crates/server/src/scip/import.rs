@@ -5,13 +5,15 @@ use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
-use rvw_git::{Reader, Snapshot};
+use rvw_git::{Entry, Reader, Snapshot};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Read,
+    iter::Peekable,
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    sync::Arc,
 };
 
 // Bound retained strings independently of the record count. Charge each
@@ -135,8 +137,123 @@ struct Symbol {
     described: bool,
 }
 
+struct Macro {
+    word: String,
+    /// It stands for its own name, as in "#define errno errno". A local on
+    /// it can really be called that.
+    own: bool,
+}
+
+type Documents = BTreeMap<String, (u64, Bytes)>;
+
+/// The next files that fit one read, each with its size.
+fn batch<T>(
+    entries: &mut Peekable<impl Iterator<Item = (String, (u64, T))>>,
+    reader: &Reader,
+) -> Vec<(String, (u64, T))> {
+    let mut batch = Vec::new();
+    let mut size = 0;
+    while let Some((_, (n, _))) = entries.peek() {
+        if !batch.is_empty()
+            && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
+        {
+            break;
+        }
+        size += n;
+        batch.extend(entries.next());
+    }
+    batch
+}
+
+fn contents<T>(
+    batch: &[(String, (u64, T))],
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<Vec<Option<Arc<[u8]>>>> {
+    let names: Vec<_> = batch.iter().map(|(name, _)| name.as_str()).collect();
+    reader.contents(snapshot, &names)
+}
+
+/// The names of the macros in an index, by "path:line:column" of the #define.
+/// An indexer names a definition that a macro produced after the macro's
+/// output, and puts it where the macro is used. scip-clang also links that use
+/// to the macro, whose symbol is this place. When the snapshot has the same
+/// word in both places, the indexer read the line as it is saved.
+fn macros(
+    docs: &Documents,
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<HashMap<String, Macro>> {
+    let mut places = BTreeMap::<String, (u64, BTreeSet<(usize, usize)>)>::new();
+    for (_, record) in docs.values() {
+        if !record.windows(2).any(|w| w == b"`!") {
+            continue;
+        }
+        for site in wire::Document::decode(record.clone())?.occurrences {
+            let symbol = wire::Occurrence::decode(site)?.symbol;
+            if symbol.ends_with("`!")
+                && let Some(name) = display::name(&symbol)
+                && let Some((rest, column)) = name.terminal.rsplit_once(':')
+                && let Some((path, line)) = rest.rsplit_once(':')
+                && let (Ok(line @ 1..), Ok(column @ 1..)) = (line.parse(), column.parse())
+                && let Some(entry) = snapshot.files().get(path).filter(|e| saved_source(e))
+            {
+                let file = places.entry(path.to_owned()).or_default();
+                file.0 = entry.size;
+                file.1.insert((line, column));
+            }
+        }
+    }
+    let mut words = HashMap::new();
+    let mut entries = places.into_iter().peekable();
+    while entries.peek().is_some() {
+        let batch = batch(&mut entries, reader);
+        let blobs = contents(&batch, reader, snapshot)?;
+        for ((path, (_, places)), blob) in batch.into_iter().zip(blobs) {
+            let text = blob.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+            let lines: Vec<_> = text.unwrap_or_default().split('\n').collect();
+            for (line, column) in places {
+                if let Some((before, name)) = lines
+                    .get(line - 1)
+                    .and_then(|l| l.split_at_checked(column - 1))
+                    && let Some(hash) = before.trim_end().strip_suffix("define")
+                    && hash.trim() == "#"
+                {
+                    let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+                    let (word, body) = name.split_at(end.unwrap_or(name.len()));
+                    let own = body.trim() == word;
+                    let word = word.to_owned();
+                    words.insert(format!("{path}:{line}:{column}"), Macro { word, own });
+                }
+            }
+        }
+    }
+    Ok(words)
+}
+
+/// Where a document uses macros that are named by the place of their #define.
+fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>> {
+    let mut found = HashMap::<_, Vec<_>>::new();
+    for record in occurrences {
+        let site = wire::Occurrence::decode(record.clone())?;
+        if site.symbol.ends_with("`!")
+            && let Some(name) = display::name(&site.symbol)
+        {
+            found.entry(site.bounds()?).or_default().push(name.terminal);
+        }
+    }
+    Ok(found)
+}
+
 struct Import {
     limit: Limit,
+    macros: HashMap<String, Macro>,
+    /// Review Master built the index and compares the sources itself.
+    built: bool,
+    /// Symbols with a definition that is not where the index says.
+    misplaced: Vec<usize>,
+    /// The first definition whose name is not the text there, by file.
+    withheld: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
     globals: HashMap<String, usize>,
@@ -194,7 +311,12 @@ impl Import {
         sym.external |= external;
         sym.described |= !external;
         if !info.display_name.is_empty() {
-            let name = spelling(&info.display_name);
+            let mut name = spelling(&info.display_name);
+            // scip-java shows an enum constant with its arguments: MAY(5).
+            let own = spelling(&sym.display.terminal);
+            if !own.is_empty() && name.strip_prefix(own).is_some_and(|s| s.starts_with('(')) {
+                name = own;
+            }
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
             self.strings.charge(name.len())?;
             sym.name = name.to_owned();
@@ -240,10 +362,12 @@ impl Import {
         let mut previous = None;
         let mut put = conn.prepare_cached(
             "INSERT INTO sites VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def)",
+            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def),
+            word=iif(excluded.word='','',word)",
         )?;
-        for record in doc.occurrences {
-            let site = wire::Occurrence::decode(record)?;
+        let mut used = None;
+        for record in &doc.occurrences {
+            let site = wire::Occurrence::decode(record.clone())?;
             if site.symbol.is_empty() {
                 continue;
             }
@@ -283,7 +407,8 @@ impl Import {
                     "<constructor>"
                 };
             }
-            if def && !supplied && evidence.name.is_empty() {
+            let mut expanded = false;
+            if def && !supplied {
                 // Some exporters (including scip-typescript) omit both
                 // source and display name. A descriptor with a different
                 // name might be synthetic. Don't make it a jump target.
@@ -294,8 +419,41 @@ impl Import {
                     && terminal
                         .strip_prefix(name)
                         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-                if !terminal.is_empty() && terminal != name && !numbered {
-                    continue;
+                let unnamed = evidence.name.is_empty();
+                let differs = if unnamed {
+                    !terminal.is_empty() && terminal != name && !numbered
+                } else {
+                    name != evidence.name
+                };
+                // scip-clang gives a local no name, and puts one that a macro
+                // declares on the macro's word. That is not what it is called.
+                let nameless = unnamed && terminal.is_empty();
+                if differs || nameless {
+                    if used.is_none() && !self.macros.is_empty() {
+                        used = Some(expansions(&doc.occurrences)?);
+                    }
+                    let here = used.as_ref().and_then(|m| m.get(&[line, a, end, b]));
+                    let mut here = here.into_iter().flatten();
+                    expanded = here.any(|p| {
+                        let found = self.macros.get(p);
+                        found.is_some_and(|m| m.word == word && !(nameless && m.own))
+                    });
+                }
+                if differs && !unnamed {
+                    self.withheld.entry(id).or_insert(line + 1);
+                }
+                if differs {
+                    if !expanded && unnamed {
+                        continue;
+                    }
+                    if !expanded && self.built {
+                        self.misplaced.push(sym);
+                        continue;
+                    }
+                    if !expanded {
+                        Err(Mismatch("SCIP definition differs from the snapshot"))
+                            .with_context(|| format!("line {}", line + 1))?;
+                    }
                 }
             }
             if previous != Some(line) {
@@ -306,11 +464,7 @@ impl Import {
                 ])?;
                 previous = Some(line);
             }
-            if def {
-                if !(supplied || evidence.name.is_empty() || name == evidence.name) {
-                    Err(Mismatch("SCIP definition differs from the snapshot"))
-                        .with_context(|| format!("line {}", line + 1))?;
-                }
+            if def && !expanded {
                 if evidence.name.is_empty() {
                     self.strings.charge(name.len())?;
                     evidence.name = name.to_owned();
@@ -321,7 +475,8 @@ impl Import {
                     evidence.declaration = declaration.to_owned();
                 }
             }
-            let check = (!supplied).then_some(name);
+            // Empty: a macro's name, decided on once all definitions are in.
+            let check = (!supplied).then_some(if expanded { "" } else { name });
             let note = (!site.documentation.is_empty()).then(|| docs(&site.documentation));
             put.execute(params![
                 id,
@@ -372,9 +527,13 @@ fn rebase(project: &str, mut path: &str) -> Option<String> {
     })
 }
 
+fn saved_source(entry: &Entry) -> bool {
+    matches!(entry.mode, 0o100644 | 0o100755) && !entry.unavailable()
+}
+
 pub(super) fn compile(
     path: &Path,
-    project: &str,
+    (project, built): (&str, bool),
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
@@ -393,7 +552,7 @@ pub(super) fn compile(
     ensure!(metadata.is_file(), "Give a regular SCIP file");
     let bytes = read_index(file, metadata.len(), limits[0])?;
     let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
-    let mut input = BTreeMap::new();
+    let mut input = Documents::new();
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
     for (path, data) in index.documents {
@@ -411,11 +570,7 @@ pub(super) fn compile(
         paths.push(path.clone());
         // Indexers also export generated files, such as C# obj/ sources.
         // The reader cannot show what the snapshot does not hold.
-        let Some(entry) = snapshot
-            .files()
-            .get(&path)
-            .filter(|e| matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable())
-        else {
+        let Some(entry) = snapshot.files().get(&path).filter(|e| saved_source(e)) else {
             skipped.push(format!("{path}: not a saved source file in this snapshot"));
             continue;
         };
@@ -429,7 +584,7 @@ pub(super) fn compile(
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-4096;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
         CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
-        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0);
+        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0,parser INTEGER DEFAULT 0);
         CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
@@ -440,6 +595,10 @@ pub(super) fn compile(
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
         limit: limits[2],
+        macros: macros(&input, reader, snapshot)?,
+        built,
+        misplaced: Vec::new(),
+        withheld: BTreeMap::new(),
         strings: Strings::default(),
         globals: HashMap::new(),
         locals: HashMap::new(),
@@ -452,28 +611,17 @@ pub(super) fn compile(
     let mut entries = input.into_iter().peekable();
     let mut id = 0;
     while entries.peek().is_some() {
-        let mut batch = Vec::new();
-        let mut size = 0;
-        while let Some((_, (n, _))) = entries.peek() {
-            if !batch.is_empty()
-                && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
-            {
-                break;
-            }
-            size += n;
-            batch.push(entries.next().unwrap());
-        }
-        let names = batch
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        let blobs = reader.contents(snapshot, &names)?;
+        let batch = batch(&mut entries, reader);
+        let blobs = contents(&batch, reader, snapshot)?;
         for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
             // The reader returns None for saved regular blobs over its read limit.
             let Some(bytes) = bytes else {
                 // Line zero records presence only. No excerpt, so it cannot appear
                 // in a use list. Never trust coordinates in a blob we cannot read.
-                transaction.execute("INSERT INTO files VALUES(?,?,1)", params![id, name])?;
+                transaction.execute(
+                    "INSERT INTO files(id,path,skipped) VALUES(?,?,1)",
+                    params![id, name],
+                )?;
                 let mut mark = transaction.prepare(
                     "INSERT INTO sites VALUES(?,0,1,1,?,?,NULL,NULL)
                     ON CONFLICT DO UPDATE SET def=max(def,excluded.def)",
@@ -499,6 +647,7 @@ pub(super) fn compile(
                 Err(e) if e.downcast_ref::<Mismatch>().is_some() => {
                     // The reader numbers files by position, so the next
                     // document takes this id.
+                    import.withheld.remove(&id);
                     transaction.execute_batch(&format!(
                         "DELETE FROM sites WHERE file={id}; DELETE FROM excerpts WHERE file={id};
                         DELETE FROM files WHERE id={id};"
@@ -508,6 +657,10 @@ pub(super) fn compile(
                 Err(e) => return Err(e.context(format!("SCIP document {name:?}"))),
             }
         }
+    }
+    // The places left could be the wrong ones. The parser answers for the name.
+    for sym in &import.misplaced {
+        transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
     }
     {
         // A size-limited export can retain uses but omit the declaring
@@ -582,10 +735,30 @@ pub(super) fn compile(
     }
     // A rename or re-export may have a different spelling. Without embedded
     // source text we cannot verify such a use, so leave it to the parser.
+    // A definition from a macro is a choice beside one that has the name, so
+    // that the other does not look like the only one. It is no target alone.
     transaction.execute_batch(
-        "DELETE FROM sites WHERE word IS NOT NULL AND EXISTS (
-        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word)",
+        "DELETE FROM sites WHERE word<>'' AND EXISTS (
+        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
+        DELETE FROM sites WHERE word='' AND NOT EXISTS (
+        SELECT 1 FROM sites s WHERE s.sym=sites.sym AND s.def=1 AND s.word IS NOT '')",
     )?;
+    // A file with a definition that differs can still hold choices for names
+    // elsewhere. When none of its own has an answer, it is not covered.
+    for (id, line) in import.withheld {
+        let mut leave = transaction.prepare_cached(
+            "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (
+            SELECT 1 FROM sites JOIN symbols s ON s.id=sym
+            WHERE file=?1 AND line>0 AND word IS NOT '' AND s.name<>'') RETURNING path",
+        )?;
+        let mut found = leave.query([id])?;
+        if let Some(row) = found.next()? {
+            let path: String = row.get(0)?;
+            skipped.push(format!(
+                "{path}: line {line}: SCIP definition differs from the snapshot"
+            ));
+        }
+    }
     let occurrences: usize =
         transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {
             row.get(0)
