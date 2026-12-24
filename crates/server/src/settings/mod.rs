@@ -562,7 +562,7 @@ impl Manager {
                 }
                 // A repository may have been removed since the change.
                 if revisions.is_none()
-                    && matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false))
+                    && matches!(rvw_git::repository_at(Path::new(&scope)), Ok(None))
                 {
                     continue;
                 }
