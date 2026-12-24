@@ -408,9 +408,9 @@ once, and so do the hints. Find a command by its name or its key, such as `ctrl+
   works only with exactly the modifiers written for it.
 - When two commands that can apply at once have the same key, both say so. **Swap** gives the other
   command your old key. **Keep both** leaves it. A key you chose then comes before another
-  command's default, and otherwise the first that can run does. An open search or comment box
-  counts together with the code. The tree and lists have keys of their own that win while one of
-  them has the focus.
+  command's default, and otherwise the first that can run does. In the desktop window the zoom keys
+  come before both. An open search or comment box counts together with the code. The tree and lists
+  have keys of their own that win while one of them has the focus.
 - Escape and Tab end the recording. To use Escape itself, choose **Type it**. Tab always moves
   between controls. Typing in a field and its own editing keys stay as they are, so a letter
   does nothing there. Settings says so when a command used in a field gets one.

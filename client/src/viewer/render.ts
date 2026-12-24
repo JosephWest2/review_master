@@ -13,6 +13,7 @@ import {
   column as letter,
   lineHeight,
   mostRows,
+  paintRanges,
   paintRow,
   strip,
 } from "./paint";
@@ -105,6 +106,8 @@ export function renderCode(
       ? "unified"
       : "single";
   const { wrap } = options;
+  let { range } = options;
+  let listed = page.marks;
   const controller = new AbortController();
   const { signal } = controller;
   const lines = new Map<number, HTMLElement>();
@@ -810,7 +813,8 @@ export function renderCode(
           continue;
         }
         const open = rows.runs(i).every((r) => r.open);
-        node = paintRow(row, i, total, rowLayout, options.range, open);
+        node = paintRow(row, i, total, rowLayout, open);
+        paintRanges(node, row, i, rowLayout, listed, range);
         pin(node, wrap ? "min-height" : "height", heights.line);
         block.insertBefore(node, next);
         lines.set(i, node);
@@ -1854,6 +1858,15 @@ export function renderCode(
     commands,
     signatureDelay: hint.setDelay,
     markers: markers.update,
+    ranges(next, current) {
+      listed = next;
+      range = current;
+      for (const [i, node] of lines) {
+        const row = rows.data.get(i);
+        if (row) paintRanges(node, row, i, rowLayout, listed, range);
+      }
+      rail.draw(next);
+    },
     matches: find.show,
     jump: (row, side, column, lastColumn) =>
       jump(

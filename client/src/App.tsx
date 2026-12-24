@@ -133,13 +133,18 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
-  const [place, setFilePlace] = createSignal<Place>();
+  const [place, setTarget] = createSignal<Place>();
+  // The place the file was opened at. An amendment changes only the target.
+  const [openedAt, setOpenedAt] = createSignal<Place>();
   // A jump within loaded rows changes the banner without reopening the file.
   const [arrival, setArrival] =
     createSignal<Pick<Place, "position" | "badge">>();
   function setPlace(next: Place) {
-    setArrival(next);
-    setFilePlace(next);
+    batch(() => {
+      setArrival(next);
+      setTarget(next);
+      setOpenedAt(next);
+    });
   }
   const [source, setSource] = createSignal<FileInfo>();
   const [viewer, setViewer] = createSignal<Viewer>();
@@ -613,8 +618,7 @@ export function App() {
       shown?.revision === place()?.revision
     ) {
       const old = current();
-      // A file that is still opening has not shown its range yet.
-      const at = rangeHere() ?? place()?.range;
+      const at = rangeHere();
       const options = rev()?.options;
       if (
         options &&
@@ -629,37 +633,25 @@ export function App() {
       if (completed(updated.view.entry)) void afterAnswer();
     }
   }
-  // An amendment that leaves the reader's range in place keeps the item. That
-  // opens the file again, which waits for a comment that is being written.
-  let held: (() => void) | undefined;
+  // An amendment that leaves the reader's range in place keeps the item. The
+  // file stays open and only takes over the ranges.
   function amended(old: Item, range: Place["range"]) {
+    const here = place();
     const target = items().find((i) => i.id === old.id)?.target;
     const lines = range?.side === "base" ? target?.base_lines : target?.lines;
     if (
-      !target ||
-      target.missing ||
-      target.path !== old.target.path ||
+      !here ||
+      target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range?.first && b === range.last)
     ) {
       notify("The list changed. Select an item again to check it off.");
-    } else if (comments.visible()) {
-      const id = navigation;
-      held = () => {
-        if (id === navigation && !current()) amended(old, range);
-      };
-    } else {
-      preserve(() => {}, undefined, { target, range });
-      toast("The ranges of this item changed.");
+      return;
     }
+    const next = { ...here, target };
+    setTarget(next);
+    remember(state(next), true);
+    toast("The ranges of this item changed.");
   }
-  createEffect(
-    on(comments.visible, (open) => {
-      if (open) return;
-      const run = held;
-      held = undefined;
-      run?.();
-    }),
-  );
   async function act(action: string, data: object) {
     try {
       await request(action, data);
@@ -795,14 +787,15 @@ export function App() {
   function preserve(
     action: () => void,
     focused = document.activeElement?.classList.contains("code") ?? false,
-    change?: Partial<Place>,
+    position?: Position,
   ) {
     const here = place();
     if (!here) return;
     batch(() => {
       action();
       focusNext = focused;
-      const next = { ...state(here), ...change };
+      const next = state(here);
+      if (position) next.position = position;
       setPlace(next);
       remember(next, true);
     });
@@ -835,8 +828,7 @@ export function App() {
       const position = await place?.(next);
       if (!current()) return;
       // Another layout can have replaced the code the place was taken from.
-      if (input() === from)
-        preserve(() => setRuns(mine.runs), true, position && { position });
+      if (input() === from) preserve(() => setRuns(mine.runs), true, position);
       else preserve(() => setRuns(mine.runs));
     } catch (e) {
       if (current()) fail(e);
@@ -1451,7 +1443,8 @@ export function App() {
       read &&
       (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
-      (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
+      // Old lines can only be read, and checked off, in the source.
+      (current()?.id !== item.id || documentMode() || !display()?.oldRanges)
     ) {
       if (range) goRange(item, range);
       else go(item);
@@ -2373,7 +2366,7 @@ export function App() {
                 <session.Banner />
                 <search.Bar />
                 <Code
-                  place={place() as Place}
+                  place={openedAt() as Place}
                   badge={arrival()?.badge ?? rangeLabel()}
                   input={input()}
                   wrap={wrap()}

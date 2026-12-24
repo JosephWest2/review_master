@@ -1,9 +1,12 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   type JSX,
+  on,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 import { request, type Side } from "./api";
 import { Divider, splitWidth } from "./Divider";
@@ -98,6 +101,8 @@ export interface Display {
   ranges: NonNullable<Place["range"]>[];
   current?: Place["range"];
   opening?: Row;
+  // Whether any of them are old lines that the code shows.
+  oldRanges: boolean;
   document?: {
     side: Side;
     first?: number;
@@ -176,8 +181,14 @@ export function Code(props: {
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
+  const fileKey = createMemo(() =>
+    JSON.stringify({ ...props.input, lines: undefined, base_lines: undefined }),
+  );
   createEffect(() => {
-    const input = props.input,
+    // An amended item changes the ranges and leaves the file open. Any other
+    // change of place opens it.
+    fileKey();
+    const input = untrack(() => props.input),
       place = props.place,
       wrap = props.wrap,
       rendered = props.rendered;
@@ -211,6 +222,25 @@ export function Code(props: {
     setMessage("Opening…");
     let file = openRows(input);
     let droppedRange = false;
+    let display: Display | undefined;
+    function listed(input: Query, page: Page) {
+      const { lines, base_lines } = existingRanges(input, page);
+      const ranges = (["head", "base"] as const)
+        .flatMap((side) =>
+          ((side === "head" ? lines : base_lines) ?? [])
+            .map(([first, last]) => ({ side, first, last }))
+            .sort((a, b) => a.first - b.first),
+        )
+        .map((range, index) => ({ ...range, index }));
+      const current = ranges.find(
+        // Its index changes when a range before it is not in this snapshot.
+        ({ side, first, last }) =>
+          side === place.range?.side &&
+          first === place.range.first &&
+          last === place.range.last,
+      );
+      return { ranges, current, oldRanges: !!page.marks?.base.length };
+    }
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
       props.editorPath(input.path);
@@ -234,29 +264,16 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      const { lines, base_lines } = existingRanges(file.input, page);
-      const first = (side === "head" ? lines : base_lines)?.[0]?.[0];
-      const ranges = (["head", "base"] as const)
-        .flatMap((side) =>
-          ((side === "head" ? lines : base_lines) ?? [])
-            .map(([first, last]) => ({ side, first, last }))
-            .sort((a, b) => a.first - b.first),
-        )
-        .map((range, index) => ({ ...range, index }));
-      const current = ranges.find(
-        // Its index changes when a range before it is not in this snapshot.
-        ({ side, first, last }) =>
-          side === place.range?.side &&
-          first === place.range.first &&
-          last === place.range.last,
-      );
-      const display = { ranges, current, opening: page.rows[0] };
-      props.display({
-        ...display,
+      const shown = listed(file.input, page);
+      const first = shown.ranges.find((r) => r.side === side)?.first;
+      display = {
+        ...shown,
+        opening: page.rows[0],
         document: asDocument
           ? { side, first, line: documentLine, rows: file }
           : undefined,
-      });
+      };
+      props.display(display);
       if (asDocument) {
         try {
           const { events } = await request<{ events: MarkdownEvent[] }>(
@@ -273,6 +290,7 @@ export function Code(props: {
           return;
         } catch (error) {
           if (abort.signal.aborted) return;
+          display = { ...display, document: undefined };
           props.display(display);
           setNotices([...info, String(error)].join(" · "));
         }
@@ -360,7 +378,7 @@ export function Code(props: {
         active: row,
         snippet:
           place.item && !pos ? firstSnippet(page, file.input) : undefined,
-        range: current,
+        range: display.current,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
@@ -376,7 +394,7 @@ export function Code(props: {
       });
       props.viewer(viewer);
     }
-    file.ready
+    const opened = file.ready
       .catch(async (error) => {
         if (
           !abort.signal.aborted &&
@@ -416,6 +434,31 @@ export function Code(props: {
       .finally(() => {
         if (!abort.signal.aborted) props.landed();
       });
+    createEffect(
+      on(
+        () => props.input,
+        (next) => {
+          let latest = true;
+          onCleanup(() => {
+            latest = false;
+          });
+          async function amend() {
+            await opened;
+            const page = file.page;
+            if (!latest || !next || !page) return;
+            const input = { ...next, ...existingRanges(next, page) };
+            // The same rows, with the marks where the new ranges are.
+            const { marks } = await openRows(input).ready;
+            if (!latest || !display) return;
+            display = { ...display, ...listed(input, { ...page, marks }) };
+            props.display(display);
+            viewer?.ranges(marks, display.current);
+          }
+          amend().catch((e) => latest && props.fail(e));
+        },
+        { defer: true },
+      ),
+    );
   });
   return (
     <>

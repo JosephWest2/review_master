@@ -2104,6 +2104,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
     await box(page, "1").click();
     await page.locator(".messages").getByText("The item now points somewhere else").waitFor();
+    // The reader was at 100–101, which is gone.
+    await page.locator(".items .item.current").waitFor({ state: "detached" });
     await count(page, "0/3");
     agent("amend", { review_id, revision: 1, items });
     await row(page, "100–101").waitFor();
@@ -2146,25 +2148,35 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     assert.equal(await box(page, "1").isChecked(), true);
     await box(page, "1").click();
     await count(page, "0/3");
-    // A comment being written stays open. The item comes back once it is closed.
+    // The open code only takes over the marks. A comment being written stays.
     await page.locator(".code").focus();
     await page.keyboard.press("c");
     const comment = page.locator(".blurb textarea");
     await comment.fill("Which label?");
-    amend([9, 9]);
-    await row(page, "9").waitFor();
+    const mark = page.locator(".code .cell.range .number").getByText("104", { exact: true });
+    amend([104, 104]);
+    await mark.waitFor();
+    await marked("100–101");
     assert.equal(await comment.inputValue(), "Which label?");
     await comment.fill("");
     await page.keyboard.press("Escape");
-    await marked("100–101");
-    // Of two ranges on the same lines, the key ticks the one on the reader's side.
+    amend([1, 1]);
+    await mark.waitFor({ state: "detached" });
+    // Of two ranges on the same lines, the key ticks the one on the reader's side,
+    // as soon as the list marks it. The rows around it can still be on their way.
+    const rest = Promise.withResolvers();
+    await page.route("**/owner/file_rows", async (route) => {
+      if (!route.request().postDataJSON().marks) await rest.promise;
+      await route.continue();
+    });
     const same = { ...item, lines: [item.lines[0], ...item.base_lines] };
     agent("amend", { review_id, revision: 1, items: [same, items[1]] });
     await row(page, "700").nth(1).getByRole("button").click();
-    await at(page, "Range 3 of 3 · base line 700");
     await marked("700Base");
     await page.keyboard.press("Shift+X");
     await count(page, "1/3");
+    rest.resolve();
+    await page.unrouteAll({ behavior: "wait" });
     assert.equal(await box(page, "700").last().isChecked(), true);
     agent("amend", { review_id, revision: 1, items });
     await row(page, "100–101").waitFor();
@@ -2218,6 +2230,39 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await second.close();
   }
   agent("withdraw", { review_id });
+
+  // An amendment leaves a rendered document where the reader scrolled it.
+  for (const name of ["guide.md", "other.md"])
+    writeFileSync(join(repo, name), "A paragraph.\n\n".repeat(200));
+  const guide = { id: "guide", path: "guide.md", lines: [[1, 3]] };
+  const written = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items: [guide] });
+  const amended = (change) =>
+    agent("amend", {
+      review_id: written.review_id,
+      revision: 1,
+      items: [{ ...guide, ...change }],
+    });
+  await page.goto(written.url);
+  const place = await page.locator(".document").evaluateHandle((document) => {
+    document.scrollTop = 1000;
+    return { document, block: document.querySelector("p") };
+  });
+  const stays = async () =>
+    assert.ok(await place.evaluate((at) => at.block.isConnected && at.document.scrollTop === 1000));
+  const more = [
+    [1, 3],
+    [201, 203],
+  ];
+  amended({ lines: more });
+  await count(page, "0/2");
+  await marked("1–3");
+  await stays();
+  // Another file is another item, also with the same lines.
+  amended({ path: "other.md", lines: more });
+  await page.locator(".messages").getByText("The list changed.").waitFor();
+  await stays();
+  agent("withdraw", { review_id: written.review_id });
+  for (const name of ["guide.md", "other.md"]) unlinkSync(join(repo, name));
 
   // A response waits for the checks made before it, so required reading sees them.
   const policy = (command, value) =>
