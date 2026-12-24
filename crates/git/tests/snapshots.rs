@@ -1575,6 +1575,32 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     assert!(!unfilled("embedded"));
     assert!(unfilled("deps/sub"));
 
+    // Git cannot fill a submodule that is listed under a misspelled path.
+    for (path, told) in [
+        ("embedded/", true),
+        (".//embedded", true),
+        ("EMBEDDED", true),
+        ("embedded2", false),
+    ] {
+        modules(&[path]);
+        let answer = open(&other)
+            .unwrap()
+            .in_empty_submodule(&other.join("embedded"));
+        match answer {
+            Ok(unfilled) => assert!(!told && !unfilled, "{path}"),
+            Err(e) => {
+                let text = rvw_git::refusal(&e).unwrap().to_string();
+                assert!(told && text.contains(&format!("\"{path}\"")), "{text}");
+            }
+        }
+    }
+
+    // Where the disk tells case apart, that can be another submodule.
+    if fs::create_dir(other.join("EMBEDDED")).is_ok() {
+        modules(&["EMBEDDED"]);
+        assert!(!unfilled("embedded"));
+    }
+
     // A conflict counts even after .gitmodules lost the entry, as when one
     // side removed the submodule.
     modules(&[":(top)odd"]);
