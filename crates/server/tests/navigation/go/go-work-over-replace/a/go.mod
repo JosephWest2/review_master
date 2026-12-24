@@ -1,1 +1,1 @@
-module ex.org/a
+module ex.org/was-a
