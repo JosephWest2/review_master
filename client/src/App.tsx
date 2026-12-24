@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 import { AnswerButtons, Hold, Respond, ReviewPolicy, Summary } from "./Answers";
 import { appearance } from "./Appearance";
-import { agents } from "./agents";
+import { agents, same } from "./agents";
 import {
   basename,
   type Choice,
@@ -759,10 +759,17 @@ export function App() {
   function settle() {
     loading = undefined;
     if (launcher() || wanted?.on === compared()) wanted = undefined;
-    const next = wanted;
-    if (!next) return;
-    swapComparison();
-    wanted = { ...next, asked: true };
+    if (!wanted) return;
+    wanted.asked = true;
+    keepWanted(swapComparison);
+  }
+  // A load comes with a comparison, and the later choice wins. This is for one
+  // that only carries over what is on screen.
+  function keepWanted<T>(load: () => T) {
+    const held = wanted;
+    const result = load();
+    wanted = held;
+    return result;
   }
   function failed(id: number, error: unknown) {
     fail(error);
@@ -914,7 +921,6 @@ export function App() {
     return take;
   }
   function comparison(base_revision?: number | null) {
-    wanted = undefined;
     const { review_id, revision } = snapshot();
     const submitted = { review_id, revision, base_revision };
     // Only Submitted resets both sides. Copy an earlier head as the base
@@ -938,9 +944,7 @@ export function App() {
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     follow.close();
-    // What was wanted is about this review. Back returns to an entry as it was.
-    if (restore || launcher() || route.review_id !== review()?.id)
-      wanted = undefined;
+    wanted = undefined;
     const id = ++navigation;
     const load = { id, layout: {} as Shown };
     loading = load;
@@ -1189,6 +1193,10 @@ export function App() {
     const target = here.target?.checked
       ? { path: source()?.path ?? here.target.path }
       : here.target;
+    // It can have just landed, with no viewport yet.
+    const { checked, lines, base_lines } = here.target ?? {};
+    const line = checked && (lines ?? base_lines)?.[0]?.[0];
+    const landed = line ? { side: checked.side, line } : undefined;
     return open(
       {
         ...next,
@@ -1198,7 +1206,7 @@ export function App() {
         kept: here.kept,
         baseVisit: baseVisit(),
         target,
-        position: viewer()?.position() ?? here.position,
+        position: viewer()?.position() ?? here.position ?? landed,
       },
       mode,
     );
@@ -1221,14 +1229,16 @@ export function App() {
       lastScope = scope();
       if (selection.compare === null && compared()) lastComparison = from;
       else lastComparison = undefined;
-      changeSnapshot({
-        review_id: from.review_id,
-        revision: from.revision,
-        exploration_id: result.exploration_id,
-        base_revision: selection.at
-          ? (from.base_revision ?? undefined)
-          : selection.restore?.base_revision,
-      });
+      keepWanted(() =>
+        changeSnapshot({
+          review_id: from.review_id,
+          revision: from.revision,
+          exploration_id: result.exploration_id,
+          base_revision: selection.at
+            ? (from.base_revision ?? undefined)
+            : selection.restore?.base_revision,
+        }),
+      );
     } catch (e) {
       failed(id, e);
     }
@@ -1287,9 +1297,11 @@ export function App() {
         if (result.changed || comments.visible())
           setPending(result.exploration_id);
         else
-          changeSnapshot(
-            { ...from, exploration_id: result.exploration_id },
-            "replace",
+          keepWanted(() =>
+            changeSnapshot(
+              { ...from, exploration_id: result.exploration_id },
+              "replace",
+            ),
           );
       } catch (e) {
         if (!stopped) setWatchError(String(e));
@@ -1392,14 +1404,18 @@ export function App() {
     explorer,
     locations,
     search.stop,
-    async ({ snapshot: shot, seq }, target) => {
+    async ({ snapshot: shot, seq, compare }, target) => {
+      const before = wanted;
+      // A key pressed since a show that is sent again came after it.
+      if ((compare || target?.base_lines) && interrupted?.seq !== seq)
+        wanted = undefined;
       if (target) {
         setChanges(false);
-        await open({ ...shot, target }, { show: seq });
-      } else {
+        await keepWanted(() => open({ ...shot, target }, { show: seq }));
+      } else if (before || !same(shot, snapshot())) {
         lastScope = scope();
         lastComparison = compared() ? snapshot() : undefined;
-        await changeSnapshot(shot, { show: seq });
+        await keepWanted(() => changeSnapshot(shot, { show: seq }));
       }
     },
     fail,
@@ -2470,9 +2486,11 @@ export function App() {
                       type="button"
                       class="link"
                       onClick={() =>
-                        changeSnapshot(
-                          { ...snapshot(), exploration_id: pending() },
-                          "replace",
+                        keepWanted(() =>
+                          changeSnapshot(
+                            { ...snapshot(), exploration_id: pending() },
+                            "replace",
+                          ),
                         )
                       }
                     >
