@@ -943,7 +943,7 @@ async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_clo
         close.note = None;
         assert!(matches!(
             db.record_decision("s".into(), None, close.clone()).await,
-            Err(Error::Conflict(Conflict::Stale(_)))
+            Err(Error::Conflict(Conflict::Superseded(..)))
         ));
     }
     assert_eq!(db.get(id).await.unwrap().status, Status::Pending);
@@ -1906,9 +1906,10 @@ async fn amendments_track_moved_and_removed_items_and_refuse_stale_edits() {
     db.revise("s".into(), Some("r".into()), next(id))
         .await
         .unwrap();
-    assert!(
-        matches!(db.amend("s".into(),Some("again".into()),edit).await,Err(Error::Conflict(Conflict::Stale(s))) if s.latest_revision==2)
-    );
+    assert!(matches!(
+        db.amend("s".into(), Some("again".into()), edit).await,
+        Err(Error::Conflict(Conflict::Superseded(1, 2)))
+    ));
 }
 
 #[tokio::test]
@@ -2968,7 +2969,7 @@ async fn json_for_each_event_and_stored_document() {
             "comment":{"by":"agent","session":"s","body":"fixed","at":0,"draft":false,"push":false}}),
         json!({"type":"thread.state_changed","by":"agent","session":"s","thread":"th_1","state":"addressed","revision":null}),
         json!({"type":"review.mode_changed","by":"human","mode":"non_blocking"}),
-        json!({"type":"revision.added","by":"agent","session":"s","revision":2,"why":"","notes":"fix","carried":[],"moved":[]}),
+        json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes_why":"","notes":"fix","carried":[],"moved":[]}),
         json!({"type":"response.set","by":"human","revision":2,"answered_at":0,
             "option":{"id":"approve","label":"Approve"},"note":null}),
         json!({"type":"review.closed","by":"human"}),
@@ -3942,7 +3943,7 @@ async fn invalid_additions_leave_the_list_and_events_alone() {
     assert!(matches!(
         db.add_own_items(None, on_review(id), vec![extra("x")])
             .await,
-        Err(Error::Conflict(Conflict::Stale(_)))
+        Err(Error::Conflict(Conflict::Superseded(..)))
     ));
     db.withdraw("s".into(), None, id).await.unwrap();
     assert!(matches!(
@@ -4339,7 +4340,7 @@ async fn addition_rechecks_the_review_revision_at_commit() {
     release.send(()).unwrap();
     assert!(matches!(
         task.await.unwrap(),
-        Err(Error::Conflict(Conflict::Stale(_)))
+        Err(Error::Conflict(Conflict::Superseded(..)))
     ));
     assert_eq!(db.view(id, Some(1)).await.unwrap().revision.items.len(), 1);
 }
