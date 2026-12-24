@@ -4,7 +4,7 @@ pub(crate) use rust_sources::{link_texts, through_links};
 use rvw_git::{Budgets, Reader, Snapshot};
 use rvw_intelligence::{
     Grammar, Limit,
-    navigation::{Index, Symbols, UnreadFile, jvm_packages},
+    navigation::{GoManifest, Index, Symbols, UnreadFile, jvm_packages},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -118,6 +118,10 @@ pub(crate) fn cache_language(path: &str, grammar: Grammar) -> Option<Grammar> {
 fn jvm_source(path: &str) -> bool {
     let extension = path.rsplit_once('.').map_or("", |(_, e)| e);
     matches!(extension, "kt" | "kts" | "groovy" | "gvy" | "scala" | "sc")
+}
+
+fn go_manifest(path: &str) -> bool {
+    matches!(path.rsplit('/').next(), Some("go.mod" | "go.work"))
 }
 
 fn cargo_file(path: &str) -> bool {
@@ -1062,13 +1066,14 @@ impl Blobs {
                     linked_paths |= linked && !name.contains('.');
                     // Without the manifest there is no reliable mapping
                     // from import names to the packages on this side.
-                    if regular && (path == "go.mod" || cargo_file(path)) {
-                        let grammar = if path == "go.mod" {
-                            Grammar::Go
-                        } else {
-                            Grammar::Rust
-                        };
-                        let file = UnreadFile::skipped(path, grammar, None, &cancel);
+                    if regular && cargo_file(path) {
+                        let file = UnreadFile::skipped(path, Grammar::Rust, None, &cancel);
+                        index.write().unwrap().add_unread(file);
+                    }
+                    // It declares no names, so it marks only the imports that
+                    // depend on it. The go command follows a link here.
+                    if go_manifest(path) {
+                        let file = UnreadFile::skipped(path, Grammar::Go, Some(b""), &cancel);
                         index.write().unwrap().add_unread(file);
                     }
                     if regular && jvm_source(path) {
@@ -1126,6 +1131,15 @@ impl Blobs {
                         .write()
                         .unwrap()
                         .add_rust_package(path, bytes.as_deref());
+                }
+                if go_manifest(path) {
+                    if let Some(text) = bytes {
+                        let manifest = GoManifest::parse(path, &String::from_utf8_lossy(text));
+                        index.write().unwrap().add_go_manifest(manifest);
+                    } else {
+                        let file = UnreadFile::skipped(path, Grammar::Go, Some(b""), &cancel);
+                        index.write().unwrap().add_unread(file);
+                    }
                 }
                 if jvm_source(path) {
                     let text = bytes.as_deref().map(String::from_utf8_lossy);
@@ -1190,6 +1204,8 @@ impl Blobs {
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
                 if stats.estimated_bytes > MAX_COST {
                     stats.limited = true;
+                    // The partial index still answers, so resolve its imports once.
+                    index.write().unwrap().finish_go_modules();
                     return Ok(stats);
                 }
                 self.parsed.insert(
@@ -1249,6 +1265,7 @@ impl Blobs {
         stats.estimated_bytes += includes.estimated_bytes();
         if cancel() || stats.estimated_bytes > MAX_COST {
             stats.limited = true;
+            index.write().unwrap().finish_go_modules();
             return Ok(stats);
         }
         let unseen_package = cargo.has_unseen_package();
@@ -1263,6 +1280,7 @@ impl Blobs {
             |dir| modern_rust_paths(&cargo.editions, dir),
             includes,
         );
+        index.finish_go_modules();
         // File skips are recorded separately for definitions and use lists.
         index.incomplete = snapshot.omitted_count() > 0;
         Ok(stats)
@@ -4223,5 +4241,83 @@ mod tests {
             matches!(&answer, Answer::Jump { target, .. } if target.path == "T.cs"),
             "{answer:?}"
         );
+    }
+
+    fn go_tree() -> (tempfile::TempDir, tempfile::TempDir, Reader) {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let reader = Reader::new(
+            root.path(),
+            Arc::new(DirectoryStore::new(objects.path()).unwrap()),
+        )
+        .unwrap();
+        for (path, text) in [
+            ("go.mod", "module ex.org/c\n"),
+            ("lib/lib.go", "package lib\n\nfunc Find() {}\n"),
+            ("e2e/lib/lib.go", "package lib\n\nfunc Find() {}\n"),
+            (
+                "e2e/app/app.go",
+                "package app\n\nimport \"ex.org/c/lib\"\n\nfunc run() { lib.Find(); lib.Find() }\n",
+            ),
+        ] {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        (root, objects, reader)
+    }
+
+    #[test]
+    fn a_go_mod_on_one_side_of_a_comparison_moves_only_that_side() {
+        let (root, _objects, reader) = go_tree();
+        let nested = "module ex.org/c/e2e\nreplace ex.org/c/lib => ./lib\n";
+        let mut blobs = blobs();
+        let mut sides = vec![];
+        for go_mod in [Some(nested), None, Some(nested)] {
+            match go_mod {
+                Some(text) => fs::write(root.path().join("e2e/go.mod"), text).unwrap(),
+                None => fs::remove_file(root.path().join("e2e/go.mod")).unwrap(),
+            }
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            (blobs.build(&reader, &shot, &HashSet::new(), &index, || false)).unwrap();
+            sides.push(index.into_inner().unwrap());
+        }
+        let target = |index: &Index| match index.lookup("e2e/app/app.go", 5, 18) {
+            Answer::Jump { target, .. } => target.path.to_owned(),
+            other => panic!("{other:?}"),
+        };
+        let targets = sides.iter().map(target).collect::<Vec<_>>();
+        assert_eq!(targets, ["e2e/lib/lib.go", "lib/lib.go", "e2e/lib/lib.go"]);
+    }
+
+    // The go command follows a link to a manifest, which is not read here.
+    #[test]
+    fn a_linked_go_manifest_keeps_imports_from_being_sure() {
+        for (link, text) in [
+            (
+                "e2e/go.mod",
+                "module ex.org/c/e2e\nreplace ex.org/c/lib => ./lib\n",
+            ),
+            ("go.work", "go 1.22\n\nuse ./e2e\n"),
+        ] {
+            let (root, _objects, reader) = go_tree();
+            let nested = "module ex.org/c/e2e\nreplace ex.org/c/lib => ./lib\n";
+            fs::write(root.path().join("e2e/go.mod"), nested).unwrap();
+            let _ = fs::remove_file(root.path().join(link));
+            fs::write(root.path().join("linked.txt"), text).unwrap();
+            std::os::unix::fs::symlink(root.path().join("linked.txt"), root.path().join(link))
+                .unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            (blobs().build(&reader, &shot, &HashSet::new(), &index, || false)).unwrap();
+            let index = index.into_inner().unwrap();
+            let answer = index.lookup("e2e/app/app.go", 5, 18);
+            assert!(
+                matches!(answer, Answer::Matches { .. }),
+                "{link}: {answer:?}"
+            );
+            assert!(index.unsure_at("e2e/app/app.go", 5, 18), "{link}");
+        }
     }
 }

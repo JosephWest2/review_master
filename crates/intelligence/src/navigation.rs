@@ -3,6 +3,7 @@
 mod cargo;
 mod csharp;
 mod extract;
+mod gomod;
 mod imports;
 mod includes;
 mod jvm;
@@ -10,11 +11,12 @@ mod python;
 mod resolve;
 mod unread;
 use crate::Grammar;
+pub use gomod::GoManifest;
 pub use includes::{RustIncludes, RustModulePath};
 pub use jvm::jvm_packages;
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
 pub use unread::UnreadFile;
@@ -773,7 +775,15 @@ pub struct Index {
     // Go, Java and PHP files by their package name.
     package_files: HashMap<Grammar, HashMap<String, Vec<usize>>>,
     go_module: Option<String>,
-    go_directories: HashSet<String>,
+    // Every go.mod by directory, None when it declares no module.
+    go_mods: HashMap<String, Option<gomod::Module>>,
+    // Every go.work by directory.
+    go_works: HashMap<String, gomod::Module>,
+    // Where each import of a Go file leads, by the file's directory and the
+    // import path, and whether an unread manifest can change it. Built once,
+    // after every file of the snapshot is in.
+    go_found: HashMap<String, HashMap<String, (gomod::Found, bool)>>,
+    go_directories: BTreeSet<String>,
     // The package names declared in each directory, outside `_test.go` files,
     // with those under the root `vendor/` by import path. Then each name that
     // differs from its directory's last segment, or is declared at the root,
@@ -851,6 +861,36 @@ impl Index {
                 .or_default()
                 .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
         }
+    }
+
+    /// A `go.mod` or `go.work` in the snapshot. One that was not read goes to
+    /// `add_unread`.
+    pub fn add_go_manifest(&mut self, manifest: GoManifest) {
+        let GoManifest { dir, work, module } = manifest;
+        if work {
+            self.go_works.insert(dir, module);
+        } else {
+            let named = Some(module).filter(|m| !m.path.is_empty());
+            self.go_mods.insert(dir, named);
+        }
+    }
+
+    /// Resolve each Go file's imports once every `go.mod` and Go file is in.
+    pub fn finish_go_modules(&mut self) {
+        let mut found: HashMap<String, HashMap<_, _>> = HashMap::new();
+        for f in (self.files.iter()).filter(|f| f.symbols.grammar == Grammar::Go) {
+            let dir = resolve::directory(&f.path);
+            for i in &f.symbols.imports {
+                if !found.get(dir).is_some_and(|m| m.contains_key(&i.module)) {
+                    let at = unread::noting(|| self.go_find(dir, &i.module));
+                    found
+                        .entry(dir.to_owned())
+                        .or_default()
+                        .insert(i.module.clone(), at);
+                }
+            }
+        }
+        self.go_found = found;
     }
 
     /// A `Cargo.toml` in the snapshot, with its text when it was read.

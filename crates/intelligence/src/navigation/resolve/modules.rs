@@ -1,15 +1,156 @@
 //! Resolve imports only against files in this index. Paths never reach the filesystem.
 use super::reexports::{Export, python_import_at};
 use super::*;
+use std::borrow::Cow;
+
+use gomod::Found;
+
+fn join(dir: &str, rest: &str) -> String {
+    match (dir, rest) {
+        (d, "") => d.to_owned(),
+        ("", r) => r.to_owned(),
+        (d, r) => format!("{d}/{r}"),
+    }
+}
+
 impl Index {
-    pub(super) fn go_path<'a>(&self, module: &'a str) -> Option<&'a str> {
-        if let Some(root) = &self.go_module {
-            if module == root {
-                return Some("");
+    /// Where the go command finds the package an import of the file at
+    /// `from` names. Imports are resolved once at the end of the build; a
+    /// lookup during the build resolves on the spot.
+    pub(super) fn go_import(&self, from: &str, module: &str) -> Cow<'_, Found> {
+        let dir = directory(from);
+        match self.go_found.get(dir).and_then(|m| m.get(module)) {
+            Some((found, unread)) => {
+                self.note(*unread);
+                Cow::Borrowed(found)
             }
-            return module.strip_prefix(root)?.strip_prefix('/');
+            None => Cow::Owned(self.go_find(dir, module)),
         }
-        self.go_directories.contains(module).then_some(module)
+    }
+
+    /// The directory of the snapshot the go command builds the import from.
+    pub(super) fn go_path(&self, from: &str, module: &str) -> Option<Cow<'_, str>> {
+        match self.go_import(from, module) {
+            Cow::Borrowed(Found::Dir(d)) => Some(Cow::Borrowed(d)),
+            Cow::Owned(Found::Dir(d)) => Some(Cow::Owned(d)),
+            _ => None,
+        }
+    }
+
+    /// The file's module is the nearest `go.mod` above `dir`. A `go.work` that
+    /// uses it builds every module it uses from its own directory. A package
+    /// belongs to the longest module path that prefixes it: one built here
+    /// (unless the directory has a `go.mod` of its own), a replaced one or a
+    /// required one. Without a `go.mod` that names a module, imports under the
+    /// root module's path, or naming a directory, are in the snapshot.
+    pub(in crate::navigation) fn go_find(&self, dir: &str, module: &str) -> Found {
+        let Some((main, Some(m))) = self.go_above(dir, "go.mod", &self.go_mods) else {
+            self.file_at("go.mod");
+            let path = match &self.go_module {
+                Some(root) if root == module => Some(""),
+                Some(root) => module.strip_prefix(root).and_then(|p| p.strip_prefix('/')),
+                None => self.go_directories.contains(module).then_some(module),
+            };
+            return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
+        };
+        let work = (self.go_above(main, "go.work", &self.go_works))
+            .filter(|(_, w)| w.uses.iter().any(|u| u == main));
+        // Beside the `go.work` or `go.mod` that applies. With one, Go builds
+        // the copy there of a replaced module, and never the directory.
+        let vendor = join(work.map_or(main, |(d, _)| d), "vendor/");
+        let work = work.map(|(_, w)| w);
+        let alone = [main.to_owned()];
+        let used = work.map_or(&alone[..], |w| &w.uses);
+        for u in used {
+            self.file_at(&join(u, "go.mod"));
+        }
+        let mods = || {
+            used.iter()
+                .filter_map(|u| Some((u, self.go_mods.get(u)?.as_ref()?)))
+        };
+        // A directory with no Go files here cannot be built from here.
+        let from = |dir: Option<String>| {
+            dir.filter(|dir| self.go_directories.contains(dir))
+                .map_or(Found::Outside, Found::Dir)
+        };
+        let mut dirs = vec![];
+        let mut prefix = module;
+        while !prefix.is_empty() {
+            let rest = module[prefix.len()..].trim_start_matches('/');
+            let built: Vec<_> = mods().filter(|(_, o)| o.path == prefix).collect();
+            // A replacement in the `go.work` itself is not followed.
+            if let Some(to) = work.and_then(|w| w.replaces.get(prefix))
+                && !built.iter().any(|(u, _)| Some(*u) == to.as_ref())
+            {
+                dirs.extend(to.as_ref().map(|to| join(to, rest)));
+                break;
+            }
+            if let [(u, _)] = built[..] {
+                let dir = join(u, rest);
+                let owner = self.go_above(&dir, "go.mod", &self.go_mods);
+                if owner.is_some_and(|(o, _)| o == u) {
+                    return match u == main {
+                        true => Found::Dir(dir),
+                        false => from(Some(dir)),
+                    };
+                }
+            }
+            if !built.is_empty() {
+                break;
+            }
+            let required = m.requires.get(prefix);
+            match m.replaces.get(prefix) {
+                Some(to) => {
+                    let dir = to.as_ref().map(|to| join(to, rest));
+                    // Another used module can raise the version, and a line
+                    // for the lower one then no longer applies.
+                    if mods()
+                        .all(|(_, o)| o.requires.get(prefix).is_none_or(|v| Some(v) == required))
+                        && !(dir.is_some() && self.go_below(&vendor))
+                    {
+                        return from(dir);
+                    }
+                    dirs.extend(dir);
+                    break;
+                }
+                None if required.is_some() => break,
+                None => prefix = &prefix[..prefix.rfind('/').unwrap_or(0)],
+            }
+        }
+        // From the module cache, unless modules here declare the path. An
+        // unread `go.mod` could be one.
+        self.note(self.unread_paths.iter().any(|p| p.ends_with("go.mod")));
+        dirs.extend(self.go_mods.iter().filter_map(|(d, m)| {
+            let rest = module.strip_prefix(&m.as_ref()?.path)?;
+            let rest = rest.strip_prefix('/').or(rest.is_empty().then_some(""))?;
+            Some(join(d, rest))
+        }));
+        dirs.retain(|dir| self.go_directories.contains(dir));
+        dirs.sort();
+        dirs.dedup();
+        if dirs.is_empty() {
+            return Found::Outside;
+        }
+        dirs.insert(0, vendor + module);
+        Found::Copies(dirs)
+    }
+
+    /// The nearest directory at or above `dir` with the manifest `name`, and
+    /// what it says. An unread one on the way marks the answer.
+    fn go_above<'a, T>(
+        &self,
+        dir: &str,
+        name: &str,
+        manifests: &'a HashMap<String, T>,
+    ) -> Option<(&'a str, &'a T)> {
+        std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)))
+            .find_map(|d| {
+                if !self.unread_paths.is_empty() {
+                    self.file_at(&join(d, name));
+                }
+                manifests.get_key_value(d)
+            })
+            .map(|(k, m)| (k.as_str(), m))
     }
 
     /// Whether the import binds `name` in `f`. A Go import with no name binds
@@ -41,22 +182,30 @@ impl Index {
                 || spelled
                 || go_assumed(&i.module) == Some(name))
         {
-            self.go_unread(&i.module, self.go_path(&i.module));
+            self.go_unread(&i.module, self.go_path(&f.path, &i.module).as_deref());
         }
         if i.alias == name {
+            // Two imports cannot bind one name: an explicit alias decides.
+            if (f.symbols.imports.iter()).any(|o| !o.implicit && o.alias == name) {
+                return false;
+            }
             if !self.go_moved.contains(name) && self.go_module.as_deref() != Some(&i.module) {
                 return true;
             }
         // Only an assumed name ends a path with a digit.
         } else if !i.module.ends_with(|c: char| c.is_ascii_digit())
             && !renamed.is_some_and(|keys| {
-                keys.iter()
-                    .any(|k| *k == self.go_path(&i.module).unwrap_or(&i.module))
+                keys.iter().any(|k| {
+                    *k == *self
+                        .go_path(&f.path, &i.module)
+                        .as_deref()
+                        .unwrap_or(&i.module)
+                })
             })
         {
             return false;
         }
-        match self.go_package(&i.module) {
+        match self.go_package(&f.path, &i.module) {
             Some(Some(declared)) => declared == name,
             // No single package in the directory, as on `main`.
             Some(None) => i.alias == name,
@@ -68,7 +217,8 @@ impl Index {
                         && !f.symbols.imports.iter().any(|o| {
                             !std::ptr::eq(o, i)
                                 && (o.alias == name
-                                    || o.implicit && self.go_package(&o.module) == Some(Some(name)))
+                                    || o.implicit
+                                        && self.go_package(&f.path, &o.module) == Some(Some(name)))
                         })
                         && !self
                             .candidates(f, name)
@@ -80,9 +230,9 @@ impl Index {
     /// The package an imported Go directory in the snapshot declares, if it
     /// declares one. `package main` names no importable package, so it counts
     /// only alone.
-    fn go_package(&self, module: &str) -> Option<Option<&str>> {
-        let names = match self.go_path(module) {
-            Some(dir) => self.go_packages.get(dir),
+    fn go_package(&self, from: &str, module: &str) -> Option<Option<&str>> {
+        let names = match self.go_path(from, module) {
+            Some(dir) => self.go_packages.get(&*dir),
             None => self.go_vendored.get(module),
         }?;
         let mut names = names.iter().filter(|p| *p != "main" || names.len() == 1);
@@ -267,8 +417,12 @@ impl Index {
                 && statement.is_none_or(|u| u.0.start == i.byte && i.imported.contains(&n.byte))
                 && own.is_none_or(|k| uses[k].1.contains(&n.byte));
             unresolved |= class.conditional(i.class, i.byte, n);
-            unsure |= match self.go_path(&i.module) {
-                Some(dir) if g == Grammar::Go => self.unsure_in_package(dir, name),
+            let go = (g == Grammar::Go).then(|| self.go_import(&origin.path, &i.module));
+            unsure |= match go.as_deref() {
+                Some(Found::Dir(dir)) => self.unsure_in_package(dir, name),
+                Some(Found::Copies(dirs)) => {
+                    (dirs.iter()).any(|dir| self.unsure_in_package(dir, name))
+                }
                 // An include is read only at its own path, noted below.
                 _ if matches!(g, Grammar::C | Grammar::Cpp) => false,
                 _ => self.unsure_import(g, name, i),
@@ -303,7 +457,9 @@ impl Index {
                 }
                 continue;
             }
-            if g == Grammar::Go && self.go_path(&i.module).is_none() && !unsure {
+            // A copy here may not be what the go command downloads.
+            unresolved |= matches!(go.as_deref(), Some(Found::Copies(_)));
+            if go.as_deref() == Some(&Found::Outside) && !unsure {
                 outside = Some(Answer::Outside {
                     path: Some(&origin.path),
                     line: Some(i.line),
@@ -408,8 +564,12 @@ impl Index {
                     continue;
                 }
                 if g == Grammar::Go {
-                    if d.owner.is_some() || self.go_path(&i.module) != Some(directory(&other.path))
-                    {
+                    let here = match go.as_deref() {
+                        Some(Found::Dir(d)) => d == directory(&other.path),
+                        Some(Found::Copies(c)) => c.iter().any(|d| d == directory(&other.path)),
+                        _ => false,
+                    };
+                    if d.owner.is_some() || !here {
                         continue;
                     }
                 } else if !module_matches(self, f, other, d, i, crates) {

@@ -41,7 +41,23 @@ impl Index {
                 let spelled = self.spelled_unread(Grammar::Go, alias);
                 let import =
                     (f.symbols.imports.iter()).find(|i| self.binds(f, i, alias, renamed, spelled));
-                match import.and_then(|i| self.go_path(&i.module)) {
+                // One of several copies declares the struct. A field only one
+                // of them has is no sure answer.
+                if let Some(i) = import
+                    && let gomod::Found::Copies(dirs) = &*self.go_import(&f.path, &i.module)
+                {
+                    let hits: Vec<_> = (self.candidates(f, name))
+                        .filter(|(o, d)| {
+                            d.kind == Kind::Field
+                                && d.owner.as_deref() == Some(t)
+                                && dirs.iter().any(|dir| dir == directory(&o.path))
+                        })
+                        .collect();
+                    if steps == 0 && hits.len() > 1 {
+                        return Key::Fields(hits);
+                    }
+                }
+                match import.and_then(|i| self.go_path(&f.path, &i.module)) {
                     Some(dir) => (t, Some(dir)),
                     // A key of a C struct through cgo is a field.
                     None if import.is_some_and(|i| i.module == "C") => return Key::Struct(None),
@@ -50,8 +66,11 @@ impl Index {
             }
             None => (base, None),
         };
-        self.unsure_in_package(dir.unwrap_or_else(|| directory(&f.path)), t);
-        let here = |o: &File| dir.map_or(package(f, o), |d| directory(&o.path) == d);
+        self.unsure_in_package(dir.as_deref().unwrap_or_else(|| directory(&f.path)), t);
+        let here = |o: &File| {
+            dir.as_deref()
+                .map_or(package(f, o), |d| directory(&o.path) == d)
+        };
         let fields = || -> Vec<_> {
             self.candidates(f, name)
                 .filter(|(o, d)| d.kind == Kind::Field && d.owner.as_deref() == Some(t) && here(o))
@@ -74,7 +93,7 @@ impl Index {
             let inner = hint.unwrap_or_default().trim_start_matches("[]");
             let depth = (hint.unwrap_or_default().len() - inner.len()) / 2;
             let head = inner.split(' ').next().unwrap_or_default();
-            return match (dir, fields()) {
+            return match (dir.as_deref(), fields()) {
                 (Some(_), _) => unseen(),
                 // A key of a map, slice or array of the struct is a value.
                 (None, _) if head == "struct" && depth != steps => Key::Value,

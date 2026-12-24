@@ -527,7 +527,10 @@ impl Index {
                     return self.go_fields(f, name, expand);
                 }
                 let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
-                let badge = match (self.unsure(g, name), here) {
+                // Fields of several copies of a Go package.
+                let dir = |h: &Hit<'a>| directory(&h.0.path);
+                let copies = hits.iter().any(|h| dir(h) != dir(&hits[0]));
+                let badge = match (self.unsure(g, name) || copies, here) {
                     (true, _) => Badge::BestMatches,
                     (_, true) => Badge::Scoped,
                     _ => Badge::Resolved,
