@@ -915,8 +915,11 @@ async function schemeColors(page, config) {
   const ring = colors.find(({ name }) => name === "focus").rgb;
   const outlined = (selector) =>
     page.waitForFunction(
-      ([selector, ring]) =>
-        getComputedStyle(document.querySelector(selector)).outlineColor === ring,
+      ([selector, ring]) => {
+        // A list draws its rows again a moment after the window's size changes.
+        const el = document.querySelector(selector);
+        return el && getComputedStyle(el).outlineColor === ring;
+      },
       [selector, ring],
     );
   await page.locator(".tree").focus();
