@@ -8,6 +8,28 @@ use serde_json::{Value, json};
 
 mod items;
 
+/// Reads what is saved and saves no snapshot object, for a comparison whose
+/// captured side is not kept.
+struct Unsaved(Arc<dyn SnapshotStore>);
+
+impl SnapshotStore for Unsaved {
+    fn put(&self, _: &str, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
+        self.0.get(id, limit)
+    }
+    fn contains(&self, id: &str) -> bool {
+        self.0.contains(id)
+    }
+    fn verification(&self, root: &Path) -> Option<Vec<u8>> {
+        self.0.verification(root)
+    }
+    fn cache_verification(&self, root: &Path, bytes: &[u8]) -> Result<()> {
+        self.0.cache_verification(root, bytes)
+    }
+}
+
 #[derive(Clone)]
 pub struct Code {
     config: Option<Arc<dyn Configuration>>,
@@ -250,6 +272,8 @@ impl Operation<'_> {
             a.files == b.files
                 && a.fingerprints == b.fingerprints
                 && a.omitted_count == b.omitted_count
+                // A commit and a working tree list them in different orders.
+                && a.omitted.iter().collect::<BTreeSet<_>>() == b.omitted.iter().collect()
         };
         let number = revision.number;
         let advice = "which an amendment keeps. Leave it out, or send other code with submit_revision (rvw revise).";
@@ -391,7 +415,10 @@ impl Kind for Code {
     }
     fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
         self.reader(scope)
-            .and_then(|reader| reader.operation().describes(revision, payload))
+            .and_then(|mut reader| {
+                reader.store = Arc::new(Unsaved(reader.store));
+                reader.operation().describes(revision, payload)
+            })
             .map_err(invalid)
     }
     fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {
