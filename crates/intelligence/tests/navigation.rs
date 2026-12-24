@@ -6610,3 +6610,15 @@ fn preloaded_renamed_import_does_not_reuse_bare_candidates() {
     assert!(matches!(names.next(), Some(Answer::Candidates { .. })));
     assert!(matches!(names.next(), Some(Answer::None)));
 }
+
+#[test]
+fn commonjs_export_of_a_class_merged_with_a_namespace_jumps_to_the_class() {
+    let mut index = Index::default();
+    let dep = "class Bar {}\nnamespace Bar { export const y = 1; }\nmodule.exports = { Bar };";
+    add(&mut index, "dep.ts", dep, false);
+    let app = "import { Bar } from './dep';\nnew Bar();";
+    add(&mut index, "app.ts", app, false);
+    assert!(
+        matches!(lookup(&index, "app.ts", app, "Bar()"), Answer::Jump { target, .. } if target.path == "dep.ts" && target.span.line == 1)
+    );
+}

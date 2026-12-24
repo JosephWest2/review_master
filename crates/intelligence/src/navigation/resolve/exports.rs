@@ -165,7 +165,11 @@ impl Index {
             CommonJs::Anonymous => Some(f.start()),
             CommonJs::Forward(_) => None,
             CommonJs::Local(local) => {
-                let mut declared = f.named(local).filter(|d| !d.local && !d.js_member);
+                let top = |d: &&Definition| !d.local && !d.js_member;
+                // A namespace merged with a class or function only adds to it.
+                let merged = (f.named(local).filter(top)).any(|d| d.kind != Kind::Module);
+                let mut declared =
+                    (f.named(local).filter(top)).filter(|d| !merged || d.kind != Kind::Module);
                 let d = declared.next()?;
                 if declared.next().is_some() {
                     return None;
