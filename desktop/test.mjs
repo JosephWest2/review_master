@@ -501,8 +501,7 @@ async function installed(t, phase) {
   // early: the window is hidden until the reader has loaded.
   await window.evaluate(
     ({ webContents }) =>
-      webContents.getURL() ||
-      new Promise((done) => webContents.once("did-navigate", () => done())),
+      webContents.getURL() || new Promise((done) => webContents.once("did-navigate", () => done())),
   );
   // No client has run in this window yet, and it zooms.
   assert.deepEqual(
