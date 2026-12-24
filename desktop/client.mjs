@@ -2744,9 +2744,12 @@ export async function filesPanel(page, repo, agent) {
     // The name would fit here, but the count of its ranges covers the end.
     if (panel !== tree) {
       const { width } = await label.boundingBox();
-      await panel.evaluate((el, right) => {
-        el.style.maxWidth = `${right}px`;
-      }, left + width + 5);
+      await panel.evaluate(
+        (el, right) => {
+          el.style.maxWidth = `${right}px`;
+        },
+        left + width + 5,
+      );
       await check(true);
     }
     await panel.evaluate((el) => {
