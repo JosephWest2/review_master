@@ -2004,6 +2004,12 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
 
+  // Before any move the key ticks the first range, and pressing it again changes nothing.
+  await page.locator(".code:focus .source").first().waitFor();
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "1").click();
+  await count(page, "0/3");
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
   await at(page, "Range 2 of 3");
@@ -2031,8 +2037,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
     await at(second, "Range 2 of 3");
     await count(second, "1/3");
-    await box(page, "100–101").click();
+    await second.keyboard.press("Shift+X");
     await count(second, "2/3");
+    await count(page, "2/3");
     // The page still shows the old list when it sends this tick.
     await page.route(
       "**/owner/check_range",
@@ -2060,17 +2067,64 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     }
     await whole(second).click();
     await count(page, "0/3");
+    // A press does nothing once another range has taken the row under it.
+    const amend = (first) => {
+      const lines = [first, item.lines[1]];
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    };
+    await box(page, "1").hover();
+    await page.mouse.down();
+    amend([9, 9]);
+    await row(page, "9").waitFor();
+    await page.mouse.up();
+    assert.equal(await box(page, "9").isChecked(), false);
+    await box(page, "9").focus();
+    await page.keyboard.down("Space");
+    amend([1, 1]);
+    await row(page, "1").waitFor();
+    await page.keyboard.down("Space");
+    await page.keyboard.up("Space");
+    assert.equal(await box(page, "1").isChecked(), false);
+    await count(page, "0/3");
+    // The list read after a check can arrive once a later tick is already saved.
+    const late = Promise.withResolvers();
+    let holding = true;
+    const arrive = async (route) => {
+      const wait = holding;
+      const response = await route.fetch();
+      if (wait) await late.promise;
+      await route.fulfill({ response });
+    };
+    await page.route("**/owner/get_review", arrive);
+    const asked = page.waitForRequest("**/owner/get_review");
+    await whole(page).click();
+    await asked;
+    holding = false;
+    const read = page.waitForResponse("**/owner/get_review");
+    await box(page, "1").click();
+    await (await read).finished();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    await count(page, "2/3");
+    late.resolve();
+    await count(second, "2/3");
+    await page.unroute("**/owner/get_review", arrive);
+    await whole(page).click();
+    await whole(page).click();
+    for (const tab of [page, second]) await count(tab, "0/3");
     // Quick clicks act on what the list shows and are saved in their order.
     for (const [slow, boxes, left] of [
       ["check_item", [whole(page), box(page, "1")], "2/3"],
       ["check_range", [box(page, "1"), whole(page)], "0/3"],
     ]) {
-      const delay = async (route) => {
-        await new Promise((done) => setTimeout(done, 800));
+      const sent = Promise.withResolvers();
+      const wait = async (route) => {
+        await sent.promise;
         await route.continue();
       };
-      await page.route(`**/owner/${slow}`, delay, { times: 1 });
+      await page.route(`**/owner/${slow}`, wait, { times: 1 });
       for (const click of boxes) await click.click();
+      await count(page, left);
+      sent.resolve();
       for (const tab of [page, second]) await count(tab, left);
     }
   } finally {
