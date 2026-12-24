@@ -413,7 +413,11 @@ async function generatedSettings(page) {
       held = Promise.withResolvers();
       await button(name).click();
       await close();
-      if (reopened) await gear.click();
+      if (reopened) {
+        // Not before the click: a save still reading keeps the button disabled.
+        slow = Promise.withResolvers();
+        await gear.click();
+      }
       const answer = page.waitForResponse(change);
       held.resolve();
       await (await answer).finished();
@@ -421,7 +425,6 @@ async function generatedSettings(page) {
       if (reopened) await close();
     };
     // It is told also while Settings is open without its list.
-    slow = Promise.withResolvers();
     await refuseReset("Reset all settings", true);
     slow.resolve();
     // What was dismissed does not keep the next notice.
