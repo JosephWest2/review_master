@@ -38,6 +38,22 @@ jobs:
       ref: ${{ inputs.ref || '' }}
       save-rust-cache: ${{ github.event_name == 'schedule' }}
 
+  # Temporary, for #769. Removed before the merge.
+  java:
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ready-to-merge')
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: make build
+      - run: python3 scripts/java-check.py target/release/rvw "$RUNNER_TEMP/j"
+
   # A failing daily run opens an issue assigned to the owner, or comments on the one
   # already open, so that it is seen without anyone looking for it.
   report:
