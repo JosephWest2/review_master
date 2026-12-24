@@ -584,6 +584,11 @@ export async function behaviourSettings(page, root, env, rvw) {
       const failures = find(".messages > div").filter({ hasText: "Failed to fetch" });
       assert.equal(await failures.count(), how === "continue" ? 0 : 1);
     }
+    // A page that had its settings keeps them.
+    set({ "launcher.sort": "title" });
+    await until(3);
+    await settle(held[2], "abort");
+    await notice.getByText(/^Earlier settings are in use/).waitFor();
     await limits.dispose();
     await page.unroute("**/owner/find_settings");
     for (const { review_id } of extra) agent("withdraw", { review_id });
