@@ -1070,7 +1070,15 @@ main {
   background: var(--code-paper);
   font: calc(0.86 * var(--code-unit)) var(--mono);
   --split-handle: 8px;
-  --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
+  /* A comment and an agent note side by side end before the plus or minus,
+     which is in the middle of a column two units wide. */
+  --mark-gutter: max(1.7rem, 2.41rem - 0.7 * var(--code-unit));
+  --first-gutter: max(
+    var(--mark-gutter),
+    (var(--digits, 3) + 1.5) *
+    1ch +
+    1.2rem
+  );
   --split-min: calc(
     var(--first-gutter) +
     2 *

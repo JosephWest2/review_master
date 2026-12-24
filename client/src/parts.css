@@ -7,7 +7,7 @@
 /* The first column keeps room for comment marks. */
 :root[data-hide~="line_numbers"] {
   & .canvas {
-    --first-gutter: 1.7rem;
+    --first-gutter: var(--mark-gutter);
   }
   & .number {
     font-size: 0;
