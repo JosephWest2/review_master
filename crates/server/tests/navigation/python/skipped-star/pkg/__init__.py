@@ -1,1 +1,1 @@
-from .inner import *
+from inner import *

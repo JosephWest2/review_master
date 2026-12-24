@@ -1,2 +1,1 @@
-export function tint() {}
-//              ^ def typed
+export const hue = 1;
