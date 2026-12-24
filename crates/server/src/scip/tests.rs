@@ -1529,7 +1529,8 @@ async fn a_list_keeps_its_order_unless_the_index_knows_better() -> Result<()> {
     let basic = record(&symbol("test/common/basic()."), true, &[0, 7, 12]);
     let docs = [
         doc("a/main.rs", used.to_vec()),
-        doc("a/lib.rs", vec![]),
+        doc("a/lib.rs", vec![line("lib/escape/")]),
+        doc("a/deep.rs", vec![line("lib/deep/escape/")]),
         doc("a/escape.rs", vec![]),
         doc("a/common.rs", vec![basic]),
     ];
@@ -1580,6 +1581,8 @@ fn an_installed_copy_hides_the_saved_file_only_where_the_import_reads_it() -> Re
             &[("packages/app/", link), ("", copy)],
             "nanoid",
             "a.ts",
+        // The module of another parent.
+        ("a/deep.rs", "mod escape;\n"),
             false,
         ),
         (
@@ -1598,6 +1601,7 @@ fn an_installed_copy_hides_the_saved_file_only_where_the_import_reads_it() -> Re
     ];
     for (project, places, name, file, hidden) in rows {
         for (place, version) in places {
+    let line = |name: &str| record(&symbol(name), false, &[0, 4, 10]);
             let at = root.join(place).join("node_modules").join(name);
             fs::create_dir_all(at.parent().unwrap())?;
             if *version == link {

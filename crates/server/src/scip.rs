@@ -490,9 +490,13 @@ impl Database {
     /// Whether the export answers for this file. Uses in other files can
     /// only come from the parser.
     pub(crate) fn covers(&self, path: &str) -> bool {
-        self.paths
-            .binary_search_by(|(p, ..)| p.as_str().cmp(path))
-            .is_ok_and(|i| !self.paths[i].2 && !self.paths[i].3)
+        self.id(path)
+            .is_some_and(|i| !self.paths[i].2 && !self.paths[i].3)
+    }
+
+    fn id(&self, path: &str) -> Option<usize> {
+        let paths = &self.paths;
+        paths.binary_search_by(|(p, ..)| p.as_str().cmp(path)).ok()
     }
 
     pub(crate) fn file(&self, path: &str, line: Option<u32>) -> rusqlite::Result<File<'_>> {
@@ -691,8 +695,9 @@ pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Data
 // bare parameter makes SQLite replan on every run to check whether it
 // could use that index. The cast keeps the positive line lookup stable.
 const CHECK_TARGET: &str = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sites
-    WHERE file=(SELECT id FROM files WHERE path=?1)
-    AND line=CAST(?2 AS INTEGER) AND last>=?3 AND col<=?4 AND def=1)";
+    WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND last>=?3 AND col<=?4 AND def=1)";
+const SAME_NAME_AT: &str = "SELECT 1 FROM sites
+    WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
@@ -793,42 +798,41 @@ impl<'db> File<'db> {
         {
             return false;
         }
-        self.db
-            .reader
-            .lock()
-            .unwrap()
-            .conn
-            .prepare_cached(CHECK_TARGET)
-            .and_then(|mut query| {
-                query.exists(params![
-                    target.path,
-                    target.span.line,
-                    target.span.columns[0],
-                    target.span.columns[1]
-                ])
-            })
-            .unwrap_or(false)
+        // The index often misses the declaring file as a whole.
+        let Some(file) = self.db.id(target.path) else {
+            return true;
+        };
+        let (line, [start, end]) = (target.span.line, target.span.columns);
+        self.exists(CHECK_TARGET, params![file, line, start, end])
+    }
+
+    fn exists(&self, query: &str, params: impl rusqlite::Params) -> bool {
+        let conn = &self.db.reader.lock().unwrap().conn;
+        let found = conn
+            .prepare_cached(query)
+            .and_then(|mut q| q.exists(params));
+        found.unwrap_or(false)
     }
 
     /// Whether the index gives a reason to list this target first: it names the
-    /// file, or the name is a module and the index has read this declaration of
-    /// one. That a target is not ruled out is no reason.
+    /// file, or the target is the line that declares this very module. That a
+    /// target is not ruled out is no reason.
     pub(crate) fn favors(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
         let Some(site) = self.site(span.line, span.columns[0]) else {
             return false;
         };
         let fallback = &self.data.symbols[&site.sym].fallback;
-        let named = fallback.as_ref().is_some_and(|f| !f.path.is_empty());
-        let module = || {
-            let query = "SELECT 1 FROM globals WHERE id=? AND symbol LIKE '%/'";
-            let conn = &self.db.reader.lock().unwrap().conn;
-            let found = conn
-                .prepare_cached(query)
-                .and_then(|mut q| q.exists([site.sym]));
-            found.unwrap_or(false)
-        };
-        (named || target.kind == Some(Kind::Module) && self.db.covers(target.path) && module())
-            && self.can_define(span, index, target)
+        if fallback.as_ref().is_some_and(|f| !f.path.is_empty()) {
+            return self.can_define(span, index, target);
+        }
+        if target.kind != Some(Kind::Module) {
+            return false;
+        }
+        // rust-analyzer links the name in "mod escape;" to the module.
+        let (line, [start, end]) = (target.span.line, target.span.columns);
+        self.db.id(target.path).is_some_and(|file| {
+            self.exists(SAME_NAME_AT, params![file, line, start, end, site.sym])
+        })
     }
 
     // Numeric IDs are private to one export. Only a full global SCIP symbol

@@ -713,15 +713,17 @@ impl<'a> Candidates<'a> {
             return id;
         };
         let (badge, truncated) = (*badge, *truncated);
-        let chosen: Vec<_> = targets.iter().map(&first).collect();
+        let chosen: Vec<_> = targets.iter().map(first).collect();
         if chosen.is_sorted_by(|a, b| a >= b) {
             return id;
         }
         let new = self.answers.len();
+        // Asking again could be slow, so sort by what is known.
+        let mut order: Vec<_> = (0..targets.len()).collect();
+        order.sort_by_key(|&i| !chosen[i]);
         let id = *self.ordered.entry((id, chosen)).or_insert(new);
         if id == new {
-            let mut targets = targets.clone();
-            targets.sort_by_cached_key(|target| !first(target));
+            let targets = order.into_iter().map(|i| targets[i].clone()).collect();
             self.answers.push(Answer::Matches {
                 badge,
                 targets,
