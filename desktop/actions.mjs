@@ -2233,7 +2233,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     const lines = (...lines) =>
       agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
     lines([100, 101]);
-    await row(page, "100–101").waitFor();
+    await row(page, "1").waitFor({ state: "detached" });
     for (const id of ["last", "many"]) await page.locator(`[data-item="${id}"] .itemLink`).click();
     await marked("100–101");
     // What is open beside the code does not notice.
@@ -2325,9 +2325,14 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator('[data-item="many"] .itemLink').click();
     await row(page, "100–101").getByRole("button").click();
     // The range survives opening the file again in any form.
+    // Another comparison has to load before the key can change it again.
+    const against = page.locator('.selector[aria-label="Compare with"]');
     for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
+      const none = (await against.textContent()).includes("None");
       await page.locator(".code").focus();
       await page.keyboard.press(key);
+      if (key === "d")
+        await against.filter({ [none ? "hasNotText" : "hasText"]: "None" }).waitFor();
       await page.locator(".code .row").first().waitFor();
       await marked("100–101");
     }
