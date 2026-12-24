@@ -116,7 +116,7 @@ fn relevant(language: &str, name: &str) -> bool {
 /// Whether this is another worktree of a repository, as agents keep inside
 /// it. Its manifests are copies that no build here reads.
 fn worktree(directory: &Path) -> bool {
-    fs::read_to_string(directory.join(".git")).is_ok_and(|link| link.contains("/worktrees/"))
+    fs::read_to_string(directory.join(".git")).is_ok_and(|link| link.contains("git/worktrees/"))
 }
 
 fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes> {
@@ -154,6 +154,11 @@ fn output(name: &str) -> Option<&str> {
 
 fn generated(name: &str) -> bool {
     name.ends_with(".rs") && output(name).is_some()
+}
+
+/// cargo clean removes generated sources without changing any.
+fn cleaned(root: &Path, name: &str) -> bool {
+    generated(name) && root.join(name).symlink_metadata().is_err()
 }
 
 /// Whether this was written once rust-analyzer had finished running build
@@ -372,7 +377,7 @@ impl Inputs {
                 return Err(changed(name, "changed"));
             }
             // What cargo clean removed meanwhile was read all the same.
-            let before = self.ignored.iter().filter(|(name, _)| generated(name));
+            let before = self.ignored.iter().filter(|(name, _)| cleaned(root, name));
             extra.extend(before.map(|(name, hash)| (name.clone(), hash.clone())));
             extra.extend(now);
         }
@@ -433,13 +438,11 @@ impl Database {
             }
         }
         let root = Path::new(scope);
-        // cargo clean removes generated sources without changing any.
-        let cleaned = |name: &str| generated(name) && root.join(name).symlink_metadata().is_err();
         self.extra
             .as_ref()?
             .iter()
             .find(|(name, expected)| {
-                digest(root, name).as_ref().ok() != Some(*expected) && !cleaned(name)
+                digest(root, name).as_ref().ok() != Some(*expected) && !cleaned(root, name)
             })
             .map(|(name, _)| format!("Index out of date. {name} changed."))
     }

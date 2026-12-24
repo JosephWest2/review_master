@@ -441,7 +441,7 @@ fn partly_covered(
     without
         .filter(|(p, _)| outer.covers(p))
         .map(|(p, _)| (p, db.holds(&p.directory)))
-        .filter(|(p, held)| held * 2 >= p.sources)
+        .filter(|(p, held)| held * 2 >= p.sources && held * 10 < p.sources * 9)
         .map(|(p, held)| (p, held, p.sources.saturating_sub(excluded(p))))
         .filter(|(_, held, sources)| held * 10 < sources * 9)
         .map(|(p, held, sources)| json!({"project":p.directory,"files":held,"of":sources}))

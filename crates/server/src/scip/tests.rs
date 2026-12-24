@@ -1466,6 +1466,12 @@ fn generated_code_must_not_change_once_rust_analyzer_has_loaded_it() -> Result<(
     assert!(open().reusable(scope, &f.snapshot));
     fs::write(worktree.join("Cargo.toml"), "[package]")?;
     assert!(open().reusable(scope, &f.snapshot));
+    // So does a clone.
+    fs::remove_file(worktree.join(".git"))?;
+    fs::create_dir(worktree.join(".git"))?;
+    build(&idle, &idle)?;
+    fs::write(out.join("generated.rs"), "two")?;
+    assert!(open().reusable(scope, &f.snapshot));
     Ok(())
 }
 
