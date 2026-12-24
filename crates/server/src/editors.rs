@@ -237,7 +237,9 @@ fn finds_programs_without_starting_them() {
     // Its interpreter is gone, so the search goes on to the other name.
     put("bin/idea", 0o755, "#!/nowhere/sh\n");
     put("bin/intellij-idea-community", 0o755, "");
-    put("bin/kate", 0o755, "#!/nowhere/sh -e\n");
+    put("bin/kate", 0o755, "#! \t/nowhere/sh -e\n");
+    // A relative one depends on the folder it is started in.
+    put("bin/clion", 0o755, "#!nowhere/sh\n");
     put("bin/subl", 0o644, "");
     fs::create_dir(dir.path().join("bin/codium")).unwrap();
     // Only others may execute this one, so the search goes on to the bundled
@@ -263,6 +265,7 @@ fn finds_programs_without_starting_them() {
                 "IntelliJ IDEA",
                 &["intellij-idea-community", "--line", "{line}", "{path}"]
             ),
+            row("CLion", &["clion", "--line", "{line}", "{path}"]),
         ]
     );
     assert_eq!(name(&zed), "Zed");

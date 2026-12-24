@@ -101,7 +101,9 @@ function hint(s: Setting) {
 // A value can be a whole stylesheet or guide.
 export function shorten(value: string) {
   const text = value.replace(/\s+/g, " ");
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text || "empty";
+  // A cut can fall inside an emoji, which takes two places.
+  const start = text.slice(0, 80).replace(/[\ud800-\udbff]$/, "");
+  return text.length > 80 ? `${start}…` : text || "empty";
 }
 
 // Whether the browser drops all of a stylesheet's text.
