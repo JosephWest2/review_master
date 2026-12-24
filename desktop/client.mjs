@@ -853,9 +853,68 @@ async function schemeColors(page, config) {
     colors.filter(({ rgb }) => !shown.includes(rgb)).map(({ name }) => name),
     ["scrim"],
   );
+  // A small window shows all of it too.
+  await page.setViewportSize({ width: 360, height: 780 });
+  assert.deepEqual(
+    await preview
+      .locator("pre")
+      .evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight]),
+    [0, 0],
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.keyboard.press("Escape");
+  // The outline of what the keyboard is on has a colour of its own.
+  const ring = colors.find(({ name }) => name === "focus").rgb;
+  const outlined = (selector) =>
+    page.waitForFunction(
+      ([selector, ring]) =>
+        getComputedStyle(document.querySelector(selector)).outlineColor === ring,
+      [selector, ring],
+    );
+  await page.locator(".tree").focus();
+  await outlined(".tree .cursor");
+  await page.locator(".code").focus();
+  await page.keyboard.press("c");
+  await page.locator(".blurb textarea:focus").waitFor();
+  await outlined(".blurb textarea");
   await page.keyboard.press("Escape");
   config("set", "viewer.color_scheme=Nord");
   await settled("Nord", true);
+  const comparison = {
+    "viewer.added_line_tint": "Off",
+    "viewer.added_highlight": "Faint",
+    "viewer.added_keep_syntax": true,
+    "viewer.deleted_line_tint": "Faint",
+    "viewer.deleted_highlight": "Off",
+    "viewer.show.added_sign": false,
+  };
+  // The word, its line and its sign, on each side.
+  const changedLines = async () => {
+    for (const side of ["head", "base"])
+      await page.locator(`.code .${side} .word`).first().waitFor();
+    return page.evaluate(() =>
+      ["head", "base"].flatMap((side) => {
+        const word = document.querySelector(`.code .${side} .word`);
+        const cell = word.closest(".cell");
+        return [word, cell, cell.querySelector(".sign")].map((el) => {
+          const { color, backgroundColor } = getComputedStyle(el);
+          return `${color} on ${backgroundColor}`;
+        });
+      }),
+    );
+  };
+  const plain = await changedLines();
+  config(
+    "set",
+    "--changes",
+    JSON.stringify(Object.entries(comparison).map(([key, value]) => ({ key, value }))),
+  );
+  await page.waitForFunction(() => document.documentElement.dataset.hide === "added_sign");
+  const painted = await changedLines();
+  assert.deepEqual(
+    painted.map((style, i) => style !== plain[i]),
+    [true, true, true, true, true, false],
+  );
   // A window starts in its last colours, before any setting has arrived. What
   // the page cannot have stored is dropped: another property, or no colour.
   const inline = () =>
@@ -871,7 +930,7 @@ async function schemeColors(page, config) {
   });
   const release = Promise.withResolvers();
   await page.route("**/owner/find_settings", async (route) => {
-    await release.promise;
+    if (route.request().postDataJSON().query === "appearance") await release.promise;
     await route.continue();
   });
   try {
@@ -883,17 +942,49 @@ async function schemeColors(page, config) {
       colors.filter(({ name }) => name !== "paper"),
     );
     assert.deepEqual(await inline(), ["", ""]);
+    assert.deepEqual(await changedLines(), painted);
   } finally {
     release.resolve();
     await page.unrouteAll({ behavior: "wait" });
   }
   await settled("Nord", true);
   // A change without a value puts the default back.
-  const keys = ["viewer.color_scheme", ...colors.map(({ key }) => key)];
+  const keys = ["viewer.color_scheme", ...Object.keys(comparison), ...colors.map((c) => c.key)];
   config("set", "--changes", JSON.stringify(keys.map((key) => ({ key }))));
   await settled("One Dark", false);
   assert.equal(await background(), original);
   assert.equal(await drawn(), "dark");
+  // On a see-through page, equal colours have equal pickers, whichever was
+  // painted before them.
+  config(
+    "set",
+    "viewer.colors.background=rgb(30 40 50 / 50%)",
+    "viewer.colors.success=#f0f8",
+    "viewer.colors.accent=red",
+  );
+  await page.waitForFunction(
+    () => getComputedStyle(document.documentElement).getPropertyValue("--green") === "#ff00ff88",
+  );
+  await page.locator(".top .settingsButton").click();
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  const search = dialog.getByRole("searchbox");
+  const pickers = () =>
+    Promise.all(
+      ["Added lines", "Added word highlight color", "Added underline"].map((name) =>
+        dialog.getByLabel(`Pick ${name}`, { exact: true }).inputValue(),
+      ),
+    );
+  await search.fill("comparisons");
+  const [first, ...others] = await pickers();
+  assert.deepEqual(others, [first, first]);
+  await search.fill("viewer.colors.current_line");
+  await search.fill("comparisons");
+  assert.deepEqual(await pickers(), [first, first, first]);
+  await dialog.getByRole("button", { name: "Reset colors", exact: true }).click();
+  await settled("One Dark", false);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
 }
 
 async function appearance(page, dialog) {
