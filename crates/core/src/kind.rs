@@ -39,6 +39,9 @@ pub enum ItemSource<'a> {
 pub struct ItemChanges {
     /// Stable ids whose target or content changed, whether previously read or unread.
     pub changed: BTreeSet<String>,
+    /// Stable ids with a range whose own text differs from the previous
+    /// revision's, even if the item's content as a whole does not.
+    pub ranges_changed: BTreeSet<String>,
     /// Advice for the submitting agent only, omitted from shared views.
     pub warnings: Vec<Value>,
 }
@@ -86,6 +89,14 @@ pub trait Kind: Send + Sync + 'static {
 
     /// Resolve the subject independently of the reading list.
     fn prepare(&self, request: Prepare<'_>) -> Result<Prepared>;
+
+    /// Refuse a payload that names another subject than this revision, or
+    /// presents it in another way. Fields the payload leaves out agree.
+    fn describes(&self, _scope: &str, _revision: &Revision, _payload: Value) -> Result<()> {
+        Err(Error::Invalid(
+            "This kind cannot compare a payload with a revision".into(),
+        ))
+    }
 
     /// Reconstruct a missing blocking requirement off the store thread, using
     /// only the rules and subject saved with the revision.

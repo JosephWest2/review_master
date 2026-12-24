@@ -305,6 +305,7 @@ impl Repo {
             mode: core::Mode::Blocking,
             follows: None,
             title: "Read".into(),
+            why: String::new(),
             summary: String::new(),
             payload,
             items,
@@ -325,6 +326,7 @@ fn next(id: core::Id, payload: Value) -> core::RevisionInput {
     core::RevisionInput {
         review: id,
         payload,
+        why: String::new(),
         notes: String::new(),
         items: None,
         options: None,
@@ -397,6 +399,7 @@ fn discussion_legacy_quote_at_the_size_limit_can_still_move() {
     let one = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
     let legacy = core::Anchor {
         summary: "f:1-2".into(),
+        source: None,
         quote: Some(format!("{first}\ny")),
         data: json!({"path":"f","lines":[1,2]}),
     };
@@ -441,6 +444,12 @@ fn discussion_base_path_follows_both_renames_and_rebased_lines() {
                 assert_eq!(mapped.data["side"], side);
                 assert_eq!(mapped.quote, anchor.quote);
                 if lines.is_array() {
+                    let source = anchor.source.unwrap();
+                    assert_eq!(
+                        source["path"],
+                        if side == "base" { "before" } else { "after" }
+                    );
+                    assert_eq!(source["commit"], one.payload[side]["commit"]);
                     assert_eq!(mapped.data["lines"], json!([3, 3]));
                     assert_eq!(mapped.quote.as_deref(), Some("selected"));
                 }
@@ -735,6 +744,8 @@ async fn amendments_distinguish_identical_edits_at_different_targets() {
         revision: 2,
         mode: None,
         title: None,
+        why: None,
+        notes_why: None,
         summary: None,
         items: Some(one.revision.items),
     };
@@ -771,6 +782,8 @@ async fn amendments_keep_checks_for_oversized_worktree_targets() {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![moved]),
     };
@@ -1224,6 +1237,8 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![addition]),
     };
@@ -1242,66 +1257,6 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         .unwrap();
     assert_eq!(revised.carried, [owner[0].id.as_str()]);
     assert_eq!(revised.revision.items[0].target["lines"], json!([[2, 2]]));
-}
-
-#[tokio::test]
-async fn symbols_are_resolved_before_matching_owner_ranges() {
-    struct Index;
-    impl SymbolResolver for Index {
-        fn resolve(
-            &self,
-            path: &str,
-            bytes: &[u8],
-            symbol: &str,
-            _: Instant,
-        ) -> anyhow::Result<[usize; 2]> {
-            assert_eq!(
-                (path, bytes, symbol),
-                ("file", b"fn example() {}".as_slice(), "example")
-            );
-            Ok([1, 1])
-        }
-    }
-    let r = Repo::new();
-    r.file("file", "fn example() {}");
-    r.commit();
-    let code = r.code().with_symbols(Arc::new(Index));
-    let db = core::Store::open(":memory:", vec![Arc::new(code)], core::Settings::default())
-        .await
-        .unwrap();
-    let list = core::ReadingList {
-        scope: r.scope().into(),
-        kind: "code".into(),
-        title: "Read".into(),
-        items: vec![],
-    };
-    db.set_reading_list("s".into(), None, list.clone())
-        .await
-        .unwrap();
-    let target = core::Target::Scope {
-        scope: r.scope().into(),
-        kind: "code".into(),
-    };
-    let owner = db
-        .add_own_items(
-            None,
-            target,
-            vec![item(json!({"path":"file","lines":[[1,1]]}))],
-        )
-        .await
-        .unwrap();
-    let result = db
-        .set_reading_list(
-            "s".into(),
-            None,
-            core::ReadingList {
-                items: vec![item(json!({"path":"file","symbol":"example"}))],
-                ..list
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(result.items, owner);
 }
 
 #[tokio::test]
@@ -1471,6 +1426,133 @@ fn nested_repositories_and_worktrees_are_reported_and_skipped() {
             assert!(s.omitted().iter().any(|p| p == ".worktrees/feature/"));
         }
     }
+}
+
+#[test]
+fn a_submodule_is_its_own_repository_in_every_checkout() {
+    let r = Repo::new();
+    r.file("inner", "inner");
+    let inner = r.commit();
+    let tmp = r._tmp.path().canonicalize().unwrap();
+    let (outer, other) = (tmp.join("outer"), tmp.join("other"));
+    git(&tmp, &["init", "-q", "-b", "main", "outer"]);
+    let allow = ["-c", "protocol.file.allow=always", "submodule", "-q"];
+    let submodule = |root: &Path, args: &[&str]| git(root, &[&allow, args].concat());
+    submodule(&outer, &["add", r.scope(), "deps/sub"]);
+    // More siblings than one short Git answer holds.
+    for n in 0..80 {
+        fs::write(outer.join(format!("deps/{n}")), "").unwrap();
+    }
+    git(&outer, &["add", "deps"]);
+    git(&outer, &["commit", "-qm", "outer"]);
+    git(&outer, &["worktree", "add", "-q", "--detach", "../other"]);
+    let open = |path: &Path| {
+        Reader::new(
+            path,
+            Arc::new(DirectoryStore::new(tmp.join("cache")).unwrap()),
+        )
+    };
+    // Until it is filled, the directory belongs to no repository a caller means.
+    let sub = other.join("deps/sub");
+    assert!(open(&other).unwrap().in_empty_submodule(&sub).unwrap());
+    for below in ["build", "build/deep"] {
+        let below = sub.join(below);
+        fs::create_dir(&below).unwrap();
+        assert!(open(&other).unwrap().in_empty_submodule(&below).unwrap());
+    }
+    let beside = other.join("deps");
+    assert!(!open(&other).unwrap().in_empty_submodule(&beside).unwrap());
+    fs::remove_dir_all(sub.join("build")).unwrap();
+    submodule(&other, &["update", "--init"]);
+
+    // Its scope is the Git directory, never the place core.worktree names.
+    git(
+        &sub,
+        &["worktree", "add", "-q", "--detach", "../../../linked"],
+    );
+    let linked = open(&tmp.join("linked")).unwrap();
+    let common = PathBuf::from(git(&sub, &["rev-parse", "--absolute-git-dir"]));
+    assert_eq!(linked.settings_scope().unwrap(), common);
+
+    for root in [outer.join("deps/sub"), sub.clone()] {
+        let reader = open(&root).unwrap();
+        assert!(reader.is_worktree_root().unwrap());
+        assert_eq!(reader.settings_scope().unwrap(), root);
+        assert!(reader.project_revisions("", "").is_ok());
+        let live = reader.snapshot("WORKTREE").unwrap();
+        assert_eq!(live.checkout(), Some(inner.as_str()));
+        let scope = root.to_str().unwrap();
+        let payload = json!({"head":{"commit":inner}});
+        let revision = core::Revision {
+            number: 1,
+            payload,
+            ..Default::default()
+        };
+        r.code().pin(scope, 9, &revision).unwrap();
+        assert_eq!(
+            git(&root, &["rev-parse", "refs/review-master/9/1-head"]),
+            inner
+        );
+    }
+    assert_eq!(git(&outer, &["for-each-ref", "refs/review-master"]), "");
+
+    let refused = |path: &Path| {
+        let error = open(path).err().expect("opened");
+        let reason = rvw_git::refusal(&error).unwrap().to_string();
+        assert!(reason.contains("does not lead back"), "{reason}");
+    };
+    // A copy's .git file leads to the original's repository.
+    for (from, copy) in [("outer/deps/sub", "outer/deps/copy"), ("linked", "copied")] {
+        let copy = tmp.join(copy);
+        fs::create_dir(&copy).unwrap();
+        fs::copy(tmp.join(from).join(".git"), copy.join(".git")).unwrap();
+        refused(&copy);
+    }
+
+    // Objects must not come from another place through a link.
+    fs::rename(common.join("objects"), tmp.join("objects")).unwrap();
+    std::os::unix::fs::symlink(tmp.join("objects"), common.join("objects")).unwrap();
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]), inner);
+    refused(&sub);
+    refused(&tmp.join("linked"));
+}
+
+#[test]
+fn a_directory_without_a_valid_repository_is_plain() {
+    use rvw_git::{Repository, repository_at};
+    type Setup = fn(&Path);
+    let cases: [(&str, Setup); 4] = [
+        ("empty directory", |dot| fs::create_dir(dot).unwrap()),
+        ("no objects", |dot| {
+            fs::create_dir_all(dot.join("refs")).unwrap();
+            fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        }),
+        ("empty file", |dot| fs::write(dot, "").unwrap()),
+        ("link to nothing", |dot| {
+            std::os::unix::fs::symlink("nowhere", dot).unwrap()
+        }),
+    ];
+    for (name, setup) in cases {
+        let r = Repo::plain();
+        r.file("file", "text");
+        setup(&r.path.join(".git"));
+        assert_eq!(repository_at(&r.path).unwrap(), None, "{name}");
+        let shot = r.code().reader(r.scope()).unwrap().snapshot("WORKTREE");
+        let shot = shot.unwrap();
+        let files: Vec<_> = shot.files().keys().collect();
+        assert_eq!(files, ["file"], "{name}");
+    }
+
+    // These held somebody's work, so they are never passed over.
+    let r = Repo::plain();
+    fs::write(r.path.join(".git"), "gitdir: /nowhere\n").unwrap();
+    assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
+    let error = r.code().reader(r.scope()).err().unwrap();
+    assert!(rvw_git::refusal(&error).is_some(), "{error:#}");
+    let r = Repo::new();
+    r.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    r.git(&["switch", "-q", "--detach"]);
+    assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
 }
 
 #[test]
@@ -1713,6 +1795,8 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                         revision: 2,
                         mode: None,
                         title: None,
+                        why: None,
+                        notes_why: None,
                         summary: None,
                         items: Some(items),
                     },

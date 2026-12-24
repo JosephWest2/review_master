@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+
+export async function resizePanes(page, review) {
+  async function open() {
+    await page.goto(review.items[0].url);
+    await page.locator(".code .row").first().waitFor();
+    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await page.locator(".code.split .row").first().waitFor();
+  }
+  await open();
+  // The handle of the list leaves the whole bar below it to its button. In the
+  // narrowest panel a long count leaves the title whole.
+  const heading = await page.locator(".files .heading").evaluate((bar) => {
+    const { left, top } = bar.getBoundingClientRect();
+    return bar.contains(document.elementFromPoint(left + 40, top + 1));
+  });
+  assert.ok(heading, "the list's handle covers the bar below it");
+  const cut = await page.locator(".reading .heading").evaluate((bar) => {
+    const panel = document.querySelector("aside");
+    const [title, count] = [bar.querySelector(".cut"), bar.querySelector(".progress span")];
+    const text = count.textContent;
+    panel.style.width = "200px";
+    count.textContent = "1234/5678 read";
+    const box = bar.getBoundingClientRect();
+    const inside = [title, count].every((el) => {
+      const { top, bottom } = el.getBoundingClientRect();
+      return top >= box.top && bottom <= box.bottom;
+    });
+    const cut = !inside || title.scrollWidth > title.clientWidth;
+    count.textContent = text;
+    panel.style.width = "";
+    return cut;
+  });
+  assert.ok(!cut, "the title of the reading list is cut off");
+  const saved = [];
+  for (const [name, selector, other, axis] of [
+    ["Side panel width", "aside", "main", "width"],
+    ["Reading list height", ".reading", ".files", "height"],
+    ["Left diff width", ".split .cell:first-child", ".split .cell:last-child", "width"],
+  ]) {
+    const edge = page.getByRole("separator", { name });
+    // A resize replaces virtual rows. Find and measure the current cell in
+    // one browser task so the row cannot detach between the two operations.
+    async function measure(target = selector) {
+      const size = await page.waitForFunction(
+        ([target, axis]) => document.querySelector(target)?.getBoundingClientRect()[axis],
+        [target, axis],
+      );
+      return size.jsonValue();
+    }
+    const across = axis === "width";
+    async function change(action) {
+      const response = page.waitForResponse("**/owner/change_settings");
+      await action();
+      assert.ok((await response).ok());
+    }
+    async function drag(delta, handle = edge, blocked = false) {
+      const box = await handle.boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + (across ? delta : 0), y + (across ? 0 : delta), { steps: 4 });
+      const guide = await handle.boundingBox();
+      const offset = across ? guide.x - box.x : guide.y - box.y;
+      if (blocked) {
+        await page.mouse.up();
+        assert.ok(Math.abs(offset) < 0.1, String(offset));
+        return;
+      }
+      assert.equal(Math.sign(offset), Math.sign(delta), name);
+      await change(() => page.mouse.up());
+    }
+    const initial = await measure();
+    const box = await edge.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + (across ? 45 : 0), y + (across ? 0 : 45));
+    await page.waitForFunction(
+      ([target, axis, start]) =>
+        document.querySelector(target).getBoundingClientRect()[axis] > start + 30,
+      [selector, axis, initial],
+    );
+    // A key during capture must not commit the preview before Escape.
+    await edge.press(across ? "ArrowRight" : "ArrowDown");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(await measure(), initial, name);
+    await drag(90);
+    const moved = await measure();
+    assert.ok(Math.abs(moved - initial - 90) < 10, name);
+    await change(() => edge.press(across ? "ArrowLeft" : "ArrowUp"));
+    const resized = await measure();
+    assert.ok(resized < moved, name);
+    saved.push(async () => {
+      await page.waitForFunction(
+        ([selector, axis, size]) =>
+          Math.abs(document.querySelector(selector)?.getBoundingClientRect()[axis] - size) < 1,
+        [selector, axis, resized],
+      );
+      await drag(-2000);
+      const minimum = await edge.getAttribute("aria-valuenow");
+      assert.ok((await measure()) > 50, name);
+      if (across) assert.equal(minimum, selector === "aside" ? "200" : "20");
+      await edge.press(across ? "ArrowLeft" : "ArrowUp");
+      assert.equal(await edge.getAttribute("aria-valuenow"), minimum);
+      await drag(2000);
+      assert.ok((await measure(other)) > 50, name);
+      if (selector === "aside") {
+        // With the widest panel the cell can be wider than 50px yet hold only gutters.
+        const viewport = page.viewportSize();
+        const split = page.getByRole("separator", { name: "Left diff width" });
+        const usable = async () => {
+          const widths = await page.locator(".code.split").evaluate((code) =>
+            Array.from(code.querySelectorAll(".row:first-child .source"), (cell) => {
+              const style = getComputedStyle(cell);
+              return (
+                cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+              );
+            }),
+          );
+          assert.equal(widths.length, 2);
+          assert.ok(Math.min(...widths) >= 60, widths.join(", "));
+        };
+        // At either extreme a narrower window clamps the displayed sizes.
+        // An outward step or a click must leave both preferences intact.
+        await change(() => edge.dblclick());
+        for (const direction of [-1, 1]) {
+          await drag(direction * 2000, split);
+          const wide = await measure(".split .cell:first-child");
+          const preference = direction < 0 ? "20" : "80";
+          assert.equal(await split.getAttribute("aria-valuenow"), preference);
+          await drag(2000);
+          const panel = await measure();
+          await page.setViewportSize({ width: 1024, height: 720 });
+          await usable();
+          await split.press(direction < 0 ? "ArrowLeft" : "ArrowRight");
+          await split.click();
+          await drag(direction * 2000, split, true);
+          assert.equal(await split.getAttribute("aria-valuenow"), preference);
+          await edge.press("ArrowRight");
+          await drag(2000, edge, true);
+          await page.setViewportSize(viewport);
+          assert.equal(await measure(), panel);
+          await change(() => edge.dblclick());
+          assert.ok(Math.abs((await measure(".split .cell:first-child")) - wide) < 1);
+        }
+        // With some room to move, the saved limits track the gutter width.
+        await drag(2000);
+        await drag(-2000, split);
+        const min = Number(await split.getAttribute("aria-valuenow"));
+        assert.ok(min > 20 && min < 50);
+        await usable();
+        await drag(2000, split);
+        assert.equal(Number(await split.getAttribute("aria-valuenow")), 100 - min);
+        await usable();
+        await change(() => split.dblclick());
+        await page.setViewportSize(viewport);
+      }
+      await change(() => edge.dblclick());
+      assert.ok(Math.abs((await measure()) - initial) < 1, name);
+    });
+  }
+  await open();
+  // Restore the split before changing the space available to the code.
+  for (const check of saved.reverse()) await check();
+}

@@ -1,9 +1,15 @@
 #[path = "actions.rs"]
 mod actions;
+#[path = "amend.rs"]
+mod amend;
 #[path = "inbox.rs"]
 mod inbox;
 #[path = "mode.rs"]
 mod mode;
+#[path = "next.rs"]
+mod next;
+#[path = "range_ticks.rs"]
+mod range_ticks;
 #[path = "saved_revisions.rs"]
 mod saved_revisions;
 #[path = "start_thread.rs"]
@@ -327,6 +333,24 @@ fn run(stdio: bool) {
     );
     let threads = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
     assert_eq!(threads["threads"][0]["id"], thread["thread_id"]);
+    agent.start("wait_for_feedback", json!({"reviews":[id],"until":"push"}));
+    let pushed = home.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"","push":true,
+        "anchor":{"path":"f","side":"base","lines":[1,1],"columns":[2,4]}}),
+    );
+    let pushes = agent.finish();
+    assert_eq!(pushes["events"].as_array().unwrap().len(), 1);
+    let t = &pushes["events"][0]["thread"];
+    assert_eq!(t["comments"][0]["push"], true);
+    assert_eq!(t["comments"][0]["body"], "");
+    assert_eq!(t["id"], pushed["thread_id"]);
+    assert_eq!(t["revision"], 1);
+    assert_eq!(t["original"]["quote"], "efo");
+    assert_eq!(
+        t["original"]["data"],
+        json!({"path":"f","side":"base","lines":[1,1],"columns":[2,4]})
+    );
     let answer = json!({"review_id":id,"revision":1,"option":"reject","note":"Change it"});
     home.owner("respond", answer);
     let response = agent.call(
@@ -429,6 +453,352 @@ fn run(stdio: bool) {
     home.gate(id.as_str().unwrap(), 2, "approve", true);
     home.change("unreviewed");
     home.gate(id.as_str().unwrap(), 2, "approve", false);
+}
+
+#[test]
+fn pushes_require_a_quoted_review_location_and_an_unambiguous_wait() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    let mut push = json!({"review_id":id,"revision":1,"body":"Why?","push":true,
+        "anchor":{"path":"f","side":"head"}});
+    h.owner_status("comment", push.clone(), 400);
+
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("f"), "only in the working tree").unwrap();
+    let shot = h.owner("explore", json!({"repo":repo,"compare":"HEAD"}));
+    push["exploration_id"] = shot["exploration_id"].clone();
+    push["anchor"]["lines"] = json!([1, 1]);
+    h.owner_status("comment", push.clone(), 400);
+    push["push"] = json!(false);
+    h.owner("comment", push); // Only ordinary comments can fall back to the file.
+
+    let conflict = h
+        .agent()
+        .args(["wait", id, "--until", "push", "--response"])
+        .output()
+        .unwrap();
+    assert_eq!(conflict.status.code(), Some(2));
+    let message = String::from_utf8(conflict.stderr).unwrap();
+    assert!(message.contains("--response") && message.contains("--until"));
+}
+
+impl Home {
+    // Each named command runs in a separate process with RVW_SESSION=author.
+    fn needs_session(&self, args: &[&str]) -> Value {
+        let out = self
+            .agent()
+            .env_remove("RVW_SESSION")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let error = &parse(&String::from_utf8(out.stdout).unwrap())["error"];
+        assert_eq!(error["code"], "invalid");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("--session=NAME")
+        );
+        self.rvw(args)
+    }
+}
+
+#[test]
+fn cli_claim_needs_a_session_for_follow_up_commands() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let thread = h.owner(
+        "comment",
+        json!({"review_id":review["review_id"],"revision":1,"body":"Fix it"}),
+    );
+    let id = thread["thread_id"].as_str().unwrap();
+    let claim = ["reply", id, "--claim"];
+    assert_eq!(h.needs_session(&claim)["thread"]["claimed_by"], "author");
+    assert_eq!(
+        h.needs_session(&["list", "--open-threads"])["threads"][0]["id"],
+        id
+    );
+    assert_eq!(h.rvw(&claim)["thread"]["claimed_by"], "author");
+    h.rvw(&["reply", id, "--body", "Fixed"]);
+    assert!(h.rvw(&["reply", id, "--release"])["thread"]["claimed_by"].is_null());
+}
+
+#[test]
+fn cli_wait_needs_a_session_to_skip_own_events() {
+    let h = Home::repo();
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    h.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"Fix it"}),
+    );
+    let events = h.needs_session(&["wait", id]);
+    assert_eq!(events["events"][0]["type"], "thread.created");
+}
+
+#[test]
+fn default_sessions_keep_submissions_retries_and_claims_separate() {
+    let h = Home::repo();
+    let unnamed = || {
+        let mut cmd = h.agent();
+        cmd.env_remove("RVW_SESSION");
+        cmd
+    };
+    let connect = || Agent {
+        home: &h,
+        mcp: Some(Mcp::spawn(unnamed())),
+        pending: None,
+    };
+    let mut first = connect();
+    let mut second = connect();
+    let submit = json!({"repo":h.root.path().join("repo"),"head":"HEAD","key":"same"});
+    first.start("submit_review", submit.clone());
+    second.start("submit_review", submit.clone());
+    let a = first.finish();
+    let b = second.finish();
+    assert_ne!(a["review_id"], b["review_id"]);
+    assert_eq!(a, first.call("submit_review", submit.clone()));
+    let id = &a["review_id"];
+    let session = &h.rvw(&["status", id.as_str().unwrap()])["review"]["session"];
+    let push = h.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":"","push":true,
+        "anchor":{"path":"f","lines":[1,1]}}),
+    );
+    let thread = &push["thread_id"];
+    let events = first.call(
+        "wait_for_feedback",
+        json!({"session":session,"until":"push"}),
+    );
+    assert_eq!(events["events"][0]["thread"]["id"], *thread);
+    let claim = first.call("reply_to_thread", json!({"thread_id":thread,"claim":true}));
+    assert_eq!(claim["thread"]["claimed_by"], *session);
+    second.start(
+        "reply_to_thread",
+        json!({"thread_id":thread,"release":true}),
+    );
+    let error = second.mcp.as_mut().unwrap().receive();
+    assert_eq!(
+        parse(error["content"][0]["text"].as_str().unwrap())["error"]["code"],
+        "conflict"
+    );
+    let named = first.call(
+        "submit_review",
+        json!({"repo":submit["repo"],"head":"HEAD","caller":"named"}),
+    );
+    assert_eq!(
+        h.rvw(&["status", named["review_id"].as_str().unwrap()])["review"]["session"],
+        "named"
+    );
+}
+
+#[test]
+fn exploration_pushes_quote_the_capture_and_stay_separate_from_review_pushes() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = review["review_id"].as_str().unwrap();
+    fs::write(repo.join("f"), "🍐 local text").unwrap();
+    let shot = h.owner("explore", json!({"repo":repo,"compare":"HEAD"}));
+    let view = h.owner("get_exploration", shot.clone());
+    let commit = &view["revision"]["payload"]["base"]["commit"];
+    assert!(commit.is_string());
+    h.change("the checkout moved");
+
+    // The custom base maps onto the review head. The listener still needs
+    // the side, path and commit the reader actually selected.
+    let mut send = json!({"exploration_id":shot["exploration_id"], "push":true,
+        "body":"Which version?", "anchor":{"path":"f","side":"base","lines":[1,1],"columns":[2,4]}});
+    let mut custom = send.clone();
+    custom["review_id"] = json!(id);
+    custom["revision"] = json!(1);
+    h.owner("comment", custom);
+    let base = h.owner("comment", send.clone());
+    send["anchor"]["side"] = json!("head");
+    send["anchor"]["columns"] = json!([3, 7]);
+    send["body"] = json!("");
+    let head = h.owner("comment", send);
+
+    let feedback = h.rvw(&["wait", id, "--until", "push"]);
+    assert_eq!(feedback["events"].as_array().unwrap().len(), 1);
+    let original = &feedback["events"][0]["thread"]["original"];
+    assert_eq!(original["data"]["side"], "head");
+    assert_eq!(original["source"]["side"], "base");
+    assert_eq!(&original["source"]["commit"], commit);
+
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let cli = h.rvw(&["wait", "--repo", ".", "--until", "push"]);
+    let mcp = agent.call("wait_for_feedback", json!({"repo":repo,"until":"push"}));
+    assert_eq!(cli["events"], mcp["events"]);
+    assert_eq!(cli["events"].as_array().unwrap().len(), 2);
+    let first = &cli["events"][0]["thread"];
+    assert_eq!(first["id"], base["thread_id"]);
+    assert_eq!(first["original"]["quote"], "fte");
+    assert_eq!(&first["original"]["source"], &original["source"]);
+    let last = &cli["events"][1]["thread"];
+    assert_eq!(last["id"], head["thread_id"]);
+    assert_eq!(last["original"]["quote"], "local");
+    let source = &last["original"]["source"];
+    assert!(source["commit"].is_null());
+    assert!(source["content_id"].is_string());
+    assert_eq!(source["content_id"], last["original"]["data"]["content_id"]);
+    assert_eq!(source["columns"], json!([3, 7]));
+}
+
+// The double slash cannot occur in a canonical repository path.
+const HELD_COMMENT: &str = "reader-only//comment-c47e";
+const PRIVATE_REPLY: &str = "reader-only//reply-1b35";
+const DRAFT_REPLY: &str = "reader-only//draft-958d";
+const HELD_ANSWER: &str = "reader-only//answer-601a";
+
+fn hold_thread(home: &Home, id: &Value) {
+    home.owner("hold_comments", json!({"review_id":id,"hold":true}));
+    let held = home.owner(
+        "comment",
+        json!({"review_id":id,"revision":1,"body":HELD_COMMENT}),
+    );
+    home.owner(
+        "human_reply",
+        json!({"thread_id":held["thread_id"],"body":DRAFT_REPLY}),
+    );
+}
+
+fn assert_no_reader_text(page: &Value) {
+    let text = page.to_string();
+    for marker in [HELD_COMMENT, PRIVATE_REPLY, DRAFT_REPLY, HELD_ANSWER] {
+        assert!(!text.contains(marker), "exposed {marker}");
+    }
+}
+
+#[test]
+fn recover_pushes_after_a_listener_and_daemon_restart() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "server.wait_ms=75"]);
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
+    let id = &review["review_id"];
+    let repo = h.root.path().join("repo");
+    let shot = h.owner("explore", json!({"repo":repo}));
+    let listener = |stdio: bool| {
+        let mcp = stdio.then(|| {
+            let mut cmd = h.agent();
+            cmd.env("RVW_SESSION", "helper");
+            Mcp::spawn(cmd)
+        });
+        Agent {
+            home: &h,
+            mcp,
+            pending: None,
+        }
+    };
+    let wait = |a: &mut Agent<'_>, args: &Value, cursor: &Value| {
+        let mut request = args.clone();
+        if !cursor.is_null() {
+            request["cursor"] = cursor.clone();
+        }
+        let page = a.call("wait_for_feedback", request);
+        assert_no_reader_text(&page);
+        let ids = page["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["thread"]["id"].clone())
+            .collect::<Vec<_>>();
+        (ids, page["cursor"].clone())
+    };
+    for standalone in [false, true] {
+        let (mut target, watch) = if standalone {
+            (
+                json!({"exploration_id":shot["exploration_id"]}),
+                json!({"repo":repo,"until":"push"}),
+            )
+        } else {
+            hold_thread(&h, id);
+            (
+                json!({"review_id":id,"revision":1}),
+                json!({"reviews":[id],"until":"push"}),
+            )
+        };
+        target["anchor"] = json!({"path":"f","side":"head","lines":[1,1]});
+        target["push"] = json!(true);
+        let [a, b, c] = ["first", "second", "third"].map(|question| {
+            target["body"] = json!(question);
+            h.owner("comment", target.clone())["thread_id"].clone()
+        });
+        if standalone {
+            h.owner(
+                "human_reply",
+                json!({"thread_id":c,"body":"I mean the early return."}),
+            );
+        } else {
+            h.owner("human_reply", json!({"thread_id":b,"body":PRIVATE_REPLY}));
+        }
+
+        // Both listeners start late. Swap the winning transport for the second feed.
+        let mut one = listener(standalone);
+        let mut two = listener(!standalone);
+        for agent in [&mut one, &mut two] {
+            let (batch, cursor) = wait(agent, &watch, &Value::Null);
+            assert_eq!(batch, [a.clone(), b.clone(), c.clone()]);
+            assert!(wait(agent, &watch, &cursor).0.is_empty());
+        }
+        let (_, saved) = wait(&mut one, &watch, &Value::Null);
+        one.call("reply_to_thread", json!({"thread_id":a,"claim":true}));
+        let answer = json!({"thread_id":b,"claim":true,"body":"Answer","key":b});
+        let posted = one.call("reply_to_thread", answer.clone());
+        assert_eq!(posted["thread"]["comments"].as_array().unwrap().len(), 2);
+        one.call("reply_to_thread", json!({"thread_id":b,"release":true}));
+        for thread in [&a, &b] {
+            two.start(
+                "reply_to_thread",
+                json!({"thread_id":thread,"claim":true,"body":"Too late"}),
+            );
+            let error = if let Some(m) = &mut two.mcp {
+                let result = m.receive();
+                assert_eq!(result["isError"], true);
+                parse(result["content"][0]["text"].as_str().unwrap())
+            } else {
+                let out = two.pending.take().unwrap().wait_with_output().unwrap();
+                assert_eq!(out.status.code(), Some(2));
+                parse(&String::from_utf8(out.stdout).unwrap())
+            };
+            assert_eq!(error["error"]["code"], "conflict", "{error}");
+        }
+        drop((one, two));
+        h.stop();
+        let mut one = listener(standalone);
+        let mut two = listener(!standalone);
+        assert_eq!(one.call("reply_to_thread", answer), posted);
+        assert_eq!(
+            wait(&mut one, &watch, &Value::Null).0,
+            [a.clone(), c.clone()]
+        );
+        let (restarted, resumed) = wait(&mut one, &watch, &saved);
+        assert_eq!(restarted, [a.clone(), c.clone()]);
+        assert!(wait(&mut one, &watch, &resumed).0.is_empty());
+        let (available, cursor) = wait(&mut two, &watch, &Value::Null);
+        assert_eq!(available, [c]);
+        one.call("reply_to_thread", json!({"thread_id":a,"release":true}));
+        let (recovered, cursor) = wait(&mut two, &watch, &cursor);
+        assert_eq!(recovered, [a]);
+        assert!(wait(&mut two, &watch, &cursor).0.is_empty());
+        for agent in [&mut one, &mut two] {
+            let all = agent.call("list_reviews", json!({"repo":repo,"open_threads":true}));
+            assert_no_reader_text(&all);
+            let t = all["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == b)
+                .unwrap();
+            assert_eq!(t["comments"].as_array().unwrap().len(), 2);
+        }
+    }
 }
 
 #[test]
@@ -1851,6 +2221,208 @@ fn repository_scope_and_errors() {
 }
 
 #[test]
+fn a_nested_repository_is_never_taken_for_the_outer_one() {
+    let home = Home::repo();
+    let root = home.root.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    home.git(&["init", "-q", "--bare", "inner.git"]);
+    home.git(&["init", "-q", "../source"]);
+    home.git(&[
+        "-C",
+        "../source",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "inner",
+    ]);
+    home.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "-q",
+        "add",
+        "../source",
+        "sub",
+    ]);
+    home.git(&["commit", "-qm", "submodule"]);
+    home.git(&["worktree", "add", "-q", "--detach", "../linked"]);
+    let call =
+        |cwd: &Path, args: &[&str]| home.agent().current_dir(cwd).args(args).output().unwrap();
+    let submit = |cwd: &Path| call(cwd, &["submit", "--head", "HEAD"]);
+
+    let review = parse(&success(submit(&repo.join("sub"))));
+    let listed = |cwd: &Path| parse(&success(call(cwd, &["list"])))["reviews"].clone();
+    assert_eq!(listed(&repo.join("sub"))[0]["id"], review["review_id"]);
+    assert_eq!(listed(&repo), json!([]));
+
+    fs::create_dir_all(repo.join("lost/deep")).unwrap();
+    fs::write(repo.join("lost/.git"), "gitdir: ../nowhere\n").unwrap();
+    home.git(&["init", "-q", "damaged"]);
+    fs::write(repo.join("damaged/.git/HEAD"), "").unwrap();
+    fs::create_dir(repo.join("damaged/deep")).unwrap();
+    fs::create_dir_all(root.join("linked/sub/build/deep")).unwrap();
+    for (path, reason) in [
+        ("repo/inner.git", "bare repository"),
+        ("repo/inner.git/refs", "outside Git metadata"),
+        ("repo/.git/modules/sub", "outside Git metadata"),
+        ("linked/sub", "submodule update --init"),
+        ("linked/sub/build", "submodule update --init"),
+        ("linked/sub/build/deep", "submodule update --init"),
+        ("repo/damaged", "damaged/.git is damaged"),
+        ("repo/damaged/deep", "damaged/.git is damaged"),
+        ("repo/lost/deep", "does not lead to a repository"),
+    ] {
+        let output = submit(&root.join(path));
+        assert_eq!(output.status.code(), Some(2), "{path}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(reason), "{path}: {text}");
+    }
+    assert_eq!(listed(&repo), json!([]));
+
+    // The bare repository still opens as itself.
+    let list = ["reading-list", "set", "--title", "Bare", "--items", "[]"];
+    let list = parse(&success(call(&repo.join("inner.git"), &list)));
+    assert_eq!(list["repo"], repo.join("inner.git").to_str().unwrap());
+}
+
+/// A Git directory's core.worktree can name a place that holds another
+/// repository, after ordinary commands or because somebody planted it.
+#[test]
+fn a_worktree_never_shares_settings_with_another_repository() {
+    let home = Home::repo();
+    let root = home.root.path().canonicalize().unwrap();
+    let submodule = |args: &[&str]| {
+        home.git(
+            &[
+                &["-c", "protocol.file.allow=always", "submodule", "-q"],
+                args,
+            ]
+            .concat(),
+        );
+        home.git(&["commit", "-qm", "submodule"]);
+    };
+    for source in ["one", "two"] {
+        let path = format!("../{source}");
+        home.git(&["init", "-q", &path]);
+        home.git(&["-C", &path, "commit", "-q", "--allow-empty", "-m", source]);
+    }
+    submodule(&["add", "--name", "one", "../one", "lib"]);
+    home.git(&[
+        "-C",
+        "lib",
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        "../../moved",
+    ]);
+    home.git(&["rm", "-q", "lib"]);
+    home.git(&["commit", "-qm", "remove"]);
+    submodule(&["add", "--name", "two", "../two", "lib"]);
+    let lib = root.join("repo/lib");
+
+    home.git(&["init", "-q", "--bare", "../planted/git"]);
+    home.git(&[
+        "-C",
+        "../two",
+        "push",
+        "-q",
+        "../planted/git",
+        "HEAD:refs/heads/main",
+    ]);
+    let planted = root.join("planted/git");
+    home.git(&[
+        "-C",
+        "../planted/git",
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        "../tree",
+        "main",
+    ]);
+    home.git(&["-C", "../planted/git", "config", "core.bare", "false"]);
+    home.git(&[
+        "-C",
+        "../planted/git",
+        "config",
+        "core.worktree",
+        lib.to_str().unwrap(),
+    ]);
+
+    let key = "review.require_blocking";
+    let read = |repo: &Path| {
+        home.rvw(&["config", "get", key, "--repo", repo.to_str().unwrap()])["settings"][0]["value"]
+            .clone()
+    };
+    for (tree, scope) in [
+        ("moved", root.join("repo/.git/modules/one")),
+        ("planted/tree", planted),
+    ] {
+        let tree = root.join(tree);
+        let set = format!("{key}=true");
+        home.rvw(&["config", "set", &set, "--repo", tree.to_str().unwrap()]);
+        let log = home.rvw(&["config", "log"]);
+        let change = &log["events"].as_array().unwrap().last().unwrap()["changes"][0];
+        assert_eq!(change["scope"], scope.to_str().unwrap());
+        assert_eq!(read(&tree), true);
+        assert_eq!(read(&lib), false);
+    }
+}
+
+#[test]
+fn a_broken_git_directory_above_a_plain_one_is_ignored_but_a_refusal_is_told() {
+    let home = Home::repo();
+    let root = home.root.path().canonicalize().unwrap();
+    let plain = root.join("stray/plain");
+    fs::create_dir_all(&plain).unwrap();
+    fs::create_dir(root.join("stray/.git")).unwrap();
+    fs::write(plain.join("file"), "text").unwrap();
+
+    // Real ownership needs a second user, so stand in for Git's answer.
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let wrapper = root.join("git");
+    let script = format!(
+        r#"#!/bin/sh
+case "$*" in *--is-inside-work-tree*)
+  echo "fatal: detected dubious ownership in repository at '$PWD'" >&2
+  exit 128 ;;
+esac
+exec '{}' "$@"
+"#,
+        git.display()
+    );
+    fs::write(&wrapper, script).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = home
+        .agent()
+        .env("PATH", &root)
+        .arg("list")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("belongs to another user"), "{text}");
+
+    let shot = home.owner("explore", json!({"repo":plain}));
+    assert!(shot["exploration_id"].is_string());
+
+    // Root reads everything, so only another user can see this refusal.
+    let dot = root.join("stray/.git");
+    fs::set_permissions(&dot, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dot).is_err() {
+        let args = json!({"repo":plain});
+        let error = home.owner_status("explore", args, 400);
+        assert!(error.to_string().contains("Check its permissions"));
+    }
+    fs::set_permissions(&dot, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
 fn malformed_stdio_lines_do_not_end_the_session() {
     let home = Home::repo();
     let mut m = Mcp::new(&home);
@@ -1881,6 +2453,11 @@ fn an_open_viewer_does_not_prevent_a_clean_store_shutdown() {
     );
     let initial = home.post("owner/events", &headers, "{}");
     let cursor = parse(initial.split_once("\r\n\r\n").unwrap().1);
+    // A recent use is not recorded again. Age it so that the poll is.
+    rusqlite::Connection::open(home.data().join("reviews.sqlite"))
+        .unwrap()
+        .execute("UPDATE browsers SET last_used=0", [])
+        .unwrap();
     let used = || home.rvw(&["sessions"])[0]["last_used"].as_i64().unwrap();
     let previous = used();
     std::thread::scope(|scope| {
@@ -2738,7 +3315,7 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     let h = Home::repo();
     let defaults = h.rvw(&["guidance", "show"]);
     assert!(
-        defaults["instructions"]
+        defaults["guidelines"]["guidance"]
             .as_str()
             .unwrap()
             .contains("optional detail")
@@ -2775,6 +3352,19 @@ fn settings_guidance_matches_discovery_and_live_guidelines() {
     );
     let found = agent.call("find_settings", json!({"keys":["guidance.instructions"]}));
     assert_eq!(found["settings"][0]["value"], "New instructions");
+    for (input, args) in [
+        (json!({}), &["config", "list"][..]),
+        (json!({}), &["config", "search"]),
+        (json!({"modified":true}), &["config", "list", "--modified"]),
+        (json!({"query":"ctrl+p"}), &["config", "search", "ctrl+p"]),
+        (
+            json!({"keys":["review.rubric"]}),
+            &["config", "get", "review.rubric"],
+        ),
+    ] {
+        assert_eq!(agent.call("find_settings", input), h.rvw(args));
+    }
+    assert!(h.rvw(&["config", "list"])["groups"]["Shortcuts"].is_u64());
     let shown = h.rvw(&["guidance", "show", "--repo", "."]);
     let mut m = Mcp::new(&h);
     m.send("server/discover", json!({}));
@@ -3075,7 +3665,7 @@ fn settings_cli_without_a_session_has_its_own_actor() {
     for args in [
         &["config", "search", "undo"][..],
         &["config", "get", "review.undo_ms"],
-        &["config", "list"],
+        &["config", "list", "--modified"],
         &["config", "schema"],
     ] {
         assert!(!plain(args)["settings"].as_array().unwrap().is_empty());
@@ -3089,15 +3679,6 @@ fn settings_cli_without_a_session_has_its_own_actor() {
     assert_eq!(
         plain(&["config", "get", "review.undo_ms"])["settings"][0]["value"],
         123
-    );
-    assert!(
-        !h.agent()
-            .env_remove("RVW_SESSION")
-            .arg("list")
-            .output()
-            .unwrap()
-            .status
-            .success()
     );
 }
 
@@ -3247,19 +3828,46 @@ options.sets.repo_marker_set={description="repo_marker_desc",options=[{id="repo_
         );
     }
     assert!(!g.to_string().contains("repo_marker"));
-    let found = agent.call("find_settings", json!({"repo":repo}));
+    let found = agent.call("find_settings", json!({"repo":repo,"query":"review"}));
     assert!(!found.to_string().contains("repo_marker"));
-    h.rvw(&[
+    // Text left out is not a value left unset.
+    let rows = found["settings"].as_array().unwrap();
+    let paths = rows.iter().find(|s| s["key"] == "review.blocking_paths");
+    let paths = paths.unwrap();
+    assert!(paths.get("value").is_none());
+    assert!(
+        paths["withheld"]
+            .as_str()
+            .unwrap()
+            .contains("rvw guidelines")
+    );
+    let named = h.rvw(&["config", "get", "review.blocking_paths", "--repo", "."]);
+    assert_eq!(named["settings"][0]["withheld"], paths["withheld"]);
+    let set = h.rvw(&[
         "config",
         "set",
         "--repo",
         ".",
         r#"review.blocking_paths=["local"]"#,
     ]);
+    let withheld = &set["changes"][0]["withheld"];
+    assert_eq!(withheld["before"], paths["withheld"]);
+    assert!(
+        withheld["after"]
+            .as_str()
+            .unwrap()
+            .contains("adds to the saved")
+    );
+    assert_eq!(
+        h.rvw(&["config", "log"])["events"][0]["changes"],
+        set["changes"]
+    );
+    let named = h.rvw(&["config", "get", "review.blocking_paths", "--repo", "."]);
+    assert_eq!(named["settings"][0]["withheld"], withheld["after"]);
     for args in [
         &["config", "get", "review.blocking_paths", "--repo", "."][..],
         &["config", "log"],
-        &["config", "list", "--repo", "."],
+        &["config", "search", "review", "--repo", "."],
     ] {
         assert!(!h.rvw(args).to_string().contains("repo_marker"));
     }
@@ -4784,4 +5392,73 @@ fn owner_inbox_actions_and_removal_on_both_lists() {
     assert!(inbox()["queue"][0]["held"].is_null());
     home.owner("close_review", json!({"review_id":id}));
     assert_eq!(inbox()["history"][0]["review"]["status"], "closed");
+}
+
+#[test]
+fn settings_preserve_source() {
+    let h = Home::repo();
+    let path = h.config_file();
+    h.rvw(&["config", "log"]);
+    assert!(!path.exists());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let md = path.with_file_name("team.md");
+    fs::write(&md, "Café").unwrap();
+    let src = "# café\r\n[viewer]\r\ncode_ligatures  =  true # focus\r\ncode_font='Fira Code'\r\n[review]\r\nundo_ms=1_000\r\n[guidance]\r\ninstructions = { markdown = 'team.md' }";
+    h.replace_config(src);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    let read = || fs::read_to_string(&path).unwrap();
+    h.owner(
+        "change_settings",
+        json!({"changes":[{"key":"viewer.code_ligatures","value":false}]}),
+    );
+    let changed = src.replace("true", "false");
+    assert_eq!(read(), changed);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    let id = h.rvw(&["config", "set", "review.undo_ms=42"])["id"].to_string();
+    assert_eq!(read(), changed.replace("1_000", "42"));
+    let mut agent = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    agent.call(
+        "change_settings",
+        json!({"changes":[{"key":"viewer.code_ligatures","value":true}]}),
+    );
+    assert_eq!(read(), src.replace("1_000", "42"));
+    h.rvw(&["config", "undo", &id]);
+    assert_eq!(read(), src);
+    h.rvw(&["config", "unset", "viewer.code_font"]);
+    assert_eq!(read(), src.replace("code_font='Fira Code'\r\n", ""));
+    h.rvw(&["config", "undo"]);
+    assert_eq!(read(), src);
+    fs::write(&md, "one\ntwo").unwrap();
+    assert_eq!(h.rvw(&["guidance", "show"])["instructions"], "one\ntwo");
+    let event = h.rvw(&["config", "set", "guidance.instructions=literal"]);
+    assert_eq!(
+        read(),
+        src.replace("{ markdown = 'team.md' }", "\"literal\"")
+    );
+    assert_eq!(fs::read_to_string(&md).unwrap(), "one\ntwo");
+    assert!(!h.rvw(&["config", "log"]).to_string().contains("team.md"));
+    assert!(
+        !h.owner("settings_events", json!({"after":0}))
+            .to_string()
+            .contains("team.md")
+    );
+    drop(agent);
+    h.stop();
+    fs::write(&md, "updated").unwrap();
+    let undo = h.rvw(&["config", "undo", &event["id"].to_string()]);
+    assert_eq!(undo["changes"][0]["after"], "updated");
+    assert_eq!(read(), src);
+    for bad in ["unknown = true\n", "[invalid\n"] {
+        let text = format!("{bad}{src}");
+        h.replace_config(&text);
+        h.refused(&["config", "set", "review.undo_ms=1"]);
+        assert_eq!(read(), text);
+    }
 }

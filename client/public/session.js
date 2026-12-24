@@ -1,7 +1,8 @@
 const storageKey = "rvw.browser";
 
 export async function pair() {
-  const [ticket, review] = location.hash.slice(1).split("/");
+  const [ticket, target] = location.hash.slice(1).split("/");
+  const [, review, search] = /^(.*?)(\?stylesheet=off)?$/.exec(target);
   history.replaceState(null, "", "/pair");
   const response = await fetch("/pair", {
     method: "POST",
@@ -16,21 +17,26 @@ export async function pair() {
     location.replace(`/#${review}`);
     return;
   }
-  location.replace(/^rv_[0-9a-f]+$/.test(review) ? `/r/${review}` : "/");
+  const path = /^rv_[0-9a-f]+$/.test(review) ? `/r/${review}` : "/";
+  location.replace(path + (search ?? ""));
 }
 
 export async function owner(action, input, signal) {
   const session = localStorage.getItem(storageKey);
   if (!session) throw Error("Run rvw open --browser to pair this browser.");
-  const response = await fetch(`/owner/${encodeURIComponent(action)}`, {
+  const inbox = action === "inbox";
+  const path = inbox
+    ? `inbox/${encodeURIComponent(input.after)}`
+    : encodeURIComponent(action);
+  const response = await fetch(`/owner/${path}`, {
     signal,
     keepalive: action === "viewer_close",
-    method: "POST",
+    method: inbox ? "GET" : "POST",
     mode: "same-origin",
     credentials: "omit",
     redirect: "error",
     headers: { "X-Rvw-Browser": session, "Content-Type": "application/json" },
-    body: JSON.stringify(input),
+    body: inbox ? undefined : JSON.stringify(input),
   });
   if (response.status === 401 && localStorage.getItem(storageKey) === session)
     localStorage.removeItem(storageKey);

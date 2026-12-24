@@ -42,6 +42,27 @@ const tags: Record<string, string> = {
   h6: "h6",
 };
 
+// Documents of the notes around the open entry, by their text.
+const near = new Map<string, MarkdownEvent[]>();
+export const noteEvents = (text: string): MarkdownEvent[] =>
+  near.get(text) ?? [
+    { kind: "source", tag: "", lines: [1, 1], text } satisfies MarkdownEvent,
+  ];
+// One at a time, to leave the browser's connections to the file on screen.
+export async function readNotes(texts: string[], signal: AbortSignal) {
+  for (const text of texts) {
+    if (!text || near.has(text)) continue;
+    const read = await request<{ events: MarkdownEvent[] }>(
+      "markdown",
+      { text },
+      signal,
+    ).catch(() => undefined);
+    if (signal.aborted) return;
+    if (read) near.set(text, read.events);
+    if (near.size > 8) near.delete(near.keys().next().value ?? "");
+  }
+}
+
 function build(events: MarkdownEvent[], signal: AbortSignal) {
   const root = element("article", "markdown");
   let node = root;
@@ -95,6 +116,9 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
       case "rule":
         node.append(document.createElement("hr"));
         break;
+      case "source":
+        node.append(element("p", "md-source", event.text));
+        break;
       case "code":
         node.append(element("code", "", event.text));
         break;
@@ -121,8 +145,9 @@ export function Markdown(props: {
     onCleanup(() => abort.abort());
     setError("");
     host.replaceChildren();
-    if (props.events) {
-      const doc = build(props.events, abort.signal);
+    const events = props.events;
+    if (events) {
+      const doc = build(events, abort.signal);
       host.replaceChildren(doc);
       if (line) {
         const current = Array.from(doc.children).find(
@@ -131,16 +156,22 @@ export function Markdown(props: {
         );
         current?.scrollIntoView({ block: "start" });
       }
-      return;
     }
-    if (!text) return;
+    // A note arrives with its list, before anything has coloured its code or,
+    // past the list's allowance, parsed it.
+    const plain = events?.some(
+      (e) =>
+        e.kind === "source" ||
+        (e.language && e.language !== "mermaid" && !e.tokens),
+    );
+    if (!text || (events && !plain)) return;
     request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
         if (!abort.signal.aborted)
           host.replaceChildren(build(events, abort.signal));
       })
       .catch((err) => {
-        if (!abort.signal.aborted) setError(String(err));
+        if (!abort.signal.aborted && !events) setError(String(err));
       });
   });
   return (

@@ -1,18 +1,18 @@
 .code .marker,
 .threadMarks .marker {
+  --rest: var(--note);
   position: absolute;
   padding: 0;
   z-index: 1;
   color: var(--paper);
-  background: var(--amber);
   font:
     700 0.78rem / 1 system-ui,
     sans-serif;
 }
 .code .marker {
   left: 0.14rem;
-  top: 0.26rem;
-  height: 0.96rem;
+  top: max(0px, var(--code-line) / 2 - 0.52rem);
+  height: min(0.96rem, var(--code-line));
   min-width: 1.06rem;
   border-radius: 0.3rem 0.3rem 0.3rem 0;
 }
@@ -22,30 +22,31 @@
   top: 90%;
   left: 0;
   border: 0.19rem solid transparent;
-  border-left-color: var(--amber);
-  border-top-color: var(--amber);
+  border-left-color: var(--note);
+  border-top-color: var(--note);
 }
 .code .number:first-child {
-  width: calc((var(--digits) + 1.5) * 1ch + 1.2rem);
+  width: var(--first-gutter);
 }
 .threadMarks .marker {
-  width: 52%;
-  left: 2px;
+  /* Leave the amber range at pixels 5–9 clickable. Split the rest with notes. */
+  left: 11px;
+  width: calc(50% - 6px);
   height: 5px;
   transform: translateY(-50%);
 }
 .code .marker:hover,
 .threadMarks .marker:hover {
-  outline: 2px solid white;
+  outline: 2px solid var(--strong);
 }
 .code .marker.draft,
 .threadMarks .marker.draft {
-  background: var(--panel);
-  border: 1px dashed var(--amber);
-  color: var(--amber);
+  --rest: var(--panel);
+  border: 1px dashed var(--note);
+  color: var(--note);
 }
 .marker.resolved {
-  --amber: var(--muted);
+  --note: var(--muted);
 }
 .marker.unread {
   box-shadow: 0 0 0 2px var(--blue);
@@ -90,14 +91,31 @@
   gap: 0.55rem;
   font-size: 0.91rem;
 }
+.blurbTitle.bar {
+  --bar-row: 2.7rem;
+  flex: none;
+  margin: -0.8rem -1rem 0;
+  padding-left: 1rem;
+  border-radius: 0.7rem 0.7rem 0 0;
+  overflow: hidden;
+}
 .blurbTitle b {
   flex: 1;
-  color: var(--amber);
+  color: var(--note);
   font-weight: 570;
 }
 .blurbActions,
 .threadState {
   color: var(--muted);
+}
+.blurbActions {
+  flex-wrap: wrap;
+}
+.blurbActions label {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--ink);
 }
 .blurbActions kbd {
   font-size: 0.84rem;
@@ -111,6 +129,25 @@
   height: 2.2rem;
   padding: 0 0.65rem;
 }
+.listening {
+  display: grid;
+  color: var(--muted);
+  font-size: 0.91rem;
+  span {
+    grid-area: 1 / 1;
+    visibility: hidden;
+  }
+  span.shown {
+    visibility: visible;
+  }
+  span::before {
+    content: "○ ";
+  }
+  span:first-child::before {
+    content: "● ";
+    color: var(--green);
+  }
+}
 .blurb textarea {
   resize: vertical;
   min-height: 3.8rem;
@@ -119,7 +156,7 @@
   font-size: 1.04rem;
 }
 .blurb textarea:focus {
-  outline: 1px solid var(--blue);
+  outline: 1px solid var(--focus);
 }
 .threadState {
   flex-wrap: wrap;
@@ -131,7 +168,8 @@
 }
 .threadState button {
   color: var(--strong);
-  background: var(--highlight);
+  --rest: var(--highlight);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--highlight));
 }
 .threadLog {
   overflow: auto;
@@ -146,9 +184,6 @@
   color: var(--muted);
   font-size: 0.9rem;
 }
-.reply summary {
-  cursor: pointer;
-}
 .reply summary::before {
   content: "▸ ";
   color: var(--blue);
@@ -160,8 +195,13 @@
   font-size: 1rem;
 }
 .feedbackMenu {
+  z-index: 5;
   bottom: 2.5rem;
-  left: min(16rem, 10vw);
+  width: min(38rem, 96vw);
+  left: min(15rem, max(2vw, 48vw - 19rem));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-height: calc(100dvh - 3rem);
+  overflow: auto;
   display: grid;
   gap: 0.25rem;
   padding: 0.55rem;
@@ -172,6 +212,57 @@
   justify-content: start;
   padding: 0.45rem 0.7rem;
 }
-.app:has(> .blurb) .markPreview {
+.app:has(> .blurb:not([inert])) .markPreview {
   display: none;
+}
+.feedbackHeading {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  padding: 0.3rem 0.65rem;
+  color: var(--strong);
+}
+.feedbackRows {
+  grid-column: 1 / -1;
+  max-height: min(434px * var(--interface-scale, 1), 52vh);
+  overflow: auto;
+  background: var(--panel);
+  border-radius: 0.45rem;
+  &:focus-visible {
+    outline: none;
+  }
+}
+.feedbackRows > div {
+  position: relative;
+}
+.feedbackRows button {
+  position: absolute;
+  display: grid;
+  width: 100%;
+  text-align: left;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 0.7rem;
+  border-bottom: 1px solid var(--edge);
+  border-radius: 0;
+}
+.feedbackRows button div {
+  grid-column: 1 / -1;
+  color: var(--strong);
+}
+.feedbackRows strong {
+  font-size: 0.88rem;
+  color: var(--muted);
+  font-weight: 550;
+}
+.feedbackRows .waitingPush :is(b, strong) {
+  color: var(--amber);
+}
+.feedbackRows .answered strong {
+  color: var(--green);
+}
+.feedbackRows .waitingPush strong::before {
+  content: "● ";
+}
+.feedbackRows .answered strong::before {
+  content: "✓ ";
 }

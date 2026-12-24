@@ -3,6 +3,7 @@ import { selectedRange, type Viewer } from "../viewer/target";
 
 export type Anchor = {
   path: string;
+  exploration_id?: string;
   side: Side;
   lines?: Interval;
   columns?: Interval;
@@ -13,6 +14,7 @@ export interface Comment {
   body: string;
   at: number;
   draft: boolean;
+  push: boolean;
 }
 interface Location {
   data: Anchor;
@@ -31,6 +33,53 @@ export interface Thread {
   anchor: Location;
   comments: Comment[];
   intent?: string; // Legacy display only.
+}
+
+export function answer(t: Thread) {
+  return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
+}
+
+export function moved(t: Thread) {
+  return !t.outdated && describe(t.anchor.data) !== describe(t.original.data);
+}
+
+// Peek uses a browser selection over syntax spans, separate from the viewer.
+// Read both ends in source columns, excluding the line numbers.
+export function peekAnchor(range?: Range): Anchor {
+  if (!range) return null;
+  const peek = document.querySelector<HTMLElement>(".peek");
+  if (!peek || !range.intersectsNode(peek)) return null;
+  const { path, side } = peek.dataset;
+  function edge(node: Node, offset: number) {
+    const element = node instanceof Element ? node : node.parentElement;
+    const code = element?.closest(".excerpt > [data-line] > code");
+    if (!code || !peek?.contains(code)) return;
+    const prefix = document.createRange();
+    prefix.setStart(code, 0);
+    prefix.setEnd(node, offset);
+    return {
+      line: Number(code.parentElement?.dataset.line),
+      length: [...prefix.toString()].length,
+    };
+  }
+  const first = edge(range.startContainer, range.startOffset);
+  const last = edge(range.endContainer, range.endOffset);
+  if (
+    !path ||
+    (side !== "base" && side !== "head") ||
+    !first?.line ||
+    !last?.line ||
+    !last.length
+  )
+    throw Error(
+      "Start and end the selection inside Peek’s code, away from the line numbers.",
+    );
+  return {
+    path,
+    side,
+    lines: [first.line, last.line],
+    columns: [first.length + 1, last.length],
+  };
 }
 
 export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
@@ -59,15 +108,22 @@ export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
   return { anchor, row };
 }
 
-export function post(destination: Comparison, anchor: Anchor, body: string) {
+export function post(
+  destination: Comparison,
+  anchor: Anchor,
+  body: string,
+  push: boolean,
+  previous: boolean,
+) {
   return request<{ thread_id: string }>("comment", {
     ...destination,
-    anchor,
+    anchor: push && previous ? { ...anchor, previous } : anchor,
     body,
+    push,
   });
 }
 export function reply(thread_id: string, body: string) {
-  return request("human_reply", { thread_id, body });
+  return request<void>("human_reply", { thread_id, body });
 }
 export function resolve(thread_id: string, resolved: boolean) {
   return request("resolve", { thread_id, resolved });

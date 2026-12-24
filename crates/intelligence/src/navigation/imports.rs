@@ -43,7 +43,7 @@ fn query(g: Grammar) -> &'static Query {
     }
 }
 
-fn unquote(s: &str) -> Option<&str> {
+pub(super) fn unquote(s: &str) -> Option<&str> {
     let s = s.trim().trim_end_matches(';').trim();
     let quote = s.chars().next()?;
     if !matches!(quote, '\'' | '"' | '`') {
@@ -126,11 +126,7 @@ impl Symbols {
             if k == "variable_declarator" {
                 // Hoisting makes the name visible, not the value. Only later
                 // code in the same statement list has passed the initializer.
-                if !field("value").is_some_and(|v| v.starts_with("require("))
-                    || node
-                        .child_by_field_name("name")
-                        .is_none_or(|n| n.kind() != "identifier")
-                {
+                if !field("value").is_some_and(|v| v.starts_with("require(")) {
                     continue;
                 }
                 let mut list = parent.and_then(|decl| decl.parent());
@@ -149,6 +145,8 @@ impl Symbols {
                     continue;
                 }
                 scope = node.end_byte() as u32..list.end_byte() as u32;
+                // Inside a block or function, it may not run.
+                local = list.kind() != "program";
                 parent = None;
             }
             while let Some(p) = parent {
@@ -191,22 +189,29 @@ impl Symbols {
                         })
                 });
             let function = std::cell::Cell::new(false);
+            let star = std::cell::Cell::new(false);
             let implicit = std::cell::Cell::new(false);
             // The bytes of the module path a Python import names.
             let path = std::cell::Cell::new(0..0);
             let imported = std::cell::Cell::new(0..0);
+            let binding = std::cell::Cell::new(node.start_byte() as u32);
             let mut add = |module: &str, name: &str, alias: &str| {
-                if self.imports.len() < 1024
+                if self.imports.len() + self.python_stars.len() < 1024
                     && module.len() <= 512
                     && name.len() <= 512
                     && alias.len() <= 512
                 {
-                    self.imports.push(Import {
+                    let list = if star.get() {
+                        &mut self.python_stars
+                    } else {
+                        &mut self.imports
+                    };
+                    list.push(Import {
                         module: module.into(),
                         name: name.into(),
                         alias: alias.into(),
                         line,
-                        byte: node.start_byte() as u32,
+                        byte: binding.get(),
                         statement: text.chars().take(240).collect(),
                         global,
                         conditional,
@@ -287,7 +292,25 @@ impl Symbols {
                         continue;
                     }
                     if k == "variable_declarator" {
-                        if let (Some(local), Some(v)) = (field("name"), field("value"))
+                        let pattern = node.child_by_field_name("name");
+                        if let Some(p) = pattern.filter(|p| p.kind() == "object_pattern")
+                            && let Some(module) = (field("value")).and_then(|v| {
+                                unquote(v.strip_prefix("require(")?.strip_suffix(')')?)
+                            })
+                            && module.starts_with('.')
+                            && (node.parent().and_then(|d| d.child(0)))
+                                .is_some_and(|c| c.kind() == "const")
+                        {
+                            receivers.insert("require");
+                            // `const { a, b: c } = require("./m")`, not of a package or
+                            // a binding that can be reassigned
+                            for property in p.named_children(&mut p.walk()) {
+                                let key = property.child_by_field_name("key").unwrap_or(property);
+                                let value = property.child_by_field_name("value").unwrap_or(key);
+                                binding.set(value.start_byte() as u32);
+                                add(module, &src[key.byte_range()], &src[value.byte_range()]);
+                            }
+                        } else if let (Some(local), Some(v)) = (field("name"), field("value"))
                             && let Some(rest) = v.strip_prefix("require(")
                             && let Some((path, prop)) = rest.split_once(')')
                             && let Some(module) = unquote(path)
@@ -325,6 +348,17 @@ impl Symbols {
                 }
                 Python => {
                     let module = field("module_name");
+                    if let Some(m) = module
+                        && node
+                            .children(&mut node.walk())
+                            .any(|c| c.kind() == "wildcard_import")
+                    {
+                        let range = |n: Node| n.start_byte() as u32..n.end_byte() as u32;
+                        star.set(true);
+                        path.set(node.child_by_field_name("module_name").map_or(0..0, range));
+                        add(m, "*", "*");
+                        continue;
+                    }
                     let mut walk = node.walk();
                     for item in node.children_by_field_name("name", &mut walk) {
                         let value =
@@ -478,8 +512,14 @@ impl Symbols {
         if Instant::now() >= deadline {
             return Err(Limit::Timeout);
         }
-        if self.imports.len() >= 1024 || cursor.did_exceed_match_limit() {
+        if self.imports.len() + self.python_stars.len() >= 1024 || cursor.did_exceed_match_limit() {
             return Err(Limit::Captures);
+        }
+        if resolve::family(self.grammar) == Grammar::Typescript {
+            self.read_commonjs(tree.root_node(), src);
+            if self.commonjs.contains_key("*") {
+                receivers.insert("require");
+            }
         }
         Ok(receivers)
     }
@@ -557,6 +597,144 @@ impl Symbols {
         }
         if module.is_some() && node.children(&mut node.walk()).any(|c| c.kind() == "*") {
             add("*", "*", None)
+        }
+    }
+}
+
+impl Symbols {
+    /// Read the CommonJS exports one top-level `module.exports = …` writes,
+    /// when the source spells their shape. Any other use of the export
+    /// object that could change it leaves every export uncertain.
+    fn read_commonjs(&mut self, root: Node<'_>, src: &str) {
+        let text = |n: Node<'_>| &src[n.byte_range()];
+        let mut assigned = None;
+        let top = |a: Node<'_>| {
+            a.kind() == "assignment_expression"
+                && a.parent().is_some_and(|s| {
+                    s.kind() == "expression_statement"
+                        && s.parent().is_some_and(|r| r.kind() == "program")
+                })
+        };
+        // Until every use checks out, even a previously seen property can be stale.
+        let mut entries = Vec::new();
+        for (at, _) in src.match_indices("module") {
+            if let Some(m) = root.descendant_for_byte_range(at, at + 6)
+                && matches!(
+                    m.kind(),
+                    "identifier"
+                        | "shorthand_property_identifier"
+                        | "shorthand_property_identifier_pattern"
+                )
+                && text(m) == "module"
+                && m.parent().is_none_or(|p| p.kind() != "member_expression")
+            {
+                return;
+            }
+        }
+        for (at, _) in src.match_indices("exports") {
+            let Some(mut e) = root.descendant_for_byte_range(at, at + 7) else {
+                continue;
+            };
+            if text(e) != "exports" {
+                continue;
+            }
+            if matches!(
+                e.kind(),
+                "shorthand_property_identifier" | "shorthand_property_identifier_pattern"
+            ) {
+                return;
+            }
+            let bare = e.kind() == "identifier";
+            if !bare {
+                let Some(p) = e.parent().filter(|p| {
+                    p.child_by_field_name("object")
+                        .is_some_and(|o| text(o) == "module")
+                }) else {
+                    continue;
+                };
+                e = p;
+            }
+            let Some(p) = e.parent() else { continue };
+            match p.kind() {
+                "member_expression" => {
+                    let Some(key) = p.child_by_field_name("property") else {
+                        return;
+                    };
+                    if bare && assigned.is_some()
+                        || !p
+                            .parent()
+                            .is_some_and(|a| top(a) && a.child_by_field_name("left") == Some(p))
+                    {
+                        return;
+                    }
+                    entries.push((text(key), CommonJs::Property(key.start_byte() as u32)));
+                }
+                "assignment_expression"
+                    if !bare && assigned.is_none() && entries.is_empty() && top(p) =>
+                {
+                    assigned = Some(p)
+                }
+                "arguments"
+                    if p.parent()
+                        .and_then(|n| n.child_by_field_name("function"))
+                        .is_some_and(|c| text(c) == "Object.defineProperty")
+                        && p.named_child(0) == Some(e)
+                        && p.named_child(1).and_then(|k| unquote(text(k)))
+                            == Some("__esModule") => {}
+                _ => return,
+            }
+        }
+        if root
+            .named_children(&mut root.walk())
+            .any(|n| n.kind() == "export_statement")
+        {
+            return;
+        }
+        let rhs = assigned.and_then(|a| a.child_by_field_name("right"));
+        match rhs.map(|r| (r, r.kind())) {
+            None => {}
+            Some((object, "object")) => {
+                for p in object.named_children(&mut object.walk()) {
+                    let key =
+                        p.child_by_field_name(if p.kind() == "pair" { "key" } else { "name" });
+                    let value = p.child_by_field_name("value");
+                    match (p.kind(), key.filter(|k| k.kind() == "property_identifier")) {
+                        ("shorthand_property_identifier", _) => {
+                            entries.push((text(p), CommonJs::Local(text(p).into())))
+                        }
+                        ("pair", Some(k)) if value.is_some_and(|v| v.kind() == "identifier") => {
+                            entries.push((text(k), CommonJs::Local(value.map_or("", text).into())))
+                        }
+                        ("pair" | "method_definition", Some(k)) => {
+                            entries.push((text(k), CommonJs::Property(k.start_byte() as u32)))
+                        }
+                        ("comment", _) => {}
+                        _ => return,
+                    }
+                }
+            }
+            Some((n, "identifier")) => {
+                entries.push(("module.exports", CommonJs::Local(text(n).into())))
+            }
+            Some((_, "function_expression" | "arrow_function" | "class")) => {
+                entries.push(("module.exports", CommonJs::Anonymous))
+            }
+            Some((call, _))
+                if entries.is_empty()
+                    && let Some(module) = text(call)
+                        .strip_prefix("require(")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .and_then(unquote) =>
+            {
+                entries.push(("*", CommonJs::Forward(module.into())))
+            }
+            _ => return,
+        }
+        for (key, value) in entries {
+            if self.commonjs.insert(key.into(), value).is_some() {
+                self.commonjs.clear();
+                return;
+            }
         }
     }
 }

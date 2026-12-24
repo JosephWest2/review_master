@@ -1,7 +1,11 @@
-import { createMemo, createSignal, For, onMount, Show } from "solid-js";
-import { Hold } from "./Answers";
+import { createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import { Flag, Hold } from "./Answers";
 import { basename, type Entry, type Inbox } from "./api";
+import { answered, starting } from "./behaviour";
+import { Count } from "./Count";
+import { is } from "./commands";
 import { Icon } from "./Icon";
+import { Keys } from "./Overlay";
 
 export function Launcher(props: {
   inbox: Inbox;
@@ -12,19 +16,26 @@ export function Launcher(props: {
   open: (id: string) => void;
   resolve: (id: string) => void;
   undo: (id: string) => void;
+  setFlag: (id: string, flagged: boolean) => void;
 }) {
   const [search, setSearch] = createSignal("");
-  const [sort, setSort] = createSignal("Newest");
+  const [sort, setSort] = starting("launcher.sort");
   const [repo, setRepo] = createSignal("");
-  const [mode, setMode] = createSignal("");
-  const [resolved, setResolved] = createSignal(false);
+  const [mode, setMode] = starting("launcher.mode");
+  const [flaggedOnly, setFlaggedOnly] = starting("launcher.flagged_only");
+  // Keep a second click on the same review until the filter changes.
+  const cleared = createMemo(
+    on([flaggedOnly, search, mode, repo], () => new Set<string>()),
+  );
+  const [resolved, setResolved] = starting("launcher.show_resolved");
   const matches = (s: string) =>
     s.toLowerCase().includes(search().toLowerCase().trim());
   function entries(items: Entry[]) {
     const selected = items.filter(
-      ({ review: r }) =>
+      ({ review: r, flagged }) =>
+        (!flaggedOnly() || flagged || cleared().has(r.id)) &&
         (!repo() || r.scope === repo()) &&
-        (!mode() || r.mode === mode()) &&
+        (mode() === "any" || r.mode === mode()) &&
         matches(
           [
             r.title,
@@ -39,9 +50,9 @@ export function Launcher(props: {
     const time = (entry: Entry) =>
       entry.held?.response.answered_at ?? entry.review.updated;
     return selected.sort((a, b) =>
-      sort() === "Title"
+      sort() === "title"
         ? a.review.title.localeCompare(b.review.title)
-        : (time(b) - time(a)) * (sort() === "Newest" ? 1 : -1),
+        : (time(b) - time(a)) * (sort() === "newest" ? 1 : -1),
     );
   }
   const pending = createMemo(() => entries(props.inbox.queue));
@@ -71,11 +82,22 @@ export function Launcher(props: {
                   <span class="badge">Blocking</span>
                 </Show>
                 <small>
-                  {r()?.status === "pending"
-                    ? entry()?.held?.response.revision === r()?.latest_revision
-                      ? "Held"
-                      : `${r()?.items.read} of ${(r()?.items.read ?? 0) + (r()?.items.unread ?? 0)} read`
-                    : r()?.status}{" "}
+                  {r()?.status === "pending" ? (
+                    entry()?.held?.response.revision ===
+                    r()?.latest_revision ? (
+                      "Held"
+                    ) : (
+                      <Count
+                        n={r()?.items.read ?? 0}
+                        total={
+                          (r()?.items.read ?? 0) + (r()?.items.unread ?? 0)
+                        }
+                        unit="read"
+                      />
+                    )
+                  ) : (
+                    r()?.status
+                  )}{" "}
                   {r()?.response?.option.label}
                 </small>
                 <small>
@@ -87,6 +109,15 @@ export function Launcher(props: {
                   })}
                 </small>
               </button>
+              <Flag
+                compact
+                label={`Flag ${r()?.title}`}
+                pressed={!!entry()?.flagged}
+                toggle={() => {
+                  if (flaggedOnly() && entry()?.flagged) cleared().add(id);
+                  props.setFlag(id, !entry()?.flagged);
+                }}
+              />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
                   <Hold entry={value()} undo={() => props.undo(id)} />
@@ -121,7 +152,7 @@ export function Launcher(props: {
     );
   }
   return (
-    <section class="launcher" aria-label="Launcher">
+    <section class="launcher" data-area="launcher" aria-label="Launcher">
       <header>
         <strong class="brand">rvw</strong>
         <input
@@ -131,7 +162,9 @@ export function Launcher(props: {
           placeholder="Jump to a review or a repository…"
           onInput={(e) => setSearch(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.isComposing) {
+            if (is(e, "open")) {
+              e.preventDefault();
+              if (!answered()) return;
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
             }
@@ -139,51 +172,72 @@ export function Launcher(props: {
         />
         <Show when={props.active}>
           <button type="button" onClick={props.close}>
-            <kbd>Esc</kbd> Back to code
+            <Keys id="close" />
+            Back to code
           </button>
         </Show>
       </header>
       <div class="launcherScroll">
-        <div class="queue">
-          <div class="flex">
-            <h2>Reviews</h2>
-            <small>{pending().length} open</small>
-            <select
-              aria-label="Blocking filter"
-              onChange={(e) => setMode(e.currentTarget.value)}
-            >
-              <option value="">Any mode</option>
-              <option value="blocking">Blocking</option>
-              <option value="non_blocking">Non-blocking</option>
-            </select>
-            <Show when={repo()}>
-              <button type="button" class="link" onClick={() => setRepo("")}>
-                {basename(repo())} ×
-              </button>
-            </Show>
-            <select
-              aria-label="Sort reviews"
-              onChange={(e) => setSort(e.currentTarget.value)}
-            >
-              <option>Newest</option>
-              <option>Oldest</option>
-              <option>Title</option>
-            </select>
-          </div>
-          {reviews(pending)}
-          <Show when={!pending().length}>
-            <p class="hint">No pending reviews</p>
-          </Show>
-          <button
-            type="button"
-            class="resolved"
-            aria-expanded={resolved() || !!search()}
-            onClick={() => setResolved(!resolved())}
+        <div class="queue" aria-busy={!answered()}>
+          {/* Its settings decide which reviews come first, or at all. */}
+          <Show
+            when={answered()}
+            fallback={<p class="hint">Loading reviews…</p>}
           >
-            <Icon name={resolved() || search() ? "down" : "right"} />
-            Resolved · {history().length}
-          </button>
-          <Show when={resolved() || search()}>{reviews(history)}</Show>
+            <div class="flex">
+              <h2>Reviews</h2>
+              <small>{pending().length} open</small>
+              <select
+                aria-label="Blocking filter"
+                value={mode()}
+                onChange={(e) =>
+                  setMode(e.currentTarget.value as ReturnType<typeof mode>)
+                }
+              >
+                <option value="any">Any mode</option>
+                <option value="blocking">Blocking</option>
+                <option value="non_blocking">Non-blocking</option>
+              </select>
+              <Flag
+                label="Flagged"
+                pressed={flaggedOnly()}
+                toggle={() => {
+                  if (!flaggedOnly()) setResolved(true);
+                  setFlaggedOnly(!flaggedOnly());
+                }}
+              />
+              <Show when={repo()}>
+                <button type="button" class="link" onClick={() => setRepo("")}>
+                  {basename(repo())} ×
+                </button>
+              </Show>
+              <select
+                aria-label="Sort reviews"
+                value={sort()}
+                onChange={(e) =>
+                  setSort(e.currentTarget.value as ReturnType<typeof sort>)
+                }
+              >
+                <option value="newest">Newest</option>
+                <option value="oldest">Oldest</option>
+                <option value="title">Title</option>
+              </select>
+            </div>
+            {reviews(pending)}
+            <Show when={!pending().length}>
+              <p class="hint">No pending reviews</p>
+            </Show>
+            <button
+              type="button"
+              class="resolved"
+              aria-expanded={resolved() || !!search()}
+              onClick={() => setResolved(!resolved())}
+            >
+              <Icon name="arrow" />
+              Resolved · {history().length}
+            </button>
+            <Show when={resolved() || search()}>{reviews(history)}</Show>
+          </Show>
         </div>
         <div class="repos">
           <div class="flex">

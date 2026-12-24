@@ -1,6 +1,7 @@
 //! Translate SCIP to private lookup tables once, against saved Git blobs.
 //! An export may come from a different checkout and often omits source text.
-use super::{display, wire};
+use super::{Limit, display, packages::Directories, wire};
+use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
@@ -13,7 +14,21 @@ use std::{
     path::Path,
 };
 
-const MAX_INPUT: usize = 128 << 20;
+// Bound retained strings independently of the record count. Charge each
+// allocation even when a later declaration replaces the same evidence.
+#[derive(Default)]
+struct Strings(usize);
+impl Strings {
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.0 += bytes;
+        ensure!(
+            self.0 <= 384 << 20,
+            "SCIP symbol strings reached {} bytes (maximum 384 MiB). Index a narrower scope.",
+            self.0
+        );
+        Ok(())
+    }
+}
 
 // The document does not fit the saved file: another tree, or an exporter
 // mistake on one line. The parser answers for that file.
@@ -120,8 +135,9 @@ struct Symbol {
     described: bool,
 }
 
-#[derive(Default)]
 struct Import {
+    limit: Limit,
+    strings: Strings,
     typescript: bool,
     globals: HashMap<String, usize>,
     locals: HashMap<String, usize>,
@@ -148,13 +164,21 @@ impl Import {
             return Ok(id);
         }
         let id = self.symbols.len();
-        ensure!(id < wire::MAX_SYMBOLS, "Too many SCIP symbols");
+        self.limit.check(id as u64 + 1)?;
+        let display = if local {
+            display::Name::default()
+        } else {
+            display::name(&key).unwrap_or_default()
+        };
+        self.strings.charge(
+            key.capacity()
+                + display.origin.capacity()
+                + display.file.capacity()
+                + display.terminal.capacity()
+                + display.owner.as_ref().map_or(0, String::capacity),
+        )?;
         self.symbols.push(Symbol {
-            display: if local {
-                display::Name::default()
-            } else {
-                display::name(&key).unwrap_or_default()
-            },
+            display,
             ..Default::default()
         });
         names.insert(key, id);
@@ -172,18 +196,21 @@ impl Import {
         if !info.display_name.is_empty() {
             let name = spelling(&info.display_name);
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
+            self.strings.charge(name.len())?;
             sym.name = name.to_owned();
         }
         if let Some(signature) = info.signature {
             let form = clipped(signature.text.trim(), 1024);
             if !form.is_empty() {
                 sym.conflicting |= !sym.signature.is_empty() && sym.signature != form;
+                self.strings.charge(form.len())?;
                 sym.signature = form.to_owned();
             }
         }
         if !info.documentation.is_empty() {
             let help = docs(&info.documentation);
             sym.conflicting |= !sym.help.is_empty() && sym.help != help;
+            self.strings.charge(help.capacity())?;
             sym.help = help;
         }
         Ok(())
@@ -206,7 +233,7 @@ impl Import {
             self.describe(sym, false)?;
         }
         conn.execute(
-            "INSERT INTO files VALUES(?1,?2)",
+            "INSERT INTO files(id,path) VALUES(?1,?2)",
             params![id, doc.relative_path],
         )?;
         let mut lines = conn.prepare_cached("INSERT OR IGNORE INTO excerpts VALUES(?1,?2,?3)")?;
@@ -285,10 +312,13 @@ impl Import {
                         .with_context(|| format!("line {}", line + 1))?;
                 }
                 if evidence.name.is_empty() {
+                    self.strings.charge(name.len())?;
                     evidence.name = name.to_owned();
                 }
                 if evidence.declaration.is_empty() {
-                    evidence.declaration = clipped(source.lines[line].trim(), 512).to_owned();
+                    let declaration = clipped(source.lines[line].trim(), 512);
+                    self.strings.charge(declaration.len())?;
+                    evidence.declaration = declaration.to_owned();
                 }
             }
             let check = (!supplied).then_some(name);
@@ -309,17 +339,46 @@ impl Import {
 }
 
 pub(super) struct Stats {
+    pub paths: Vec<String>,
     pub tool: String,
     pub documents: usize,
     pub occurrences: usize,
     pub skipped: Vec<String>,
 }
 
+pub(super) fn read_index(file: impl Read, size: u64, limit: Limit) -> Result<Bytes> {
+    limit.check(size)?;
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(limit.value as u64 + 1).read_to_end(&mut bytes)?;
+    limit.check(bytes.len() as u64)?;
+    Ok(bytes.into())
+}
+
+/// An indexer names files from the directory it ran in, and can reach
+/// siblings of it. None is a file outside the repository.
+fn rebase(project: &str, mut path: &str) -> Option<String> {
+    if project == "." {
+        return Some(path.to_owned());
+    }
+    let mut base = project;
+    while let Some(rest) = path.strip_prefix("../") {
+        path = rest;
+        base = (base != ".").then(|| parent(base))??;
+    }
+    Some(if base == "." {
+        path.to_owned()
+    } else {
+        format!("{base}/{path}")
+    })
+}
+
 pub(super) fn compile(
     path: &Path,
+    project: &str,
     reader: &Reader,
     snapshot: &Snapshot,
-    database: &Path,
+    conn: &mut Connection,
+    limits: [Limit; 4],
 ) -> Result<Stats> {
     ensure!(
         path.is_absolute(),
@@ -331,17 +390,17 @@ pub(super) fn compile(
         .open(path)
         .context("Cannot open the SCIP file")?;
     let metadata = file.metadata()?;
-    ensure!(
-        metadata.is_file() && metadata.len() <= MAX_INPUT as u64,
-        "Give a regular SCIP file up to 128 MiB"
-    );
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_INPUT as u64 + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= MAX_INPUT, "SCIP file exceeds 128 MiB");
-    let index = wire::read(Bytes::from(bytes)).context("Cannot read SCIP")?;
+    ensure!(metadata.is_file(), "Give a regular SCIP file");
+    let bytes = read_index(file, metadata.len(), limits[0])?;
+    let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
     let mut input = BTreeMap::new();
     let mut skipped = Vec::new();
+    let mut paths = Vec::new();
     for (path, data) in index.documents {
+        let Some(path) = rebase(project, &path) else {
+            skipped.push(format!("{path}: outside the repository"));
+            continue;
+        };
         ensure!(
             !path.is_empty()
                 && path.len() <= 4096
@@ -349,6 +408,7 @@ pub(super) fn compile(
                 && !path.split('/').any(|p| matches!(p, "" | "." | "..")),
             "Invalid relative path in SCIP"
         );
+        paths.push(path.clone());
         // Indexers also export generated files, such as C# obj/ sources.
         // The reader cannot show what the snapshot does not hold.
         let Some(entry) = snapshot
@@ -364,19 +424,26 @@ pub(super) fn compile(
             "Duplicate SCIP document"
         );
     }
-    let mut conn = Connection::open(database)?;
+    // Maintain uses incrementally so SQLite never sorts the entire index in memory.
     // Build in a private scratch file. Only a completed transaction is published.
-    conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY;
+    conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-4096;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
-        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE);
+        CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
+        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0);
         CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
-            PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;")?;
+            PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
+        CREATE INDEX missing ON sites(sym) WHERE line=0;
+        CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
     let transaction = conn.transaction()?;
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
-        ..Default::default()
+        limit: limits[2],
+        strings: Strings::default(),
+        globals: HashMap::new(),
+        locals: HashMap::new(),
+        symbols: Vec::new(),
     };
     for external in index.external {
         import.describe(wire::Symbol::decode(external)?, true)?;
@@ -401,10 +468,33 @@ pub(super) fn compile(
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>();
         let blobs = reader.contents(snapshot, &names)?;
-        for ((name, (_, record)), bytes) in batch.into_iter().zip(blobs) {
-            let bytes = bytes.context("SCIP document exceeds the snapshot limits")?;
+        for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
+            // The reader returns None for saved regular blobs over its read limit.
+            let Some(bytes) = bytes else {
+                // Line zero records presence only. No excerpt, so it cannot appear
+                // in a use list. Never trust coordinates in a blob we cannot read.
+                transaction.execute("INSERT INTO files VALUES(?,?,1)", params![id, name])?;
+                let mut mark = transaction.prepare(
+                    "INSERT INTO sites VALUES(?,0,1,1,?,?,NULL,NULL)
+                    ON CONFLICT DO UPDATE SET def=max(def,excluded.def)",
+                )?;
+                for raw in wire::Document::decode(record)?.occurrences {
+                    let site = wire::Occurrence::decode(raw)?;
+                    if !site.symbol.is_empty() && !site.symbol.starts_with("local ") {
+                        mark.execute(params![id, import.intern(site.symbol)?, site.roles & 1])?;
+                    }
+                }
+                id += 1;
+                skipped.push(format!(
+                    "{name}: {size} bytes exceed git.diff_bytes={}. Too large for navigation. Definitions open at the top of this file.",
+                    reader.budgets().diff_bytes
+                ));
+                continue;
+            };
             let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
-            match import.document(&transaction, id, wire::Document::decode(record)?, text) {
+            let mut doc = wire::Document::decode(record)?;
+            doc.relative_path.clone_from(&name);
+            match import.document(&transaction, id, doc, text) {
                 Ok(()) => id += 1,
                 Err(e) if e.downcast_ref::<Mismatch>().is_some() => {
                     // The reader numbers files by position, so the next
@@ -432,7 +522,14 @@ pub(super) fn compile(
                 packages.entry(scheme).or_default().insert(package);
             }
         }
+        let directories = if import.typescript {
+            Some(Directories::new(reader, snapshot)?)
+        } else {
+            None
+        };
+        let mut save = transaction.prepare("INSERT INTO globals VALUES(?,?)")?;
         for (key, &id) in &import.globals {
+            save.execute(params![id, key])?;
             let symbol = &mut import.symbols[id];
             // A references-only export can still name the missing file.
             // Otherwise a matching declaration spelling alone is insufficient.
@@ -442,6 +539,15 @@ pub(super) fn compile(
                 }
                 _ => symbol.display.file.is_empty(),
             };
+            // Another project of this repository can own the declaration.
+            let file = &mut symbol.display.file;
+            if let Some(path) = directories
+                .as_ref()
+                .and_then(|d| d.file(snapshot, key, file))
+            {
+                *file = format!("/{path}/");
+                symbol.external = false;
+            }
         }
         let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
@@ -478,20 +584,25 @@ pub(super) fn compile(
     // source text we cannot verify such a use, so leave it to the parser.
     transaction.execute_batch(
         "DELETE FROM sites WHERE word IS NOT NULL AND EXISTS (
-        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
-        CREATE INDEX uses ON sites(sym,def DESC,file,line,col)",
+        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word)",
     )?;
     let occurrences: usize =
-        transaction.query_row("SELECT count(*) FROM sites", [], |row| row.get(0))?;
+        transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {
+            row.get(0)
+        })?;
     if let (0, Some(first)) = (occurrences, skipped.first()) {
         anyhow::bail!("No SCIP document matches this snapshot. The first: {first}");
     }
     ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
     transaction.commit()?;
     Ok(Stats {
+        paths,
         tool: clipped(&index.tool, 128).into(),
         documents: documents - skipped.len(),
         occurrences,
         skipped,
     })
 }
+
+#[cfg(test)]
+mod tests;

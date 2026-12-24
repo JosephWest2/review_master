@@ -1,8 +1,9 @@
 ::highlight(follow) {
   text-decoration: underline;
-  text-decoration-color: var(--blue);
+  text-decoration-color: var(--jump);
 }
 .signature,
+.removedCard,
 .followMessage {
   display: flex;
   align-items: center;
@@ -17,25 +18,65 @@
   max-width: min(95vw, 60rem);
   pointer-events: none;
 }
-.signature {
+.signature,
+.removedCard {
   position: fixed;
   width: max-content;
   min-width: min(320px, 100vw - 16px);
   max-width: none;
   user-select: none;
 }
-.signature:not(.aboveSource)::before,
-.navigationResults.anchored.pointing::before {
+.removedCard {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  padding-inline: 0;
+}
+.removedLines {
+  min-height: 0;
+  overflow: hidden;
+  font: var(--code-size) / var(--code-line) var(--mono);
+  tab-size: var(--tab-width, 4);
+}
+.removedCard .hint {
+  margin: 0 0.8rem;
+}
+/* Moving an arrow on a full-height list should not restyle all its rows. */
+@property --tip {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+/* One arrow for every card and list that opens from a name. */
+:is(.signature, .popover, .removedCard):is(
+  [data-arrow="left"],
+  [data-arrow="up"],
+  [data-arrow="down"]
+)::before {
   content: "";
+  --tip: inherit;
+  pointer-events: none;
   position: absolute;
-  left: -6px;
-  top: calc(var(--tip) - 6px);
   width: 10px;
   height: 10px;
-  transform: rotate(45deg);
   background: var(--raised);
   border: solid var(--edge);
   border-width: 0 0 1px 1px;
+}
+[data-arrow="left"]::before {
+  left: -6px;
+  top: calc(var(--tip) - 6px);
+  transform: rotate(45deg);
+}
+[data-arrow="up"]::before {
+  top: -6px;
+  left: calc(var(--tip) - 6px);
+  transform: rotate(135deg);
+}
+[data-arrow="down"]::before {
+  bottom: -6px;
+  left: calc(var(--tip) - 6px);
+  transform: rotate(-45deg);
 }
 .symbolCard {
   display: grid;
@@ -103,7 +144,7 @@
 }
 .symbolCard .declaration {
   white-space: pre-wrap;
-  tab-size: 4;
+  tab-size: var(--tab-width, 4);
   user-select: text;
 }
 .signature .declaration {
@@ -121,13 +162,11 @@
   grid-row: 2;
   line-height: 1.45;
   border-top: 1px solid var(--edge);
-  padding-top: 0.45rem;
+  padding-top: 0.1rem;
 }
+/* No `* + *`: it would restyle the whole file on each new row beside an open list. */
 .documentation > * {
-  margin: 0;
-}
-.documentation > * + * {
-  margin-top: 0.35rem;
+  margin: 0.35rem 0 0;
 }
 .documentation > .docTag + .docTag {
   margin-top: 0.18rem;
@@ -145,7 +184,7 @@
   padding-inline: 0.55rem;
   border-block: 0.4rem solid var(--panel);
   overflow: clip;
-  tab-size: 4;
+  tab-size: var(--tab-width, 4);
   background: var(--panel);
 }
 .documentation ul,
@@ -186,7 +225,8 @@
   grid-template-rows: minmax(0, max-content) auto;
   row-gap: 0.3rem;
   padding-block: 0.45rem;
-  overflow: hidden;
+  overflow: clip;
+  overflow-clip-margin: 7px;
 }
 .signature.aboveSource:has(.documentation) {
   grid-template-rows: minmax(0, max-content) minmax(0, auto) auto;
@@ -196,7 +236,7 @@
 }
 .symbolCard .declaration,
 .excerpt {
-  font: 0.98rem / 1.6 var(--mono);
+  font: var(--code-size) / calc(1.6 * var(--line-spacing, 1)) var(--mono);
 }
 .provenance {
   flex: none;
@@ -220,18 +260,50 @@
   flex-direction: column;
 }
 .excerpt {
+  position: relative;
   overflow: auto;
   white-space: pre;
-  tab-size: 4;
+  tab-size: var(--tab-width, 4);
   padding-block: 0.5rem;
 }
-.excerpt div:first-child {
+/* Keep the bar in sight where the system would hide it. */
+@supports selector(::-webkit-scrollbar) {
+  .excerpt {
+    scrollbar-width: auto;
+    scrollbar-color: auto;
+  }
+  .excerpt::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+  .excerpt::-webkit-scrollbar-thumb {
+    background: var(--thumb);
+    border-radius: 5px;
+  }
+}
+/* A short excerpt makes room for a list open at one of its names. */
+.peek:has(.locations) {
+  max-height: max(34vh, 16rem);
+}
+.excerpt:has(.locations) {
+  min-height: 13rem;
+}
+/* Long lines move under their numbers. */
+.excerpt > [data-line] {
+  width: max-content;
+  min-width: 100%;
+  background: var(--panel);
+}
+.excerpt > [data-line]:first-child {
   background: var(--highlight);
 }
-.excerpt div > span {
+.excerpt > [data-line] > span {
+  position: sticky;
+  left: 0;
+  background: inherit;
   display: inline-block;
   text-align: right;
-  min-width: 5rem;
-  padding-right: 1.5rem;
+  min-width: calc(5 * var(--code-unit));
+  padding-right: calc(1.5 * var(--code-unit));
   color: var(--muted);
 }

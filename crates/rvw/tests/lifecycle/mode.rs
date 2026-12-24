@@ -270,7 +270,7 @@ fn mode_changes_wake_waiters_refresh_the_queue_and_keep_exact_answer_checks() {
     h.gate(other, 1, "land", false);
 
     // A keyed retry from the other transport returns the original receipt.
-    let replay = h.rvw(&[
+    let mut replay = h.rvw(&[
         "amend",
         id,
         "--revision",
@@ -282,9 +282,13 @@ fn mode_changes_wake_waiters_refresh_the_queue_and_keep_exact_answer_checks() {
         "--key",
         "switch",
     ]);
+    // What is expected now follows the review, which waits again.
+    assert!(replay["next"].take().is_string());
+    replay.as_object_mut().unwrap().remove("next");
     assert_eq!(replay, edited);
     assert_eq!(h.rvw(&["status", id])["review"]["mode"], "blocking");
-    let cli = h.rvw(&[
+    // The same key from another session is another call, and its reply names that session.
+    let mut cli = h.rvw(&[
         "amend",
         id,
         "--revision",
@@ -294,6 +298,8 @@ fn mode_changes_wake_waiters_refresh_the_queue_and_keep_exact_answer_checks() {
         "--key",
         "switch",
     ]);
+    assert_eq!(cli["session"].take(), "author");
+    cli["session"] = json!("human");
     assert_eq!(cli, edited);
     h.owner("amend_review", reader);
     h.gate(other, 1, "land", true);

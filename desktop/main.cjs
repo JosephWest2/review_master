@@ -1,10 +1,11 @@
-const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
 const { execFileSync } = require("node:child_process");
-const { mkdirSync } = require("node:fs");
+const { mkdirSync, readFileSync } = require("node:fs");
 const { connect } = require("node:net");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 
+const mac = process.platform === "darwin";
 app.setName("Review Master");
 app.enableSandbox();
 if (process.platform === "linux") {
@@ -87,24 +88,133 @@ async function pair(contents, origin, ticket) {
 
 // The installed reader has no application menu. Use native page zoom so
 // the whole window, including text fields and dialogs, scales together.
-function zoomShortcuts(contents) {
-  const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
-  contents.on("before-input-event", (event, input) => {
-    if (input.type !== "keyDown" || input.isComposing || input.alt) return;
-    const command = process.platform === "darwin" && input.meta;
-    if (!(input.control || command) || (input.meta && input.control)) return;
-    const plus = input.key === "+" || input.key === "=" || input.code === "NumpadAdd";
-    const minus = input.key === "-" || input.code === "NumpadSubtract";
-    if (!plus && !minus && input.key !== "0") return;
-    event.preventDefault();
-    const current = Math.round(contents.getZoomFactor() * 100);
-    const next = plus
+const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+function zoom(contents, way) {
+  const current = Math.round(contents.getZoomFactor() * 100);
+  const next =
+    way === "in"
       ? levels.find((level) => level > current)
-      : minus
+      : way === "out"
         ? levels.findLast((level) => level < current)
         : 100;
-    if (next !== undefined) contents.setZoomFactor(next / 100);
+  if (next !== undefined) contents.setZoomFactor(next / 100);
+}
+ipcMain.on("zoom", ({ sender }, way) => zoom(sender, way));
+
+// The page says which keys zoom, once it has the settings. They work whatever it
+// is doing, and also on a page that failed to load.
+const { zoom_in, zoom_out, zoom_reset } = require("./shortcuts.json").General;
+let zoomKeys = new Map(
+  Object.entries({ in: zoom_in, out: zoom_out, reset: zoom_reset }).flatMap(([way, [, , keys]]) =>
+    keys.map((key) => [key, way]),
+  ),
+);
+ipcMain.on("zoom-keys", (_event, keys) => {
+  zoomKeys = keys;
+});
+
+// The name of a key, as `pressed` in the client writes it.
+function pressed({ key, code, alt, control, meta, shift }) {
+  if (mac && alt && (key === "Dead" || /^[^ -~]$/u.test(key)))
+    key = /^(?:Key|Digit)(.)$/.exec(code)?.[1] ?? key;
+  const cased = key === " " || key.toLowerCase() !== key.toUpperCase();
+  const name = key === " " ? "Space" : [...key].length === 1 ? key.toLowerCase() : key;
+  return `${alt ? "Alt-" : ""}${control || meta ? "Ctrl-" : ""}${shift && cased ? "Shift-" : ""}${name}`;
+}
+
+function zoomShortcuts(contents) {
+  // A held key goes on with what its first press began.
+  let zooming = false;
+  contents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isComposing) return;
+    const way = zoomKeys.get(pressed(input));
+    zooming = !!way && (zooming || !input.isAutoRepeat);
+    if (!zooming) return;
+    event.preventDefault();
+    zoom(contents, way);
   });
+}
+
+// Which window buttons this desktop shows, as GTK writes it: "left:right".
+// Desktops that keep this in their own settings are asked. Others, such as KDE,
+// may write it to GTK's settings file. Without either, show all three.
+function buttonLayout() {
+  const { XDG_CURRENT_DESKTOP = "", XDG_CONFIG_HOME } = process.env;
+  const schema = /cinnamon/i.test(XDG_CURRENT_DESKTOP)
+    ? "org.cinnamon.desktop.wm.preferences"
+    : /mate/i.test(XDG_CURRENT_DESKTOP)
+      ? "org.mate.Marco.general"
+      : /gnome|unity|budgie|pantheon/i.test(XDG_CURRENT_DESKTOP)
+        ? "org.gnome.desktop.wm.preferences"
+        : null;
+  try {
+    if (schema) {
+      return execFileSync("gsettings", ["get", schema, "button-layout"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 500,
+      }).replace(/['"\n]/g, "");
+    }
+  } catch {}
+  try {
+    const config = XDG_CONFIG_HOME || join(app.getPath("home"), ".config");
+    const settings = readFileSync(join(config, "gtk-3.0/settings.ini"), "utf8");
+    const layout = settings.match(/^\s*gtk-decoration-layout\s*=(.*)$/m);
+    if (layout) return layout[1].trim();
+  } catch {}
+  return ":minimize,maximize,close";
+}
+
+// The preload draws the buttons and is the only sender. The page has no way to ask.
+function windowButtons(window) {
+  const contents = window.webContents;
+  const actions = new Map([
+    ["minimize", () => window.minimize()],
+    [
+      "maximize",
+      () => {
+        if (window.isFullScreen()) window.setFullScreen(false);
+        else if (window.isMaximized()) window.unmaximize();
+        else window.maximize();
+      },
+    ],
+    ["close", () => window.close()],
+  ]);
+  contents.ipc.on("window-action", (_event, action) => actions.get(action)?.());
+  const update = () =>
+    contents.send("window-zoomed", window.isMaximized() || window.isFullScreen());
+  for (const change of ["maximize", "unmaximize", "enter-full-screen", "leave-full-screen"]) {
+    window.on(change, update);
+  }
+  contents.on("dom-ready", update);
+}
+
+// A page that crashed or hangs cannot answer its own close button.
+function offerClose(window) {
+  let asking = false;
+  const ask = async (message, keep, resume) => {
+    if (asking) return;
+    asking = true;
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      message,
+      buttons: [keep, "Close window"],
+      cancelId: 0,
+    });
+    asking = false;
+    if (window.isDestroyed()) return;
+    if (response === 1) window.destroy();
+    else resume?.();
+  };
+  const contents = window.webContents;
+  const crashed = () => ask("The page stopped working.", "Reload", () => contents.reload());
+  contents.on("render-process-gone", (_event, { reason }) => {
+    if (reason !== "clean-exit") crashed();
+  });
+  // The page can crash while the person decides to wait for it.
+  window.on("unresponsive", () =>
+    ask("The page is not responding.", "Wait", () => contents.isCrashed() && crashed()),
+  );
 }
 
 function raise(window) {
@@ -173,11 +283,10 @@ async function run() {
     width: 1280,
     height: 840,
     titleBarStyle: "hidden",
-    titleBarOverlay:
-      process.platform === "darwin"
-        ? { height: 48 }
-        : { height: 48, color: "#00000000", symbolColor: "#858b96" },
-    ...(process.platform === "darwin" && { trafficLightPosition: { x: 14, y: 17 } }),
+    ...(mac && {
+      titleBarOverlay: { height: 40 },
+      trafficLightPosition: { x: 14, y: 13 },
+    }),
     backgroundColor: "#282c34",
     show: false,
     icon: join(__dirname, "review-master.png"),
@@ -187,10 +296,21 @@ async function run() {
       contextIsolation: true,
       sandbox: true,
       devTools: false,
+      ...(!mac && {
+        additionalArguments: [`--window-buttons=${buttonLayout()}`],
+      }),
     },
   });
   restrict(window.webContents, origin);
   zoomShortcuts(window.webContents);
+  // Fill the window with the page's own colour while it is being resized.
+  window.webContents.on("did-change-theme-color", (_event, color) => {
+    if (color) window.setBackgroundColor(color);
+  });
+  if (!mac) {
+    windowButtons(window);
+    offerClose(window);
+  }
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;

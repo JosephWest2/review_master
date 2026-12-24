@@ -13,8 +13,9 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { flags, installation } from "./installation.mjs";
+import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
+import { liveBody } from "./responses.mjs";
 
 const computeDoc = "Adds the configured offset to the value.";
 
@@ -105,6 +106,12 @@ function submitMcp(server, env, submission) {
   return reply.result.structuredContent;
 }
 
+// What is next names the calls of one interface. The rest is the same on both.
+function facts({ next, ...reply }) {
+  assert.match(next, /will answer this review/);
+  return reply;
+}
+
 async function comment(page, line, body) {
   await page.locator(".code .source").filter({ hasText: line }).hover();
   await page.keyboard.press("c");
@@ -174,6 +181,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const find = (selector) => page.locator(selector);
   const button = (name) => page.getByRole("button", { name, exact: true });
   await find(".launcher").waitFor();
+  await motion(page);
   assert.equal(app.windows().length, 1);
   assert.equal(JSON.parse(cli("sessions")).length, 1);
   assert.ok((await app.evaluate(({ app }) => app.getPath("userData"))).startsWith(root));
@@ -217,7 +225,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   assert.ok(
     receipt.warnings.some((w) => w.code === "unlisted_changes" && w.paths.includes("audit.ts")),
   );
-  assert.deepEqual(submitMcp(server, env, submission), receipt);
+  assert.deepEqual(facts(submitMcp(server, env, submission)), facts(receipt));
 
   // 4. Hand the actual item link to a second launch and read in the original window.
   const link = receipt.items.find((i) => i.id === "offset").url;
@@ -236,7 +244,6 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const omitted = find('.file[data-path="audit.ts"][data-status=Added]');
   await omitted.waitFor();
   assert.equal(await omitted.locator('[aria-label="On reading list"]').count(), 0);
-  await button("Expand").click();
   await find(".note.expanded").getByText("Compare with the sample.").waitFor();
   await button("Collapse").click();
   const line = "  return value + 2;";
@@ -252,8 +259,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   }
   const item = (id) => find(`.reading [data-item="${id}"]`);
   const check = (id) => item(id).getByRole("checkbox").click();
-  const progress = (n) =>
-    find(".reading .progress").getByText(`${n} of 3 read`, { exact: true }).waitFor();
+  const progress = async (n) => {
+    await find(".reading .progress").getByText(`${n}/3 read`, { exact: true }).waitFor();
+    await saved(() => agent("status", { review_id }).review.items.read, n);
+  };
   await check("offset");
   await progress(1);
   await button("Hide read items").click();
@@ -302,9 +311,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.equal(result.status, allowed ? 0 : 1, result.stderr);
     assert.equal(JSON.parse(result.stdout).allowed, allowed);
   };
-  const respond = async (label, note) => {
+  const respond = async (label, note, flag = false) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
+    if (flag) await button("Flag this review").click();
     await button("Record response").click();
   };
   const delivered = (cursor, revision, id, note) => {
@@ -315,10 +325,19 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.deepEqual([event.revision, event.option.id, event.note], [revision, id, note]);
     return result.cursor;
   };
+  const reopen = async (id) => {
+    await button("Launcher").click();
+    await find(".entry button").filter({ hasText: submission.title }).click();
+    await find(`.reading .item.current[data-item="${id}"]`).waitFor();
+    await find(`.file.current[data-path="${items.find((item) => item.id === id).path}"]`).waitFor();
+  };
   await check("call");
   await progress(2);
+  await reopen("expected");
   await check("expected");
   await progress(3);
+  await reopen("call");
+  await item("offset").locator(".itemLink").click();
   await respond("Request changes", "Withdraw this request.");
   await find(".top .hold button").click();
   await find(".top .answer").first().waitFor();
@@ -326,10 +345,17 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Keep both real deliveries short on CI. The first undo used the full default.
   cli("config", "set", "review.undo_ms=1500");
   await respond("Request changes", "Fix the offset.");
+  await find(".top .hold").waitFor();
+  await page.goBack();
+  await find('.reading .item.current[data-item="call"]').waitFor();
   const cursor = delivered(feedback.cursor, 1, "adjust", "Fix the offset.");
   gate(head, 1, false);
   await find(".top .response").filter({ hasText: "Request changes" }).waitFor();
 
+  await find(".launcher").waitFor();
+  await page.keyboard.press("Escape");
+  await page.goForward();
+  await find('.reading .item.current[data-item="offset"]').waitFor();
   const revisedHead = commit(3);
   const revised = agent("revise", {
     review_id,
@@ -349,20 +375,34 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await check("offset");
   await progress(3);
   const message = "Ready. The offset is correct now.\nThe sample matches the new total.";
-  await respond("Approve", message);
+  await respond("Approve", message, true);
+  await find(".top .hold").waitFor();
+  await page.reload();
   delivered(cursor, 2, "ready", message);
   gate(revisedHead, 2, true);
   gate(revisedHead, 1, false);
   await find(".top .response").filter({ hasText: "Approve" }).waitFor();
 
   // 7. Reopen the resolved entry and inspect the earlier code and check-offs.
-  await button("Launcher").click();
   await find(".queue").getByText("No pending reviews").waitFor();
-  await find(".resolved").filter({ hasText: "Resolved · 1" }).click();
+  await button("Flagged").click();
+  const flagButton = button(`Flag ${submission.title}`);
+  const cleared = page.getByRole("button", { name: `Flag ${submission.title}`, pressed: false });
+  await flagButton.click();
+  await cleared.waitFor();
+  await flagButton.click();
+  await page.getByRole("button", { name: `Flag ${submission.title}`, pressed: true }).waitFor();
+  await flagButton.click();
+  await cleared.waitFor();
+  await button("Flagged").click();
+  await button("Flagged").click();
+  await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
+  await button("Flagged").click();
+  await find(".resolved").filter({ hasText: "Resolved · 1" }).waitFor();
   const mode = page.getByLabel("Blocking filter");
   await mode.selectOption({ label: "Non-blocking" });
   await find(".resolved").filter({ hasText: "Resolved · 0" }).waitFor();
-  await mode.selectOption("");
+  await mode.selectOption("any");
   const entry = find(".entry").filter({ hasText: submission.title });
   await entry.getByText("Message", { exact: true }).click();
   const note = entry.locator("details p");
@@ -372,11 +412,11 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await page.getByLabel("Revision", { exact: true }).selectOption("1");
   // Both revisions have an offset item. The old list remains clickable
   // while the reader is loading the selected revision.
-  await find(".top .response").filter({ hasText: "Request changes · r1" }).waitFor();
+  await find(".top .response").filter({ hasText: "Request changes · Revision 1" }).waitFor();
   await item("offset").locator(".itemLink").click();
   await source(line.trim()).waitFor();
   await progress(3);
-  assert.equal(await find(".top .response").textContent(), "Request changes · r1");
+  assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
   await find(".code .marker.comment").click();
   await find(".blurb").getByText(question).waitFor();
   await page.keyboard.press("Escape");
@@ -453,7 +493,43 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   // Its own retry over the CLI must recover exactly the same receipt.
   options.cwd = repo;
   const viaMcp = { ...submission, key: "mcp-first" };
+  const launcher = button("Launcher");
+  const background = () => launcher.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await page.mouse.move(0, 0);
+  const resting = await background();
+  await launcher.hover();
+  assert.notEqual(await background(), resting);
+  await page.mouse.move(0, 0);
+  await launcher.focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  assert.ok(await launcher.evaluate((el) => el.matches(":focus-visible")));
+  assert.notEqual(await background(), resting);
+
+  // First visit. A clock behind every submission must not count old reviews.
+  await page.evaluate(() => sessionStorage.removeItem("rvw.launcher"));
+  await page.addInitScript(() => Object.defineProperty(performance, "timeOrigin", { value: 0 }));
+  const initial = page.waitForResponse("**/owner/inbox/0");
+  await page.goto(link);
+  assert.equal((await (await initial).json()).arrivals, 0);
+  await page.waitForFunction(() => sessionStorage.getItem("rvw.launcher"));
+
+  // Returning to this store, count arrivals even during a delayed read.
+  const release = Promise.withResolvers();
+  const firstRead = page.waitForRequest("**/owner/inbox/*");
+  await page.route(
+    "**/owner/inbox/*",
+    async (route) => {
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page.goto(link);
+  await firstRead;
+  await source("return value + 3;").waitFor();
   const fresh = submitMcp(server, env, viaMcp);
+  release.resolve();
   assert.notEqual(fresh.review_id, review_id);
   assert.deepEqual(fresh.stats, receipt.stats);
   assert.deepEqual(fresh.warnings, receipt.warnings);
@@ -461,7 +537,48 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     fresh.items.map((item) => item.url),
     items.map((item) => `${fresh.url}/${item.id}`),
   );
-  assert.deepEqual(agent("submit", viaMcp), fresh);
+  assert.deepEqual(facts(agent("submit", viaMcp)), facts(fresh));
+  const count = launcher.locator(".arrivals");
+  await count.filter({ hasText: /^1$/ }).waitFor();
+  // A revision of the review already counted must not add another arrival.
+  agent("revise", { review_id: fresh.review_id, head: revisedHead, items, notes: "Another pass." });
+  const reading = page.waitForResponse(
+    async (response) =>
+      response.url().includes("/owner/inbox/") &&
+      (await liveBody(response))?.queue.some((entry) => entry.review.title === "Another review"),
+  );
+  agent("submit", { ...submission, key: "another", title: "Another review", mode: "non_blocking" });
+  const inbox = await reading;
+  assert.equal(inbox.request().method(), "GET");
+  assert.equal((await inbox.json()).arrivals, 2);
+  await count.filter({ hasText: /^2$/ }).waitFor();
+
+  // A position from another store can still be in range.
+  await page.evaluate(() => {
+    sessionStorage["rvw.launcher"] = sessionStorage["rvw.launcher"].replace(/^.*:/, "other:");
+  });
+  const reset = page.waitForResponse("**/owner/inbox/*");
+  await page.reload();
+  assert.equal((await (await reset).json()).arrivals, 0);
+  await source("return value + 3;").waitFor();
+  assert.equal(await count.count(), 0);
+  agent("submit", { ...submission, key: "after-reset" });
+  await count.filter({ hasText: /^1$/ }).waitFor();
+
+  // A full storage area must not prevent an in-memory acknowledgement.
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "rvw.launcher") throw new DOMException("Full", "QuotaExceededError");
+      save.call(this, key, value);
+    };
+  });
+  await launcher.click();
+  await find(".launcher").waitFor();
+  await page.keyboard.press("Escape");
+  await launcher.waitFor();
+  assert.equal(await count.count(), 0);
+
   assert.equal(app.windows().length, 1);
   assert.deepEqual(errors, []);
 });
@@ -502,12 +619,20 @@ test("The budgets page records both repository sizes", () => {
     "Mark the code under the pointer",
     "Open a comment blurb",
     "Show an agent's location list",
-    "Ready definition jump",
+    "Ready parser definition jump",
     "Fetched definition list",
     "Submit 20 files",
   ]) {
     results(budget, /\d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?/g);
   }
+  // Indexed jumps were measured on one TypeScript fixture. Either p95 outcome is valid.
+  const [, , , fixture, rust, outcome] = row("Ready indexed definition jump").split("|");
+  assert.match(
+    fixture.trim(),
+    /^TypeScript fixture · \d+(?:\.\d+)? \/ \d+(?:\.\d+)? \/ \d+(?:\.\d+)?$/,
+  );
+  assert.equal(rust.trim(), "—");
+  assert.match(outcome.trim(), /^p95 (?:met|missed)\b/);
   // The latest index and resolve runs recorded medians only.
   for (const budget of ["Build the index cold", "Resolve every identifier"]) {
     results(budget, / \d+(?:\.\d+)? median \|/g);

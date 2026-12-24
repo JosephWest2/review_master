@@ -12,6 +12,18 @@ use std::path::PathBuf;
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
+/// Why a repository cannot be used, in Git's or our words where they help.
+fn unusable(error: anyhow::Error, otherwise: &str) -> Error {
+    if rvw_git::exhausted(&error) {
+        Error::Descriptors
+    } else if let Some(refusal) = rvw_git::refusal(&error) {
+        invalid(refusal.to_string())
+    } else if format!("{error:#}").contains("timed out") {
+        invalid("Git timed out checking the working tree")
+    } else {
+        invalid(otherwise)
+    }
+}
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
 }
@@ -50,6 +62,7 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                 Some("array") => value.is_array(),
                 Some("object") => value.is_object(),
                 Some("boolean") => value.is_boolean(),
+                _ if name == "wait" => value.is_boolean() || value.is_u64(),
                 _ => {
                     value.is_string()
                         || (op.action == Action::Show
@@ -75,17 +88,20 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                 obj.contains_key("review_id"),
                 obj.contains_key("revision")
             ),
-            (true, false, false) | (false, true, true)
+            (true, false, false) | (_, true, true)
         )
     {
         return Err(invalid("Give repo or both review_id and revision"));
     }
     if op.action == Action::Wait
-        && ["repo", "reviews", "session"]
-            .iter()
-            .filter(|k| obj.contains_key(**k))
-            .count()
-            != 1
+        && !matches!(
+            (
+                obj.contains_key("reviews"),
+                obj.contains_key("session"),
+                obj.contains_key("repo")
+            ),
+            (true, false, _) | (false, true, false) | (false, false, true)
+        )
     {
         return Err(invalid("Watch one of reviews, session or repo"));
     }
@@ -148,6 +164,31 @@ fn items(values: &[core::Item], url: Option<&str>) -> Value {
             })
             .collect(),
     )
+}
+// What the reader has ticked in an item with several ranges. Agents read it,
+// and only the reader writes it.
+fn add_progress(
+    result: &mut Value,
+    items: &[core::Item],
+    checks: &std::collections::BTreeMap<String, core::CheckOff>,
+    partial: &core::Partial,
+) {
+    for (result, item) in result.as_array_mut().into_iter().flatten().zip(items) {
+        let read = checks.contains_key(&item.id);
+        let ticks = partial.get(&item.id);
+        let ranges = item.ranges();
+        if ranges.len() < 2 {
+            continue;
+        }
+        let ranges: Vec<_> = ranges
+            .into_iter()
+            .map(|(range, lines)| {
+                let read = read || ticks.is_some_and(|t| t.contains(&range));
+                json!({"side":range.side,"index":range.index,"lines":lines,"read":read})
+            })
+            .collect();
+        result["progress"] = json!({"read":read,"ranges":ranges});
+    }
 }
 fn list(value: core::ReadingList) -> Value {
     json!({"repo":value.scope,"title":value.title,"items":items(&value.items,None)})
@@ -221,12 +262,29 @@ impl Api {
     }
 
     pub(crate) async fn scope(&self, path: &str, action: Action) -> Result<String> {
+        let name = self.resolve_scope(path, action).await?;
+        if !matches!(
+            action,
+            Action::Gate
+                | Action::AttachIndex
+                | Action::DetachIndex
+                | Action::BuildIndex
+                | Action::CancelBuild
+                | Action::ListIndexers
+        ) {
+            self.store.register_scope(name.clone()).await?;
+        }
+        Ok(name)
+    }
+
+    /// The repository of a path, without adding it to the reader's list.
+    async fn resolve_scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(invalid("Send an absolute repository path to the daemon"));
         }
         let code = self.code.clone();
-        let name = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let path = path
                 .canonicalize()
                 .map_err(|_| invalid("Repository path does not exist or is inaccessible"))?;
@@ -241,45 +299,59 @@ impl Api {
                     "Choose a directory other than the filesystem root or home directory",
                 ));
             }
+            let works_without_tree = matches!(
+                action,
+                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
+            );
             for root in path.ancestors() {
                 if root.file_name().is_some_and(|n| n == ".git") {
                     return Err(invalid("Choose a working directory outside Git metadata"));
                 }
-                if !root
-                    .join(".git")
-                    .try_exists()
-                    .map_err(|_| invalid("Cannot inspect the repository path"))?
-                {
+                let found = rvw_git::repository_at(root)
+                    .map_err(|e| unusable(e.into(), "Cannot inspect the repository path"))?;
+                let Some(found) = found else {
                     continue;
-                }
-                if forbidden(root)
-                    || !code
-                        .reader(
-                            root.to_str()
-                                .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
-                        )
-                        .and_then(|reader| reader.is_worktree_root())
-                        .map_err(|error| {
-                            if rvw_git::exhausted(&error) {
-                                Error::Descriptors
-                            } else if format!("{error:#}").contains("timed out") {
-                                invalid("Git timed out checking the working tree")
-                            } else {
-                                invalid("Git failed to check the working tree")
-                            }
-                        })?
-                {
+                };
+                if forbidden(root) {
                     return Err(invalid("Expected a Git working tree"));
+                }
+                let bare = found == rvw_git::Repository::Bare;
+                if bare && (root != path || root.ancestors().any(|p| p.ends_with(".git"))) {
+                    return Err(invalid("Choose a working directory outside Git metadata"));
+                }
+                let failed = |e| unusable(e, "Git failed to check the working tree");
+                let reader = code
+                    .reader(
+                        root.to_str()
+                            .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
+                    )
+                    .map_err(failed)?;
+                let checkout = reader.is_worktree_root().map_err(failed)?;
+                if bare {
+                    if works_without_tree {
+                        break;
+                    }
+                    return Err(invalid(format!(
+                        "{} is a bare repository, which has no working tree. Use a checkout of it.",
+                        root.display()
+                    )));
+                }
+                if !checkout {
+                    return Err(invalid("Expected a Git working tree"));
+                }
+                if reader.in_empty_submodule(&path).map_err(failed)? {
+                    return Err(invalid(format!(
+                        "{} is in a submodule that is not checked out. Run git submodule update --init, or choose a directory of {}.",
+                        path.display(),
+                        root.display()
+                    )));
                 }
                 return root
                     .to_str()
                     .map(String::from)
                     .ok_or_else(|| invalid("Expected a UTF-8 path"));
             }
-            if !matches!(
-                action,
-                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
-            ) {
+            if !works_without_tree {
                 return Err(invalid("This operation needs a Git working tree"));
             }
             path.into_os_string()
@@ -287,14 +359,7 @@ impl Api {
                 .map_err(|_| invalid("Expected a UTF-8 path"))
         })
         .await
-        .map_err(|_| Error::Panic)??;
-        if !matches!(
-            action,
-            Action::Gate | Action::AttachIndex | Action::DetachIndex
-        ) {
-            self.store.register_scope(name.clone()).await?;
-        }
-        Ok(name)
+        .map_err(|_| Error::Panic)?
     }
 
     pub(super) async fn dispatch(
@@ -311,6 +376,7 @@ impl Api {
         {
             return Err(invalid("Use the caller session for this request"));
         }
+        self.check_repo(op, &mut v).await?;
         if op.viewer() {
             self.store.heartbeat(session.clone()).await?;
             return self.viewer_action(op.action, session, v).await;
@@ -345,8 +411,26 @@ impl Api {
                 } else {
                     None
                 };
-                self.change_index(scope, decode(v["commit"].take())?, file)
-                    .await?
+                let language = v["language"]
+                    .as_str()
+                    .map(|l| {
+                        crate::indexing::recipe(l)
+                            .map(|r| r.language)
+                            .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
+                    })
+                    .transpose()?;
+                let project = v["project"].as_str();
+                let project = project.map(crate::indexing::spelled).transpose()?;
+                self.change_index(
+                    scope,
+                    decode(v["commit"].take())?,
+                    file,
+                    (language, project),
+                )
+                .await?
+            }
+            BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
+                self.indexing(op.action, scope, v).await?
             }
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
             | Schema | Guidance | Context | Show | Annotate => unreachable!(),
@@ -383,7 +467,30 @@ impl Api {
                     self.receipt(db.revise(session, key, decode(v)?).await?)
                 }
             }
-            Amend => self.receipt(db.amend(session, key, decode(v)?).await?),
+            Amend => {
+                let fields = v.as_object_mut().unwrap();
+                let mut take = |names: &[&str]| {
+                    names
+                        .iter()
+                        .filter_map(|k| Some(((*k).to_owned(), fields.remove(*k)?)))
+                        .collect::<serde_json::Map<_, _>>()
+                };
+                let payload = take(&["head", "base", "compare"]);
+                let mut submitted = take(&["agent", "session", "follows", "options"]);
+                if !payload.is_empty() {
+                    submitted.insert("payload".into(), payload.into());
+                }
+                let submitted = (!submitted.is_empty())
+                    .then(|| decode(submitted.into()))
+                    .transpose()?;
+                let receipt = db.amend_with(session, key, decode(v)?, submitted).await?;
+                // Show which of the two reasons the call set.
+                let reasons =
+                    [&receipt.revision.why, &receipt.revision.notes_why].map(|r| json!(r));
+                let mut result = self.receipt(receipt);
+                [result["why"], result["notes_why"]] = reasons;
+                result
+            }
             Add => {
                 let (target, url) = if scope.is_empty() {
                     let id = review(&v["review_id"])?;
@@ -415,7 +522,13 @@ impl Api {
                 )
                 .await?,
             ),
-            GetList => list(db.reading_list(scope).await?),
+            GetList => {
+                let view = db.list_view(scope).await?;
+                let items = view.list.items.clone();
+                let mut result = list(view.list);
+                add_progress(&mut result["items"], &items, &view.checks, &view.partial);
+                result
+            }
             RemoveList => {
                 db.remove_reading_list(session, key, scope).await?;
                 json!({"removed":true})
@@ -482,9 +595,17 @@ impl Api {
                 // Item links always open the latest list, where an id can mean something else.
                 let latest = state.revision.number == state.review.latest_revision;
                 let mut rev = revision(&state.revision, latest.then_some(&url));
+                add_progress(
+                    &mut rev["items"],
+                    &state.revision.items,
+                    &state.checks,
+                    &state.partial,
+                );
                 rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
+                rev["why"] = json!(state.revision.why);
+                rev["notes_why"] = json!(state.revision.notes_why);
                 rev["rules"] = crate::settings::agent_rules(&state.revision.rules);
                 rev["response"] = json!(state.response);
                 attribute_answer(&mut rev["response"]);
@@ -531,6 +652,7 @@ impl Api {
                     core::Watch::Scope(scope)
                 };
                 let until = match v["until"].as_str() {
+                    Some("push") => core::Until::Push,
                     Some("response") => core::Until::Response,
                     Some("any") => core::Until::Any,
                     _ => core::Until::Actionable,
@@ -588,6 +710,43 @@ impl Api {
         })
     }
 
+    /// With a review, thread or exploration, repo only says where it should be.
+    async fn check_repo(&self, op: &Operation, v: &mut Value) -> Result<()> {
+        if !op.checks_repo() || v.get("repo").is_none() {
+            return Ok(());
+        }
+        let mut subjects = vec![];
+        for id in v["reviews"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(v.get("review_id"))
+        {
+            let scope = self.store.get(review(id)?).await?.scope;
+            subjects.push((id.as_str().unwrap_or_default().to_owned(), scope));
+        }
+        if let Some(id) = v.get("thread_id") {
+            let thread =
+                core::thread_id::parse::<serde_json::Error>(id.as_str().unwrap_or_default())
+                    .map_err(|_| invalid("Expected a thread id such as th_1"))?;
+            let scope = self.store.thread_scope(thread).await?;
+            subjects.push((id.as_str().unwrap_or_default().to_owned(), scope));
+        }
+        if let Some(id) = v.get("exploration_id") {
+            let id: String = decode(id.clone())?;
+            subjects.push(("The exploration".into(), self.exploration(&id).await?.repo));
+        }
+        if subjects.is_empty() {
+            return Ok(());
+        }
+        let path: String = decode(v.as_object_mut().unwrap().remove("repo").unwrap())?;
+        let repo = self.resolve_scope(&path, Action::GetList).await?;
+        match subjects.iter().find(|(_, scope)| *scope != repo) {
+            Some((name, scope)) => Err(invalid(format!("{name} belongs to {scope}, not {repo}"))),
+            None => Ok(()),
+        }
+    }
+
     async fn settings_operation(
         &self,
         op: &Operation,
@@ -628,10 +787,46 @@ impl Api {
         action: &str,
         mut v: Value,
     ) -> Result<Value> {
-        if let Some(op) = operations::OPERATIONS
-            .iter()
-            .find(|o| (o.settings() || o.action == Action::Amend) && o.name == action)
-        {
+        use Action::{
+            BuildIndex, CancelBuild, DetachIndex, InstallIndexer, ListIndexers, RemoveIndexer,
+        };
+        let operation = operations::OPERATIONS.iter().find(|o| o.name == action);
+        if let Some(op) = operation.filter(|o| {
+            matches!(
+                o.action,
+                ListIndexers
+                    | DetachIndex
+                    | BuildIndex
+                    | CancelBuild
+                    | InstallIndexer
+                    | RemoveIndexer
+            )
+        }) {
+            let fields = v
+                .as_object_mut()
+                .ok_or_else(|| invalid("Expected a JSON object"))?;
+            let (repo, revision) = self.viewer_subject(fields).await?;
+            if matches!(op.action, ListIndexers | DetachIndex) {
+                return self.window_indexes(op.action, repo, revision, v).await;
+            }
+
+            // Derive the working tree from the viewer. The window supplies no shell environment.
+            let mut args = json!({});
+            if matches!(op.action, BuildIndex | CancelBuild) {
+                if self.scope(&repo, op.action).await? != repo {
+                    return Err(invalid("Reopen the repository before indexing"));
+                }
+                args["repo"] = json!(repo);
+            }
+            for key in ["language", "project"] {
+                if let Some(value) = fields.remove(key) {
+                    args[key] = value;
+                }
+            }
+            validate(op, &args)?;
+            return self.indexing(op.action, repo, args).await;
+        }
+        if let Some(op) = operation.filter(|o| o.settings() || o.action == Action::Amend) {
             validate(op, &v)?;
             if v.get("caller").is_some() {
                 return Err(invalid("The browser session identifies this request"));
@@ -677,12 +872,16 @@ impl Api {
                 .await;
         }
         if action == "refs" {
-            let (repo, _) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
+            let details = v["details"] == true;
+            let (repo, revision) = self.viewer_subject(v.as_object_mut().unwrap()).await?;
             let code = self.code.clone();
             return tokio::task::spawn_blocking(move || {
                 let reader = code
                     .reader(&repo)
                     .map_err(|_| invalid("Cannot open repository"))?;
+                if details {
+                    return Ok(reader.comparison_details(&revision.payload));
+                }
                 Ok(json!(reader.refs()?))
             })
             .await
@@ -699,7 +898,7 @@ impl Api {
         }
         if matches!(
             action,
-            "add_items" | "check_item" | "remove_own_item" | "get_reading_list"
+            "add_items" | "check_item" | "check_range" | "remove_own_item" | "get_reading_list"
         ) {
             let target = if let Some(repo) = v.get("repo") {
                 if v.get("review_id").is_some() || v.get("revision").is_some() {
@@ -759,14 +958,21 @@ impl Api {
                     .await?;
                 return Ok(json!({"received":true}));
             }
-            if action == "check_item" {
+            // A range has its own action, so a daemon from before it refuses the
+            // call instead of checking the whole item.
+            if matches!(action, "check_item" | "check_range") {
+                let range = (action == "check_range")
+                    .then(|| decode(v["range"].take()))
+                    .transpose()?;
                 let item = decode(v["item"].take())?;
                 let read = decode(v["read"].take())?;
                 let expected = v["target"].take();
                 if !expected.is_object() {
                     return Err(invalid("Include the item's target from the owner view"));
                 }
-                self.store.check_item(target, item, expected, read).await?;
+                self.store
+                    .check_item(target, item, expected, range, read)
+                    .await?;
                 return Ok(json!({"received":true}));
             }
             return Err(invalid("Supply a repository path"));
@@ -790,10 +996,15 @@ impl Api {
         let id = review(&v["review_id"])?;
         if matches!(
             action,
-            "opened" | "close_review" | "undo_response" | "hold_comments" | "publish"
+            "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
                 "opened" => self.store.opened(id).await?,
+                "set_flag" => {
+                    self.store
+                        .set_flag(id, decode(v["flagged"].take())?)
+                        .await?
+                }
                 "close_review" => self.store.close(id).await?,
                 "hold_comments" => {
                     self.store
@@ -820,7 +1031,9 @@ impl Api {
                     .mapped_threads(&shot.repo, &to, view.threads, Some(&view.revision))
                     .await?;
             }
-            return Ok(json!(view));
+            let mut view = json!(view);
+            crate::viewer::note_events(&mut view["revision"]["items"]);
+            return Ok(view);
         }
         let revision = decode(v["revision"].take())?;
         match action {
@@ -835,20 +1048,14 @@ impl Api {
                         v["anchor"].take(),
                         decode(v["body"].take())?,
                         false,
+                        decode::<Option<bool>>(v["push"].take())?.unwrap_or(false),
                     )
                     .await?;
                 Ok(json!({"thread_id":core::thread_id::format(thread)}))
             }
             "respond" => {
                 self.store
-                    .respond_from(
-                        Some(browser),
-                        id,
-                        revision,
-                        (decode(v["option"].take())?, decode(v["displayed"].take())?),
-                        decode(v["note"].take())?,
-                        Value::Null,
-                    )
+                    .respond_from(Some(browser), id, revision, decode(v)?, Value::Null)
                     .await?;
                 Ok(json!({"received":true}))
             }

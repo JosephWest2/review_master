@@ -15,9 +15,15 @@ import {
   request,
   type View,
 } from "./api";
+import { is } from "./commands";
+import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
-import { Overlay } from "./Overlay";
+import { fades } from "./motion";
+import { Keys, Overlay } from "./Overlay";
 
+const answers = ([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map(
+  (n) => `answer_${n}` as const,
+);
 export function required(view: View) {
   return (
     view.revision.rules?.policy?.require_read &&
@@ -64,7 +70,7 @@ export function Hold(props: {
                 <span class="heldLabel" title={h().response.option.label}>
                   {h().response.option.label}
                 </span>
-                <span> · r{h().response.revision}</span>
+                <span> · Revision {h().response.revision}</span>
               </>
             )}
           </Show>
@@ -85,7 +91,8 @@ export function Respond(props: {
   view: View;
   option?: Choice;
   close: () => void;
-  sent: () => void;
+  saved: () => Promise<unknown>;
+  sent: (submitted: View) => void;
 }) {
   const [choice, setChoice] = createSignal(props.option);
   const [error, setError] = createSignal("");
@@ -98,9 +105,11 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
+  const [flag, setFlag] = createSignal<boolean>();
+  const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
-    if (e.isComposing || e.target === note || !/^\d$/.test(e.key)) return;
-    const option = props.view.revision.options[Number(e.key) - 1];
+    const i = answers.findIndex((id) => is(e, id));
+    const option = props.view.revision.options[i];
     if (option) {
       e.preventDefault();
       setChoice(option);
@@ -115,14 +124,18 @@ export function Respond(props: {
     if (!option || busy()) return;
     setBusy(true);
     try {
+      const submitted = props.view;
+      // Required reading is judged on the checks the reader sees.
+      await props.saved();
       await request("respond", {
-        review_id: props.view.entry.review.id,
-        revision: props.view.revision.revision,
+        review_id: submitted.entry.review.id,
+        revision: submitted.revision.revision,
         option: option.id,
         displayed: option,
         note: note.value || null,
+        flag: flag(),
       });
-      props.sent();
+      props.sent(submitted);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -163,7 +176,7 @@ export function Respond(props: {
               aria-pressed={selected() === option}
               onClick={() => setChoice(option)}
             >
-              <kbd>{index() + 1}</kbd>
+              <Show when={answers[index()]}>{(id) => <Keys id={id()} />}</Show>
               <span>
                 <bdi>{option.label}</bdi>
                 <Show when={option.detail}>
@@ -177,6 +190,11 @@ export function Respond(props: {
           Note (optional)
           <textarea data-first={props.option ? true : undefined} ref={note} />
         </label>
+        <Flag
+          label="Flag this review"
+          pressed={flagged()}
+          toggle={() => setFlag(!flagged())}
+        />
         <Show when={props.view.held_comments > 0}>
           <small>
             Agents can read your {props.view.held_comments} held{" "}
@@ -220,11 +238,12 @@ export function Summary(props: {
     }
   }
   return (
-    <section class="summary" aria-label="Review summary">
-      <div class="cap">
+    <section class="summary" ref={fades} aria-label="Review summary">
+      <div class="cap bar">
         <span class="cut">Summary · From {props.view.entry.review.agent}</span>
         <button type="button" onClick={props.close}>
-          <kbd>Esc</kbd> Close
+          <Keys id="close" />
+          Close
         </button>
       </div>
       <div class="contents">
@@ -270,9 +289,19 @@ export function Summary(props: {
             </Show>
           </div>
         </Show>
+        <Show when={revision().why.trim()}>
+          <div class="reason">
+            <Markdown text={revision().why} />
+          </div>
+        </Show>
         <Markdown text={revision().summary} />
-        <Show when={revision().notes}>
+        <Show when={revision().notes_why.trim() || revision().notes}>
           <h3>Revision {revision().revision}</h3>
+          <Show when={revision().notes_why.trim()}>
+            <div class="reason">
+              <Markdown text={revision().notes_why} />
+            </div>
+          </Show>
           <Markdown text={revision().notes} />
         </Show>
         <h3>
@@ -399,5 +428,25 @@ export function ReviewPolicy(props: { revision: Revision; first: boolean }) {
         <pre>{JSON.stringify(rev().payload.head.untracked, null, 2)}</pre>
       </Show>
     </section>
+  );
+}
+export function Flag(props: {
+  pressed: boolean;
+  toggle: () => void;
+  label: string;
+  compact?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      class="reviewFlag"
+      aria-pressed={props.pressed}
+      title={props.label}
+      aria-label={props.label}
+      onClick={props.toggle}
+    >
+      <Icon name="flag" />
+      {!props.compact && props.label}
+    </button>
   );
 }

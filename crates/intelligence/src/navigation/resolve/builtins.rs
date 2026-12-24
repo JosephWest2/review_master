@@ -87,6 +87,10 @@ impl Index {
         // for independent declarations, including in other files on this side.
         let scope = f.rust_at(n.byte);
         let extension = scope.extension
+            // An included file can bring in a library's trait, unless an
+            // unread file declares something with the library's name.
+            || (scope.imports.iter().zip(RUST_LIBRARIES))
+                .any(|(&import, root)| import && self.unsure(Grammar::Rust, root))
             || methods.trait_imports.iter().any(|import| {
                 import.scope.contains(&n.byte)
                     && import.library_root.is_none_or(|i| {
@@ -169,6 +173,7 @@ impl Index {
             || n.kind != OccurrenceKind::Reference
             || self.local_statistics
             || f.symbols.uncertain_bindings
+            || !f.symbols.python_stars.is_empty()
             || n.byte < i.byte
         {
             return None;

@@ -1,14 +1,18 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   Index,
   onCleanup,
   onMount,
   Show,
 } from "solid-js";
+import { closes, is } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
-import { type Anchor, describe, type Thread } from "./model";
+import { fadeOut } from "../motion";
+import { Keys } from "../Overlay";
+import { type Anchor, answer, describe, moved, type Thread } from "./model";
 
 export function Blurb(props: {
   anchor: Anchor;
@@ -16,6 +20,10 @@ export function Blurb(props: {
   thread?: Thread;
   draft: string;
   hold: boolean;
+  canPush: boolean;
+  push: boolean;
+  heard: boolean;
+  togglePush: (value: boolean, body: string) => void;
   active: boolean;
   pending: boolean;
   close: () => void;
@@ -23,15 +31,18 @@ export function Blurb(props: {
   send: (body: string) => void;
   state: (resolved: boolean) => void;
   next?: () => void;
+  original?: () => void;
 }) {
   let box!: HTMLElement, input!: HTMLTextAreaElement, log!: HTMLDivElement;
   const [body, setBody] = createSignal(props.draft);
+  const answered = createMemo(() => (props.thread ? answer(props.thread) : -1));
   const initial = props.thread?.comments.length ?? 0;
   const published = () => props.thread?.comments.some((c) => !c.draft);
   const held = () => props.hold || (!!props.thread && !published());
   const label = () => describe(props.anchor);
+  const ready = () => !props.pending && (props.push || !!body().trim());
   const submit = () => {
-    if (!props.pending && body().trim()) props.send(body());
+    if (ready()) props.send(body());
   };
   onMount(() => {
     const point = props.rect;
@@ -49,6 +60,7 @@ export function Blurb(props: {
       box.style.top = `${Math.max(8, Math.min(top, innerHeight - box.offsetHeight - 8))}px`;
     };
     position();
+    onCleanup(() => fadeOut(box));
     const observer = new ResizeObserver(position);
     observer.observe(box);
     window.addEventListener("resize", position);
@@ -56,7 +68,9 @@ export function Blurb(props: {
       if (
         e.target instanceof Element &&
         !box.contains(e.target) &&
-        !e.target.closest("dialog")
+        !e.target.closest(
+          "dialog,.feedbackMenu,.feedbackButton,.commandsButton",
+        )
       )
         props.close();
     };
@@ -80,23 +94,23 @@ export function Blurb(props: {
     <section
       ref={box}
       class="blurb"
+      data-area="comments"
       role="dialog"
       tabindex="-1"
       aria-label={props.thread ? "Discussion" : "Comment"}
       onKeyDown={(e) => {
-        if (e.isComposing) return;
-        if (e.key === "Escape") {
+        if (closes(e)) {
           e.preventDefault();
           e.stopPropagation();
           props.close();
-        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        } else if (is(e, "post")) {
           e.preventDefault();
           e.stopPropagation();
           submit();
         }
       }}
     >
-      <div class="blurbTitle">
+      <div class="blurbTitle bar">
         <b class="cut" title={label()}>
           {label()}
         </b>
@@ -121,13 +135,21 @@ export function Blurb(props: {
                   </span>
                 )}
               </Show>
-              <Show when={t().addressed_in}>in r{t().addressed_in}</Show>
+              <Show when={t().addressed_in}>
+                in revision {t().addressed_in}
+              </Show>
               <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
               </Show>
               <Show when={t().outdated}>
-                Outdated{t().revision ? ` · r${t().revision}` : ""}
+                Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
+              </Show>
+              <Show when={moved(t())}>Moved</Show>
+              <Show when={props.original}>
+                <button type="button" onClick={props.original}>
+                  Open original
+                </button>
               </Show>
               <div class="spacer" />
               <Show when={published() && props.active}>
@@ -152,10 +174,16 @@ export function Blurb(props: {
                   <div class="reply">
                     <b>
                       {comment().by === "agent" ? comment().session : "You"}
+                      {comment().push ? " · Push" : ""}
+                      {i === answered() ? " · Answer" : ""}
                       {comment().draft ? " · Held" : ""}
                     </b>
                     <Show
-                      when={i >= initial && comment().by === "agent"}
+                      when={
+                        !t().comments[0].push &&
+                        i >= initial &&
+                        comment().by === "agent"
+                      }
                       fallback={<Markdown text={comment().body} />}
                     >
                       <details>
@@ -175,7 +203,13 @@ export function Blurb(props: {
           ref={input}
           rows={props.thread ? 2 : 4}
           aria-label={props.thread ? "Reply" : "Comment"}
-          placeholder={props.thread ? "Write a reply…" : "Write a comment…"}
+          placeholder={
+            props.thread
+              ? "Write a reply…"
+              : props.push
+                ? "Ask a question (optional)…"
+                : "Write a comment…"
+          }
           value={body()}
           readOnly={props.pending}
           onInput={(e) => {
@@ -184,19 +218,50 @@ export function Blurb(props: {
             props.change(value);
           }}
         />
+        <Show when={props.push}>
+          <div class="listening" role="status">
+            {/* Both lines keep their place, so the box fits either. */}
+            <span classList={{ shown: props.heard }}>
+              An agent is listening.
+            </span>
+            <span classList={{ shown: !props.heard }}>
+              No agent is listening. The next one will get this.
+            </span>
+          </div>
+        </Show>
         <div class="blurbActions">
           <span>
-            <kbd>Esc</kbd> Keep draft
+            <Keys id="close" first />
+            Keep draft
           </span>
           <div class="spacer" />
+          <Show when={props.canPush}>
+            <label title="Send this code immediately, even while holding other comments">
+              <input
+                type="checkbox"
+                checked={props.push}
+                disabled={props.pending}
+                onChange={(e) =>
+                  props.togglePush(e.currentTarget.checked, body())
+                }
+              />{" "}
+              Push
+            </label>
+          </Show>
           <button
             type="button"
             class="btn primary"
-            disabled={!body().trim() || props.pending}
+            disabled={!ready()}
             onClick={submit}
           >
-            {held() ? "Hold" : props.thread ? "Reply" : "Post"}{" "}
-            <kbd>{navigator.platform.includes("Mac") ? "⌘" : "Ctrl"} Enter</kbd>
+            {props.push
+              ? "Send now"
+              : held()
+                ? "Hold"
+                : props.thread
+                  ? "Reply"
+                  : "Post"}{" "}
+            <Keys id="post" first />
           </button>
         </div>
       </Show>

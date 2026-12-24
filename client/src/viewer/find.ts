@@ -1,4 +1,5 @@
 import type { Hit } from "../searchStream";
+import { color } from "./paint";
 import type { Rows } from "./rows";
 
 // Keep match coordinates independent of syntax spans and viewport paging.
@@ -72,8 +73,7 @@ export function findLayer(
     byLine.clear();
     const ctx = canvas.getContext("2d");
     ctx?.clearRect(0, 0, 6, 1200);
-    if (ctx && hits.length)
-      ctx.fillStyle = getComputedStyle(rail).getPropertyValue("--amber");
+    if (ctx && hits.length) ctx.fillStyle = color(canvas, "match-current");
     for (const hit of hits) {
       const key = hit.side + hit.line;
       let list = byLine.get(key);

@@ -174,7 +174,7 @@ export const examples = [
 
 // A window can receive real pointer movement without taking keyboard focus.
 // Model that condition in both readers, including under headless Chrome.
-async function pointerPreviews(page, review, point) {
+async function pointerPreviews(page, review, point, resize) {
   await page.mouse.move(0, 0);
   await page.goto(review.items[0].url);
   const card = page.locator(".signature");
@@ -231,6 +231,30 @@ async function pointerPreviews(page, review, point) {
   assert.equal(await choices.count(), 7);
   assert.equal(await card.count(), 0, "the preview stayed over the full candidate list");
   await page.keyboard.press("Escape");
+  // Choices need less width than a signature. With room beside the name for
+  // the one but not the other, the card still stays inside the code pane.
+  const room = () =>
+    card.evaluate((el) => {
+      const code = document.querySelector(".code");
+      const right = code.getBoundingClientRect().left + code.clientWidth - 8;
+      return {
+        room: right - el.getBoundingClientRect().left,
+        over: el.getBoundingClientRect().right - right,
+      };
+    });
+  await point(page, "obj.pick", "pick");
+  const wide = await room();
+  try {
+    await resize(1440 - Math.round(wide.room - 290), 900);
+    await page.mouse.move(0, 0);
+    await card.waitFor({ state: "hidden" });
+    await point(page, "obj.pick", "pick");
+    await card.locator(".candidateRow").first().waitFor();
+    const narrow = await room();
+    assert.ok(narrow.room > 260 && narrow.room < 320 && narrow.over <= 1, JSON.stringify(narrow));
+  } finally {
+    await resize(1440, 900);
+  }
 }
 
 // Leave real candidate lists in a partial index, lose a refresh, then
@@ -364,7 +388,7 @@ export async function formattedExamples(page, review, resize, point) {
   ]) {
     await resize(width, height);
     if (width === 1440) {
-      await pointerPreviews(page, review, point);
+      await pointerPreviews(page, review, point, resize);
       await interruptedPreview(page, review, point);
       await stalledPreview(page, review, point);
     }
@@ -448,8 +472,16 @@ export async function formattedExamples(page, review, resize, point) {
         assert.ok(metrics.singleLine && metrics.fullPath, JSON.stringify(metrics));
         if (name === "reset") assert.ok(metrics.width <= 320);
       }
+      // A narrow reader keeps the card in the code: beside the name where
+      // the lines leave room, otherwise above or below it.
       if (width === 560)
-        assert.ok(await card.evaluate((el) => el.classList.contains("aboveSource")));
+        assert.ok(
+          await card.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const view = document.querySelector(".code").getBoundingClientRect();
+            return box.left >= view.left && box.right <= view.right + 1;
+          }),
+        );
       if (name === "discount") {
         assert.equal(await docs.locator("p strong").textContent(), "member");
         assert.equal(await docs.locator("code").textContent(), "price");

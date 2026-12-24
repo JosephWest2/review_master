@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { saved } from "./installation.mjs";
+
+function toolCall(name, args) {
+  return {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name,
+      arguments: args,
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+      },
+    },
+  };
+}
 
 function tools(root, env, rvw, session = "author") {
   const repo = join(root, "thread-test");
@@ -16,23 +34,96 @@ function tools(root, env, rvw, session = "author") {
       }),
     );
   function mcp(name, args) {
-    const result = run(["mcp"], {
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name,
-        arguments: args,
-        _meta: {
-          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-          "io.modelcontextprotocol/clientCapabilities": {},
-        },
-      },
-    });
+    const result = run(["mcp"], toolCall(name, args));
     assert.equal(result.result?.isError, false, JSON.stringify(result));
     return result.result.structuredContent;
   }
   return { repo, run, mcp };
+}
+
+// Both waits describe the base pane. The thread stays on revision 1's head.
+export async function previousRevisionPush(page, root, env, rvw, { agent }) {
+  const repo = join(root, "thread-test");
+  const path = "selection-peek.js";
+  const file = join(repo, path);
+  const original = readFileSync(file);
+  const [commit, content_id] = execFileSync("git", ["rev-parse", "HEAD", `HEAD:${path}`], {
+    cwd: repo,
+    env,
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n");
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "HEAD",
+    mode: "non_blocking",
+    title: "Previous pane",
+    items: [{ path }],
+  });
+  try {
+    writeFileSync(file, "future\n");
+    agent("revise", { review_id, head: "WORKTREE", notes: "Replace function" });
+  } finally {
+    writeFileSync(file, original);
+  }
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const field = page.locator(".blurb textarea");
+  await page.goto(url);
+  await page.locator(".source").filter({ hasText: "future" }).first().waitFor();
+  await button("Previous revision").click();
+  const labels = [];
+  for (const [layout, key, push] of [
+    ["Split", "p", true],
+    ["Unified", "c", true],
+    ["Unified", "c", false],
+  ]) {
+    await button(layout).click();
+    const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
+    await pane
+      .locator(".source")
+      .filter({ hasText: "function twice" })
+      .dblclick({ position: { x: 8, y: 8 } });
+    await page.keyboard.press(key);
+    labels.push(await page.locator(".blurbTitle b").textContent());
+    if (key === "c" && push) await page.getByRole("checkbox", { name: "Push" }).check();
+    await field.fill("Why?");
+    await field.press("Control+Enter");
+    if (push) {
+      await page.getByText("You · Push").waitFor();
+      await page.keyboard.press("Escape");
+    }
+    await field.waitFor({ state: "detached" });
+  }
+  const args = { reviews: [review_id], until: "push" };
+  const { events } = agent("wait", args);
+  // EOF cancels MCP waits. Keep stdin open until the reply starts.
+  const wait = promisify(execFile)(rvw, ["mcp"], {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "author" },
+    timeout: 10000,
+  });
+  wait.child.stdout.once("data", () => wait.child.stdin.end());
+  wait.child.stdin.write(`${JSON.stringify(toolCall("wait_for_feedback", args))}\n`);
+  const { result } = JSON.parse((await wait).stdout);
+  assert.equal(result.isError, false, JSON.stringify(result));
+  assert.deepEqual(result.structuredContent.events, events);
+  assert.equal(events.length, 2);
+  const data = { path, side: "head", lines: [1, 1], columns: [1, 8] };
+  for (const { thread } of events) {
+    assert.equal(thread.revision, 1);
+    assert.equal(thread.original.quote, "function");
+    assert.deepEqual(thread.original.data, data);
+    assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
+  }
+  assert.deepEqual(labels, Array(3).fill(`${path} · base line 1 · 1–8`));
+  const ordinary = agent("wait", { reviews: [review_id] })
+    .events.filter((e) => e.type === "thread.created")
+    .at(-1).thread;
+  assert.equal(ordinary.revision, 1);
+  assert.deepEqual(ordinary.original.data, data);
+  assert.equal(ordinary.original.source, undefined);
+  agent("withdraw", { review_id });
 }
 
 // With no reading list, the tree picks the first changed file. There is
@@ -210,7 +301,19 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
     const reply = page.locator(".reply").filter({ hasText: body });
     await reply.getByText("reader-helper", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    if (reviewing) await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+    if (reviewing) {
+      await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+      continue;
+    }
+    // Two threads on one line take turns, starting with the unopened one.
+    const other = "Another question";
+    run(["thread", "start", "--input", "-"], { ...args, body: other });
+    const both = page.locator(`.code .marker[aria-label*="${other}"]`);
+    for (const text of [other, body]) {
+      await both.click();
+      await page.locator(".reply").filter({ hasText: text }).waitFor();
+      await page.keyboard.press("Escape");
+    }
   }
   agent("withdraw", { review_id });
 }
@@ -258,14 +361,14 @@ async function scrollStrip(page, code, marker) {
   assert.equal(await top(), 0);
   assert.equal(await page.locator(".annotationBox").count(), 0);
 
-  // A resize replaces the pressed marker. Keep dragging outside the strip
+  // The pressed marker can go away. Keep dragging outside the strip
   // and release over the source. Moving back without a button must do nothing.
   await marker.hover();
   await page.mouse.down();
   await page.mouse.move(x - 80, box.y + box.height * 0.2);
   const old = await marker.elementHandle();
   await strip.evaluate((el) => (el.style.height = "90%"));
-  await old.waitForElementState("hidden");
+  await old.evaluate((el) => el.remove());
   await page.mouse.move(x - 80, box.y + box.height * 0.45);
   await page.mouse.up();
   const middle = await top();
@@ -570,6 +673,26 @@ export async function viewerActions(
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
     await press("Escape");
   }
+  // The first note arrives, then goes, while the second one's button is pressed.
+  const second = { ...notes, notes: [notes.notes[1]] };
+  const read = page.locator('.threadMarks .annotation[aria-label*="Read"]');
+  const showing = async (set) => {
+    agent("annotate", set);
+    await read.waitFor({ state: set === notes ? "attached" : "detached" });
+  };
+  for (const [before, during] of [
+    [second, notes],
+    [notes, second],
+  ]) {
+    await showing(before);
+    await shared.hover();
+    await page.mouse.down();
+    await showing(during);
+    await page.mouse.up();
+    await page.locator(".annotationBox").filter({ hasText: "Updated value" }).waitFor();
+    await press("Escape");
+  }
+  await showing(notes);
   await press("n");
   await marks.first().waitFor({ state: "detached" });
   assert.equal(await strip.count(), 0);
@@ -713,7 +836,17 @@ export async function viewerActions(
   await page.mouse.move(x, y);
   await page.mouse.up();
   assert.equal(await page.locator(".annotationBox").count(), 0);
-  await strip.click();
+  // An agent's other annotations come and go without replacing the marker
+  // being pressed, which would lose the click.
+  const two = { path: small, lines: [2, 2], quote: "row 2", body: "Read two" };
+  const nine = { path: small, lines: [9, 9], quote: "row 9", body: "Read nine" };
+  agent("annotate", { ...notes, notes: [two, nine] });
+  await strip.nth(1).waitFor();
+  await strip.first().hover();
+  await page.mouse.down();
+  agent("annotate", { ...notes, notes: [two] });
+  await strip.nth(1).waitFor({ state: "detached" });
+  await page.mouse.up();
   await page.locator(".annotationBox").getByText("Read two").waitFor();
   await press("Escape");
   await code.focus();
@@ -1684,7 +1817,7 @@ export async function viewerWindows(
 async function amber(page) {
   const canvas = page.locator(".marks canvas:not(.findMarks)");
   const point = await canvas.evaluate((canvas) => {
-    const x = canvas.width - 5;
+    const x = 7;
     const pixels = canvas.getContext("2d").getImageData(x, 0, 1, canvas.height).data;
     for (let y = canvas.height - 1; y >= 0; y--) {
       const [r, g, b] = pixels.subarray(y * 4, y * 4 + 3);
@@ -1696,9 +1829,74 @@ async function amber(page) {
   await page.locator(".marks").click({ position: point });
 }
 
+// A single-row range can fit entirely under a comment or note at either end.
+async function overlappingMarks(page, agent, repo) {
+  const path = "ranges.txt";
+  const text = (line) => `Line ${line}.`;
+  writeFileSync(join(repo, path), Array.from({ length: 1200 }, (_, i) => text(i + 1)).join("\n"));
+  const lines = [
+    [1, 1],
+    [1200, 1200],
+  ];
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "WORKTREE",
+    mode: "non_blocking",
+    items: [{ path, lines }],
+  });
+  unlinkSync(join(repo, path));
+  await page.goto(url);
+  await page.locator(".code .range").first().waitFor();
+  const strip = page.locator(".marks");
+  const height = await strip.evaluate((el) => el.clientHeight);
+  const code = page.locator(".code");
+  for (const [line] of lines) {
+    await code.press(line === 1 ? "Home" : "End");
+    await page.locator(`#row-${line - 1}.active`).waitFor();
+    await code.press("c");
+    const field = page.locator(".blurb textarea");
+    await field.fill(`Comment ${line}.`);
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+  }
+  agent("annotate", {
+    review_id,
+    set: "Ranges",
+    notes: lines.map(([line]) => ({
+      path,
+      lines: [line, line],
+      quote: text(line),
+      body: `Note ${line}.`,
+    })),
+  });
+  for (const [line] of lines) {
+    const comment = strip.locator(`.marker[aria-label*="Comment ${line}."]`);
+    const note = strip.locator(`.annotation[aria-label*="Note ${line}."]`);
+    await comment.waitFor();
+    await note.waitFor();
+    await strip.click({ position: { x: 7, y: line === 1 ? 2 : height - 2 } });
+    await page.locator(`#row-${line - 1}.active`).waitFor();
+    assert.equal(await page.locator(".blurb, .annotationBox").count(), 0);
+    await comment.click();
+    await page
+      .locator(".reply")
+      .filter({ hasText: `Comment ${line}.` })
+      .waitFor();
+    await page.keyboard.press("Escape");
+    await note.click();
+    await page
+      .locator(".annotationBox")
+      .filter({ hasText: `Note ${line}.` })
+      .waitFor();
+    await page.keyboard.press("Escape");
+  }
+  agent("withdraw", { review_id });
+}
+
 export async function checkedRanges(page, root, env, rvw, { agent }) {
   const { repo, mcp } = tools(root, env, rvw);
   const path = "selection-offset.txt";
+  await overlappingMarks(page, agent, repo);
   const file = join(repo, path);
   const earlier = readFileSync(file, "utf8").replace("stable 800", "total = net");
   writeFileSync(file, earlier);
@@ -1782,4 +1980,279 @@ export async function checkedRanges(page, root, env, rvw, { agent }) {
     assert.equal(thread.original.quote, quote);
   }
   agent("withdraw", { review_id });
+}
+
+export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-offset.txt";
+  const item = {
+    id: "many",
+    path,
+    lines: [
+      [1, 1],
+      [100, 101],
+    ],
+    base_lines: [[700, 700]],
+  };
+  const items = [item, { id: "last", path, lines: [[300, 300]] }];
+  const { review_id, url } = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items });
+  await page.goto(url);
+  const row = (tab, name) =>
+    tab.locator(".items .rangeRow").filter({ hasText: new RegExp(`^${name}(Base)?$`) });
+  const box = (tab, name) => row(tab, name).getByRole("checkbox");
+  const whole = (tab) => tab.locator('[data-item="many"]').getByRole("checkbox");
+  const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
+  const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
+
+  // Before any move the key ticks the first range, and pressing it again changes nothing.
+  await page.locator(".code:focus .source").first().waitFor();
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "1").click();
+  await count(page, "0/3");
+  // Going to a range marks it as current and ticks nothing.
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
+  const marked = (name) =>
+    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
+  await marked("100–101");
+  await count(page, "0/3");
+  // Without the comparison the reader is still at that range, and the key ticks it.
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 2");
+  await marked("100–101");
+  await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "100–101").click();
+  await count(page, "0/3");
+  await page.locator(".code").focus();
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 3");
+  // A base range is not there meanwhile, so the key has nothing to tick.
+  await row(page, "700").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  await page.locator("footer").getByText("base line 700").waitFor();
+  await page.keyboard.press("d");
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3");
+  await marked("700");
+  // It is second in a snapshot whose file is too short for the range before it.
+  const file = join(repo, path);
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.split("\n").slice(0, 50).join("\n"));
+  await page.locator('.selector[aria-label="At"]').click();
+  await page.locator(".picker button").filter({ hasText: "Working tree" }).click();
+  await at(page, "Range 2 of 2 · base line 700");
+  writeFileSync(file, text);
+  await page.goto(url);
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
+  // Tab reaches the box, Space ticks it and the focus stays there.
+  await whole(page).focus();
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  await count(page, "1/3");
+  assert.equal(await box(page, "1").evaluate((el) => el === document.activeElement), true);
+  assert.equal(await box(page, "1").isChecked(), true);
+  assert.equal(await whole(page).evaluate((el) => el.indeterminate), true);
+  await page.locator(".progress").filter({ hasText: "0/2" }).waitFor();
+
+  const ticked = (items) =>
+    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
+  await saved(() => ticked(agent("status", { review_id }).revision.items), 1);
+  execFileSync(rvw, ["open", "--browser", review_id], { env, cwd: repo });
+  const second = await browser.newPage();
+  second.setDefaultTimeout(5000);
+  try {
+    // Opening the review again takes up the first unticked range.
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await at(second, "Range 2 of 3");
+    await count(second, "1/3");
+    await second.keyboard.press("Shift+X");
+    await count(second, "2/3");
+    await count(page, "2/3");
+    // The page still shows the old list when it sends this tick.
+    await page.route(
+      "**/owner/check_range",
+      async (route) => {
+        const lines = [
+          [1, 1],
+          [90, 101],
+        ];
+        agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await box(page, "1").click();
+    await page.locator(".messages").getByText("The item now points somewhere else").waitFor();
+    await count(page, "0/3");
+    agent("amend", { review_id, revision: 1, items });
+    await row(page, "100–101").waitFor();
+    await count(page, "0/3");
+    for (const name of ["1", "100–101", "700"]) await box(page, name).click();
+    await count(page, "3/3");
+    for (const tab of [page, second]) {
+      await tab.locator('[data-item="many"].read').waitFor();
+      await tab.locator(".progress").filter({ hasText: "1/2" }).waitFor();
+    }
+    await whole(second).click();
+    await count(page, "0/3");
+    // A press does nothing once another range has taken the row under it.
+    const amend = (first) => {
+      const lines = [first, item.lines[1]];
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    };
+    await box(page, "1").hover();
+    await page.mouse.down();
+    amend([9, 9]);
+    await row(page, "9").waitFor();
+    await page.mouse.up();
+    assert.equal(await box(page, "9").isChecked(), false);
+    await box(page, "9").focus();
+    await page.keyboard.down("Space");
+    amend([1, 1]);
+    await row(page, "1").waitFor();
+    await page.keyboard.down("Space");
+    await page.keyboard.up("Space");
+    assert.equal(await box(page, "1").isChecked(), false);
+    await count(page, "0/3");
+    // The list read after a check can arrive once a later tick is already saved.
+    const late = Promise.withResolvers();
+    let holding = true;
+    await page.route("**/owner/get_review", async (route) => {
+      const wait = holding;
+      const response = await route.fetch();
+      if (wait) await late.promise;
+      await route.fulfill({ response });
+    });
+    await page.route("**/owner/check_range", (route) => {
+      holding = false;
+      return route.continue();
+    });
+    const check = page.waitForResponse("**/owner/check_item");
+    await whole(page).click();
+    await check;
+    const tick = page.waitForResponse("**/owner/check_range");
+    await box(page, "1").click();
+    await tick;
+    // The title comes with a list read after that tick.
+    agent("amend", { review_id, revision: 1, title: "Later" });
+    await page.locator(".toolbar h1").filter({ hasText: "Later" }).waitFor();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    assert.equal(await page.locator(".items .fold").textContent(), "2/3");
+    late.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await whole(page).click();
+    await whole(page).click();
+    for (const tab of [page, second]) await count(tab, "0/3");
+    // Quick clicks act on what the list shows and are saved in their order.
+    for (const [slow, boxes, left] of [
+      ["check_item", [whole(page), box(page, "1")], "2/3"],
+      ["check_range", [box(page, "1"), whole(page)], "0/3"],
+    ]) {
+      const sent = Promise.withResolvers();
+      const wait = async (route) => {
+        await sent.promise;
+        await route.continue();
+      };
+      await page.route(`**/owner/${slow}`, wait, { times: 1 });
+      for (const click of boxes) await click.click();
+      await count(page, left);
+      sent.resolve();
+      for (const tab of [page, second]) await count(tab, left);
+    }
+  } finally {
+    await second.close();
+  }
+  agent("withdraw", { review_id });
+
+  // A response waits for the checks made before it, so required reading sees them.
+  const policy = (command, value) =>
+    execFileSync(rvw, ["config", command, "--repo", ".", value], { env, cwd: repo });
+  policy("set", "review.require_read=true");
+  try {
+    const one = { ...item, base_lines: [], lines: [...item.lines, [300, 300]] };
+    const input = { repo, base: "HEAD", head: "WORKTREE", mode: "blocking", items: [one] };
+    const required = agent("submit", input);
+    await page.goto(required.url);
+    const reply = Promise.withResolvers();
+    const hold = async (route) => {
+      const response = await route.fetch();
+      await reply.promise;
+      await route.fulfill({ response });
+    };
+    await page.route("**/owner/check_item", hold, { times: 1 });
+    await whole(page).click();
+    await box(page, "1").click();
+    await page.locator(".progress").filter({ hasText: "0/1" }).waitFor();
+    await page.locator(".top .answer").filter({ hasText: "Approve" }).click();
+    await page.getByRole("button", { name: "Record response" }).click();
+    reply.resolve();
+    await page.locator("dialog").getByText("Read all listed items before answering").waitFor();
+    await page.keyboard.press("Escape");
+    agent("withdraw", { review_id: required.review_id });
+  } finally {
+    policy("unset", "review.require_read");
+  }
+
+  // A repository's list resumes the same way, whatever its items are called.
+  const names = ["constructor", "__proto__"];
+  const lines = [...item.lines, [300, 300]];
+  const input = { repo, title: "Explore", items: names.map((id) => ({ id, path, lines })) };
+  const list = (command, value) =>
+    JSON.parse(
+      execFileSync(rvw, ["reading-list", command, "--input", "-", "--json"], {
+        env: { ...env, RVW_SESSION: "author" },
+        cwd: repo,
+        input: JSON.stringify(value),
+      }),
+    );
+  const open = async () => {
+    await page.goto(new URL("/", url).href);
+    await page.locator(".launcher").getByTitle(repo, { exact: true }).click();
+    await page.getByRole("button", { name: "Explore thread-test" }).click();
+  };
+  list("set", input);
+  await open();
+  await row(page, "300").waitFor();
+  assert.equal(await page.locator(".items .rangeRow").count(), 3);
+  await page.locator('[data-item="constructor"]').getByRole("checkbox").click();
+  await page.locator('[data-item="constructor"].read').waitFor();
+  await page.locator('[data-item="__proto__"]').getByText("0/3").click();
+  await box(page, "1").last().click();
+  await count(page, "1/3");
+  await saved(() => ticked(list("get", { repo }).items), 4);
+  await open();
+  await at(page, "Range 2 of 3");
+  await page.locator('[data-item="__proto__"].current').waitFor();
+  // A file saved on disk reloads the view. The reader stays at the range.
+  await row(page, "300").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  const before = page.url();
+  writeFileSync(join(repo, "saved.txt"), "Saved");
+  await page.waitForURL((next) => next.href !== before);
+  await at(page, "Range 3 of 3");
+  await marked("300");
+  await page.keyboard.press("Shift+X");
+  await count(page, "2/3");
+  assert.equal(await box(page, "300").isChecked(), true);
+  // Once the file is too short for it, the key ticks no other range.
+  for (const name of ["1", "300"]) await box(page, name).click();
+  await count(page, "0/3");
+  writeFileSync(file, text.split("\n").slice(0, 200).join("\n"));
+  const short = page.url();
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await page.waitForURL((next) => next.href !== short);
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.locator(".banner").filter({ hasText: "Range" }).waitFor({ state: "detached" });
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  writeFileSync(file, text);
+  unlinkSync(join(repo, "saved.txt"));
+  list("set", { ...input, items: [] });
 }

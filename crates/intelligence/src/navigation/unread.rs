@@ -47,11 +47,19 @@ fn identifier(c: u8) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$') || c >= 0x80
 }
 
+/// Whether the file at `path` can be Python's `statistics`, or a package that
+/// replaces it.
+pub(super) fn names_statistics(path: &str) -> bool {
+    path.split('/')
+        .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"))
+}
+
 impl Index {
     /// A navigable source file the index skipped, with its bytes when they
     /// were read.
     pub fn add_unread(&mut self, path: &str, grammar: Grammar, text: Option<&[u8]>) {
         self.unread_paths.insert(path.into());
+        self.local_statistics |= names_statistics(path);
         if resolve::family(grammar) == Grammar::C {
             for file in &mut self.files {
                 file.included.take();
@@ -79,8 +87,13 @@ impl Index {
         text: Option<&[u8]>,
         keep: impl Fn(&[u8]) -> bool,
     ) {
-        // Kept export maps carry what unread files may change.
+        // Kept lookups carry what unread files may change.
         self.js_exports.get_mut().unwrap().clear();
+        self.forwarded.get_mut().unwrap().clear();
+        *self
+            .python_exports
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
         *self
             .cs_cache
             .get_mut()
@@ -174,6 +187,12 @@ impl Index {
         }
     }
 
+    /// The indexed file at `path`. An unread one there marks the answer.
+    pub(super) fn file_at(&self, path: &str) -> Option<usize> {
+        noted(self.unread_paths.contains(path));
+        self.paths.get(path).copied()
+    }
+
     /// Whether files of this family that the index could not read might
     /// declare `name`. PHP names are compared without case.
     pub(super) fn unsure(&self, g: Grammar, name: &str) -> bool {
@@ -193,6 +212,16 @@ impl Index {
                     && name.chars().any(char::is_uppercase)
                     && u.names.contains(name.to_lowercase().as_str())
         })
+    }
+
+    /// Whether unread files may spell every name in `path`, as one that
+    /// declares that package or module does.
+    pub(super) fn spells_all(&self, g: Grammar, path: &str) -> bool {
+        self.note(
+            path.split(|c: char| !unicode_ident::is_xid_continue(c) && c != '$')
+                .filter(|s| !s.is_empty())
+                .all(|s| self.spelled_unread(g, s)),
+        )
     }
 
     /// Marks the answer being resolved when a kept check was true.

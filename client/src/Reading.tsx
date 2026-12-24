@@ -3,9 +3,11 @@ import {
   createMemo,
   createSignal,
   For,
+  Index,
   onCleanup,
   onMount,
   Show,
+  untrack,
 } from "solid-js";
 import {
   basename,
@@ -13,12 +15,20 @@ import {
   checked,
   type Interval,
   type Item,
+  type ItemRange,
+  itemRanges,
   type ListDestination,
   request,
+  type Target,
+  type Ticks,
 } from "./api";
+import { starting } from "./behaviour";
+import { Count } from "./Count";
 import type { Thread } from "./comments/model";
+import { Heading } from "./Heading";
 import { Icon } from "./Icon";
-import { Markdown } from "./Markdown";
+import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
+import { nameTip } from "./nameTip";
 import { Overlay } from "./Overlay";
 
 // A caret can snap to the end of a line even far into empty space.
@@ -37,10 +47,14 @@ function onText({ clientX: x, clientY: y }: MouseEvent) {
 
 export function Note(props: {
   text: string;
+  events?: MarkdownEvent[];
   expanded: boolean;
   expand: (value: boolean) => void;
 }) {
   let bar!: HTMLDivElement;
+  // A refresh sends the same document again. Rebuilding it would drop a
+  // selection in the note. A changed text mounts a new Note.
+  const events = untrack(() => props.events ?? noteEvents(props.text));
   const [more, setMore] = createSignal(false);
   let pending: number | undefined;
   const cancel = () => window.clearTimeout(pending);
@@ -99,7 +113,7 @@ export function Note(props: {
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.
     if (bar.parentElement) resize.observe(bar.parentElement);
-    // Markdown is rendered asynchronously, sometimes without a size change.
+    // Code colours, and a long list's formatting, arrive later without a size change.
     const content = new MutationObserver(() => {
       cancel();
       measure();
@@ -136,9 +150,12 @@ export function Note(props: {
     <div
       ref={bar}
       class="note"
-      classList={{ expanded: props.expanded && more(), expandable: more() }}
+      classList={{
+        expanded: props.expanded && more(),
+        "expandable pressable": more(),
+      }}
     >
-      <Markdown text={props.text} />
+      <Markdown text={props.text} events={events} />
       <Show when={more()}>
         <button type="button" aria-expanded={props.expanded} onClick={toggle}>
           <Icon name="down" />
@@ -152,10 +169,52 @@ export function Note(props: {
 function ranges(lines?: Interval[]) {
   return lines?.map(([a, b]) => (a === b ? a : `${a}–${b}`)).join(", ");
 }
+function Tick(props: {
+  label: string;
+  checked: boolean;
+  mixed?: boolean;
+  // What the box ticks. An amendment can put something else in the same row.
+  target?: Target;
+  change: () => void;
+}) {
+  let box!: HTMLInputElement;
+  const target = () => JSON.stringify(props.target);
+  let pressed: string | undefined;
+  // The box shows what the list says. A click only asks for a change.
+  const show = () => {
+    box.checked = props.checked;
+    box.indeterminate = !!props.mixed;
+  };
+  createEffect(show);
+  return (
+    <label
+      onPointerDown={() => {
+        pressed = target();
+      }}
+    >
+      <input
+        type="checkbox"
+        ref={box}
+        aria-label={props.label}
+        onKeyDown={(e) => {
+          if (e.key === " " && !e.repeat) pressed = target();
+        }}
+        onChange={() => {
+          show();
+          const same = (pressed ?? target()) === target();
+          pressed = undefined;
+          if (same) props.change();
+        }}
+      />
+    </label>
+  );
+}
 export function Reading(props: {
   title?: string;
   items: Item[];
   checks: Checks;
+  partial?: Ticks;
+  range?: Pick<ItemRange, "side" | "first" | "last">;
   threads: Thread[];
   changed: string[];
   selected?: string;
@@ -163,11 +222,19 @@ export function Reading(props: {
   hidden: boolean;
   toggle: () => void;
   open: (item: Item, keyboard: boolean) => void;
-  check: (item: Item, read: boolean) => void;
+  openRange: (item: Item, range: ItemRange) => void;
+  check: (item: Item, read: boolean, range?: ItemRange) => void;
   remove: (item: Item) => void;
   add: () => void;
 }) {
-  const [expanded, setExpanded] = createSignal(true);
+  const [expanded, setExpanded] = starting("viewer.reading_list");
+  // An entry unfolds its ranges when it is first opened and stays that way,
+  // so opening another one does not move the rows above it.
+  const [unfolded, setUnfolded] = createSignal<Record<string, boolean>>({});
+  createEffect(() => {
+    const id = props.selected;
+    if (id) setUnfolded((all) => ({ [id]: true, ...all }));
+  });
   const list = createMemo(() => {
     let previous: string | undefined,
       heading = false;
@@ -189,18 +256,17 @@ export function Reading(props: {
   const count = () =>
     props.items.filter((item) => checked(props.checks, item)).length;
   return (
-    <section class="reading">
-      <div class="cap">
-        <button
-          type="button"
-          aria-expanded={expanded()}
-          onClick={() => setExpanded(!expanded())}
+    <section class="reading" data-area="reading-list">
+      <div class="cap bar">
+        <Heading
+          title="Reading list"
+          expanded={expanded()}
+          toggle={() => setExpanded(!expanded())}
         >
-          Reading list
-        </button>
-        <span class="progress">
-          {count()} of {props.items.length} read
-        </span>
+          <span class="progress">
+            <Count n={count()} total={props.items.length} unit="read" />
+          </span>
+        </Heading>
         <button
           type="button"
           aria-label={props.hidden ? "Show read items" : "Hide read items"}
@@ -237,6 +303,14 @@ export function Reading(props: {
             const item = () => record()?.item;
             const target = () => item()?.target;
             const read = () => Object.hasOwn(props.checks, id);
+            const parts = createMemo(() => {
+              const value = item();
+              return value
+                ? itemRanges(value, props.checks, props.partial)
+                : [];
+            });
+            const ticked = () => parts().filter((r) => r.read).length;
+            const open = () => !!parts().length && unfolded()[id] === true;
             const openThreads = createMemo(
               () =>
                 props.threads.filter((t) => {
@@ -269,9 +343,13 @@ export function Reading(props: {
                 .filter(Boolean)
                 .join(" · ");
             let row!: HTMLDivElement;
+            let group: HTMLDivElement | undefined;
             createEffect(() => {
               if (props.selected === id && expanded())
-                queueMicrotask(() => row.scrollIntoView({ block: "nearest" }));
+                queueMicrotask(() => {
+                  group?.scrollIntoView({ block: "nearest" });
+                  row.scrollIntoView({ block: "nearest" });
+                });
             });
             return (
               <>
@@ -288,27 +366,33 @@ export function Reading(props: {
                     read: read(),
                   }}
                 >
-                  <input
-                    type="checkbox"
-                    aria-label={`Read ${target()?.missing ? "missing item " : ""}${target()?.path} ${range()}`}
+                  <Tick
+                    label={`Read ${target()?.missing ? "missing item " : ""}${target()?.path} ${range()}`}
                     checked={read()}
-                    onChange={(e) => {
+                    mixed={!read() && ticked() > 0}
+                    target={target()}
+                    change={() => {
                       const value = item();
-                      e.currentTarget.checked = read();
                       if (value) props.check(value, !read());
                     }}
                   />
                   <button
                     type="button"
                     class="itemLink"
-                    title={`${target()?.path} ${range()}`}
                     onClick={(event) => {
                       const value = item();
                       if (value) props.open(value, event.detail === 0);
                     }}
                   >
-                    <span class="cut">{basename(target()?.path ?? "")}</span>
-                    <small class="cut">{range()}</small>
+                    <span
+                      class="cut"
+                      onPointerEnter={(e) =>
+                        nameTip(e.currentTarget, target()?.path ?? "")
+                      }
+                    >
+                      {basename(target()?.path ?? "")}
+                    </span>
+                    <small class="cut">{parts().length ? "" : range()}</small>
                     <Show when={openThreads()}>
                       <small class="warning" title="Open threads">
                         ● {openThreads()}
@@ -325,6 +409,20 @@ export function Reading(props: {
                       <small class="warning">Missing</small>
                     </Show>
                   </button>
+                  <Show when={parts().length}>
+                    <button
+                      type="button"
+                      class="fold"
+                      aria-expanded={open()}
+                      aria-label={`Ranges of ${target()?.path}, ${ticked()} of ${parts().length} read`}
+                      onClick={() =>
+                        setUnfolded((all) => ({ ...all, [id]: !open() }))
+                      }
+                    >
+                      {`${ticked()}/${parts().length}`}
+                      <Icon name="arrow" />
+                    </button>
+                  </Show>
                   <Show
                     when={item()?.added_by?.by === "human" && props.editable}
                   >
@@ -341,6 +439,57 @@ export function Reading(props: {
                     </button>
                   </Show>
                 </div>
+                <Show when={open()}>
+                  <div
+                    ref={group}
+                    class="itemRanges"
+                    classList={{ grouped: !!item()?.section }}
+                  >
+                    <Index each={parts()}>
+                      {(part) => {
+                        const lines = () =>
+                          ranges([[part().first, part().last]]) ?? "";
+                        const current = () =>
+                          props.selected === id &&
+                          props.range?.side === part().side &&
+                          props.range.first === part().first &&
+                          props.range.last === part().last;
+                        return (
+                          <div
+                            class="rangeRow"
+                            classList={{
+                              current: current(),
+                              read: part().read,
+                            }}
+                          >
+                            <Tick
+                              label={`Read ${target()?.path} ${part().side} ${lines()}`}
+                              checked={part().read}
+                              target={target()}
+                              change={() => {
+                                const value = item();
+                                if (value)
+                                  props.check(value, !part().read, part());
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const value = item();
+                                if (value) props.openRange(value, part());
+                              }}
+                            >
+                              {lines()}
+                              <Show when={part().side === "base"}>
+                                <small>Base</small>
+                              </Show>
+                            </button>
+                          </div>
+                        );
+                      }}
+                    </Index>
+                  </div>
+                </Show>
               </>
             );
           }}

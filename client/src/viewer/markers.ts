@@ -5,6 +5,10 @@ import type { Rows } from "./rows";
 export interface Marker {
   side: Side;
   line: number;
+  // The part of the line it is about. The end can be on a later line.
+  columns?: [number, number?];
+  // Tells apart the threads on one line. An annotation opens its whole line.
+  id?: string;
   title: string;
   kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
@@ -19,11 +23,12 @@ export function markerLayer(
   rows: Rows,
   lines: Map<number, HTMLElement>,
   split: boolean,
-  jump: (row: number, side: Side) => void,
+  jump: (row: number, side: Side, columns?: Marker["columns"]) => void,
   fail: (error: unknown) => void,
   signal: AbortSignal,
 ) {
   const preview = element("div", "markPreview");
+  preview.dataset.area = "pop-up";
   preview.hidden = true;
   root.parentElement?.append(preview);
   signal.addEventListener("abort", () => preview.remove());
@@ -32,57 +37,116 @@ export function markerLayer(
   let byLine = new Map<string, Marker[]>();
   let generation = 0;
   const offsets = new Map<string, Promise<number | undefined>>();
+  const located = new Map<string, number | undefined>();
   type Located = { mark: Marker; row: number };
   let overview: Located[] = [];
-  const cycles = new Map<string, number>();
-  function button(items: Located[], top?: number) {
-    const group = items.map((item) => item.mark);
-    const first = group[0];
-    const key = `${top === undefined ? "gutter" : "strip"}:${first.kind === "annotation" ? "notes" : "comments"}:${first.side}:${first.line}`;
+  // The button opens the mark it opened longest ago, so marks can come and go
+  // without restarting its cycle.
+  const opened = new Map<string, number>();
+  let clicks = 0;
+  // A refresh keeps a button while it still has any of its marks. Replacing
+  // it would drop a click between its press and its release.
+  const drawn = new WeakMap<Element, Map<string, Located>>();
+  let hovered: HTMLElement | undefined;
+  function describe(mark: HTMLElement) {
+    const box = mark.getBoundingClientRect();
+    preview.textContent = mark.ariaLabel;
+    preview.hidden = false;
+    preview.style.left = `${Math.max(4, Math.min(innerWidth - preview.offsetWidth - 6, box.left))}px`;
+    preview.style.top = `${box.bottom + preview.offsetHeight + 8 < innerHeight ? box.bottom + 4 : box.top - preview.offsetHeight - 4}px`;
+  }
+  function button(strip: boolean) {
     const mark = document.createElement("button");
     mark.type = "button";
     mark.tabIndex = -1;
-    mark.className = `marker ${first.kind}${group.some((m) => m.unread) ? " unread" : ""}`;
-    const label = group.map((m) => m.title).join("\n");
-    mark.ariaLabel = label;
-    if (top !== undefined) mark.style.top = `${top}px`;
-    else if (group.length > 1) mark.textContent = String(group.length);
     mark.onpointerenter = () => {
-      if (document.querySelector(".blurb")) return;
-      const box = mark.getBoundingClientRect();
-      preview.textContent = label;
-      preview.hidden = false;
-      preview.style.left = `${Math.max(4, Math.min(innerWidth - preview.offsetWidth - 6, box.left))}px`;
-      preview.style.top = `${box.bottom + preview.offsetHeight + 8 < innerHeight ? box.bottom + 4 : box.top - preview.offsetHeight - 4}px`;
+      if (document.querySelector(".blurb:not([inert])")) return;
+      hovered = mark;
+      describe(mark);
     };
     mark.onpointerleave = () => {
+      hovered = undefined;
       preview.hidden = true;
     };
-    mark.onpointerdown = (e) => e.stopPropagation();
+    let pressed: Map<string, Located> | undefined;
+    mark.onpointerdown = (e) => {
+      e.stopPropagation();
+      pressed = drawn.get(mark);
+    };
     mark.onclick = (e) => {
       e.stopPropagation();
       preview.hidden = true;
-      const index = (cycles.get(key) ?? 0) % items.length;
-      const item = items[index];
-      if (items.length > 1) cycles.set(key, index + 1);
-      if (top === undefined) return item.mark.open(item.row);
+      const now = drawn.get(mark) ?? new Map<string, Located>();
+      // A mark that arrived during the press is not what was clicked.
+      const shown = pressed ?? now;
+      pressed = undefined;
+      const [key] = [...now.keys()]
+        .filter((k) => shown.has(k))
+        .sort((a, b) => (opened.get(a) ?? 0) - (opened.get(b) ?? 0));
+      const item = now.get(key);
+      if (!item) return;
+      opened.set(key, ++clicks);
+      if (!strip) return item.mark.open(item.row);
       // The destination page may still be in flight. We already located
       // both sides of every marked row, including rows sharing this slot.
       const stripLines: Partial<Record<Side, number>> = {};
-      for (const { row, mark } of items)
+      for (const { row, mark } of now.values())
         if (row === item.row) stripLines[mark.side] = mark.line;
-      jump(item.row, item.mark.side);
+      jump(item.row, item.mark.side, item.mark.columns);
       item.mark.open(item.row, stripLines);
     };
     return mark;
   }
   // A thread and an annotation can share a line. Each has a separate
   // control, including in slots representing more than one display row.
-  function append(box: Element, items: Located[], top?: number) {
-    const comments = items.filter(({ mark }) => mark.kind !== "annotation");
-    const notes = items.filter(({ mark }) => mark.kind === "annotation");
-    if (comments.length) box.append(button(comments, top));
-    if (notes.length) box.append(button(notes, top));
+  function show(box: Element, slots: { items: Located[]; top?: number }[]) {
+    const old = Array.from(box.children).filter((node) => drawn.has(node));
+    const wanted = slots.flatMap(({ items, top }) =>
+      [false, true].flatMap((notes) => {
+        const own = items.filter(
+          (i) => (i.mark.kind === "annotation") === notes,
+        );
+        return own.length ? [{ items: own, top }] : [];
+      }),
+    );
+    // Moving a button loses its click too, so keep only those in order.
+    let from = 0;
+    const next = wanted.map(({ items, top }) => {
+      const group = items.map((item) => item.mark);
+      const first = group[0];
+      const place = top === undefined ? "gutter" : "strip";
+      const own = new Map(
+        items.map((i) => [
+          `${place}:${i.mark.side}:${i.mark.line}:${i.mark.id ?? ""}`,
+          i,
+        ]),
+      );
+      const at = old.findIndex(
+        (n, i) =>
+          i >= from && [...own.keys()].some((k) => drawn.get(n)?.has(k)),
+      );
+      const mark =
+        at < 0 ? button(top !== undefined) : (old[at] as HTMLButtonElement);
+      if (at >= 0) from = at + 1;
+      drawn.set(mark, own);
+      mark.className = `marker ${first.kind}${group.some((m) => m.unread) ? " unread" : ""}`;
+      mark.ariaLabel = group.map((m) => m.title).join("\n");
+      if (top !== undefined) mark.style.top = `${top}px`;
+      else mark.textContent = group.length > 1 ? String(group.length) : "";
+      return mark;
+    });
+    for (const node of old)
+      if (!next.includes(node as HTMLButtonElement)) node.remove();
+    let after: Element | null = null;
+    for (const mark of next.reverse()) {
+      if (mark.parentNode !== box) box.insertBefore(mark, after);
+      after = mark;
+    }
+  }
+  function refreshPreview() {
+    if (preview.hidden) return;
+    if (hovered?.isConnected) describe(hovered);
+    else preview.hidden = true;
   }
   function layout() {
     // Rows can be much closer than one pixel on the overview. One
@@ -97,19 +161,25 @@ export function markerLayer(
       if (!slots.has(slot)) slots.set(slot, []);
       slots.get(slot)?.push(item);
     }
-    layer.replaceChildren();
-    for (const [slot, group] of slots)
-      append(layer, group, ((slot + 0.5) * height) / count);
+    show(
+      layer,
+      Array.from(slots, ([slot, items]) => ({
+        items,
+        top: ((slot + 0.5) * height) / count,
+      })),
+    );
+    refreshPreview();
   }
   const resize = new ResizeObserver(layout);
   resize.observe(root);
   signal.addEventListener("abort", () => resize.disconnect());
-  function decorate(node: HTMLElement, row: number) {
-    const data = rows.data.get(row);
-    if (!data) return;
+  function decorate(node: HTMLElement, row: number, old?: Iterable<Element>) {
     const groups = new Map<Element, Marker[]>();
+    for (const { parentElement } of old ?? [])
+      if (parentElement) groups.set(parentElement, []);
+    const data = rows.data.get(row);
     for (const side of ["head", "base"] as const) {
-      const cell = data[side];
+      const cell = data?.[side];
       if (!cell) continue;
       const marks = byLine.get(`${side}:${cell.line}`);
       if (!marks) continue;
@@ -117,46 +187,45 @@ export function markerLayer(
       groups.set(box, [...(groups.get(box) ?? []), ...marks]);
     }
     for (const [box, group] of groups)
-      append(
-        box,
-        group.map((mark) => ({ mark, row })),
-      );
+      show(box, [{ items: group.map((mark) => ({ mark, row })) }]);
+  }
+  // Marks whose rows are known stay on the strip while others are located.
+  function place() {
+    overview = Array.from(byLine).flatMap(([key, group]) => {
+      const row = located.get(key);
+      return row === undefined ? [] : group.map((mark) => ({ mark, row }));
+    });
+    overview.sort((a, b) => a.row - b.row);
+    layout();
   }
   function update(marks: Marker[]) {
     const id = ++generation;
-    preview.hidden = true;
     byLine = new Map();
-    layer.replaceChildren();
     for (const mark of marks) {
       const key = `${mark.side}:${mark.line}`;
       if (!byLine.has(key)) byLine.set(key, []);
       byLine.get(key)?.push(mark);
     }
-    for (const [i, node] of lines) {
-      for (const old of node.querySelectorAll(".marker")) old.remove();
-      decorate(node, i);
-    }
-    overview = [];
-    const locations = Array.from(byLine, async ([key, group]) => {
-      const { side, line } = group[0];
+    for (const [i, node] of lines)
+      decorate(node, i, node.querySelectorAll(".marker"));
+    place();
+    const missing = [...byLine].filter(([key]) => !located.has(key));
+    if (!missing.length) return;
+    const locations = missing.map(async ([key, [{ side, line }]]) => {
       try {
         let position = offsets.get(key);
         if (!position) {
           position = rows.locate(side, line);
           offsets.set(key, position);
         }
-        const row = await position;
-        return row === undefined ? [] : group.map((mark) => ({ mark, row }));
+        located.set(key, await position);
       } catch (error) {
         offsets.delete(key);
         if (!signal.aborted && id === generation) fail(error);
-        return [];
       }
     });
-    Promise.all(locations).then((groups) => {
-      if (signal.aborted || id !== generation) return;
-      overview = groups.flat().sort((a, b) => a.row - b.row);
-      layout();
+    Promise.all(locations).then(() => {
+      if (!signal.aborted && id === generation) place();
     });
   }
   return {

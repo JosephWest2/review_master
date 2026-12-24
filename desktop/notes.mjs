@@ -14,6 +14,7 @@ export function noteReview({ agent }, repo) {
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
+      { id: "fence", path: "more.ts", note: "```ts\nconst foo = 1;\n```" },
       { id: "table", path: "more.ts", note: "|A|B|\n|---|---|" },
       { id: "rows", path: "more.ts", note: "|A|B|\n|---|---|\n|1|2|" },
       { id: "quote", path: "locations.ts", note: "> # Heading" },
@@ -21,7 +22,9 @@ export function noteReview({ agent }, repo) {
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
-      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(11)}here.` },
+      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
+      // Longer than a list carries parsed.
+      { id: "huge", path: "extra.ts", note: `**Long** ${"note ".repeat(8000)}` },
     ],
   });
 }
@@ -52,6 +55,23 @@ export async function fileNotes(page, review, window) {
   try {
     await resize(1240);
     await page.goto(review.items[0].url);
+    await bar.locator("strong").waitFor();
+    assert.ok(
+      await bar.evaluate((note) => {
+        const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const path = bounds(".path");
+        return (
+          bounds(".toolbar h1").right <= path.left &&
+          bounds('[aria-label="Compare with"]').right <= path.left &&
+          note.getBoundingClientRect().left >= path.right &&
+          parseFloat(getComputedStyle(note).fontSize) >=
+            parseFloat(getComputedStyle(document.body).fontSize)
+        );
+      }),
+      "the title and commits precede the path, with a readable note on the right",
+    );
+    await expanded();
+    await toggle.click();
     await folded();
     await code.locator(".source").first().waitFor();
     await code.evaluate((el) => {
@@ -119,13 +139,57 @@ export async function fileNotes(page, review, window) {
     await folded();
     await toggle.click();
     await expanded();
+    // A note comes with its list. Hold every request back, the file's included.
+    const held = async (id) => {
+      const release = Promise.withResolvers();
+      const hold = async (route) => {
+        await release.promise;
+        await route.continue().catch(() => {});
+      };
+      await page.route("**/owner/**", hold);
+      try {
+        await open(id);
+        return await page.evaluate(place);
+      } finally {
+        release.resolve();
+        await page.unroute("**/owner/**", hold);
+      }
+    };
+    const place = () => {
+      const note = document.querySelector(".note");
+      const { x, y, width, height } = note.getBoundingClientRect();
+      const text = note.querySelector(".markdown")?.textContent.trim().slice(0, 14);
+      return { text, x, y, width, height };
+    };
+    const source = await held("huge");
+    assert.equal(source.text, "**Long** note ", "a note past the allowance shows its text");
+    await bar.locator("strong").waitFor();
+    assert.deepEqual({ ...(await page.evaluate(place)), text: source.text }, source);
+    const shown = await held("fence");
+    assert.equal(shown.text, "const foo = 1;", "the note is there before any reply");
+    await page.locator('.code[aria-label="more.ts"] .source').first().waitFor();
+    const coloured = bar.locator("pre span[class]").first();
+    await coloured.waitFor();
+    assert.deepEqual(await page.evaluate(place), shown, "the note stays put as the rest arrives");
+    // Checking an entry off loads the list again. The note on screen stays.
+    const painted = await coloured.elementHandle();
+    const read = '[data-item="fence"] input';
+    const was = await page.locator(read).isChecked();
+    const refreshed = page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/get_review") && !!(await r.json()).checks.fence !== was,
+    );
+    await page.locator(read).click();
+    await refreshed;
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.equal(await page.locator(read).isChecked(), !was);
+    assert.ok(await painted.evaluate((el) => el.isConnected), "a refresh keeps the note");
     await open("brief");
     await bar.locator("h1").waitFor();
     await fits();
     await bar.click(padding);
     assert.equal(await bar.evaluate((el) => el.classList.contains("expanded")), false);
     await open("long");
-    await folded();
+    await expanded();
     for (const [id, selector] of [
       ["quote", "blockquote h1"],
       ["small", "li h6"],
@@ -145,9 +209,9 @@ export async function fileNotes(page, review, window) {
       const [top, bottom, clip] = await bounds();
       assert.ok(bottom <= clip + 0.1, `${id} heading ends at ${bottom}, clipped at ${clip}`);
       if (id === "multi") {
-        await folded();
-        await toggle.click();
         await expanded();
+        await toggle.click();
+        await folded();
         assert.equal((await bounds())[0], top);
       } else {
         await fits();
@@ -175,8 +239,6 @@ export async function fileNotes(page, review, window) {
     await resize(1240);
     await open("rows");
     await table.locator("tr").nth(1).waitFor();
-    await folded();
-    await toggle.click();
     await expanded();
     await open("inline");
     const inline = bar.locator("li code");
@@ -194,10 +256,17 @@ export async function fileNotes(page, review, window) {
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
     );
     assert.equal(await toggle.count(), 0, "a single line with inline code still fits");
-    await resize(1240);
-    await open("wrap");
+    // Leave room for wider UI fonts before measuring the unwrapped text.
+    await resize(1440);
+    // Load again, so that only this entry can have read the next one's note.
+    const ahead = page.waitForResponse("**/owner/markdown");
+    await page.goto(review.items.at(-2).url);
     await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
     await fits();
+    await (await ahead).finished();
+    assert.equal((await held("huge")).text, "Long note note", "a nearby note is parsed ahead");
+    await open("wrap");
+    await bar.locator("strong").filter({ hasText: "Read" }).waitFor();
 
     // Choose a width where the note fits only if it gets the button's space.
     const width = await bar.evaluate((el) => {
@@ -209,12 +278,12 @@ export async function fileNotes(page, review, window) {
         ) + 8
       );
     });
-    await resize(400);
+    await resize(320);
     await folded();
     await resize(width);
     await fits();
     await page.evaluate(() => {
-      document.documentElement.style.zoom = "125%";
+      document.documentElement.style.setProperty("zoom", "125%", "important");
     });
     await folded();
     const zoomed = await position();
@@ -225,7 +294,7 @@ export async function fileNotes(page, review, window) {
       document.documentElement.style.zoom = "";
     });
     await fits();
-    await resize(400);
+    await resize(320);
     await folded();
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
