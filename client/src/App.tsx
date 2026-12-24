@@ -1067,6 +1067,7 @@ export function App() {
         ...next,
         item: here.item,
         reading: here.reading,
+        range: here.range,
         target,
         position: viewer()?.position() ?? here.position,
       },
@@ -1285,22 +1286,26 @@ export function App() {
     const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
     return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
   }
-  function stepRange(direction: number) {
-    const here = place();
-    const list = ranges();
-    if (!here || list.length < 2) return;
+  function rangeIndex() {
     // Opening an item selects the first visible requested row, which
     // can be a later range (or none at all) in changes-only mode.
     const view = display();
     const opening = view?.opening;
-    const previous =
+    return (
       view?.current?.index ??
-      list.findIndex(({ side, first, last }) => {
+      ranges().findIndex(({ side, first, last }) => {
         if (view?.document)
           return side === view.document.side && first === view.document.first;
         const cell = opening?.[side];
         return cell?.selected && first <= cell.line && cell.line <= last;
-      });
+      })
+    );
+  }
+  function stepRange(direction: number) {
+    const here = place();
+    const list = ranges();
+    if (!here || list.length < 2) return;
+    const previous = rangeIndex();
     const index =
       previous < 0
         ? direction > 0
@@ -1322,6 +1327,19 @@ export function App() {
       if (!(hidden() || skipRead) || !checked(view()?.checks ?? {}, item))
         return item;
     }
+  }
+  // The range that a step to the next one starts from, while it is unticked.
+  function unticked() {
+    const item = current();
+    const at = ranges()[rangeIndex()];
+    if (!item || !at) return;
+    // This snapshot may not have the reader's range. Another is not in its place.
+    if (place()?.range && !display()?.current) return;
+    const { checks, partial } = ticks();
+    const range = itemRanges(item, checks, partial).find(
+      (r) => r.side === at.side && r.first === at.first && r.last === at.last,
+    );
+    return range && !range.read ? { item, range } : undefined;
   }
   function step(direction: number) {
     const item = nextItem(direction);
@@ -1395,6 +1413,9 @@ export function App() {
     try {
       await save;
       await refresh();
+      // This list has every earlier write too. One whose own refresh is slower
+      // must not show over it.
+      setWrites((all) => all.slice(all.indexOf(write) + 1));
       if (
         onward &&
         here === place() &&
@@ -1624,6 +1645,14 @@ export function App() {
         id: "previous_range",
         enabled: ranges().length > 1,
         run: () => stepRange(-1),
+      },
+      {
+        id: "tick_range",
+        enabled: !!unticked(),
+        run: () => {
+          const at = unticked();
+          if (at) check(at.item, true, false, at.range);
+        },
       },
       {
         id: "current_item",
