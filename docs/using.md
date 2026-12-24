@@ -234,8 +234,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   that differs and asks you to build again. A file the indexer reached through a link to a
   directory is checked where it really is, and the parser answers for it. A project that reads
   sources through a link to a directory outside the repository gets no index, because nothing can
-  show whether those stayed the same. A link to a single file there is followed and compared. An edit to an ignored source that is undone during indexing can still leave
-  a wrong jump marked **SCIP**. If an indexed generated file outside the saved tree changes
+  show whether those stayed the same. A link to a single file there is followed and compared. An
+  edit to an ignored source that is undone during indexing can still leave a wrong jump marked
+  **SCIP**. If an indexed generated file outside the saved tree changes
   later, or Rust code that a build script wrote to a target directory in the repository, the
   reader falls back to the parser. A target directory elsewhere is not checked.
 - Cargo can create `Cargo.lock` and leave build files in its target directory (usually
