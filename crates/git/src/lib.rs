@@ -336,21 +336,11 @@ impl Reader {
             .map_err(|e| self.explain(e))
     }
     fn explain(&self, error: anyhow::Error) -> anyhow::Error {
-        let text = format!("{error:#}");
-        let Some(message) = repository::said(&text) else {
+        let Some(reason) = command::said(&error) else {
             return error;
         };
         let root = self.root.display();
-        // In older Git the wording was "unsafe repository".
-        let message = if message.contains("dubious ownership")
-            || message.contains("unsafe repository")
-        {
-            format!(
-                "{root} belongs to another user, so Git does not read it here. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting."
-            )
-        } else {
-            format!("Git cannot read the repository at {root}: {message}")
-        };
+        let message = format!("Git cannot read the repository at {root}: {reason}");
         error.context(Refusal(message))
     }
     /// Whether a directory of this checkout is in a submodule without a

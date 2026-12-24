@@ -42,6 +42,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - Every Git call is hardened (`crates/git/src/command.rs`) so that it runs no program, because
   Git runs programs a repository's configuration names. A missing object is never fetched, even
   from a promisor remote; the daemon refuses with a message.
+- Git's own error text is never passed on. It can quote any file you can read, because a
+  repository's configuration can include one.
 - The only writes to a repository are pin refs under `refs/review-master/`. A repository opened
   to look at is not yours to change.
 - A repository's `.review-master/config.toml` cannot set anything that runs a tool, names a

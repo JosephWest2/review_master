@@ -544,17 +544,6 @@ pub fn refusal(error: &anyhow::Error) -> Option<&Refusal> {
     })
 }
 
-/// Git's own reason in the text of an error. A bad setting can come from a file
-/// outside the repository that its configuration includes, so never repeat one.
-pub(super) fn said(text: &str) -> Option<&str> {
-    let (_, message) = text.split_once("fatal: ")?;
-    Some(if message.contains(" value ") {
-        "a value in its Git configuration is not valid. Run git status there to see it."
-    } else {
-        message
-    })
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Repository {
     Checkout,
@@ -702,13 +691,14 @@ impl Operation<'_> {
                 return e;
             }
             let dot = dot.display();
-            e.context(Refusal(if text.contains("Permission denied") {
+            let message = if text.contains("Permission denied") {
                 format!("Cannot read {dot} or the repository it leads to. Check their permissions.")
-            } else if let Some(message) = said(&text) {
-                format!("Git cannot read the repository {dot} leads to: {message}")
+            } else if let Some(reason) = command::said(&e) {
+                format!("Git cannot read the repository {dot} leads to: {reason}")
             } else {
                 format!("{dot} {reason}")
-            }))
+            };
+            e.context(Refusal(message))
         };
         let git_dir = metadata_text(&dot)
             .and_then(|text| {

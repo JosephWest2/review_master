@@ -1754,13 +1754,14 @@ fn a_directory_without_a_valid_repository_is_plain() {
     r.git(&["switch", "-q", "--detach"]);
     assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
 
-    // Git's reason is passed on without text from a file the setting names.
+    // What Git says is told without text from a file the setting names.
     let included = r._tmp.path().join("included");
-    fs::write(&included, "[core]\nbare = SECRET\n").unwrap();
+    fs::write(&included, "[core]\ncreateObject = SECRET\n").unwrap();
     r.git(&["config", "include.path", included.to_str().unwrap()]);
     let error = r.reader.is_worktree_root().unwrap_err();
     let text = rvw_git::refusal(&error).unwrap().to_string();
-    assert!(text.contains("Git configuration is not valid"), "{text}");
+    assert!(text.contains("Run git status there"), "{text}");
+    assert!(!format!("{error:#}").contains("SECRET"), "{error:#}");
 }
 
 #[test]
