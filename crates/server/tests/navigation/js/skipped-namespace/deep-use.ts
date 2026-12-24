@@ -6,6 +6,6 @@ import { Hue as Tone } from "./hue";
 function shade() {
   class Tone {}
   let red: Tone.Warm;
-  //            ^ list warm
+  //            ^ nothing
   return [Tone, red];
 }

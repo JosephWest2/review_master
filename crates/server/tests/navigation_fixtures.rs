@@ -837,13 +837,11 @@ fn check_skips(
         if let Some(k) = skip {
             let (path, text) = &files[k];
             let grammar = sources[k].1.grammar();
-            // A link page may have warmed the using cache before the
-            // skipped file arrived, or while the whole side was pending.
+            // A link page may have kept lookups before the skipped file
+            // arrived, or while the whole side was pending.
             let warm = |index: &Index| {
-                if grammar == Grammar::CSharp {
-                    for (file, _) in &files {
-                        index.links(file).for_each(drop);
-                    }
+                for (file, _) in &files {
+                    index.links(file).for_each(drop);
                 }
             };
             warm(&index);
@@ -855,7 +853,19 @@ fn check_skips(
         index
     };
     let full = index(None);
-    for k in 0..files.len() {
+    // What each file's identifiers get with nothing skipped.
+    let answers = (files.iter())
+        .map(|(path, _)| {
+            let points = full.links(path).map(|link| {
+                let (l, c) = (link.span.line, link.span.columns[0]);
+                let lookup = format!("{:?}", full.lookup(path, l, c));
+                (l, c, format!("{:?}", link.answer), lookup)
+            });
+            points.collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let skipping = |k: usize| {
+        let mut failures = Vec::new();
         let partial = index(Some(k));
         for check in checks {
             if let Some((skip, expected)) = &check.skip
@@ -868,44 +878,52 @@ fn check_skips(
                         && (link.span.columns[0]..=link.span.columns[1]).contains(&c)
                 });
                 if marked != *expected || link.is_none_or(|link| link.incomplete != *expected) {
-                    report.failures.push(format!(
+                    failures.push(format!(
                         "{name} skipping {skip} at {path}:{l}:{c}: expected incomplete = {expected}"
                     ));
                 }
             }
         }
-        for (path, _) in &files {
+        for ((path, _), answers) in files.iter().zip(&answers) {
             if path == &files[k].0 {
                 continue;
             }
-            for (link, skipped) in full.links(path).zip(partial.links(path)) {
-                let span = link.span;
-                let (l, c) = (span.line, span.columns[0]);
+            for ((l, c, link, lookup), skipped) in answers.iter().zip(partial.links(path)) {
                 let point = || format!("{name} skipping {} at {path}:{l}:{c}", files[k].0);
-                let before = full.lookup(path, l, c);
-                let after = partial.lookup(path, l, c);
-                let marked = partial.unsure_at(path, l, c);
-                let wrong = |before: &Answer, after: &Answer, marked: bool| {
+                let after = partial.lookup(path, *l, *c);
+                let marked = partial.unsure_at(path, *l, *c);
+                let wrong = |before: &str, after: &Answer, marked: bool| {
                     marked && matches!(after, Answer::Outside { .. })
                         || (!marked || matches!(after, Answer::Jump { .. }))
-                            && format!("{before:?}") != format!("{after:?}")
+                            && before != format!("{after:?}")
                 };
-                if wrong(&before, &after, marked)
-                    || wrong(&link.answer, &skipped.answer, skipped.incomplete)
+                if wrong(lookup, &after, marked) || wrong(link, &skipped.answer, skipped.incomplete)
                 {
-                    report
-                        .failures
-                        .push(format!("{}: {before:?} became {after:?}", point()));
+                    failures.push(format!("{}: {lookup} became {after:?}", point()));
                 }
-                let before = full.references(path, l, c, 0);
-                let after = partial.references(path, l, c, 0);
-                if format!("{before:?}") != format!("{after:?}") && !partial.unsure_references(path)
+                let after = partial.references(path, *l, *c, 0);
+                if !partial.unsure_references(path)
+                    && format!("{:?}", full.references(path, *l, *c, 0)) != format!("{after:?}")
                 {
-                    report.failures.push(format!("{}: uses changed", point()));
+                    failures.push(format!("{}: uses changed", point()));
                 }
             }
         }
-    }
+        failures
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    std::thread::scope(|scope| {
+        let threads = (0..workers)
+            .map(|w| {
+                let skipping = &skipping;
+                let skips = (w..files.len()).step_by(workers);
+                scope.spawn(move || skips.flat_map(skipping).collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>();
+        for thread in threads {
+            report.failures.extend(thread.join().unwrap());
+        }
+    });
 }
 
 fn skip_regressions(report: &mut Report) {
