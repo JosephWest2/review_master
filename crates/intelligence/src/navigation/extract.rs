@@ -872,35 +872,8 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
-                    // In a macro's tokens, a name before `::` is a path, and
-                    // one before `!`, `(` or `::<` a macro or call. Any other
-                    // could be a field or a binding. An attribute's name is a
-                    // macro or built in, and a name in a pattern is usually a
-                    // new binding: their namespaces are not known either.
-                    let parent = stack.last().map(|e| e.node.kind());
-                    let up = stack.iter().rev().nth(1).map(|e| e.node);
-                    let above = up.map(|u| u.kind());
-                    let tokens = parent == Some("token_tree");
-                    let derive = tokens
-                        && above == Some("attribute")
-                        && up.is_some_and(|u| source[u.start_byte()..].starts_with("derive"));
-                    let next = source[node.end_byte()..].trim_start();
-                    if self == Grammar::Rust
-                        && (field == "path"
-                            && matches!(
-                                parent,
-                                Some("scoped_identifier" | "scoped_type_identifier")
-                            )
-                            || tokens && next.starts_with("::") && !next.starts_with("::<"))
-                    {
-                        out.rust_paths.push(n.byte);
-                    } else if self == Grammar::Rust && (derive || parent == Some("attribute")) {
-                        out.rust_attributes.push(n.byte);
-                    } else if self == Grammar::Rust
-                        && (tokens && !next.starts_with(['!', '(']) && !next.starts_with("::")
-                            || parent.is_some_and(|p| p.ends_with("_pattern")) && field != "type")
-                    {
-                        out.rust_vague.push(n.byte);
+                    if self == Grammar::Rust {
+                        rust::namespace(&mut out, node, field, &stack, source);
                     }
                     if let Some(methods) = &mut out.rust_methods {
                         if let Some(raw) = token.strip_prefix("r#") {

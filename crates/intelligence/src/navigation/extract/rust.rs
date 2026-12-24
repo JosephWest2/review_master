@@ -53,6 +53,43 @@ pub(super) fn opens(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> u8 {
     }
 }
 
+/// Records a name whose namespace its role does not say. In a macro's tokens,
+/// a name before `::` is a path, and one before `!`, `(` or `::<` a macro or
+/// call. Any other could be a field or a binding, and a name in a pattern is
+/// usually a new binding. An attribute's name is a macro or built in.
+pub(super) fn namespace(
+    out: &mut Symbols,
+    node: Node<'_>,
+    field: &str,
+    stack: &[Edge<'_>],
+    source: &str,
+) {
+    let mut up = stack.iter().rev().map(|e| e.node);
+    let parent = up.next().map_or("", |p| p.kind());
+    let tokens = parent == "token_tree";
+    let derive = tokens
+        && up.next().is_some_and(|a| {
+            a.kind() == "attribute" && source[a.start_byte()..].starts_with("derive")
+        });
+    let next = source[node.end_byte()..].trim_start();
+    let segment = next.starts_with("::") && !next.starts_with("::<");
+    let list = if field == "path"
+        && matches!(parent, "scoped_identifier" | "scoped_type_identifier")
+        || tokens && segment
+    {
+        &mut out.rust_paths
+    } else if derive || parent == "attribute" {
+        &mut out.rust_attributes
+    } else if tokens && !next.starts_with(['!', '(']) && !next.starts_with("::<")
+        || parent.ends_with("_pattern") && field != "type"
+    {
+        &mut out.rust_vague
+    } else {
+        return;
+    };
+    list.push(node.start_byte() as u32);
+}
+
 // Read the bound name, not every path component. Only root declarations
 // can redirect a child's import, but a literal include! can use a local name.
 pub(super) fn record_root(out: &mut Symbols, node: Node<'_>, stack: &[Edge<'_>], source: &str) {
