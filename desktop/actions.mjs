@@ -2013,8 +2013,43 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
   await at(page, "Range 2 of 3");
-  await page.locator(".items .rangeRow.current").getByText("100–101").waitFor();
+  const marked = (name) =>
+    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
+  await marked("100–101");
   await count(page, "0/3");
+  // Without the comparison the reader is still at that range, and the key ticks it.
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 2");
+  await marked("100–101");
+  await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "100–101").click();
+  await count(page, "0/3");
+  await page.locator(".code").focus();
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 3");
+  // A base range is not there meanwhile, so the key has nothing to tick.
+  await row(page, "700").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  await page.locator("footer").getByText("base line 700").waitFor();
+  await page.keyboard.press("d");
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3");
+  await marked("700");
+  // It is second in a snapshot whose file is too short for the range before it.
+  const file = join(repo, path);
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.split("\n").slice(0, 50).join("\n"));
+  await page.locator('.selector[aria-label="At"]').click();
+  await page.locator(".picker button").filter({ hasText: "Working tree" }).click();
+  await at(page, "Range 2 of 2 · base line 700");
+  writeFileSync(file, text);
+  await page.goto(url);
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
   // Tab reaches the box, Space ticks it and the focus stays there.
   await whole(page).focus();
   for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
@@ -2195,5 +2230,29 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await open();
   await at(page, "Range 2 of 3");
   await page.locator('[data-item="__proto__"].current').waitFor();
+  // A file saved on disk reloads the view. The reader stays at the range.
+  await row(page, "300").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  const before = page.url();
+  writeFileSync(join(repo, "saved.txt"), "Saved");
+  await page.waitForURL((next) => next.href !== before);
+  await at(page, "Range 3 of 3");
+  await marked("300");
+  await page.keyboard.press("Shift+X");
+  await count(page, "2/3");
+  assert.equal(await box(page, "300").isChecked(), true);
+  // Once the file is too short for it, the key ticks no other range.
+  for (const name of ["1", "300"]) await box(page, name).click();
+  await count(page, "0/3");
+  writeFileSync(file, text.split("\n").slice(0, 200).join("\n"));
+  const short = page.url();
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await page.waitForURL((next) => next.href !== short);
+  await page.locator(".code .range").first().waitFor();
+  await page.locator(".banner").filter({ hasText: "Range" }).waitFor({ state: "detached" });
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  writeFileSync(file, text);
+  unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
 }

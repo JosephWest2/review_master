@@ -1067,6 +1067,7 @@ export function App() {
         ...next,
         item: here.item,
         reading: here.reading,
+        range: here.range,
         target,
         position: viewer()?.position() ?? here.position,
       },
@@ -1332,6 +1333,8 @@ export function App() {
     const item = current();
     const at = ranges()[rangeIndex()];
     if (!item || !at) return;
+    // This snapshot may not have the reader's range. Another is not in its place.
+    if (place()?.range && !display()?.current) return;
     const { checks, partial } = ticks();
     const range = itemRanges(item, checks, partial).find(
       (r) => r.side === at.side && r.first === at.first && r.last === at.last,
