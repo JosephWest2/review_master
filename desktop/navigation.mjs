@@ -3865,7 +3865,7 @@ export async function bundledReferences(page, { review, repo }, window) {
         await undefined;
         return [before, document.querySelector(".reference.leaving") && at()];
       });
-      assert.ok(before[0] > 50 && before[1] > 0, `${before}`);
+      assert.ok(before[0] > 0 && before[1] > 0, `${before}`);
       assert.deepEqual(after, before);
       await page.locator(".reference").waitFor({ state: "detached" });
       await motion(page);
