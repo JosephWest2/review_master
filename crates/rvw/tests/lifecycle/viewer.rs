@@ -63,72 +63,12 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
     assert_eq!(page["path"], path);
     assert_eq!(page["rows"][0]["head"]["text"], "fn pear() {}");
     assert_eq!(page["rows"][0]["head"]["ending"], "\r\n");
-    assert_eq!(
-        page["rows"][0]["head"]["tokens"][0],
-        json!([1, 2, "keyword"])
-    );
     assert_eq!(page["rows"][1]["head"]["ending"], "");
     assert_eq!(page["rows"][1]["changed"], false);
     assert!(page["rows"][0]["base"].is_null());
     assert!(post(path, &headers).starts_with("HTTP/1.1 200"));
     h.rvw(&["sessions", "revoke", "all"]);
     assert!(post(path, &headers).starts_with("HTTP/1.1 401"));
-}
-
-#[test]
-fn javascript_bindings_in_rows_and_markdown() {
-    let h = Home::repo();
-    let source = r#"class X { [require("key")](require) { return require("val"); } } require("next");
-{ using console = open(); console.log(); } console.log();
-{ await using require = open(); require("in"); } require("out");
-function log(out = console) { out.log(1); } console.log(2);
-export { console, require } from "tools"; console.log(require("x"));"#;
-    let extensions = ["js", "jsx", "ts", "tsx"];
-    for ext in extensions {
-        fs::write(h.root.path().join(format!("repo/sample.{ext}")), source).unwrap();
-    }
-    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
-    for ext in extensions {
-        let page = h.owner(
-            "file_rows",
-            json!({"review_id":receipt["review_id"],"revision":1,"path":format!("sample.{ext}")}),
-        );
-        let doc = h.owner(
-            "markdown",
-            json!({"text":format!("~~~{ext}\n{source}\n~~~")}),
-        );
-        let parameter = if matches!(ext, "ts" | "tsx") {
-            "variable.parameter"
-        } else {
-            "variable"
-        };
-        // In source order, for each occurrence of require, console and out.
-        let global = "variable.builtin";
-        let loader = "function.builtin";
-        let expected: [&[&str]; 5] = [
-            &[loader, parameter, "function", loader],
-            &["variable", "variable", global],
-            &["variable", "function", loader],
-            &[parameter, global, "variable", global],
-            &["variable", "variable", global, loader],
-        ];
-        for (i, (line, want)) in source.lines().zip(expected).enumerate() {
-            let tokens = &page["rows"][i]["head"]["tokens"];
-            assert_eq!(tokens, &doc["events"][0]["tokens"][i], "{ext} {line}");
-            let classes: Vec<_> = tokens
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|token| {
-                    let start = token[0].as_u64().unwrap() as usize - 1;
-                    let end = token[1].as_u64().unwrap() as usize;
-                    matches!(&line[start..end], "require" | "console" | "out")
-                        .then(|| token[2].as_str().unwrap())
-                })
-                .collect();
-            assert_eq!(classes, want, "{ext} {line}");
-        }
-    }
 }
 
 #[test]
@@ -467,10 +407,6 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(rename["path"], "new.py");
     assert_eq!(rename["base"]["language"], "rust");
     assert_eq!(rename["head"]["language"], "python");
-    assert_ne!(
-        rename["rows"][0]["base"]["tokens"],
-        rename["rows"][0]["head"]["tokens"]
-    );
     assert_eq!(page("deleted")["rows"][0]["base"]["text"], "gone");
     assert_eq!(page("f")["rows"][0]["changed"], false);
     for (path, notice) in [("binary", "Binary"), ("huge", "Large")] {

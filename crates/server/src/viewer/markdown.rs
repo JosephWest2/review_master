@@ -86,7 +86,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     let mut events = Vec::<Value>::new();
     let mut fence = None;
     let mut code = String::new();
-    let deadline = Instant::now() + Duration::from_millis(500);
+    let deadline = Instant::now() + HIGHLIGHT_TIME;
     let mut remaining = 2 << 20;
     for (event, span) in Parser::new_ext(text, opts).into_offset_iter() {
         let mut data = match event {
