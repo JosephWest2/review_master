@@ -1019,8 +1019,7 @@ impl Manager {
             }
             Find | GetSetting | SettingsList => {
                 let words = input["query"].as_str().unwrap_or("").to_lowercase();
-                let diagnostics = self.diagnostics.lock().unwrap();
-                let rejected = &diagnostics.1;
+                let rejected = self.diagnostics.lock().unwrap().1.clone();
                 let mut keys = view.searchable_keys();
                 keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
@@ -1053,7 +1052,9 @@ impl Manager {
                         row["color_hex"] = json!(hex);
                     }
                     if key == EDITOR {
-                        row["suggestions"] = json!(crate::editors::suggestions());
+                        // PATH can be long or on a slow disk.
+                        let found = tokio::task::spawn_blocking(crate::editors::suggestions);
+                        row["suggestions"] = json!(found.await.map_err(|_| Error::Panic)?);
                     }
                     if scope.is_empty() {
                         row["revision"] = json!(snapshot.revision(key));
