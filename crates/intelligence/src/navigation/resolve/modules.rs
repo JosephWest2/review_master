@@ -44,6 +44,7 @@ impl Index {
     /// root module's path, or naming a directory, are in the snapshot.
     pub(in crate::navigation) fn go_find(&self, dir: &str, module: &str) -> Found {
         let Some((main, Some(m))) = self.go_above(dir, "go.mod", &self.go_mods) else {
+            self.file_at("go.mod");
             let path = match &self.go_module {
                 Some(root) if root == module => Some(""),
                 Some(root) => module.strip_prefix(root).and_then(|p| p.strip_prefix('/')),

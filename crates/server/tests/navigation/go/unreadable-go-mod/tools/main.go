@@ -4,4 +4,4 @@ package main
 import "ex.org/r/lib"
 
 func main() { lib.Find() }
-//                ^ jump find
+//                ^ jump find; marked without go.mod
