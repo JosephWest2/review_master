@@ -12,6 +12,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
         misplaced: Vec::new(),
         unread: Vec::new(),
         withheld: Default::default(),
+        reported: Default::default(),
         typescript: false,
         clang: false,
         globals: Default::default(),

@@ -259,6 +259,8 @@ struct Import {
     withheld: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
+    /// The first misplaced definition that is worth a report, by file.
+    reported: BTreeMap<usize, usize>,
     clang: bool,
     globals: HashMap<String, usize>,
     locals: HashMap<String, usize>,
@@ -443,6 +445,7 @@ impl Import {
             // implicit ones too, on the class name. Only accept the owner.
             let constructor = evidence.display.terminal.as_str();
             if matches!(constructor, "<constructor>" | "<init>")
+            let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
                 && (def && name == "constructor" || evidence.display.owner.as_deref() == Some(word))
             {
                 name = if constructor == "<init>" {
@@ -503,6 +506,11 @@ impl Import {
                 placed |= !differs && !nameless;
             }
             if previous != Some(line) {
+                        // rust-analyzer names the function of a derive macro
+                        // after the macro. Nothing is wrong there.
+                        if !derive {
+                            self.reported.entry(id).or_insert(line + 1);
+                        }
                 lines.execute(params![
                     id,
                     line + 1,
@@ -551,7 +559,8 @@ pub(super) struct Stats {
     pub documents: usize,
     pub occurrences: usize,
     pub skipped: Vec<String>,
-    /// Where files that were kept have a name left to the parser.
+    /// Where files that were kept have a name left to the parser. At most ten,
+    /// and how many more there are.
     pub misplaced: Vec<String>,
 }
 
@@ -674,6 +683,7 @@ pub(super) fn compile(
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
             "scip-python" => 2,
+        reported: BTreeMap::new(),
             _ => 0,
         },
         for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
@@ -723,6 +733,7 @@ pub(super) fn compile(
     }
     // The places left could be the wrong ones. The parser answers for the name.
     for sym in &import.misplaced {
+                    import.reported.remove(&id);
         transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
     }
     // Any definition left would look like the only one.
@@ -824,7 +835,6 @@ pub(super) fn compile(
     )?;
     // A file with a definition that differs can still hold choices for names
     // elsewhere. When none of its own has an answer, it is not covered.
-    let mut misplaced = Vec::new();
     for (id, line) in import.withheld {
         let mut leave = transaction.prepare_cached(
             "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (
@@ -837,11 +847,8 @@ pub(super) fn compile(
             skipped.push(format!(
                 "{path}: line {line}: SCIP definition differs from the snapshot"
             ));
-        } else if built && misplaced.len() < 10 {
-            let path: String =
-                transaction.query_row("SELECT path FROM files WHERE id=?", [id], |r| r.get(0))?;
-            misplaced.push(format!("{path}: line {line}"));
         }
+            import.reported.remove(&id);
     }
     let occurrences: usize =
         transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {
@@ -852,6 +859,15 @@ pub(super) fn compile(
     }
     ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
     transaction.commit()?;
+    let mut misplaced = Vec::new();
+    for (id, line) in import.reported.iter().take(10) {
+        let path: String =
+            transaction.query_row("SELECT path FROM files WHERE id=?", [id], |r| r.get(0))?;
+        misplaced.push(format!("{path}: line {line}"));
+    }
+    if let more @ 1.. = import.reported.len() - misplaced.len() {
+        misplaced.push(format!("and {more} more"));
+    }
     Ok(Stats {
         paths,
         tool: clipped(&index.tool, 128).into(),

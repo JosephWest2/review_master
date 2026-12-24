@@ -265,28 +265,65 @@ std::hash<int> h; own::a x;
         record(&own, false, &[2, 18, 21]),
         record(&a, false, &[2, 23, 24]),
     ];
-    // A generated header outside the repository has names in own too.
-    let outside = ["std/string#", "std/vector#", "own/made#"].map(|n| format!("cxx . . $ {n}"));
-    let external = [&std, &hash, &own].into_iter().chain(&outside);
-    let external: Vec<_> = external.map(String::as_str).collect();
-    let index = f.write_index(&[doc("a.cc", sites)], Some("scip-clang"), &external)?;
-    f.change(&index)?;
-    let db = f.open();
-    let file = db.file("a.cc", None)?;
-    let answer = |line, column| file.lookup(line, column, false, 0).unwrap().1;
-    for column in [6, 19] {
-        assert!(matches!(
-            answer(3, column),
-            Answer::Matches { targets, truncated: true, .. } if targets.len() == 1
-        ));
-    }
-    assert!(matches!(
-        answer(3, 1),
-        Answer::External { origin: "std", .. }
-    ));
-    assert!(matches!(answer(3, 24), Answer::Jump { .. }));
-    // A definition leads to itself.
-    assert!(matches!(answer(1, 36), Answer::Jump { .. }));
+    let keys = keys.map(|name| format!("cxx . . $ {name}"));
+    let site = |text: &str, (key, name): (&String, &str), def| {
+        let line = text.lines().position(|l| l.contains(name)).unwrap();
+        let start = text.lines().nth(line).unwrap().find(name).unwrap();
+        let ends = [line, start, start + name.len()].map(|n| n as i32);
+        record(key, def, &ends)
+    };
+    let sites = |text, def| {
+        let names = keys.iter().zip(uses.split_whitespace());
+        names.map(|name| site(text, name, def)).collect()
+    };
+    let docs = [
+        doc("a.h", sites(here, true)),
+        doc("b.cc", sites(uses, false)),
+    ];
+    // scip-clang leaves out std::tuple_size, which the library declares first.
+    // A header outside the repository has more names in own.
+    let more = ["one", "two", "three", "four"].map(|n| format!("cxx . . $ own/{n}#"));
+    let left_out = |key: &&str| !key.contains("tuple") && !key.contains("single");
+    let external = keys.iter().chain(&more).map(String::as_str);
+    let external: Vec<_> = external.filter(left_out).collect();
+    let mut f = Fixture::new(&[("a.h", here), ("b.cc", uses)]);
+    let mut found = |tool, limit| -> Result<Vec<&str>> {
+        f.reader = f.reader.clone().with_budgets(rvw_git::Budgets {
+            diff_bytes: limit,
+            ..Default::default()
+        });
+        f.change(&f.write_index(&docs, Some(tool), &external)?)?;
+        let db = f.open();
+        let file = db.file("b.cc", None)?;
+        let kinds = file.links().map(|link| match link.answer {
+            Answer::External { .. } => "outside",
+            Answer::Jump { .. } => "jump",
+            Answer::Matches {
+                targets,
+                truncated: true,
+                ..
+            } if targets.len() == 1 => "list",
+            answer => panic!("{answer:?}"),
+        });
+        let kinds = kinds.collect();
+        // A definition leads to itself.
+        let own = db.file("a.h", None)?;
+        assert!(
+            own.links()
+                .skip(1)
+                .all(|l| matches!(l.answer, Answer::Jump { .. }))
+        );
+        Ok(kinds)
+    };
+    let mut kinds = [
+        "outside", "list", "list", "list", "list", "list", "list", "list", "list", "jump", "jump",
+    ];
+    assert_eq!(found("scip-clang", 1 << 20)?, kinds);
+    // In a file too large to read, a specialization cannot be told apart.
+    kinds[9..].fill("list");
+    assert_eq!(found("scip-clang", uses.len())?, kinds);
+    // Nothing is known about the external names of other indexers.
+    assert_eq!(found("other", 1 << 20)?, ["jump"; 11]);
     Ok(())
 }
 
@@ -578,7 +615,15 @@ void c() { int SELF = 1; SELF; }
 fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
-    let f = Fixture::new(&[("a.py", source), ("c.py", "class A[T]: pass\nB\n")]);
+    let mut files = vec![("a.py", source), ("c.py", "class A[T]: pass\nB\n")];
+    let names: Vec<_> = (0..10).map(|n| format!("d{n}.py")).collect();
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), "class A[T]: pass\n")),
+    );
+    files.push(("macro.rs", "fn derive(input: T) {}\n"));
+    let f = Fixture::new(&files);
     let (a, b) = ("scip-python python x 1 a/A#", "scip-python python x 1 a/B#");
     let mut d = doc(
         "a.py",
@@ -601,9 +646,36 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     let error = f.attach(std::slice::from_ref(&d)).unwrap_err().to_string();
     assert!(error.contains("SCIP definition differs"), "{error}");
 
-    let other = vec![record(a, true, &[0, 8, 9]), record(b, false, &[1, 0, 1])];
-    let other = doc("c.py", other);
-    let index = f.write_index(&[d, other], Some("scip-python"), &[])?;
+    let mut docs = vec![d];
+    // A local has no name that could be checked.
+    docs.push(doc(
+        "c.py",
+        vec![
+            record(a, true, &[0, 8, 9]),
+            record("local 0", true, &[0, 6, 7]),
+            record(b, false, &[1, 0, 1]),
+        ],
+    ));
+    for name in &names {
+        let own = format!("scip-python python x 1 {name}/A#");
+        docs.push(doc(
+            name,
+            vec![record(a, true, &[0, 8, 9]), record(&own, true, &[0, 6, 7])],
+        ));
+    }
+    let make = "rust-analyzer cargo m 1 proc-macro/Make:";
+    let input = "rust-analyzer cargo m 1 input.";
+    let sites = vec![
+        record(make, true, &[0, 3, 9]),
+        record(input, true, &[0, 10, 15]),
+    ];
+    docs.push(doc("macro.rs", sites));
+    docs[12].symbols.push(wire::Symbol {
+        symbol: make.into(),
+        display_name: "Make".into(),
+        ..Default::default()
+    });
+    let index = f.write_index(&docs, Some("scip-python"), &[])?;
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
     let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
@@ -621,9 +693,15 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     // as held, and a list of uses is not complete without the parser's.
     let reason = "c.py: line 1: SCIP definition differs from the snapshot";
     assert_eq!(result["skipped_files"], json!([reason]));
-    assert_eq!(result["misplaced"], json!(["a.py: line 1"]));
+    // The derive macro is where it should be, under another name.
+    let misplaced = result["misplaced"].as_array().unwrap();
+    assert_eq!(
+        (&misplaced[0], misplaced.len()),
+        (&json!("a.py: line 1"), 11)
+    );
+    assert_eq!(misplaced[10], "and 1 more");
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
-    assert_eq!((db.holds("."), db.covers("c.py")), (1, false));
+    assert_eq!((db.holds("."), db.covers("c.py")), (12, false));
     let file = db.file("a.py", None)?;
     // The other class A must not look like the only one.
     assert!(file.lookup(2, 1, false, 0).is_none());
