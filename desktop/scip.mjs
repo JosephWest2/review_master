@@ -736,18 +736,25 @@ export async function repositoryIndexes(page, fixture) {
       "Shift-i",
     );
     await press("Escape");
-    // A failed read can be retried without reopening the reader.
-    await page.route(
-      "**/owner/list_indexers",
-      (route) => route.fulfill({ status: 503, json: { error: { message: "Try again" } } }),
-      { times: 1 },
-    );
+    // A failed read can be retried without reopening the reader. A late notice
+    // of a changed file reads again too, so none is answered before the retry.
+    const reads = "**/owner/list_indexers";
+    const retried = Promise.withResolvers();
+    let refuse = true;
+    await page.route(reads, async (route) => {
+      if (refuse) return route.fulfill({ status: 503, json: { error: { message: "Try again" } } });
+      await retried.promise;
+      return route.continue();
+    });
     await press("Shift+i");
     await show(panel, "Try again");
     assert.equal(await panel.locator("button:focus").count(), 1);
     await page.addLocatorHandler(dismiss, (button) => button.click(), { noWaitAfter: true });
+    refuse = false;
     await button(panel, "Retry").click();
+    retried.resolve();
     await show(rust, "rust-analyzer 1.2.3 · Not installed");
+    await page.unroute(reads);
     assert.equal(await panel.locator('[role="alert"]').count(), 0);
     await show(panel, "precise definitions");
     assert.equal(await button(panel, "head").getAttribute("aria-pressed"), "true");
