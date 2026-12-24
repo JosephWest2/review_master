@@ -224,8 +224,12 @@ the import leaves that file to the parser. In an index built here the sources we
 only that name goes to the parser. For an index attached by hand, the evidence has to be in the
 index: it names the macro used at that place and where the macro's `#define` is, and the snapshot
 has the same word in both. The place is then one choice in a list, never a jump, because dropping
-it could make the one definition left look like the only one. File times and the project path in
-an index are no evidence, since both survive a checkout of other source.
+it could make the one definition left look like the only one. This does not cover the macro's body,
+its arguments or the rest of the file, so an index of other source can still give a wrong jump there.
+File times and the project path in an index are no evidence, since both survive a checkout of other
+source.
+A name that the index has outside the repository too, such as a specialized `std::hash`, is a list
+even with one definition here. A namespace with most of its names outside, such as `std`, is external.
 
 **Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 

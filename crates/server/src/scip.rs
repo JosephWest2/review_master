@@ -199,6 +199,9 @@ pub(crate) fn change(
             // Each is "path: reason". Ten show the pattern; the count is exact.
             result["skipped"] = json!(stats.skipped.len());
             result["skipped_files"] = json!(stats.skipped.iter().take(10).collect::<Vec<_>>());
+            if !stats.misplaced.is_empty() {
+                result["misplaced"] = json!(stats.misplaced);
+            }
             // Save the report with the index. Publishing both takes one rename.
             conn.execute(
                 "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",
@@ -270,6 +273,7 @@ struct ReaderState {
 struct Site {
     span: Span,
     sym: usize,
+    definition: bool,
     note: Option<String>,
 }
 struct Symbol {
@@ -278,6 +282,9 @@ struct Symbol {
     origin: String,
     owner: Option<String>,
     fallback: Option<Box<Fallback>>,
+    /// Another library defines it too, as with a specialization of
+    /// std::hash, so one definition here does not have to be the one used.
+    elsewhere: bool,
     definitions: Vec<Definition>,
 }
 struct Fallback {
@@ -441,8 +448,14 @@ impl Database {
         } else {
             "''"
         };
-        let descriptions =
-            format!("SELECT signature,help,origin,owner,name,{source} FROM symbols WHERE id=?1");
+        let elsewhere = if conn.column_exists(None, "symbols", "elsewhere").ok()? {
+            "elsewhere"
+        } else {
+            "0"
+        };
+        let descriptions = format!(
+            "SELECT signature,help,origin,owner,name,{source},{elsewhere} FROM symbols WHERE id=?1"
+        );
         let extra = if conn.table_exists(None, "inputs").ok()? {
             let hashes: String = conn
                 .query_row("SELECT hashes FROM inputs", [], |row| row.get(0))
@@ -560,7 +573,7 @@ impl ReaderState {
         let mut sites = Vec::new();
         let mut symbols = HashMap::new();
         let mut query = conn.prepare_cached(
-            "SELECT line,col,last,sym,note,word='' FROM sites
+            "SELECT line,col,last,sym,note,word='',def FROM sites
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
@@ -578,6 +591,7 @@ impl ReaderState {
                 span: span(row)?,
                 sym: row.get(3)?,
                 note: row.get(4)?,
+                definition: row.get(6)?,
             };
             let (line, [start, end]) = (site.span.line, site.span.columns);
             // Some macros produce multiple different symbols for the same
@@ -648,6 +662,7 @@ impl ReaderState {
                         origin: row.get(2)?,
                         owner: row.get(3)?,
                         fallback,
+                        elsewhere: row.get(6)?,
                         definitions,
                     })
                 })?);
@@ -717,7 +732,7 @@ impl<'db> File<'db> {
                     signature,
                     documentation,
                 }),
-            [place] => Some(Answer::Jump {
+            [place] if !info.elsewhere || site.definition => Some(Answer::Jump {
                 badge: Badge::Scip,
                 target: Location {
                     signature: place.declaration.as_deref().or(signature),
@@ -732,11 +747,11 @@ impl<'db> File<'db> {
                     .iter()
                     .take(LIMIT)
                     .map(|p| Location {
-                        signature: p.declaration.as_deref(),
+                        signature: p.declaration.as_deref().or(signature),
                         ..self.db.location((p.file, p.span))
                     })
                     .collect(),
-                truncated: choices.len() > LIMIT,
+                truncated: choices.len() > LIMIT || info.elsewhere,
             }),
         }
     }

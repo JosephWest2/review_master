@@ -72,7 +72,8 @@ the specified snapshot. Removing an indexer leaves its indexes attached.
 Each import checks the [SCIP limits](using.md#precise-index-limits) separately.
 `attach_index` and `rvw index attach` report failures directly. For builds, read
 `error` or the `attached` report in `list_indexers` or `rvw index list`. Check
-`skipped` and `skipped_files` for omitted files. Sources over `git.diff_bytes` have no
+`skipped` and `skipped_files` for omitted files, and `misplaced` for files with a name that a build
+left to the parser because it was not where the indexer said. Sources over `git.diff_bytes` have no
 internal navigation. For a limit error, raise the named setting within its range or
 export a narrower project. A failed replacement keeps the previous attachment.
 
