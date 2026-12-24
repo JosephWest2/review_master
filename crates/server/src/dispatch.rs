@@ -20,6 +20,32 @@ pub(super) fn review(v: &Value) -> Result<Id> {
         .map_err(|_| invalid("Expected a review id such as rv_1"))
 }
 
+/// Puts the reason for a change at the start of the text the window shows for it.
+fn lead_with_why(action: Action, v: &mut Value) -> Result<()> {
+    let into = match action {
+        Action::Submit | Action::Amend => "summary",
+        Action::Revise => "notes",
+        _ => return Ok(()),
+    };
+    let fields = v.as_object_mut().unwrap();
+    let Some(why) = fields.remove("why") else {
+        return Ok(());
+    };
+    if action == Action::Amend && !fields.contains_key(into) {
+        return Err(invalid(
+            "Give summary with why: together they replace the text the reader sees now",
+        ));
+    }
+    let text = [Some(&why), fields.get(into)]
+        .into_iter()
+        .flatten()
+        .filter_map(|text| Some(text.as_str()?.trim()).filter(|text| !text.is_empty()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    fields.insert(into.into(), text.into());
+    Ok(())
+}
+
 fn validate(op: &Operation, v: &Value) -> Result<()> {
     let obj = v
         .as_object()
@@ -343,6 +369,7 @@ impl Api {
     ) -> Result<Value> {
         use Action::*;
         validate(op, &v)?;
+        lead_with_why(op.action, &mut v)?;
         let session = caller.into_name();
         if v.get("caller").is_some_and(|s| s != &session)
             || op.action == Submit && v.get("session").is_some_and(|s| s != &session)

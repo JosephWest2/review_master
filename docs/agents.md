@@ -107,6 +107,10 @@ that has moved, leave it out to keep amending, or send the new code as a revisio
 `base` are resolved together, so the same head on another history can be refused for its merge
 base. On the command line, a flag and the file that give the same field have to agree.
 
+**The reason for a change.** `why` is stored at the start of the summary, or of a revision's notes, so
+the reader sees it first. An amendment that gives `why` also gives `summary`, because together they
+replace the stored text.
+
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
 
@@ -143,6 +147,7 @@ interface, and the number of open discussions. Questions, requests and the answe
 only through that call. For an agent that was asked only to submit and stopped, they are saved with
 the review, and `get_review` shows them later.
 `get_review` gives `next` only to the session that submitted the review.
+`rvw submit`, `amend` and `revise` also print it on standard error, after the JSON.
 The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the

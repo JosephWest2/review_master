@@ -89,13 +89,13 @@ pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blo
 /// The core of GUIDANCE and the rubric, which get_guidelines gives in full. It
 /// goes out with INDEXING in every session, after the person's own instructions.
 /// Some clients cut all of that at 2,048 characters.
-pub const SESSION: &str = "Wait for the reader's answer while the review is blocking. If they only want to stay informed, amend the mode to non_blocking. Asked to listen for pushes, keep waiting with until=push, also after timeouts and replies. The quote and original.source are the code the reader saw, even if the checkout changed. Claim the thread and answer there. With no question, explain the selection. Send fixes as revisions to keep threads and check-offs. Notes and the summary are Markdown: say what the code did before, what changes, why and what could go wrong, at the length that takes, with the line ranges each note explains. More: get_guidelines (rvw guidelines).";
+pub const SESSION: &str = "Wait for the reader's answer while the review is blocking. If they only want to stay informed, amend the mode to non_blocking. Asked to listen for pushes, keep waiting with until=push, also after timeouts and replies. The quote and original.source are the code the reader saw, even if the checkout changed. Claim the thread and answer there. With no question, explain the selection. Send fixes as revisions to keep threads and check-offs. Notes and the summary are Markdown: say what the code did before, what changes and what could go wrong, at the length that takes, with the line ranges each note explains. More: get_guidelines (rvw guidelines).";
 
 /// Opening a repository is when an agent can make its navigation exact.
 pub const INDEXING: &str = "Opening a project includes precise navigation where available. Without an index, definitions and uses are approximate. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background. A missing toolchain is useful information for the reader, along with what supplies it.";
 
 pub fn rubric() -> Value {
-    json!({"guidance":"Choose the places and reading order that help the reader understand the work. The reader has not seen the task or your discussion, and decides from what you write. Say in the summary what problem the whole change solves and how someone would notice it. The reason is often in the task, commits or tests rather than the code. A note says what happened before, what happens now, the reason and what could go wrong, as in: \"An interrupted upload used to start again from zero, so a large file never finished on a weak connection. The client now asks how much the server has and continues there. If the file was edited in between, the two halves would not belong together, so it compares checksums first. A server without checksums still starts over.\" A hard place can take several paragraphs. Give each item the line ranges its note explains. Without a comparison, explain what the place does and why it matters. A folded note shows only its first line, so begin with the point. suggested_note_words is a typical length for a place that needs explaining, not a limit."})
+    json!({"guidance":"Choose the places and reading order that help the reader understand the work. The reader has not seen the task or your discussion, and decides from what you write. Why the change is needed goes in `why`, from the request, the full commit messages or an issue. A reason that none of them states is a guess, so call it one wherever you write it. A note says what happened before, what happens now and what could go wrong, as in: \"An interrupted upload used to start again from zero, so a large file never finished on a weak connection. The client now asks how much the server has and continues there. If the file was edited in between, the two halves would not belong together, so it compares checksums first. A server without checksums still starts over.\" A hard place can take several paragraphs. Give each item the line ranges its note explains. Without a comparison, explain what the place does and why it matters. A folded note shows only its first line, so begin with the point. suggested_note_words is a typical length for a place that needs explaining, not a limit."})
 }
 
 pub struct Operation {
@@ -173,11 +173,11 @@ operations! {
     Guidelines, "get_guidelines", "guidelines", "Read the repository's rubric, review policy and default answers.",
         &["repo"], &[], &["rubric","suggested_note_words","policy","option_sets","guidance"];
     Submit, "submit_review", "submit", "Ask for a reading of a snapshot or comparison. Offer answers that explain what happens next.",
-        &["repo","head"], &["base","compare","mode","title","summary","agent","session","follows","items","options","key"], RECEIPT;
+        &["repo","head"], &["base","compare","mode","title","why","summary","agent","session","follows","items","options","key"], RECEIPT;
     Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its title, summary or reading list. A whole submission works as input too: its code, author and answers stay as they are, and a value that differs from the review's is refused.",
-        &["review_id","revision"], &["mode","title","summary","items","repo","head","base","compare","agent","session","follows","options","key"], RECEIPT;
+        &["review_id","revision"], &["mode","title","why","summary","items","repo","head","base","compare","agent","session","follows","options","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
-        &["review_id","head"], &["base","compare","notes","items","options","addresses","repo","key"], RECEIPT;
+        &["review_id","head"], &["base","compare","why","notes","items","options","addresses","repo","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. An item with several ranges has progress: what the reader has ticked. Omit revision for the latest.",
         &["review_id"], &["revision","repo"], &["review","revision","threads","thread_state","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
@@ -277,8 +277,11 @@ fn field(name: &str) -> Value {
             json!({"type":"boolean","description":"Set true instead of repo to list summaries across all repositories, without answers or discussion text."})
         }
         "revision" => json!({"type":"integer","minimum":1}),
+        "why" => {
+            json!({"type":"string","description":"Why the change is needed: what goes wrong today, for whom, and how one would notice. Take it from the request, the full commit messages or an issue. If they don't say, write that the reason isn't stated, and mark anything you infer from the code or tests as a guess. Leave this out only when the title already gives the reason or none is needed, as for a rename. The reader sees it first. Markdown."})
+        }
         "summary" => {
-            json!({"type":"string","description":"Why the whole change exists: what problem it solves and how someone would notice it. The task, commits and tests often say. Markdown."})
+            json!({"type":"string","description":"What changes overall, and what else to know before reading the code. The reason goes in why. Markdown."})
         }
         "notes" | "body" => json!({"type":"string","description":"Markdown."}),
         "option" => {
@@ -299,7 +302,7 @@ fn field(name: &str) -> Value {
             let range = |description: &str| json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}},"description":description});
             json!({"type":"array","description":"Items in reading order. Consecutive items with the same section title appear together.","items":{"type":"object","additionalProperties":false,"required":["path"],"properties":{
                 "path":{"type":"string","description":"File, relative to the repository root."},
-                "note":{"type":"string","description":"For a reader who has not seen the task or your discussion and decides from this note. For a change: what happened before, what happens now, the reason and what could go wrong. Markdown, including tables, code fences and mermaid diagrams. HTML and images are dropped, so put code such as Vec<T> in backticks."},
+                "note":{"type":"string","description":"For a reader who has not seen the task or your discussion and decides from this note. For a change: what happened before, what happens now and what could go wrong. Markdown, including tables, code fences and mermaid diagrams. HTML and images are dropped, so put code such as Vec<T> in backticks."},
                 "lines":range("Ranges to read in head, such as [[12,30],[44,52]]. One-based and inclusive. Omit for the whole file."),
                 "base_lines":range("Ranges to read in base, for removed code."),
                 "section":{"type":"string","pattern":"\\S","description":"Optional section title. Omit for an ungrouped item."},

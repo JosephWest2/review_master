@@ -161,3 +161,43 @@ fn json_in_place_of_a_file_name_is_explained() {
         "{message}"
     );
 }
+
+#[test]
+fn the_reason_leads_the_text_the_reader_sees() {
+    let h = Home::repo();
+    let submit = "submit --head HEAD --base HEAD~1 --why Lost --summary Saved";
+    let id = h.rvw(&submit.split(' ').collect::<Vec<_>>())["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let saved = |field: &str| h.rvw(&["status", id])["revision"][field].clone();
+    assert_eq!(saved("summary"), "Lost\n\nSaved");
+
+    let amend = ["amend", id, "--revision", "1", "--why", "Late"];
+    let refused = h.agent().args(amend).output().unwrap();
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("Give summary with why"));
+    h.rvw(&[&amend[..], &["--summary", "Saved"]].concat());
+    assert_eq!(saved("summary"), "Late\n\nSaved");
+
+    h.rvw(&["revise", id, "--head", "HEAD", "--why", "Still late"]);
+    assert_eq!(saved("notes"), "Still late");
+}
+
+#[test]
+fn a_command_ends_with_the_call_that_waits() {
+    let h = Home::repo();
+    let run = |args: &[&str]| {
+        let out = h.agent().args(args).output().unwrap();
+        let said = String::from_utf8(out.stderr.clone()).unwrap();
+        (parse(&success(out)), said)
+    };
+    let (receipt, said) = run(&["submit", "--head", "HEAD", "--mode", "blocking"]);
+    assert_eq!(said.trim_end(), receipt["next"].as_str().unwrap());
+    let id = receipt["review_id"].as_str().unwrap();
+    for args in [
+        &["amend", id, "--revision", "1", "--title", "Changed"][..],
+        &["revise", id, "--head", "HEAD"],
+    ] {
+        assert_eq!(run(args).1, said);
+    }
+    let informed = ["submit", "--head", "HEAD", "--mode", "non_blocking"];
+    assert_eq!(run(&informed).1, "");
+}
