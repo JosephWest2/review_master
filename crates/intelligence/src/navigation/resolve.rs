@@ -7,6 +7,7 @@ mod java;
 mod modules;
 mod reexports;
 mod scopes;
+mod typescript;
 use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
@@ -14,6 +15,7 @@ pub(super) use exports::ExportMap;
 pub(super) use reexports::PythonExports;
 pub(super) use scopes::Scopes;
 use std::cmp::Reverse;
+pub(super) use typescript::enum_member as ts_enum_member;
 
 const LIMIT: usize = 64;
 type Hit<'a> = (&'a File, &'a Definition);
@@ -95,6 +97,7 @@ impl File {
             .get(name)
             .into_iter()
             .flatten()
+            .inspect(|_| typescript::tally())
             .filter(|d| !(self.cppm && self.symbols.directive(d)))
     }
     fn require_binding(&self, d: &Definition, alias: &str, n: &Occurrence) -> Option<&Import> {
@@ -151,6 +154,27 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         && hits.iter().any(|(f, d)| c_enum_constant(f, d))
     {
         hits.retain(|(f, d)| !c_enum_constant(f, d));
+    }
+    // A TypeScript namespace merged with another declaration of its name
+    // only adds members to it.
+    fn name<'f>(o: &'f File, e: &Definition) -> &'f Name {
+        &o.symbols.names[e.pos as usize].name
+    }
+    let others: Vec<_> = (hits.iter().copied())
+        .filter(|(_, d)| d.kind != Kind::Module)
+        .collect();
+    let merged = |&(f, d): &Hit<'_>| {
+        d.kind == Kind::Module
+            && family(f.symbols.grammar) == Grammar::Typescript
+            && (others.iter()).any(|&(o, e)| {
+                typescript::tally();
+                std::ptr::eq(o, f) && name(o, e) == name(f, d)
+            })
+    };
+    if hits.iter().any(merged) {
+        let keep = hits.iter().map(|h| !merged(h)).collect::<Vec<_>>();
+        let mut keep = keep.into_iter();
+        hits.retain(|_| keep.next().unwrap_or(true));
     }
     if badge != Badge::BestMatches {
         c_one_declaration(&mut hits);
@@ -226,7 +250,8 @@ fn c_one_declaration(hits: &mut Vec<Hit<'_>>) {
 fn accepts(g: Grammar, role: Role, kind: Kind) -> bool {
     use Kind::*;
     match role {
-        Role::Type => matches!(kind, Type | Module),
+        // A TypeScript namespace is never a type by itself.
+        Role::Type => kind == Type || kind == Module && family(g) != Grammar::Typescript,
         Role::Qualifier => matches!(kind, Type | Parameter | Variable | Field | Constant),
         // Java and PHP look a called name up among methods and functions
         // only: a variable is never called by its bare name. A PHP call
@@ -272,6 +297,7 @@ fn accepts_definition(f: &File, n: &Occurrence, d: &Definition) -> bool {
     (accepts_use(g, n, d.kind)
         || g == Grammar::Cpp && d.type_parameter && n.role == Role::Type
         || d.java_accessor && n.role == Role::Call)
+        && (family(g) != Grammar::Typescript || typescript::binds(f, d, n))
         && !(g == Grammar::Java && d.type_parameter && matches!(n.role, Role::Call | Role::Read))
         // A qualified name, as in `ns::N<1>`, is never a template parameter,
         // nor a global where the file declares a type of that name in a
@@ -333,6 +359,14 @@ impl Index {
             })
     }
 
+    /// Whether the repository declares `name` in a form that `n` could name.
+    fn declared(&self, f: &File, n: &Occurrence, name: &str) -> bool {
+        let g = family(f.symbols.grammar);
+        (self.definitions.get(&g)).is_some_and(|map| map.contains_key(name))
+            && (g != Grammar::Typescript
+                || (self.candidates(f, name)).any(|(_, d)| typescript::declares(n, d)))
+    }
+
     /// The hits `candidates` gives in files with `f`'s package name, the
     /// only ones `package` accepts, in the same order.
     fn package_candidates<'a, 'n>(
@@ -374,10 +408,7 @@ impl Index {
         }
         let g = f.symbols.grammar;
         let name = &*n.name;
-        let known = self
-            .definitions
-            .get(&family(g))
-            .is_some_and(|map| map.contains_key(name));
+        let known = self.declared(f, n, name);
         // A namespace in a PHP name declares nothing. The first one can be
         // a `use` alias.
         if g == Php && n.qualified && n.receiver.as_deref().is_none_or(|r| !r.ends_with('\\')) {
@@ -459,8 +490,16 @@ impl Index {
                     .csharp_definitions(f, n)
                     .unwrap_or_else(|| self.ranked(f, n, known, expand, Some(receiver)));
             }
+            if family(g) == Typescript
+                && receiver != "this"
+                && let Some(result) = self.ts_member(f, n)
+            {
+                return result;
+            }
             if family(g) == Typescript && receiver == "this" {
-                if let Some(identity) = f.symbols.js_this.get(&n.byte)
+                // A subclass instance inherits this method but has its own constructor.
+                if name != "constructor"
+                    && let Some(identity) = f.symbols.js_this.get(&n.byte)
                     && let Some(class) = identity.class
                 {
                     let hits = f
@@ -596,7 +635,25 @@ impl Index {
                 }
             }
         } else {
-            if let Some(result) = self.lexical(f, n, known) {
+            // A name an import statement spells is its module's.
+            let spelled = (family(g) == Typescript)
+                .then(|| {
+                    (f.symbols.imports.iter())
+                        .find(|i| i.name == *name && !i.commonjs && i.statement_has(n))
+                })
+                .flatten();
+            if let Some(i) = spelled
+                && let Some(result) = self.resolve_imports(f, n, None, [(f, i)].into_iter(), vec![])
+            {
+                // A package alias may point into this tree through a path map.
+                if i.alias != i.name && matches!(result, Answer::Outside { .. }) {
+                    return self.rank_candidates(f, n, known, expand, None, true);
+                }
+                return result;
+            }
+            if spelled.is_none()
+                && let Some(result) = self.lexical(f, n, known)
+            {
                 return result;
             }
         }
@@ -670,6 +727,8 @@ impl Index {
         });
         let mut scoped = Vec::new();
         let mut possible = Vec::new();
+        // What a namespace of this name can be merged with.
+        let mut others = None;
         let mut depth = usize::MAX;
         // Every other declaration of the name is skipped below.
         for d in f.named_at(name, n.byte) {
@@ -682,10 +741,34 @@ impl Index {
                 continue;
             }
             // A Go case variable is declared before its scope begins.
-            if d.js_member || own && g == Go && !d.scope.contains(&n.byte) {
+            // A TypeScript type parameter's name is not a use of its list, and
+            // an inferred one is declared before its true branch.
+            if d.js_member
+                || own
+                    && (g == Go && !d.scope.contains(&n.byte)
+                        || d.type_parameter && family(g) == Typescript && byte < d.uncertain_from)
+            {
                 if own {
                     return Some(answer(vec![(f, d)], Badge::Scoped));
                 }
+                continue;
+            }
+            // A namespace merged with a declaration of its name adds to it.
+            if family(g) == Typescript
+                && d.kind == Kind::Module
+                && others
+                    .get_or_insert_with(|| {
+                        (f.named(name))
+                            .filter(|e| {
+                                e.kind != Kind::Module
+                                    && e.scope.contains(&n.byte)
+                                    && accepts_definition(f, n, e)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .iter()
+                    .any(|e| e.owner == d.owner)
+            {
                 continue;
             }
             // A TypeScript type alias or interface cannot supply a runtime constructor.
@@ -717,15 +800,14 @@ impl Index {
                 && d.owner.is_some()
                 && d.class.is_none()
                 && !c_enum_constant(f, d)
-                && (d.owner.as_deref() != f.owner(n)
-                    || matches!(
-                        g,
-                        Rust | Go | Python | Php | Typescript | Tsx | Javascript | Jsx
-                    ))
+                // A JavaScript or TypeScript block names bare what it declares,
+                // such as a namespace's members or a class's type parameters.
+                && family(g) != Typescript
+                && (d.owner.as_deref() != f.owner(n) || matches!(g, Rust | Go | Python | Php))
             {
                 continue;
             }
-            if n.byte >= d.uncertain_from {
+            if n.byte >= d.uncertain_from && !(family(g) == Typescript && d.type_parameter) {
                 possible.push((f, d));
                 continue;
             }
@@ -742,6 +824,15 @@ impl Index {
                 }
                 scoped.push((f, d))
             }
+        }
+        // Alone, a class's type parameter is no answer for a value.
+        if family(g) == Typescript
+            && n.role != Role::Type
+            && scoped
+                .iter()
+                .all(|(_, d)| d.type_parameter && d.owner.is_some())
+        {
+            scoped.clear();
         }
         // A record component's name is also its accessor's, and each
         // declaration's own name names itself.
@@ -1096,6 +1187,18 @@ impl Index {
         expand: Expansion<'a, '_>,
         hint: Option<&'a str>,
     ) -> Answer<'a> {
+        self.rank_candidates(f, n, known, expand, hint, false)
+    }
+
+    fn rank_candidates<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        known: bool,
+        expand: Expansion<'a, '_>,
+        hint: Option<&'a str>,
+        unplaced_import: bool,
+    ) -> Answer<'a> {
         let g = f.symbols.grammar;
         let name = &*n.name;
         // Local method replacements aren't in the snapshot name index.
@@ -1119,6 +1222,19 @@ impl Index {
         let mut replacements = js
             .chain(c.filter(|d| d.local && c_enum_constant(f, d)))
             .peekable();
+        // An enum member is named only through its enum.
+        // A local value hiding Color also rules out Color.Red in a list.
+        let shadow = n
+            .receiver
+            .as_deref()
+            .filter(|root| self.ts_enums.contains(*root))
+            .and_then(|root| {
+                f.named(root)
+                    .filter(|d| d.visible_at(n))
+                    .min_by_key(|d| d.scope.len())
+            })
+            .filter(|d| matches!(d.kind, Kind::Variable | Kind::Parameter));
+        let bare_enum = |d: &Definition| typescript::enum_member(d) && n.receiver.is_none();
         let known = known
             && (g != Grammar::Rust
                 || self
@@ -1156,8 +1272,11 @@ impl Index {
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
-                let scope =
-                    (g == Grammar::CSharp || replacements.peek().is_some()).then_some(n.byte);
+                let scope = (unplaced_import
+                    || g == Grammar::CSharp
+                    || shadow.is_some()
+                    || replacements.peek().is_some())
+                .then_some(n.byte);
                 let key = RankKey {
                     path: &f.path,
                     name,
@@ -1178,11 +1297,29 @@ impl Index {
             .chain(replacements.map(|d| (f, d)))
             .filter(|(other, d)| {
                 accepts_use(g, n, d.kind)
+                    // An unrelated namespace or abstract class introduced by
+                    // TypeScript member lookup cannot establish a package export.
+                    && !(unplaced_import && (d.kind == Kind::Module || d.js_abstract_class))
+                    && !bare_enum(d)
                     && !go_bare_field(f, n, d)
                     && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
             })
             .collect::<Vec<_>>();
+        if let Some(binding) = shadow
+            && hits
+                .iter()
+                .any(|(_, d)| typescript::enum_member(d) && d.owner == n.receiver)
+        {
+            hits.retain(|(o, d)| {
+                !typescript::enum_member(d)
+                    && (!binding.js_inline_object
+                        || std::ptr::eq(*o, f)
+                            && binding
+                                .scope
+                                .contains(&o.symbols.names[d.pos as usize].byte))
+            });
+        }
         if hits.is_empty() {
             return Answer::None;
         }
@@ -1268,6 +1405,7 @@ impl Index {
         let local = target.as_ref().and_then(|t| {
             file.named(&at.name).find(|d| {
                 d.local
+                    && !typescript::namespace_export(file, d)
                     && t.path == file.path
                     && file.symbols.names[d.pos as usize].span.line == t.span.line
                     && file.symbols.names[d.pos as usize].span.columns == t.span.columns
@@ -1307,10 +1445,12 @@ impl Index {
                     && !namespace
                     && target.as_ref().and_then(|t| t.kind).is_some_and(|kind| {
                         // An assignment can declare a Python type alias. Resolving
-                        // its import must keep uses in annotations.
+                        // its import must keep uses in annotations. A TypeScript
+                        // enum member is both a value and a type.
                         !matches!(
-                            (f.symbols.grammar, site.role, kind),
+                            (family(f.symbols.grammar), site.role, kind),
                             (Grammar::Python, Role::Type, Kind::Variable)
+                                | (Grammar::Typescript, Role::Type, Kind::Constant)
                         ) && !accepts_use(f.symbols.grammar, site, kind)
                     })
                 {
