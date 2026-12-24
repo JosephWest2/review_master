@@ -547,15 +547,15 @@ pub enum Repository {
     Bare,
 }
 
-/// What this directory itself holds, by the test Git uses while it looks
-/// upward. Git passes over an empty or broken `.git` directory. An empty
-/// `.git` file, which some sandboxes leave behind, is passed over too. A file
-/// with content counts even if it leads nowhere, because work belonged to it.
+/// What this directory itself holds. An empty `.git` directory or file, which
+/// some sandboxes leave behind, is passed over. A directory with `objects` and
+/// a file with content count even when damaged, because work belonged to them.
+/// Git would pass over the directory and answer for the repository above.
 pub fn repository_at(root: &Path) -> std::io::Result<Option<Repository>> {
     let dot = root.join(".git");
     let found = match present(&dot)? {
         Some(meta) if meta.is_file() => meta.len() > 0,
-        Some(meta) => meta.is_dir() && is_git_directory(&dot)?,
+        Some(_) => present(&dot.join("objects"))?.is_some_and(|m| m.is_dir()),
         None => false,
     };
     Ok(if found {
@@ -593,6 +593,7 @@ fn unreadable(path: &Path, error: std::io::Error) -> std::io::Error {
     std::io::Error::new(error.kind(), Refusal(message))
 }
 
+/// The test Git uses while it looks upward.
 fn is_git_directory(dir: &Path) -> std::io::Result<bool> {
     for name in ["objects", "refs"] {
         if !present(&dir.join(name))?.is_some_and(|m| m.is_dir()) {
@@ -643,6 +644,13 @@ impl Operation<'_> {
             ))
         );
         if meta.is_dir() {
+            ensure!(
+                is_git_directory(&dot)?,
+                Refusal(format!(
+                    "{} is damaged: Git does not accept its HEAD or refs. Repair it, or move it away to open the directory without it.",
+                    dot.display()
+                ))
+            );
             validate_common(&dot)?;
             return Ok(None);
         }

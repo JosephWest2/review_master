@@ -1455,17 +1455,26 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     // Until it is filled, the directory belongs to no repository a caller means.
     let sub = other.join("deps/sub");
     assert!(open(&other).unwrap().in_empty_submodule(&sub).unwrap());
+    for below in ["build", "build/deep"] {
+        let below = sub.join(below);
+        fs::create_dir(&below).unwrap();
+        assert!(open(&other).unwrap().in_empty_submodule(&below).unwrap());
+    }
+    let beside = other.join("deps");
+    assert!(!open(&other).unwrap().in_empty_submodule(&beside).unwrap());
+    fs::remove_dir_all(sub.join("build")).unwrap();
     submodule(&other, &["update", "--init"]);
 
-    // A linked worktree of a submodule shares its settings.
+    // Its scope is the Git directory, never the place core.worktree names.
     git(
         &sub,
         &["worktree", "add", "-q", "--detach", "../../../linked"],
     );
     let linked = open(&tmp.join("linked")).unwrap();
-    assert_eq!(linked.settings_scope().unwrap(), sub);
+    let common = PathBuf::from(git(&sub, &["rev-parse", "--absolute-git-dir"]));
+    assert_eq!(linked.settings_scope().unwrap(), common);
 
-    for root in [outer.join("deps/sub"), sub] {
+    for root in [outer.join("deps/sub"), sub.clone()] {
         let reader = open(&root).unwrap();
         assert!(reader.is_worktree_root().unwrap());
         assert_eq!(reader.settings_scope().unwrap(), root);
@@ -1487,33 +1496,36 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     }
     assert_eq!(git(&outer, &["for-each-ref", "refs/review-master"]), "");
 
+    let refused = |path: &Path| {
+        let error = open(path).err().expect("opened");
+        let reason = rvw_git::refusal(&error).unwrap().to_string();
+        assert!(reason.contains("does not lead back"), "{reason}");
+    };
     // A copy's .git file leads to the original's repository.
-    let copy = outer.join("deps/copy");
-    fs::create_dir(&copy).unwrap();
-    fs::copy(outer.join("deps/sub/.git"), copy.join(".git")).unwrap();
-    let error = open(&copy).err().unwrap();
-    assert!(
-        rvw_git::refusal(&error)
-            .unwrap()
-            .to_string()
-            .contains("does not lead back")
-    );
+    for (from, copy) in [("outer/deps/sub", "outer/deps/copy"), ("linked", "copied")] {
+        let copy = tmp.join(copy);
+        fs::create_dir(&copy).unwrap();
+        fs::copy(tmp.join(from).join(".git"), copy.join(".git")).unwrap();
+        refused(&copy);
+    }
+
+    // Objects must not come from another place through a link.
+    fs::rename(common.join("objects"), tmp.join("objects")).unwrap();
+    std::os::unix::fs::symlink(tmp.join("objects"), common.join("objects")).unwrap();
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]), inner);
+    refused(&sub);
+    refused(&tmp.join("linked"));
 }
 
 #[test]
 fn a_directory_without_a_valid_repository_is_plain() {
     use rvw_git::{Repository, repository_at};
     type Setup = fn(&Path);
-    let cases: [(&str, Setup); 5] = [
+    let cases: [(&str, Setup); 4] = [
         ("empty directory", |dot| fs::create_dir(dot).unwrap()),
         ("no objects", |dot| {
             fs::create_dir_all(dot.join("refs")).unwrap();
             fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        }),
-        ("empty HEAD", |dot| {
-            fs::create_dir_all(dot.join("refs")).unwrap();
-            fs::create_dir(dot.join("objects")).unwrap();
-            fs::write(dot.join("HEAD"), "").unwrap();
         }),
         ("empty file", |dot| fs::write(dot, "").unwrap()),
         ("link to nothing", |dot| {

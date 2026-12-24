@@ -2258,11 +2258,19 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
 
     fs::create_dir_all(repo.join("lost/deep")).unwrap();
     fs::write(repo.join("lost/.git"), "gitdir: ../nowhere\n").unwrap();
+    home.git(&["init", "-q", "damaged"]);
+    fs::write(repo.join("damaged/.git/HEAD"), "").unwrap();
+    fs::create_dir(repo.join("damaged/deep")).unwrap();
+    fs::create_dir_all(root.join("linked/sub/build/deep")).unwrap();
     for (path, reason) in [
         ("repo/inner.git", "bare repository"),
         ("repo/inner.git/refs", "outside Git metadata"),
         ("repo/.git/modules/sub", "outside Git metadata"),
         ("linked/sub", "submodule update --init"),
+        ("linked/sub/build", "submodule update --init"),
+        ("linked/sub/build/deep", "submodule update --init"),
+        ("repo/damaged", "damaged/.git is damaged"),
+        ("repo/damaged/deep", "damaged/.git is damaged"),
         ("repo/lost/deep", "does not lead to a repository"),
     ] {
         let output = submit(&root.join(path));
@@ -2276,6 +2284,91 @@ fn a_nested_repository_is_never_taken_for_the_outer_one() {
     let list = ["reading-list", "set", "--title", "Bare", "--items", "[]"];
     let list = parse(&success(call(&repo.join("inner.git"), &list)));
     assert_eq!(list["repo"], repo.join("inner.git").to_str().unwrap());
+}
+
+/// A Git directory's core.worktree can name a place that holds another
+/// repository, after ordinary commands or because somebody planted it.
+#[test]
+fn a_worktree_never_shares_settings_with_another_repository() {
+    let home = Home::repo();
+    let root = home.root.path().canonicalize().unwrap();
+    let submodule = |args: &[&str]| {
+        home.git(
+            &[
+                &["-c", "protocol.file.allow=always", "submodule", "-q"],
+                args,
+            ]
+            .concat(),
+        );
+        home.git(&["commit", "-qm", "submodule"]);
+    };
+    for source in ["one", "two"] {
+        let path = format!("../{source}");
+        home.git(&["init", "-q", &path]);
+        home.git(&["-C", &path, "commit", "-q", "--allow-empty", "-m", source]);
+    }
+    submodule(&["add", "--name", "one", "../one", "lib"]);
+    home.git(&[
+        "-C",
+        "lib",
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        "../../moved",
+    ]);
+    home.git(&["rm", "-q", "lib"]);
+    home.git(&["commit", "-qm", "remove"]);
+    submodule(&["add", "--name", "two", "../two", "lib"]);
+    let lib = root.join("repo/lib");
+
+    home.git(&["init", "-q", "--bare", "../planted/git"]);
+    home.git(&[
+        "-C",
+        "../two",
+        "push",
+        "-q",
+        "../planted/git",
+        "HEAD:refs/heads/main",
+    ]);
+    let planted = root.join("planted/git");
+    home.git(&[
+        "-C",
+        "../planted/git",
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        "../tree",
+        "main",
+    ]);
+    home.git(&["-C", "../planted/git", "config", "core.bare", "false"]);
+    home.git(&[
+        "-C",
+        "../planted/git",
+        "config",
+        "core.worktree",
+        lib.to_str().unwrap(),
+    ]);
+
+    let key = "review.require_blocking";
+    let read = |repo: &Path| {
+        home.rvw(&["config", "get", key, "--repo", repo.to_str().unwrap()])["settings"][0]["value"]
+            .clone()
+    };
+    for (tree, scope) in [
+        ("moved", root.join("repo/.git/modules/one")),
+        ("planted/tree", planted),
+    ] {
+        let tree = root.join(tree);
+        let set = format!("{key}=true");
+        home.rvw(&["config", "set", &set, "--repo", tree.to_str().unwrap()]);
+        let log = home.rvw(&["config", "log"]);
+        let change = &log["events"].as_array().unwrap().last().unwrap()["changes"][0];
+        assert_eq!(change["scope"], scope.to_str().unwrap());
+        assert_eq!(read(&tree), true);
+        assert_eq!(read(&lib), false);
+    }
 }
 
 #[test]

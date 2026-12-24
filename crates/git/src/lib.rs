@@ -354,31 +354,30 @@ impl Reader {
     /// Whether a directory of this checkout is in a submodule without a
     /// repository of its own yet. Git counts such a place as the outer checkout.
     pub fn in_empty_submodule(&self, directory: &Path) -> Result<bool> {
-        let relative = directory.strip_prefix(&self.root)?;
-        let paths = relative
-            .ancestors()
-            .filter_map(Path::to_str)
-            .filter(|p| !p.is_empty())
-            .collect::<Vec<_>>();
-        let names: Vec<_> = paths.iter().map(|p| format!(":0:{p}")).collect();
-        let mut op = self.operation();
-        let mut in_index = |names: &[String]| {
-            let mut args = vec!["rev-parse", "--revs-only"];
-            args.extend(names.iter().map(String::as_str));
-            Ok::<_, anyhow::Error>(!op.text(&args)?.is_empty())
-        };
-        if names.is_empty() || !in_index(&names)? {
+        let relative = directory.strip_prefix(&self.root)?.to_owned();
+        let Some(top) = relative.components().next() else {
             return Ok(false);
-        }
-        // Name only the entry itself. A parent would list all its files.
-        for (path, name) in paths.iter().zip(names) {
-            if in_index(&[name])? {
-                let args = ["--literal-pathspecs", "ls-files", "--stage", "--", path];
-                // A tracked file that a directory has replaced is no submodule.
-                return Ok(self.operation().text(&args)?.starts_with("160000 "));
+        };
+        let mut op = self.operation();
+        let mut cmd = op.command()?;
+        cmd.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+            .arg(top);
+        // The list can be long, so keep only the answer. Read all of it, or
+        // Git fails on the closed pipe.
+        op.run_with(cmd, &[], move |out, _| {
+            let mut found = false;
+            for record in std::io::BufReader::new(out).split(0) {
+                let record = record?;
+                // Mode, id and stage come before the tab.
+                if record.starts_with(b"160000 ")
+                    && let Some(tab) = record.iter().position(|b| *b == b'\t')
+                    && record[..tab].ends_with(b" 0")
+                {
+                    found |= relative.starts_with(std::ffi::OsStr::from_bytes(&record[tab + 1..]));
+                }
             }
-        }
-        Ok(false)
+            Ok((0, found))
+        })
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);
