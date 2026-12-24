@@ -1317,6 +1317,7 @@ impl Blobs {
                     index.stopped = Some("index size limit");
                     return Ok(stats);
                 }
+                self.slow.remove(id);
                 self.parsed.insert(
                     (id.into(), cache_language(path, symbols.grammar())),
                     Arc::downgrade(&symbols),

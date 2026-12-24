@@ -831,6 +831,13 @@ mod tests {
         }
 
         at.cache.set_limits(None, usize::MAX);
+        // A file that another snapshot's build could read stays in later ones.
+        let other = [false, true].map(|rebuild| {
+            let index = RwLock::default();
+            let stats = at.job.build(&mut at.cache, &index, false, rebuild);
+            stats.unwrap().skipped
+        });
+        assert_eq!(other, [0, 0]);
         at.step();
         let after = at.ask("use.ts", "links");
         assert_eq!(after["incomplete"], false);
